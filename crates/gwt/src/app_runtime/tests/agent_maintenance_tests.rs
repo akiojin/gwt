@@ -902,7 +902,7 @@ fn a_tool_without_a_way_back_cannot_be_kept() {
     runtime.blocking_tasks = spawner;
     for (tool, reason) in [
         ("agy", "no way"),
-        ("openclaw", "may not read"),
+        ("openclaw", "Unknown"),
         ("qwen", "by itself"),
         ("grok", "would replace"),
         ("nothing", "Unknown"),

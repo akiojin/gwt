@@ -3,7 +3,7 @@
 # this checkout (browser-check procedure). Build first:
 #   cargo build -p gwt --bin gwt --bin gwtd
 # Host prerequisites: Claude Code and Codex installed, Codex started at least
-# once (it writes models_cache.json), `agy` and `openclaw` not installed.
+# once (it writes models_cache.json), `agy` and `qwen` not installed.
 # Extra arguments go to Playwright, including verify.run's --headed and reporter.
 set -euo pipefail
 
@@ -27,13 +27,6 @@ CHECK_HOME="$(mktemp -d -t gwt-issue-7769-home.XXXXXX)"
 URL_FILE="$CHECK_HOME/url"
 LOG_FILE="$CHECK_HOME/startup.log"
 mkdir -p "$CHECK_HOME/.gwt" "$CHECK_HOME/bin"
-# The Hermes spec needs an installed but unconfigured Hermes. Detection only
-# asks the CLI for its version, so a stand-in keeps the host free of a real one.
-cat > "$CHECK_HOME/bin/hermes" <<'SH'
-#!/bin/sh
-echo "Hermes Agent v0.9.0"
-SH
-chmod +x "$CHECK_HOME/bin/hermes"
 if [ -e "$REAL_HOME/.gwt/runtime" ]; then
   ln -s "$REAL_HOME/.gwt/runtime" "$CHECK_HOME/.gwt/runtime"
 fi

@@ -2,8 +2,8 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 6
-revision: 2
+version: 7
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -2534,13 +2534,13 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Functional Requirements
 
-- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.
+- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
-- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.
+- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
-- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.
+- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
-- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.
+- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
 - **FR-005**: The provider-event hook adapter must normalize OpenCode, OpenClaw, and Hermes Agent native hook event names into the existing canonical gwt events without duplicating runtime-state, workflow-policy, Board reminder, or skill stop-check logic.
 
@@ -3335,9 +3335,9 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Success Criteria
 
-- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.
+- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
-- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.
+- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
 
 - **SC-003**: Focused agent launch, Launch Wizard, settings-local, and provider-event adapter tests pass, and broad build/test/clippy verification remains clean.
 
@@ -3837,6 +3837,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ## 変更履歴
 
+- v7 r1（2026-12-29、オーナー決定 2026-12-25）：意味変更。Hermes Agent、OpenClaw、OpenCode を候補に出す決まりを廃止とした。
 - v1 r1（2026-12-07、#8149）：Issue #1921 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-11-17）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。現行との食い違い 6 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
 - v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。

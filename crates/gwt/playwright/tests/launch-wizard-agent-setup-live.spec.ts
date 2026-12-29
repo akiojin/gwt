@@ -2,13 +2,12 @@
  * SPEC-1921 Phase L1a / SPEC-3864 — detection drives the Launch Wizard.
  *
  * Runs against this checkout's real backend with a fresh isolated HOME,
- * Claude, Codex and Hermes detected, and `agy` plus GWT_E2E_NPM_AGENT absent
+ * Claude and Codex detected, and `agy` plus GWT_E2E_NPM_AGENT absent
  * from the effective PATH:
  *
  *   - Detected agents show their version in the launch summary without a
  *     Version picker. Claude and Codex retain their Update affordance.
  *   - Undetected built-ins are absent regardless of distribution route.
- *   - Installed Hermes without first-time config retains its Configure action.
  *
  * Like the other live specs, the suite is gated on GWT_PLAYWRIGHT_BASE_URL and
  * never submits a launch. Since SPEC-3245 Stage E removed the deprecated Intake
@@ -25,10 +24,9 @@ import {
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 // npm-routed built-in that must be absent from the backend's PATH. Defaults to
-// OpenClaw (AC-12); on hosts where gwt's macOS PATH hydration re-adds a
-// Homebrew-installed openclaw, point this at another npm-routed agent that is
-// genuinely missing (e.g. `opencode`) — the wizard path under test is the same.
-const NPM_AGENT = process.env.GWT_E2E_NPM_AGENT ?? "openclaw";
+// Qwen Code (AC-12); on hosts where it is installed, point this at another
+// agent that is genuinely missing — the wizard path under test is the same.
+const NPM_AGENT = process.env.GWT_E2E_NPM_AGENT ?? "qwen";
 
 test.describe.serial("Launch Wizard agent setup affordance (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set; live E2E skipped");
@@ -102,26 +100,6 @@ test.describe.serial("Launch Wizard agent setup affordance (live backend)", () =
     }
     await expect(wizard.getByLabel("Version", { exact: true })).toHaveCount(0);
     await expect(wizard.locator('option[value="installed"], option[value="latest"]')).toHaveCount(0);
-  });
-
-  test("installed Hermes retains first-time Configure without a Version picker", async ({
-    page,
-  }, testInfo) => {
-    await openLiveLaunchWizardForBranch(page);
-    const wizard = page.locator("#wizard-modal");
-    await enterManualSetupSettings(page);
-
-    await selectWizardAgent(page, "hermes");
-    await expect(wizard.getByLabel("Version", { exact: true })).toHaveCount(0);
-    await expect(summaryValue(page, "Agent")).toHaveText("Hermes Agent");
-    const setup = wizard.locator('.launch-agent-setup[data-agent-id="hermes"]');
-    await expect(setup).toBeVisible();
-    await expect(setup).toHaveAttribute("data-setup-kind", "configure");
-    await expect(setup.locator(".launch-agent-setup__detail")).toContainText("hermes setup");
-    await expect(setup.getByRole("button", { name: "Run Hermes Agent setup", exact: true })).toBeVisible();
-    await page.evaluate(() => new Promise(requestAnimationFrame));
-    await setup.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath("hermes-configure.png"), fullPage: true });
   });
 });
 

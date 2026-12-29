@@ -54,7 +54,6 @@ const isTool = id => !["github", "git", "node", "docker", "python"].includes(id)
 export function planText(plan) {
   return [
     `gwt runs this command. It comes from ${plan.source}.`,
-    plan.also_installs ? `It also installs ${plan.also_installs}.` : "",
     plan.may_edit_shell_startup ? "It may add a line to your shell's startup file, so that the tool runs by name in new terminals." : "",
   ].filter(Boolean).join(" ");
 }

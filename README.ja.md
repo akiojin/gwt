@@ -227,10 +227,10 @@ gwt の Installed 表示は、端末側の PATH 設定を確認したことを�
 macOS と Linux では、ホームの中に入れた CLI のために、gwt がシェルの起動設定ファイルに
 1 行足すことがあります。足した時は、導入完了の表示に出ます。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
-Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
+Codex・Grok・Qwen Code は npm、Antigravity は platform manifest を照会します。
 gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や
 2 つ以上ある時は、ツールのページに場所を出します。**Switch to the official one** を押すと、
-公式の物を入れて動くと確かめてから、ほかの物を外します。Hermes は、ツールのページから更新できます。
+公式の物を入れて動くと確かめてから、ほかの物を外します。
 Claude native・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
@@ -249,9 +249,6 @@ Claude native・Muse Code・ZCode は実効更新チャネルを検証できな�
 | Codex | `codex` |
 | Grok Build | `grok` |
 | Antigravity CLI | `agy` |
-| OpenCode | `opencode` |
-| OpenClaw | `openclaw` |
-| Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
 | Qwen Code | `qwen` |
@@ -386,7 +383,7 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
   シェルを選びます。Docker の設定があるプロジェクトでは、**Settings → This project** で service も
   選びます。
 
-Issue の新しい作業は、権限の確認なしで動きます。確認を省けないツール（OpenClaw や、省略用の
+Issue の新しい作業は、権限の確認なしで動きます。確認を省けないツール（省略用の
 引数を設定していないカスタムエージェント）では、その起動を拒否します。セッションの続きや、Issue の
 無い起動では、ツール自身の確認が残ります。
 

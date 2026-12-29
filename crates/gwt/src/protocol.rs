@@ -3580,9 +3580,6 @@ pub struct SupportedAgentView {
     /// from its maker's own way (tools-and-accounts FR-041).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<crate::official_install::CopyView>,
-    /// gwt can update it, and cannot tell whether there is something newer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub updates_unchecked: bool,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).

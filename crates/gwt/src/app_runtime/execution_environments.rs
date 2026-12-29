@@ -16,17 +16,16 @@ use gwt::account_homes;
 use gwt::execution_environments::{self as environments, model_servers, Store};
 use gwt::protocol::{
     AccountSignInView, ExecutionAccountView, ExecutionEnvironmentProjectView,
-    ExecutionEnvironmentViaOptionView, ExecutionEnvironmentView, ExecutionEnvironmentsView,
-    ModelServerAction, ModelServerLookView, ModelServerToolView, ModelServerView, OtherCompanyView,
-    PmExecutionEnvironmentsView, PoolAccountDeletionImpact, PoolAccountDirection,
-    PoolAccountProviderView, PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
+    ExecutionEnvironmentView, ExecutionEnvironmentsView, ModelServerAction, ModelServerLookView,
+    ModelServerToolView, ModelServerView, OtherCompanyView, PmExecutionEnvironmentsView,
+    PoolAccountDeletionImpact, PoolAccountDirection, PoolAccountProviderView,
+    PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
     ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView, SecretInput,
 };
 use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
 use gwt_agent::model_connection::OtherCompany;
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
 
-const TOOLS_THAT_READ_THEIR_OWN_SETTINGS: [&str; 3] = ["hermes", "openclaw", "opencode"];
 const POOL_PROVIDER_CHOICES: [&str; 6] = ["claude", "codex", "grok", "gh", "agy", "qwen"];
 
 pub(crate) struct PoolAccountLoginTerminal {
@@ -55,7 +54,6 @@ fn service_name(tool: &str) -> String {
 fn tools_without_hooks(store: &Store) -> Vec<String> {
     let tools: std::collections::BTreeSet<&str> = POOL_PROVIDER_CHOICES
         .into_iter()
-        .chain(TOOLS_THAT_READ_THEIR_OWN_SETTINGS)
         .chain(store.environments.iter().map(|item| item.via_tool.as_str()))
         .collect();
     tools
@@ -99,6 +97,7 @@ pub(crate) fn execution_environments_view(
     let environments = store
         .environments
         .iter()
+        .filter(|environment| !environments::is_retired(&environment.via_tool))
         .map(|environment| {
             let read_only = store.runtime_edit_refusal(&environment.id);
             ExecutionEnvironmentView {
@@ -138,28 +137,6 @@ pub(crate) fn execution_environments_view(
             }
         })
         .collect();
-    let via_options = store
-        .accounts
-        .iter()
-        .flat_map(|account| {
-            TOOLS_THAT_READ_THEIR_OWN_SETTINGS.iter().map(|tool| {
-                let name = tool_name(tool);
-                ExecutionEnvironmentViaOptionView {
-                    account_id: account.id.clone(),
-                    via_tool: tool.to_string(),
-                    blocked_reason: environments::plan_refusal(&account.tool, tool)
-                        .or_else(|| store.via_refusal(&account.id, tool))
-                        .map(|refusal| refusal.0)
-                        .or_else(|| {
-                            (!installed(tool)).then(|| {
-                                format!("{name} is not installed. Install it in Tool management.")
-                            })
-                        }),
-                    via_tool_name: name,
-                }
-            })
-        })
-        .collect();
     let project = lists
         .iter()
         .find(|(project, _)| Some(project.root.as_path()) == current)
@@ -173,6 +150,7 @@ pub(crate) fn execution_environments_view(
                 runs_on: project.prefs.where_tasks_run(store, list),
                 entries: list
                     .iter()
+                    .filter(|entry| !environments::is_retired(&entry.tool))
                     .map(|entry| ProjectExecutionEnvironmentView {
                         environment_id: entry.environment_id.clone(),
                         tool: entry.tool.clone(),
@@ -193,6 +171,7 @@ pub(crate) fn execution_environments_view(
         saved: pm_saved,
         entries: pm_list
             .into_iter()
+            .filter(|environment| !environments::is_retired(&environment.via_tool))
             .map(|environment| ProjectExecutionEnvironmentView {
                 environment_id: environment.id.clone(),
                 tool: environment.via_tool.clone(),
@@ -209,6 +188,8 @@ pub(crate) fn execution_environments_view(
         accounts_paid_by_use: store.accounts_paid_by_use(),
         model_servers: Vec::new(),
         pm,
+        // No tool gwt works with takes the plan of another one's account.
+        via_options: Vec::new(),
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
         tools_without_hooks: tools_without_hooks(store),
@@ -239,7 +220,6 @@ pub(crate) fn execution_environments_view(
             })
             .collect(),
         environments,
-        via_options,
         project,
         // An open project is known by its worktree, and by the folder around it
         // in the list of recent ones.
@@ -1204,6 +1184,11 @@ impl AppRuntime {
                 via_tool,
                 name,
             } => environments::mutate(|store| {
+                if let Some(notice) =
+                    gwt_agent::resolve_agent_id(&via_tool).and_then(|tool| tool.retired_notice())
+                {
+                    return Err(std::io::Error::other(notice));
+                }
                 if let Some(refusal) = store
                     .account(&account_id)
                     .and_then(|account| environments::plan_refusal(&account.tool, &via_tool))
@@ -1994,7 +1979,7 @@ mod tests {
         for tool in ["gh", "agy", "qwen"] {
             assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
-        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+        for tool in ["claude", "codex", "grok"] {
             assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
     }
@@ -2093,18 +2078,9 @@ mod tests {
             .contains("account is deleted"));
         assert!(own.runtime_read_only_reason.is_none() && own.tool_settings.is_none());
 
-        let through = by_id("claude:hermes");
-        assert_eq!(through.kind, environments::EnvironmentKind::Via);
-        assert!(through.delete_blocked_reason.is_none());
-        assert!(through
-            .runtime_read_only_reason
-            .as_deref()
-            .unwrap()
-            .contains("its own settings file"));
-        assert_eq!(
-            through.tool_settings.as_ref().unwrap().values[0].value,
-            "glm-4.6"
-        );
+        // Saved for a tool gwt no longer works with: kept, and not shown.
+        assert!(store().environment("claude:hermes").is_some());
+        assert_eq!(view.environments.len(), 2);
         assert!(view.project.is_none());
     }
 
@@ -2136,34 +2112,9 @@ mod tests {
         assert!(saved.pm.saved);
         assert_eq!(
             names(&saved),
-            ["Claude Code 1 (via Hermes Agent)", "Codex 1"]
+            ["Codex 1"],
+            "a tool gwt no longer works with is left out"
         );
-        assert_eq!(saved.pm.entries[0].tool_name, "Hermes Agent");
-    }
-
-    #[test]
-    fn a_pair_that_cannot_be_registered_is_offered_disabled_with_its_reason() {
-        let view = view(&[], None);
-        let reason = |account: &str, tool: &str| {
-            view.via_options
-                .iter()
-                .find(|option| option.account_id == account && option.via_tool == tool)
-                .unwrap()
-                .blocked_reason
-                .clone()
-        };
-        assert_eq!(
-            view.via_options.len(),
-            6,
-            "every account and tool pair is shown"
-        );
-        assert_eq!(reason("codex", "openclaw"), None);
-        assert!(reason("codex", "hermes")
-            .unwrap()
-            .contains("already registered"));
-        assert!(reason("codex", "opencode")
-            .unwrap()
-            .contains("not installed"));
     }
 
     #[test]
@@ -2192,7 +2143,6 @@ mod tests {
             [("alpha".to_string(), 1), ("beta".to_string(), 2)]
         );
         assert_eq!(users("claude"), [("alpha".to_string(), 2)]);
-        assert_eq!(users("claude:hermes"), [("beta".to_string(), 1)]);
 
         // The open project's list is the one it launches with today.
         let list = view.project.unwrap();
@@ -2220,7 +2170,7 @@ mod tests {
             .iter()
             .map(|entry| entry.environment_id.as_str())
             .collect();
-        assert_eq!(ids, ["codex", "claude:hermes"]);
+        assert_eq!(ids, ["codex"]);
         assert!(lists_without_environments(&store(), &[new], &["codex".into()]).is_empty());
     }
 

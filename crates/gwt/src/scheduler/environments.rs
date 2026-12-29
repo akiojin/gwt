@@ -66,6 +66,7 @@ pub(super) fn agent_environment_tools(
     store: Option<&Store>,
 ) -> Option<Vec<String>> {
     let mut list = normalize_project_execution_environments(saved.to_vec());
+    list.retain(|entry| !crate::execution_environments::is_retired(&entry.tool));
     if let Some(store) = store {
         if list.is_empty() {
             let mut seen = BTreeSet::new();
@@ -98,7 +99,9 @@ pub(super) fn agent_environment_tools(
 
 /// Whether work can be handed to this tool.
 fn takes_work(tool: &str) -> bool {
-    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| {
+        tool.supports_monitor_initial_prompt() && tool.retired_notice().is_none()
+    })
 }
 
 impl SchedulerLaunchProfile {
@@ -1977,7 +1980,7 @@ mod tests {
     }
 
     #[test]
-    fn a_registered_launch_skips_a_removed_environment_even_with_a_stale_project_list() {
+    fn a_registered_launch_skips_what_is_gone_even_with_a_stale_project_list() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1998,28 +2001,20 @@ mod tests {
         .unwrap();
         assert_eq!(pick(&prefs, 42).as_deref(), Some("claude"));
 
-        // Hermes Agent chooses its own model, so gwt cannot say which level it
-        // works at. It starts work only where there is nothing else.
-        prefs
-            .provider_quota_holds
-            .insert("claude".into(), LATER.into());
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
-        prefs
-            .provider_quota_holds
-            .insert("codex".into(), LATER.into());
-        assert_eq!(pick(&prefs, 42), None);
-        assert!(prefs
-            .unavailable_tools_reason(42)
-            .contains("Hermes Agent chooses its own model"));
-        prefs.execution_environments = listed(&[("claude:hermes", "hermes")]);
-        assert_eq!(pick(&prefs, 42), None, "one account, one allowance");
-        prefs.provider_quota_holds.clear();
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        // gwt no longer works with it. A project that listed nothing else goes
+        // on with what the computer has, and what it saved stays.
+        let mut only = prefs.clone();
+        only.execution_environments = listed(&[("claude:hermes", "hermes")]);
+        assert_eq!(pick(&only, 42).as_deref(), Some("claude"));
+        assert_eq!(only.execution_environments[0].tool, "hermes");
 
-        execution_environments::mutate(|store| Ok(store.delete_environment("claude:hermes")?))
-            .unwrap();
-        assert_ne!(pick(&prefs, 42).as_deref(), Some("hermes"));
-        assert!(!prefs.environment_allows_tool("hermes"));
+        execution_environments::mutate(|store| {
+            store.delete_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
+        assert!(!prefs.environment_allows_tool("claude"));
     }
 
     /// runtime-environment-model FR-015: a project that uses this computer's
@@ -2232,20 +2227,28 @@ mod tests {
         let _codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", &codex);
         execution_environments::mutate(|store| {
             store.was_signed_in("claude");
-            store.register_via("claude", "hermes", None)?;
+            store
+                .environments
+                .push(execution_environments::ExecutionEnvironment {
+                    id: "claude:grok".into(),
+                    name: "Grok Build on Claude".into(),
+                    account_id: "claude".into(),
+                    via_tool: "grok".into(),
+                    runtime: Default::default(),
+                });
             store.register_account("codex").unwrap();
             Ok(())
         })
         .unwrap();
         let mut prefs = roster_prefs();
-        prefs.execution_environments = listed(&[("claude:hermes", "hermes")]);
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        prefs.execution_environments = listed(&[("claude:grok", "grok")]);
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("grok"));
         prefs
             .provider_quota_holds
             .insert("codex".into(), LATER.into());
         assert_eq!(
             pick(&prefs, 42).as_deref(),
-            Some("hermes"),
+            Some("grok"),
             "another contract"
         );
         prefs
@@ -2254,11 +2257,11 @@ mod tests {
         assert_eq!(pick(&prefs, 42), None, "the same contract");
         assert!(prefs
             .unavailable_tools_reason(42)
-            .contains("Hermes Agent is at its usage limit until"));
+            .contains("Grok Build is at its usage limit until"));
         assert_eq!(
             prefs
                 .launch_admission_provider_quota_holds()
-                .get("hermes")
+                .get("grok")
                 .map(String::as_str),
             Some(LATER)
         );
@@ -2266,15 +2269,15 @@ mod tests {
         // It has a second account, as an older gwt could save it, that nobody
         // was refused on.
         execution_environments::mutate(|store| {
-            let mut second = store.environment("claude:hermes").unwrap().clone();
-            second.id = "codex:hermes".into();
+            let mut second = store.environment("claude:grok").unwrap().clone();
+            second.id = "codex:grok".into();
             second.account_id = "codex".into();
             store.environments.push(second);
             Ok(())
         })
         .unwrap();
         prefs.provider_quota_holds.remove("codex");
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("grok"));
 
         // Signed in with a key, it is billed for each use and waits for a yes:
         // that is no account to go on with (FR-008).
@@ -2284,7 +2287,7 @@ mod tests {
         assert_eq!(
             prefs
                 .launch_admission_provider_quota_holds()
-                .get("hermes")
+                .get("grok")
                 .map(String::as_str),
             Some(LATER)
         );
@@ -2299,12 +2302,12 @@ mod tests {
         assert_eq!(
             prefs
                 .launch_admission_provider_quota_holds()
-                .get("hermes")
+                .get("grok")
                 .map(String::as_str),
             Some(sooner)
         );
         prefs.provider_quota_holds.clear();
-        assert_eq!(pick(&prefs, 42).as_deref(), Some("hermes"));
+        assert_eq!(pick(&prefs, 42).as_deref(), Some("grok"));
     }
 
     /// Scheduler FR-044: a tool that waits with another one does not keep the
@@ -2318,7 +2321,15 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         execution_environments::mutate(|store| {
             store.register_account("claude").unwrap();
-            store.register_via("claude", "hermes", None)?;
+            store
+                .environments
+                .push(execution_environments::ExecutionEnvironment {
+                    id: "claude:grok".into(),
+                    name: "Grok Build on Claude".into(),
+                    account_id: "claude".into(),
+                    via_tool: "grok".into(),
+                    runtime: Default::default(),
+                });
             Ok(())
         })
         .unwrap();
@@ -2337,7 +2348,7 @@ mod tests {
                 .into_keys()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(held(&monitor), ["claude", "hermes"]);
+        assert_eq!(held(&monitor), ["claude", "grok"]);
         monitor.retry_unknown_quota_hold("2026-12-27T00:31:00Z");
         assert_eq!(held(&monitor), [""; 0]);
     }
@@ -2402,22 +2413,18 @@ mod tests {
             SchedulerState::with_prefs(SchedulerConfig::default(), SchedulerPrefs::default());
         assert!(monitor.set_execution_environments(listed(&[
             ("claude", "Claude Code"),
-            ("claude:hermes", "hermes"),
+            ("grok", "grok"),
             ("other", "claude"),
             ("", "codex"),
         ])));
         let prefs = monitor.prefs();
         assert_eq!(
             prefs.execution_environments,
-            listed(&[
-                ("claude", "claude"),
-                ("claude:hermes", "hermes"),
-                ("other", "claude"),
-            ])
+            listed(&[("claude", "claude"), ("grok", "grok"), ("other", "claude"),])
         );
         assert_eq!(
             prefs.environment_tools_in(None).unwrap(),
-            ["claude", "hermes"],
+            ["claude", "grok"],
             "a tool is tried once"
         );
         assert!(!monitor.set_execution_environments(prefs.execution_environments.clone()));

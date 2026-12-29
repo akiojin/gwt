@@ -145,9 +145,9 @@ fn program_name(descriptor: &BuiltinAgentDescriptor) -> &'static str {
     }
 }
 
-/// Its maker's own way is an npm package, or a script that installs that one.
+/// Its maker's own way is an npm package.
 fn npm_is_official(descriptor: &BuiltinAgentDescriptor) -> bool {
-    matches!(descriptor.id, AgentId::Copilot | AgentId::OpenClaw)
+    descriptor.id == AgentId::Copilot
 }
 
 fn package(descriptor: &BuiltinAgentDescriptor) -> Option<&'static str> {
@@ -162,9 +162,8 @@ pub(crate) fn tool_copies(
     descriptor: &BuiltinAgentDescriptor,
     environment: &HashMap<String, String>,
 ) -> Vec<ToolCopy> {
-    // OpenCode stays as it is until gwt works with its version 2, and ZCode has
-    // no way in at all.
-    if matches!(descriptor.id, AgentId::OpenCode | AgentId::ZCode) {
+    // It has no way in at all.
+    if descriptor.id == AgentId::ZCode {
         return Vec::new();
     }
     let places = OfficialPlaces::of(descriptor, environment);
@@ -293,7 +292,7 @@ impl OfficialPlaces {
                     places.roots.push(qwen);
                 }
             }
-            AgentId::Antigravity | AgentId::Hermes | AgentId::MuseCode => {
+            AgentId::Antigravity | AgentId::MuseCode => {
                 places.commands = vec![bin];
                 if let Some(programs) = programs {
                     places.commands.extend(match descriptor.command {
@@ -1559,7 +1558,6 @@ mod real {
             ("qwen", true),
             ("agy", false),
             ("muse", false),
-            ("openclaw", false),
         ] {
             let started = std::time::Instant::now();
             let outcome = try_out(tool, npm, &config, folder.path());

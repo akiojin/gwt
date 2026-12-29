@@ -17,9 +17,9 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       { id: "claude", state: "ready", account: "dev@example.com",
         tool: tool("Claude Code", { accounts: ["dev@example.com", "team@example.com"], add_account: "new" }) },
       { id: "codex", state: "missing", reason: "not_signed_in", tool: tool("Codex", { api_key: { service: "OpenAI" } }) },
-      { id: "hermes", state: "missing", reason: "not_installed", tool: tool("Hermes Agent", { install: {
-        command: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
-        source: "hermesagent.com", also_installs: "Python and Node.js", may_edit_shell_startup: true } }) },
+      { id: "muse", state: "missing", reason: "not_installed", tool: tool("Muse Code", { install: {
+        command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+        source: "dev.meta.ai", may_edit_shell_startup: true } }) },
       { id: "github", state: "ready", account: "example-dev" },
       { id: "git", state: "ready", account: "Example", email: "dev@example.com" },
     ];
@@ -192,9 +192,9 @@ test.describe("The first setup", () => {
     await setup.getByRole("button", { name: "Add account: Codex" }).click();
     await expect(setup.getByText(/OpenAI bills you for what gwt uses with it/)).toBeVisible();
     // tools-and-accounts FR-012: what installing does comes before it starts.
-    await setup.getByRole("button", { name: "Install: Hermes Agent" }).click();
-    await expect(setup.getByText(/It also installs Python and Node\.js/)).toBeVisible();
-    await expect(setup.getByRole("button", { name: "Install now: Hermes Agent" })).toBeVisible();
+    await setup.getByRole("button", { name: "Install: Muse Code" }).click();
+    await expect(setup.getByText(/from dev\.meta\.ai/)).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Install now: Muse Code" })).toBeVisible();
     await picture(page, info, "setup-tools");
     await setup.getByRole("group", { name: "How do you use Codex?" }).getByRole("button", { name: /API key/ }).click();
     await expect(setup.getByLabel("OpenAI API key")).toHaveAttribute("type", "password");

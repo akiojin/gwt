@@ -175,16 +175,16 @@ test.describe("Accounts", () => {
     const providers = surface(page).locator("details.exec-env__providers");
     await providers.getByText("Usage of every tool").click();
     const listed = providers.locator("[data-provider]");
-    await expect(listed).toHaveCount(11);
+    await expect(listed).toHaveCount(8);
     await expect(listed.locator(".exec-env__provider-name")).toHaveText([
-      "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "OpenClaw", "Hermes Agent", "GitHub Copilot",
+      "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "GitHub Copilot",
       "Muse Code", "Qwen Code", "ZCode",
     ]);
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("CX");
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("29% used");
-    const opencode = surface(page).locator('.exec-env__provider[data-provider="opencode"]');
-    await expect(opencode).toContainText("n/a");
-    await expect(opencode).toHaveAttribute("title", /no way to read OpenCode usage; its limits are unknown/);
+    const zcode = surface(page).locator('.exec-env__provider[data-provider="zcode"]');
+    await expect(zcode).toContainText("n/a");
+    await expect(zcode).toHaveAttribute("title", /no way to read ZCode usage; its limits are unknown/);
     for (const item of await listed.all()) {
       const box = await item.boundingBox();
       const area = await surface(page).boundingBox();
@@ -576,9 +576,6 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ["codex", "Codex", "CX", "cli_output", "codex"],
       ["grok_build", "Grok Build", "GB", "none", "grok"],
       ["antigravity", "Antigravity CLI", "AG", "none", "agy"],
-      ["opencode", "OpenCode", "OC", "none", "opencode"],
-      ["openclaw", "OpenClaw", "OW", "none", "openclaw"],
-      ["hermes", "Hermes Agent", "HA", "none", "hermes"],
       ["copilot", "GitHub Copilot", "GH", "none", "gh"],
       ["muse_code", "Muse Code", "MC", "none", "muse"],
       ["qwen_code", "Qwen Code", "QC", "none", "qwen"],

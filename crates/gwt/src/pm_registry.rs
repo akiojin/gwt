@@ -248,8 +248,7 @@ pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 /// Grok uses the Claude Code one. Launching the PM as any other agent would hand
 /// it a prompt that resolves to nothing, the exact failure the T-052
 /// materialization fix removed, reintroduced through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] =
-    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
+pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
 
 /// Agents whose prompt hook proves that a message typed into the terminal
 /// started a turn. gwt sends to no other one: a message nobody can confirm
@@ -8200,7 +8199,10 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "copilot", "custom", ""] {
+        // The three at the end were possible before (tools-and-accounts FR-043).
+        for agent_id in [
+            "gemini", "copilot", "custom", "", "hermes", "openclaw", "opencode",
+        ] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {
@@ -8219,6 +8221,10 @@ mod tests {
                 resolved.model, None,
                 "falling back must not keep the rejected profile's model"
             );
+            // What was saved stays saved.
+            let saved: PmSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(saved.launch_profile.unwrap().agent_id, agent_id);
         }
         assert!(PM_SUPPORTED_AGENTS
             .iter()

@@ -220,7 +220,9 @@ pub(crate) enum WorkIsPaid {
 
 /// Whether gwt gives this tool work without a person who starts it.
 fn takes_work(tool: &str) -> bool {
-    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.supports_monitor_initial_prompt())
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| {
+        tool.supports_monitor_initial_prompt() && tool.retired_notice().is_none()
+    })
 }
 
 /// A sign-in that is billed by use without the person having added it to gwt
@@ -304,6 +306,12 @@ pub fn reads_own_settings(tool: &str) -> bool {
                 | gwt_agent::AgentId::OpenCode
         )
     )
+}
+
+/// Whether `tool` is one gwt no longer works with. What was saved for it stays
+/// in the file, but nothing shows it or starts on it.
+pub fn is_retired(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.retired_notice().is_some())
 }
 
 /// Tools whose sign-in is their own account (Claude Code, Codex, ...).

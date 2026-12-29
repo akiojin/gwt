@@ -20138,7 +20138,7 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
 }
 function Tool({ model, tool, headingRef, actions }) {
   const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial } = actions;
-  const update = tool?.actions.find((action) => action.kind === "update") || (tool?.updatesUnchecked && !tool.copies?.several ? { disabled: false } : null);
+  const update = tool?.actions.find((action) => action.kind === "update");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("tools"), children: "← Tools" }),

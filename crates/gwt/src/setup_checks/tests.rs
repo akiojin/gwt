@@ -506,18 +506,18 @@ fn a_missing_tool_comes_with_the_command_that_installs_it() {
 // setup-prerequisites-discoverability AC-002.
 #[test]
 fn a_tool_npm_installs_names_node_while_it_is_missing() {
-    let opencode = |npm: Answer| {
+    let copilot = |npm: Answer| {
         run(
-            &["claude", "opencode"],
+            &["claude", "gh"],
             machine(&[
-                ("opencode --version", Err(io::ErrorKind::NotFound)),
+                ("copilot --version", Err(io::ErrorKind::NotFound)),
                 ("claude --version", Err(io::ErrorKind::NotFound)),
                 ("npm --version", npm),
             ]),
             Arc::new(Saved::default()),
         )
     };
-    let checks = opencode(Err(io::ErrorKind::NotFound));
+    let checks = copilot(Err(io::ErrorKind::NotFound));
     assert_eq!(checks[1].needs_first.as_deref(), Some("node"));
     assert_eq!(
         checks[1].install_command.as_deref(),
@@ -526,7 +526,7 @@ fn a_tool_npm_installs_names_node_while_it_is_missing() {
     // Claude Code has its own installer.
     assert_eq!(checks[0].needs_first, None);
     for present in [Ok((0, "11.0.0")), Err(io::ErrorKind::TimedOut)] {
-        let checks = opencode(present);
+        let checks = copilot(present);
         assert_eq!(checks[1].needs_first, None);
         assert!(checks[1].install_command.is_some());
     }
@@ -555,13 +555,11 @@ fn an_empty_machine_lists_every_supported_tool() {
             "{}",
             check.id
         );
-        // What npm installs waits for Node.js, and OpenClaw's own script runs
-        // npm.
-        let npm = check.id == "openclaw"
-            || tool
-                .install
-                .as_ref()
-                .is_some_and(|plan| plan.source == "npm");
+        // What npm installs waits for Node.js.
+        let npm = tool
+            .install
+            .as_ref()
+            .is_some_and(|plan| plan.source == "npm");
         assert_eq!(check.needs_first.is_some(), npm, "{}", check.id);
     }
     assert!(!can_continue(&checks, true));
@@ -593,29 +591,9 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
         let answers = [("agy --version", version), (status, Ok((code, "")))];
         assert_eq!(one("agy", &answers, false), expected, "agy exits {code}");
     }
-    for (code, expected) in [
-        (0, (Ready, None)),
-        (1, (Missing, Some(NotSignedIn))),
-        // About to expire still works.
-        (2, (Ready, None)),
-    ] {
-        let answers = [
-            ("openclaw --version", version),
-            ("openclaw models status --check", Ok((code, ""))),
-        ];
-        assert_eq!(one("openclaw", &answers, false), expected, "{code}");
-    }
-    for (tool, line) in [
-        ("grok", "grok --version"),
-        ("hermes", "hermes --version"),
-        ("opencode", "opencode --version"),
-    ] {
-        assert_eq!(one(tool, &[(line, version)], true), (Ready, None));
-        assert_eq!(
-            one(tool, &[(line, version)], false),
-            (Missing, Some(NotSignedIn))
-        );
-    }
+    let grok = [("grok --version", version)];
+    assert_eq!(one("grok", &grok, true), (Ready, None));
+    assert_eq!(one("grok", &grok, false), (Missing, Some(NotSignedIn)));
     let copilot = [("copilot --version", version)];
     assert_eq!(one("gh", &copilot, true), (Ready, None));
     assert_eq!(one("gh", &copilot, false), (Unknown, Some(CheckFailed)));

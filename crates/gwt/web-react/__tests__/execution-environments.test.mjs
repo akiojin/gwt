@@ -759,12 +759,6 @@ test("FR-041: what goes is named before the switch to the official copy, and not
   assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
 });
 
-test("a tool with an update of its own offers it without a version to compare", async () => {
-  const page = await mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], update_available: false, updates_unchecked: true }] });
-  await page.click(page.button("Update"));
-  assert.deepEqual(page.calls.tools, [["update", "codex"]]);
-});
-
 test("a tool's details never call an unknown version up to date", async () => {
   const extra = { agents: [{ ...agents[0], update_check_error: "The npm registry did not answer." }] };
   const { document, model, click, button } = await mountTools({}, { name: "tool", key: "claude" }, extra);

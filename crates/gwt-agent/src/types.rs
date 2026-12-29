@@ -63,9 +63,20 @@ impl AgentId {
     }
 
     pub fn builtin_descriptor(&self) -> Option<&'static BuiltinAgentDescriptor> {
-        builtin_agent_descriptors()
+        known_agent_descriptors().find(|descriptor| descriptor.id == *self)
+    }
+
+    /// Why gwt does not start this tool, when it no longer works with it.
+    pub fn retired_notice(&self) -> Option<String> {
+        RETIRED_AGENT_DESCRIPTORS
             .iter()
             .find(|descriptor| descriptor.id == *self)
+            .map(|descriptor| {
+                format!(
+                    "gwt no longer works with {}. What was done with it stays here. Choose another tool to go on.",
+                    descriptor.display_name
+                )
+            })
     }
 
     /// Whether this agent's CLI exposes an interactive session picker when its
@@ -397,57 +408,6 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         version_prefix_args: &[],
     },
     BuiltinAgentDescriptor {
-        id: AgentId::OpenCode,
-        command: "opencode",
-        display_name: "OpenCode",
-        // SPEC-3151: OpenCode ships on npm as `opencode-ai` (bin `opencode`),
-        // so versioned launches route through the bunx/npx package runner like
-        // Codex/Claude Code instead of requiring a native binary in PATH.
-        distribution: DistributionRoute::Npm {
-            package: "opencode-ai",
-        },
-        setup_args: &["auth", "login"],
-        color: AgentColor::Green,
-        aliases: &["opencode", "open-code"],
-        cache_key: "opencode",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
-    BuiltinAgentDescriptor {
-        id: AgentId::OpenClaw,
-        command: "openclaw",
-        display_name: "OpenClaw",
-        // SPEC-3864 FR-009: `openclaw` is the vendor's own npm package (also
-        // shipped via Homebrew); npm is the route that enables runtime latest.
-        distribution: DistributionRoute::Npm {
-            package: "openclaw",
-        },
-        setup_args: &[],
-        color: AgentColor::Blue,
-        aliases: &["openclaw", "open-claw"],
-        cache_key: "openclaw",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
-    BuiltinAgentDescriptor {
-        id: AgentId::Hermes,
-        command: "hermes",
-        display_name: "Hermes Agent",
-        // SPEC-3864 FR-011: the npm bridges for Hermes are third-party and
-        // unofficial, so only the vendor installer is a default route.
-        distribution: DistributionRoute::Installer {
-            shell_command:
-                "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
-            windows_command: r#"powershell -NoProfile -Command "iex (irm https://hermesagent.com/install.ps1)""#,
-        },
-        setup_args: &["setup"],
-        color: AgentColor::Magenta,
-        aliases: &["hermes", "hermes agent", "hermes-agent"],
-        cache_key: "hermes",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
-    BuiltinAgentDescriptor {
         id: AgentId::Copilot,
         command: "gh",
         display_name: "GitHub Copilot",
@@ -512,8 +472,72 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
     },
 ];
 
+/// Tools gwt worked with before. Saved work and settings still name them, so
+/// gwt knows their names, but it neither offers nor starts them.
+const RETIRED_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
+    BuiltinAgentDescriptor {
+        id: AgentId::OpenCode,
+        command: "opencode",
+        display_name: "OpenCode",
+        // SPEC-3151: OpenCode ships on npm as `opencode-ai` (bin `opencode`),
+        // so versioned launches route through the bunx/npx package runner like
+        // Codex/Claude Code instead of requiring a native binary in PATH.
+        distribution: DistributionRoute::Npm {
+            package: "opencode-ai",
+        },
+        setup_args: &["auth", "login"],
+        color: AgentColor::Green,
+        aliases: &["opencode", "open-code"],
+        cache_key: "opencode",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::OpenClaw,
+        command: "openclaw",
+        display_name: "OpenClaw",
+        // SPEC-3864 FR-009: `openclaw` is the vendor's own npm package (also
+        // shipped via Homebrew); npm is the route that enables runtime latest.
+        distribution: DistributionRoute::Npm {
+            package: "openclaw",
+        },
+        setup_args: &[],
+        color: AgentColor::Blue,
+        aliases: &["openclaw", "open-claw"],
+        cache_key: "openclaw",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::Hermes,
+        command: "hermes",
+        display_name: "Hermes Agent",
+        // SPEC-3864 FR-011: the npm bridges for Hermes are third-party and
+        // unofficial, so only the vendor installer is a default route.
+        distribution: DistributionRoute::Installer {
+            shell_command:
+                "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
+            windows_command: r#"powershell -NoProfile -Command "iex (irm https://hermesagent.com/install.ps1)""#,
+        },
+        setup_args: &["setup"],
+        color: AgentColor::Magenta,
+        aliases: &["hermes", "hermes agent", "hermes-agent"],
+        cache_key: "hermes",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+];
+
+/// The tools gwt works with.
 pub fn builtin_agent_descriptors() -> &'static [BuiltinAgentDescriptor] {
     BUILTIN_AGENT_DESCRIPTORS
+}
+
+/// Those, and the ones that saved work may name.
+pub fn known_agent_descriptors() -> impl Iterator<Item = &'static BuiltinAgentDescriptor> {
+    BUILTIN_AGENT_DESCRIPTORS
+        .iter()
+        .chain(RETIRED_AGENT_DESCRIPTORS)
 }
 
 pub fn builtin_agent_descriptor_for_command(
@@ -539,7 +563,7 @@ pub fn resolve_agent_id(raw: &str) -> Option<AgentId> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(descriptor) = builtin_agent_descriptors().iter().find(|descriptor| {
+    if let Some(descriptor) = known_agent_descriptors().find(|descriptor| {
         descriptor.aliases.iter().any(|alias| *alias == lower)
             || descriptor.command == lower
             || descriptor.display_name.eq_ignore_ascii_case(trimmed)
@@ -777,7 +801,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 11);
+        assert_eq!(descriptors.len(), 8);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -962,7 +986,7 @@ mod tests {
             ),
             (AgentId::ZCode, DistributionRoute::None),
         ];
-        assert_eq!(cases.len(), builtin_agent_descriptors().len());
+        assert_eq!(cases.len(), known_agent_descriptors().count());
         for (id, expected) in cases {
             let descriptor = id.builtin_descriptor().expect("built-in descriptor");
             assert_eq!(descriptor.distribution, expected, "{id:?}");
@@ -974,6 +998,20 @@ mod tests {
             DistributionRoute::None
         );
         assert_eq!(AgentId::Custom("x".into()).npm_package(), None);
+    }
+
+    #[test]
+    fn a_tool_gwt_worked_with_before_is_known_but_not_offered() {
+        for name in ["Hermes Agent", "openclaw", "open-code"] {
+            let agent = resolve_agent_id(name).unwrap();
+            assert!(!matches!(agent, AgentId::Custom(_)), "{name}");
+            assert!(builtin_agent_descriptor_for_command(agent.command()).is_none());
+            let notice = agent.retired_notice().unwrap();
+            assert!(notice.contains(agent.display_name()), "{notice}");
+        }
+        for tool in builtin_agent_descriptors() {
+            assert_eq!(tool.id.retired_notice(), None);
+        }
     }
 
     /// SPEC-3864 FR-010 (AC-9): Antigravity never routes through npm. The

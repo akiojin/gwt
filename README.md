@@ -231,13 +231,13 @@ implementers. Select the review task to open its terminal.
 
 The **Tools** section of **Tools and accounts** lists every supported tool. Install
 missing CLIs there; press a tool's name for its version. Updates appear when
-official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. gwt installs each
+official distribution metadata confirms a newer version: npm for Codex, Grok
+and Qwen Code, and the platform manifest for Antigravity. gwt installs each
 tool only the way its maker puts first. If one is there another way, or more than
 once, its page shows where, and **Switch to the official one** installs the
 official one, checks that it runs, and only then removes the others. Claude native,
 Muse Code and ZCode require manual updates because their effective update channel
-cannot be verified; Hermes updates from its own page when you press it. `gh copilot` also requires manual updates because the detected
+cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
 
@@ -262,9 +262,6 @@ finishes. Missing agents are never installed automatically.
 | Codex | `codex` |
 | Grok Build | `grok` |
 | Antigravity CLI | `agy` |
-| OpenCode | `opencode` |
-| OpenClaw | `openclaw` |
-| Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
 | Qwen Code | `qwen` |
@@ -411,7 +408,7 @@ it lasts until then at the present pace, or around when it runs out. `—` or
   chooses the service in **Settings → This project**.
 
 New work on an Issue runs without permission prompts. A tool that cannot skip
-them, such as OpenClaw or a custom agent without skip arguments, is refused there;
+them, such as a custom agent without skip arguments, is refused there;
 it keeps its own prompts when you continue a session or start it without an Issue.
 
 ### Settings

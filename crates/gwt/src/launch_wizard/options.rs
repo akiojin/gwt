@@ -1630,17 +1630,17 @@ mod tests {
     fn build_builtin_agent_options_marks_undetected_builtins_unavailable() {
         // SPEC-3864 FR-004: `available` is a detection result, not a label.
         let options = build_builtin_agent_options(vec![gwt_agent::DetectedAgent {
-            agent_id: gwt_agent::AgentId::OpenClaw,
+            agent_id: gwt_agent::AgentId::MuseCode,
             version: Some("2026.1.0".to_string()),
-            path: PathBuf::from("/opt/homebrew/bin/openclaw"),
+            path: PathBuf::from("/opt/homebrew/bin/muse"),
         }]);
-        let openclaw = options
+        let muse = options
             .iter()
-            .find(|option| option.id == "openclaw")
-            .expect("OpenClaw option");
-        assert!(openclaw.available);
-        assert_eq!(openclaw.installed_version.as_deref(), Some("2026.1.0"));
-        assert_eq!(agent_description(openclaw), "Detected · 2026.1.0");
+            .find(|option| option.id == "muse")
+            .expect("Muse Code option");
+        assert!(muse.available);
+        assert_eq!(muse.installed_version.as_deref(), Some("2026.1.0"));
+        assert_eq!(agent_description(muse), "Detected · 2026.1.0");
 
         let agy = options
             .iter()
@@ -1655,7 +1655,7 @@ mod tests {
     /// npm-routed or detected agents surface none.
     #[test]
     fn agent_setup_affordance_covers_preinstall_builtins_when_missing() {
-        for command in ["agy", "hermes", "gh", "muse"] {
+        for command in ["agy", "gh", "muse"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             let affordance = agent_setup_affordance(descriptor, false, false)
@@ -1676,20 +1676,18 @@ mod tests {
             );
             assert!(affordance.action_label.is_some(), "{command}");
         }
-        for command in ["openclaw", "opencode", "qwen"] {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
-                .expect("built-in descriptor");
-            assert_eq!(
-                agent_setup_affordance(descriptor, false, false),
-                None,
-                "{command} can run latest at launch and needs no install affordance"
-            );
-            assert_eq!(
-                agent_setup_affordance(descriptor, true, false),
-                None,
-                "{command}"
-            );
-        }
+        let descriptor =
+            gwt_agent::builtin_agent_descriptor_for_command("qwen").expect("built-in descriptor");
+        assert_eq!(
+            agent_setup_affordance(descriptor, false, false),
+            None,
+            "Qwen Code can run latest at launch and needs no install affordance"
+        );
+        assert_eq!(
+            agent_setup_affordance(descriptor, true, false),
+            None,
+            "Qwen Code"
+        );
     }
 
     #[cfg(unix)]
@@ -1824,19 +1822,13 @@ mod tests {
 
         assert_eq!(
             ids,
-            vec![
-                "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "muse",
-                "qwen", "zcode"
-            ]
+            vec!["claude", "codex", "grok", "agy", "gh", "muse", "qwen", "zcode"]
         );
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
             .iter()
             .any(|option| option.name == "Antigravity CLI"));
         assert!(options.iter().all(|option| !option.id.contains("gemini")));
-        assert!(options.iter().any(|option| option.name == "OpenCode"));
-        assert!(options.iter().any(|option| option.name == "OpenClaw"));
-        assert!(options.iter().any(|option| option.name == "Hermes Agent"));
     }
 
     #[test]

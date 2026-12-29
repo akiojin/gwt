@@ -3444,11 +3444,7 @@ mod tests {
         let (_temp, _home, root, _sessions, _roster) = fixture();
         let bin = root.join("profile-bin");
         fs::create_dir_all(&bin).unwrap();
-        let runner = bin.join(if cfg!(windows) {
-            "hermes.cmd"
-        } else {
-            "hermes"
-        });
+        let runner = bin.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
         fs::write(
             &runner,
             if cfg!(windows) {
@@ -3469,7 +3465,7 @@ mod tests {
             .set_env_var("default", "PATH", bin.to_str().unwrap())
             .unwrap();
         settings.save(&gwt_core::paths::gwt_config_path()).unwrap();
-        let profile = serde_json::from_value(serde_json::json!({"agent_id":"hermes"})).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({"agent_id":"agy"})).unwrap();
         // test-hygiene: allow-production-probe-deadline Verify the scheduler probes the real fixture runner selected only by the active profile PATH.
         check_member_runner(&root, &profile).unwrap();
         assert!(root.join("profile-probe").is_file());

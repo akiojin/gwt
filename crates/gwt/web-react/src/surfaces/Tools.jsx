@@ -203,8 +203,7 @@ function LeftAlone({ name, left: { unverified, disabled } }) {
 
 export function Tool({ model, tool, headingRef, actions }) {
   const { onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial } = actions;
-  const update = tool?.actions.find(action => action.kind === "update")
-    || (tool?.updatesUnchecked && !tool.copies?.several ? { disabled: false } : null);
+  const update = tool?.actions.find(action => action.kind === "update");
   return (
     <>
       <div className="exec-env__header">

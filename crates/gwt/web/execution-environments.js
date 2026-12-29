@@ -526,7 +526,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     const row = {
       id: agent.id, name: agent.name, state: agent.installed ? "ready" : "missing", detail: "", actions: [],
       opens: agent.installed, installed: agent.installed, version: toolVersion(agent.installed_version), latest: agent.available_version || null,
-      latestError: agent.update_check_error || null, updatesUnchecked: Boolean(agent.updates_unchecked), upToDate: agent.up_to_date, updateAvailable: agent.update_available,
+      latestError: agent.update_check_error || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
       error: result && !result.pending && result.success === false ? result.message

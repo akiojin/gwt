@@ -93,14 +93,6 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
             "https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
         ),
     ),
-    (
-        "opencode",
-        concat!(
-            "OpenCode (`opencode`) was not found in PATH. ",
-            "Install it with: npm install -g opencode-ai@latest. ",
-            "If it is already installed, ensure the install directory is on PATH and restart gwt."
-        ),
-    ),
 ];
 
 impl AppRuntime {
@@ -474,10 +466,6 @@ mod install_hint_tests {
         let user = AppRuntime::user_facing_launch_error_detail(detail);
         assert!(user.contains(&install_command("agy")), "{user}");
         assert!(user.contains("not found in PATH"), "{user}");
-
-        let opencode = "OpenCode installed runner failed its health check. installed executable not resolved. Install it with `npm i -g opencode-ai` and relaunch.";
-        let user = AppRuntime::user_facing_launch_error_detail(opencode);
-        assert!(user.contains(&install_command("opencode")), "{user}");
     }
 
     #[test]
@@ -485,7 +473,7 @@ mod install_hint_tests {
         // A resolvable-but-broken runner is a different failure; the raw
         // diagnostic must not be replaced by install guidance.
         let detail =
-            "OpenCode installed runner failed its health check. exit status 1; runner broken";
+            "Qwen Code installed runner failed its health check. exit status 1; runner broken";
         assert_eq!(AppRuntime::user_facing_launch_error_detail(detail), detail);
     }
 

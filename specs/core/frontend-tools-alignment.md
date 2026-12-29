@@ -2,9 +2,9 @@
 id: frontend-tools-alignment
 title: フロントエンド型ツールの整合 — Hermes Agent・OpenCode・OpenClaw の共通要件と差分
 area: core
-version: 3
+version: 4
 revision: 1
-status: current
+status: retired
 depends_on:
   - runtime-environment-model
   - agent-distribution-routes-and-setup
@@ -14,6 +14,8 @@ supersedes_issues: []
 ---
 
 # フロントエンド型ツールの整合 — Hermes Agent・OpenCode・OpenClaw の共通要件と差分
+
+> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-043（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
 
 ## 目的と対象範囲
 
@@ -89,6 +91,7 @@ OpenClaw には専用の仕様が無かった。3 本目の単独の仕様は作
 
 ## 変更履歴
 
+- v4 r1（2026-12-29、オーナー決定 2026-12-25）：意味変更。対応をやめたため、廃止にした。要件の文は変えていない。
 - v3 r1（2026-12-26、#8149）：意味変更。FR-004 の例外を、管理フックの FR-122b に置き換えた。例外の元の FR-081 のうち、作業を止める部分は 2026-12-25 に廃止済みと明記されている。
 - v2 r1（2026-12-25、#9052）：意味変更。モデルを課題の熟練度から gwt が渡すオーナー決定を FR-002 と差分の表に反映した。
 - v1（2026-12-24、#8149）：新設。3 つを共通の要件と差分にまとめ、OpenClaw の欠けを埋めた（オーナー指摘 2026-12-08）。

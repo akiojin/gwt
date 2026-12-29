@@ -58,12 +58,6 @@ pub fn supports_updates(descriptor: &BuiltinAgentDescriptor) -> bool {
         || (descriptor.id != AgentId::ClaudeCode && descriptor.distribution.npm_package().is_some())
 }
 
-/// Updated with a command of its own, but nothing tells whether there is
-/// something newer, so only a person starts it.
-pub fn updates_unchecked(descriptor: &BuiltinAgentDescriptor) -> bool {
-    descriptor.id == AgentId::Hermes
-}
-
 /// Why gwt never updates this tool by itself, for the person to read. `None`
 /// when it can (tools-and-accounts FR-039).
 pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
@@ -72,8 +66,6 @@ pub fn auto_update_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String
         None
     } else if descriptor.id == AgentId::ClaudeCode {
         Some(format!("{name} updates itself, so gwt does not update it."))
-    } else if updates_unchecked(descriptor) {
-        Some(format!("gwt cannot tell whether there is a newer {name}, so it does not look when it starts. You can update it here."))
     } else {
         Some(format!("gwt cannot tell which version of {name} is the newest, so it does not update it. Update it the way its maker describes."))
     }
@@ -96,8 +88,6 @@ pub fn keep_refusal(descriptor: &BuiltinAgentDescriptor) -> Option<String> {
     let name = descriptor.display_name;
     if gwt_agent::kept_route(descriptor).is_some() {
         None
-    } else if descriptor.id == AgentId::OpenClaw {
-        Some(format!("An earlier {name} may not read what a newer one saved, so gwt does not go back to one."))
     } else if descriptor.id == AgentId::GrokBuild {
         Some(format!("Installing an earlier {name} would replace the one you installed, so gwt does not keep one."))
     } else if descriptor.id == AgentId::QwenCode {
@@ -324,7 +314,7 @@ pub fn run_maintenance(
         let mut checked_target = None;
         let mut update_source = None;
         let copies = tool_copies(descriptor, &environment.0);
-        let step = 'step: {
+        let step = {
             match action {
                 MaintenanceAction::Keep => {
                     return Err("Choose the version to keep.".into());
@@ -352,10 +342,6 @@ pub fn run_maintenance(
                         return Err(several_copies(descriptor.display_name, &copies));
                     }
                     let official = copies.first().is_some_and(|copy| copy.official);
-                    if updates_unchecked(descriptor) {
-                        let args = vec!["update".into(), "--yes".into()];
-                        break 'step Step::Run(descriptor.command.into(), args);
-                    }
                     let current = result
                     .before_version
                     .as_deref()
@@ -393,10 +379,6 @@ pub fn run_maintenance(
                     {
                         // Their installers bring what is there up to date.
                         Step::Install
-                    } else if official && descriptor.id == AgentId::OpenClaw {
-                        // A gateway of the person's that runs is theirs to restart.
-                        let args = ["update", "--yes", "--no-restart"].map(str::to_owned);
-                        Step::Run(descriptor.command.into(), args.to_vec())
                     } else if descriptor.id == AgentId::GrokBuild {
                         // Issue #7819: update through the route that owns the
                         // installed binary; npm must not overwrite another
@@ -448,17 +430,10 @@ pub fn run_maintenance(
         let by_script = matches!(step, Step::Install);
         let (output, ran) = match step {
             Step::Install => (run_install(descriptor, &environment, cwd)?, None),
-            Step::Run(program, args) => {
-                // OpenClaw builds the new version beside the old one first.
-                let timeout = match descriptor.id {
-                    AgentId::OpenClaw => 3 * INSTALL_TIMEOUT,
-                    _ => INSTALL_TIMEOUT,
-                };
-                (
-                    execute(&program, &args, &environment, cwd, timeout)?,
-                    Some((program, args)),
-                )
-            }
+            Step::Run(program, args) => (
+                execute(&program, &args, &environment, cwd, INSTALL_TIMEOUT)?,
+                Some((program, args)),
+            ),
         };
         if !output.success() {
             if let (Some(source), Some((program, args))) = (update_source, ran) {
@@ -948,9 +923,6 @@ pub struct InstallPlan {
     pub command: String,
     /// Where it comes from: the vendor's server, or `npm`.
     pub source: String,
-    /// Large things the vendor's installer adds beside the tool.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub also_installs: Option<String>,
     /// A line may be added to the shell's startup file so that the tool runs
     /// by name in new terminals.
     pub may_edit_shell_startup: bool,
@@ -974,20 +946,15 @@ pub fn install_plan(tool: &str) -> Option<InstallPlan> {
             .to_owned()
     };
     Some(InstallPlan {
-        also_installs: match descriptor.id {
-            AgentId::Hermes => Some("Python, Node.js, FFmpeg and a Chromium browser".to_owned()),
-            AgentId::OpenClaw => Some("Git and a newer Node.js, when it needs them".to_owned()),
-            _ => None,
-        },
         may_edit_shell_startup: !cfg!(windows),
         command,
         source,
     })
 }
 
-/// Whether installing `tool` from here runs npm. OpenClaw's own script does.
+/// Whether installing `tool` from here runs npm.
 pub(crate) fn installs_with_npm(tool: &str) -> bool {
-    tool == "openclaw" || install_plan(tool).is_some_and(|plan| plan.source == "npm")
+    install_plan(tool).is_some_and(|plan| plan.source == "npm")
 }
 
 /// `command` as a program and its arguments.
@@ -1049,9 +1016,6 @@ fn latest_with_environment(
     // may include managed/project settings. Never mutate or select a channel.
     if descriptor.id == AgentId::ClaudeCode {
         return Err("Claude Code's effective native release channel cannot be verified. Run `claude update` manually; installation remains available.".into());
-    }
-    if descriptor.id == AgentId::Hermes {
-        return Err("Hermes's installed update channel and commit cannot be matched to release metadata. Run `hermes update` manually.".into());
     }
     if descriptor.id == AgentId::MuseCode {
         return Err(
@@ -1292,9 +1256,6 @@ mod tests {
             ("codex", "chatgpt.com"),
             ("grok", "x.ai"),
             ("agy", "antigravity.google"),
-            ("opencode", "npm"),
-            ("openclaw", "openclaw.ai"),
-            ("hermes", "hermesagent.com"),
             ("gh", "npm"),
             ("muse", "dev.meta.ai"),
             ("qwen", "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"),
@@ -1304,7 +1265,10 @@ mod tests {
             assert_eq!(plan.command.contains("npm install"), source == "npm");
             assert!(!plan.command.contains("sudo"), "{}", plan.command);
         }
-        assert!(install_plan("hermes").unwrap().also_installs.is_some());
+        // Tools gwt no longer works with.
+        for tool in ["opencode", "openclaw", "hermes"] {
+            assert_eq!(install_plan(tool), None);
+        }
         // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
         assert_eq!(install_plan("zcode"), None);
         assert_eq!(install_plan("someone-elses"), None);
@@ -1767,11 +1731,6 @@ printf '#!/bin/sh\nprintf "2.1.0 (Claude Code)\\n"\n' > "$HOME/.local/bin/claude
             fixture.calls().trim(),
             "view @openai/codex version --json --fetch-timeout=5000 --fetch-retries=0"
         );
-        assert!(
-            latest_version("hermes", &fixture.config, fixture.root.path())
-                .unwrap_err()
-                .contains("channel")
-        );
     }
 
     #[cfg(unix)]
@@ -1843,30 +1802,6 @@ printf '#!/bin/sh\nprintf "2.1.0 (Claude Code)\\n"\n' > "$HOME/.local/bin/claude
         assert_eq!(result.before_version.as_deref(), Some("1.0.0"));
         assert_eq!(result.after_version.as_deref(), Some("1.2.0"));
         assert!(fixture.calls().lines().any(|line| line == "update"));
-    }
-
-    /// Its maker's command moves it on, and nothing says beforehand whether
-    /// there is something newer.
-    #[cfg(unix)]
-    #[test]
-    fn hermes_updates_with_its_own_command_without_a_version_to_compare() {
-        let fixture = Fixture::new("exit 99", None);
-        fixture.program("hermes", "if [ \"$1\" = update ]; then printf '%s\\n' \"$*\" >> calls; : > updated; elif [ -f updated ]; then printf '1.2.0\\n'; else printf '1.0.0\\n'; fi");
-        let update = || {
-            run_maintenance(
-                "hermes",
-                MaintenanceAction::Update,
-                &fixture.config,
-                fixture.root.path(),
-            )
-        };
-        let result = update();
-        assert!(result.success, "{}", result.message);
-        assert_eq!(result.after_version.as_deref(), Some("1.2.0"));
-        assert_eq!(fixture.calls().trim(), "update --yes");
-        assert!(update().message.starts_with("Latest"));
-        let hermes = gwt_agent::builtin_agent_descriptor_for_command("hermes").unwrap();
-        assert!(!supports_updates(hermes), "nothing starts it by itself");
     }
 
     /// The registry answers without Node.js as well.
@@ -2166,11 +2101,7 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
     #[cfg(unix)]
     #[test]
     fn npm_updates_only_the_clis_that_npm_installed() {
-        for (command, package) in [
-            ("codex", "@openai/codex"),
-            ("opencode", "opencode-ai"),
-            ("qwen", "@qwen-code/qwen-code"),
-        ] {
+        for (command, package) in [("codex", "@openai/codex"), ("qwen", "@qwen-code/qwen-code")] {
             let brewed = format!("opt/homebrew/Caskroom/{command}/1.0.77/{command}");
             let npm = format!("lib/node_modules/{package}/bin/{command}");
             for (layout, owned) in [(brewed, false), (npm, true)] {
@@ -2201,31 +2132,6 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
                 );
             }
         }
-    }
-
-    /// Its installer is npm underneath, so what npm put there is the official
-    /// one, and it moves on with a command of its own.
-    #[cfg(unix)]
-    #[test]
-    fn openclaw_updates_with_its_own_command() {
-        let fixture = linked_fixture(
-            "openclaw",
-            "lib/node_modules/openclaw/bin/openclaw",
-            "if [ \"$1\" = update ]; then printf 'openclaw %s\\n' \"$*\" >> \"$HOME/calls\"; : > \"$HOME/updated\"; elif [ -f \"$HOME/updated\" ]; then printf '1.0.92\\n'; else printf '1.0.77\\n'; fi",
-        );
-        let home = fixture.root.path();
-        assert_eq!(
-            crate::official_install::copies_to_settle("openclaw", &fixture.config, home),
-            Ok(Vec::new())
-        );
-        let result = run_maintenance("openclaw", MaintenanceAction::Update, &fixture.config, home);
-        assert!(result.success, "{}", result.message);
-        let calls = fixture.calls();
-        assert!(
-            calls.contains("openclaw update --yes --no-restart"),
-            "{calls}"
-        );
-        assert!(!calls.contains("npm install"), "{calls}");
     }
 
     // Issue #7819 AC-3: a failed update names the source, the command and the

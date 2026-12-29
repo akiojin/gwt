@@ -508,6 +508,9 @@ where
         lookup_gwt_bin,
     } = deps;
 
+    if let Some(notice) = config.agent_id.retired_notice() {
+        return Err(notice);
+    }
     resolve_launch_worktree(repo_path, &mut config)?;
     normalize_launch_config_working_dir(&mut config);
     let container_runtime = apply_docker_runtime_to_launch_config(repo_path, &mut config)?;

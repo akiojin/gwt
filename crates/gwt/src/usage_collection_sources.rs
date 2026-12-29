@@ -176,9 +176,6 @@ mod tests {
         for provider in [
             UsageProvider::GrokBuild,
             UsageProvider::Antigravity,
-            UsageProvider::OpenCode,
-            UsageProvider::OpenClaw,
-            UsageProvider::Hermes,
             UsageProvider::Copilot,
             UsageProvider::MuseCode,
             UsageProvider::QwenCode,
