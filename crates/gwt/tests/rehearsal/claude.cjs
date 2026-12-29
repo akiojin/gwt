@@ -15,11 +15,12 @@ const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.st
 // What goes wrong around the agents, written by the driver:
 // {"limit": "3:05pm", "until": <ms>}, {"signedOut": true}. Read before each model answer.
 // {"limits": {".claude": {"limit": "3:05pm", "until": <ms>}}}: the same for one account, by the folder of its sign-in.
+// With "in": ".intake" it meets only the agents in that folder.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
 // {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
 const account = path.relative(HOME, config);
 const weather = () => {
-  try { const all = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")), now = { ...all, ...all.limits?.[account] }; return now.until <= Date.now() ? {} : now; } catch { return {}; }
+  try { const all = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")), now = { ...all, ...all.limits?.[account] }; return now.until <= Date.now() || now.in && !cwd.endsWith(now.in) ? {} : now; } catch { return {}; }
 };
 
 if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.358 (Claude Code)"); process.exit(0); }
