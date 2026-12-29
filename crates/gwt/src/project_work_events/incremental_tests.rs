@@ -734,3 +734,113 @@ fn link_dir(target: &Path, link: &Path) {
         .arg(link)
         .arg(target));
 }
+
+/// FR-005f, AC-019: a store that stood still under the watch is not looked at,
+/// and whatever moved, is new, or is not vouched for is.
+#[test]
+fn a_store_that_stood_still_under_the_watch_is_not_looked_at() {
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    let two = project.worktree("two", "work/two");
+    write_shard(&one, "evt-1", "work-1");
+    let of_two = portable_line("evt-2", "work-2", "work/two");
+    write_shard_line(&two, "evt-2", &of_two);
+    let empty = project.worktree("empty", "work/empty");
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+
+    let watch = StoreWatch::begin(&project.repo);
+    let mut watched = vec![one.clone(), two.clone(), empty.clone()];
+    watch.cover(&watched, &watched);
+    let moved = |path: &Path| {
+        let kind = notify::EventKind::Create(notify::event::CreateKind::Any);
+        watch.note(&Ok(notify::Event::new(kind).add_path(path.into())), true);
+    };
+    let ids = || {
+        let mut ids: Vec<_> = project.items().into_iter().map(|item| item.id).collect();
+        ids.sort();
+        ids
+    };
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2"]);
+
+    // Untold on purpose: a pass that sees none of it did not look.
+    let shards = [
+        write_shard(&one, "evt-3", "work-3"),
+        write_shard(&two, "evt-4", "work-4"),
+        write_shard(&empty, "evt-5", "work-5"),
+    ];
+    assert_eq!(project.pass().sources_ingested, 0);
+    assert_eq!(ids(), ["work-1", "work-2"]);
+
+    // A new worktree is taken in, and still no other is looked at.
+    let new = project.worktree("new", "work/new");
+    write_shard(&new, "evt-6", "work-6");
+    assert_eq!(project.pass().sources_ingested, 1);
+    assert_eq!(ids(), ["work-1", "work-2", "work-6"]);
+
+    // Its own work, or a folder that came whole with what it holds.
+    moved(&shards[0]);
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2", "work-3", "work-6"]);
+    moved(&empty.join(".gwt"));
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2", "work-3", "work-5", "work-6"]);
+
+    // A worktree that left the branch leaves the work, without a look at it.
+    let place = || {
+        let containers = project.item("work-2").execution_containers;
+        containers[0].worktree_path.clone()
+    };
+    assert_eq!(place(), Some(two.clone()));
+    run(gwt_core::process::hidden_command("git")
+        .args(["checkout", "-q", "-b", "work/elsewhere"])
+        .current_dir(&two));
+    project.pass();
+    assert_eq!(place(), None);
+    assert!(!ids().contains(&"work-4".to_owned()));
+
+    // A new worktree is spared too once it was looked at under the watch.
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    watched.push(new.clone());
+    watch.cover(std::slice::from_ref(&new), &watched);
+    project.pass();
+    let shard = write_shard(&new, "evt-7", "work-7");
+    project.pass();
+    assert!(!ids().contains(&"work-7".to_owned()));
+    moved(&shard);
+    project.pass();
+    assert!(ids().contains(&"work-7".to_owned()));
+
+    // A worktree that is gone is given up, whatever was found in it.
+    project.git(&["worktree", "remove", "--force", empty.to_str().unwrap()]);
+    let summary = project.pass();
+    assert_eq!(summary.load_error, None);
+    assert!(!ids().contains(&"work-4".to_owned()));
+
+    // Nobody watches any more, so every store is looked at.
+    watch.end();
+    project.pass();
+    assert!(ids().contains(&"work-4".to_owned()));
+    // The history keeps the work of a worktree that is gone.
+    let mut answer = project.answer();
+    let works = answer.as_array_mut().unwrap();
+    works.retain(|item| item["id"] != "work-5");
+    assert_eq!(answer, project.complete_answer());
+}
+
+/// AC-019: what a pass found counts only for the history that holds it.
+#[test]
+fn a_lost_history_is_taken_in_again_from_stores_that_stood_still() {
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    write_shard(&one, "evt-1", "work-1");
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    let watch = StoreWatch::begin(&project.repo);
+    watch.cover(std::slice::from_ref(&one), std::slice::from_ref(&one));
+    project.pass();
+    assert_eq!(project.pass().sources_ingested, 0);
+    std::fs::remove_dir_all(project.temp.path().join("state")).unwrap();
+    project.pass();
+    assert_eq!(project.item("work-1").id, "work-1");
+    assert_eq!(project.answer(), project.complete_answer());
+}

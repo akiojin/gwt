@@ -25,12 +25,13 @@ use gwt_git::blob::{TreeBlobEntry, WorkEventBlobContents, WorkEventTrees};
 
 use super::{
     group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
-    scan_recovered_events, shard_snapshot_path, validate_work_event_shard, was_scanned_at_rest,
-    work_event_shard_path_hash, workspace_state_load_error, worktree_group_name,
-    worktree_group_scans, CheckedOutShards, LocalGroupScan, VerifiedGroupLookup,
-    WorkEventsIngestSummary, WorkEventsRebuildCause, WorkEventsSourceKind, CHECKED_OUT_SHARD,
-    EVENTS_TREE_DIR, EVENTS_TREE_PATH, SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED,
-    SOURCE_REF, SOURCE_WORKTREE,
+    scan_recovered_events, shard_snapshot_path,
+    store_watch::{self, StoreWatch},
+    validate_work_event_shard, was_scanned_at_rest, work_event_shard_path_hash,
+    workspace_state_load_error, worktree_group_name, worktree_group_scans, CheckedOutShards,
+    LocalGroupScan, VerifiedGroupLookup, WorkEventsIngestSummary, WorkEventsRebuildCause,
+    WorkEventsSourceKind, CHECKED_OUT_SHARD, EVENTS_TREE_DIR, EVENTS_TREE_PATH,
+    SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED, SOURCE_REF, SOURCE_WORKTREE,
 };
 use crate::worktree_inventory::WorktreeEntry;
 
@@ -155,7 +156,17 @@ pub(super) fn ingest(
     let mut limit = PassLimit::new(limit);
     let mut round = rounds().remove(history.dir()).unwrap_or_default();
     if let Some(entries) = entries {
-        take_in_worktrees(&mut history, entries, &mut summary, &mut limit, &mut round)?;
+        // Without a watch every store is looked at.
+        let watch = store_watch::of(project_root);
+        let watch = watch.as_deref();
+        take_in_worktrees(
+            &mut history,
+            entries,
+            watch,
+            &mut summary,
+            &mut limit,
+            &mut round,
+        )?;
     }
     if !summary.unfinished {
         take_in_recovered(&mut history, project_root, &mut summary, &mut limit)?;
@@ -210,6 +221,7 @@ fn complete_engine_state(state_path: &Path) -> String {
 fn take_in_worktrees(
     history: &mut WorkHistory,
     entries: &[WorktreeEntry],
+    watch: Option<&StoreWatch>,
     summary: &mut WorkEventsIngestSummary,
     limit: &mut PassLimit,
     round: &mut Round,
@@ -222,6 +234,11 @@ fn take_in_worktrees(
         .collect::<HashMap<_, _>>();
     let lookup = std::cell::Cell::new(Some(VerifiedGroupLookup::Intake(&folded)));
     let mut vanished = folded.keys().cloned().collect::<HashSet<_>>();
+    // Before anything is read: what moves from here on is for the next pass.
+    let position = watch.and_then(|watch| {
+        watch.look_again();
+        watch.position()
+    });
     for entry in entries {
         let name = worktree_group_name(entry);
         // A history that lost the source since needs it again.
@@ -232,6 +249,23 @@ fn take_in_worktrees(
             vanished.remove(&name);
             continue;
         }
+        let place = SourcePlace {
+            branch: entry.branch.clone(),
+            root: Some(entry.path.clone()),
+        };
+        let unchanged = watch.and_then(|watch| watch.unchanged(&name, &entry.path));
+        // The history must still hold what was found there.
+        if let Some(revision) = unchanged.filter(|found| found.as_ref() == folded.get(&name)) {
+            vanished.remove(&name);
+            round.insert(name.clone(), revision.is_some());
+            if let Some(revision) = revision {
+                summary.sources_skipped += 1;
+                if !history.is_current(&name, &revision, &place) {
+                    history.relocate_source(&name, place);
+                }
+            }
+            continue;
+        }
         if summary.unfinished || limit.ends_here() {
             summary.unfinished = true;
             vanished.remove(&name);
@@ -239,9 +273,18 @@ fn take_in_worktrees(
         }
         limit.looked_at += 1;
         round.insert(name.clone(), false);
-        let place = SourcePlace {
-            branch: entry.branch.clone(),
-            root: Some(entry.path.clone()),
+        let looked_at = |revision| {
+            if let Some((watch, position)) = watch.zip(position) {
+                watch.looked_at(&name, &entry.path, position, revision);
+            }
+        };
+        // Not before the scan is kept in its file: the next start goes by that.
+        let looked_at_group = |group: LocalGroupScan| {
+            let (kept, revision) = (group.verified_snapshot, group.snapshot.clone());
+            drop(group);
+            if watch.is_some() && (kept || was_scanned_at_rest(&scans_dir, &name)) {
+                looked_at(Some(revision));
+            }
         };
         // A pass that comes right after the checkout keeps nothing, so the next
         // one is spared the same files again.
@@ -267,7 +310,10 @@ fn take_in_worktrees(
         let group = match scanned {
             Ok(Some(group)) => group,
             // No event store: whatever this worktree held is gone.
-            Ok(None) => continue,
+            Ok(None) => {
+                looked_at(None);
+                continue;
+            }
             Err(error) => {
                 tracing::warn!(%error, "work history: worktree event source discovery failed");
                 vanished.remove(&name);
@@ -278,18 +324,24 @@ fn take_in_worktrees(
         round.insert(name.clone(), true);
         if history.is_current(&name, &group.snapshot, &place) {
             summary.sources_skipped += 1;
+            looked_at_group(group);
             continue;
         }
         if group.verified_snapshot {
             history.relocate_source(&name, place);
+            looked_at_group(group);
             continue;
         }
         match held_by_worktree(history, &group, limit) {
             Ok(held) => {
-                if held.unfinished {
+                let whole = !held.unfinished;
+                if !whole {
                     round.remove(&name);
                 }
                 take_in_group(history, &name, &group, place, held, summary, limit);
+                if whole {
+                    looked_at_group(group);
+                }
             }
             // The scan is kept as it was, so the next pass looks again.
             Err(Unread::Source(error)) => {

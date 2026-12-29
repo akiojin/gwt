@@ -23,6 +23,7 @@
 
 mod incremental;
 mod local_payloads;
+pub mod store_watch;
 mod surviving_copies;
 
 use local_payloads::{FileIdentities, LocalPayloadBuilder, LocalPayloads};
