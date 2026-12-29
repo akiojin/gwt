@@ -191,6 +191,15 @@ fn split_codex_stop(line: &str) -> Option<&str> {
 }
 
 impl ProviderApiError {
+    /// The provider had too much to do, whatever this account has left.
+    pub fn is_a_crowd(&self) -> bool {
+        let summary = self.summary.to_ascii_lowercase();
+        self.http_status.is_some()
+            || ["rejected (429)", "temporarily limiting", "high load"]
+                .iter()
+                .any(|words| summary.contains(words))
+    }
+
     /// A retry later is enough.
     pub fn is_codex_at_capacity(&self) -> bool {
         self.transient && self.summary.starts_with(CODEX_AT_CAPACITY)
@@ -323,8 +332,11 @@ fn parse_http_status(summary: &str) -> Option<u16> {
 /// Quota exhaustion is a different diagnosis with a different remedy and its
 /// own detector, so it is declined here even when it arrives wearing a status.
 fn describes_a_quota_block(summary: &str) -> bool {
+    // "Server is temporarily limiting requests (not your usage limit)".
+    let summary = summary.replace("not your usage limit", "");
     summary.contains("usage limit")
         || summary.contains("weekly limit")
+        || summary.contains("spend limit")
         || summary.contains("limit reached")
         || summary.contains("resets at")
         || summary.contains("purchase more credits")
@@ -361,6 +373,15 @@ mod tests {
         for cause in ["rate_limit", "max_output_tokens"] {
             assert!(TurnFailure::new(cause, None).passes, "{cause}");
         }
+        // Both are for a moment, says the maker's list of errors.
+        for said in [
+            "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+            "API Error: Request rejected (429) · this may be a temporary capacity issue",
+        ] {
+            let crowd = TurnFailure::new("rate_limit", Some(said));
+            assert!(crowd.passes && crowd.error.is_a_crowd(), "{said}");
+            assert_eq!(crowd.plan_limit, None);
+        }
         for cause in [
             "authentication_failed",
             "oauth_org_not_allowed",
@@ -379,19 +400,26 @@ mod tests {
             assert!(!failure.passes && failure.error.transient, "{cause}");
         }
         // The limit of a plan comes as the same cause as a crowd.
-        let words = "You've hit your weekly limit";
-        let limit = TurnFailure::new("rate_limit", Some(words));
-        assert!(!limit.passes);
-        let refusal = limit.plan_limit.expect("the words of the limit");
-        let now = crate::timestamp::UtcTimestamp::now();
-        let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
-        assert_eq!(
-            notice.provider,
-            Some(crate::usage::UsageProvider::ClaudeCode)
-        );
-        assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+        for (words, name) in [
+            ("You've hit your weekly limit", "weekly"),
+            (
+                "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
+                "monthly",
+            ),
+        ] {
+            let limit = TurnFailure::new("rate_limit", Some(words));
+            assert!(!limit.passes);
+            let refusal = limit.plan_limit.expect("the words of the limit");
+            let now = crate::timestamp::UtcTimestamp::now();
+            let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+            assert_eq!(
+                notice.provider,
+                Some(crate::usage::UsageProvider::ClaudeCode)
+            );
+            assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+            assert!(!limit.error.summary.contains(name));
+        }
         assert_eq!(overloaded.plan_limit, None);
-        assert!(!limit.error.summary.contains("weekly"));
     }
 
     /// pm-agent FR-3431-R7.
