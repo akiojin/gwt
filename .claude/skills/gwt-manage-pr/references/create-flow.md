@@ -107,6 +107,7 @@
 | Related Issues / Links | **YES** | Reference-only. `#N` or URL or `None`. |
 | Checklist | **YES** | Review every item; mark checked or N/A with reason. |
 | Context | Conditional | Required when 3+ files changed or non-trivial rationale. |
+| Decided without asking | Conditional | Required for an autonomous launch. One line for each choice made without asking, or `None`. |
 | Risk / Impact | Conditional | Required when breaking, performance-sensitive, or rollback needed. |
 | Screenshots | Conditional | Required only for UI changes. |
 | Deployment | Optional | Include only when deployment steps exist. |

@@ -48,7 +48,8 @@ function finishedDays(finished = [], { query = "", now = Date.now() } = {}) {
     const label = day === today ? "Today" : day === yesterday ? "Yesterday" : Number.isNaN(day) ? "Earlier" : DAY.format(day);
     if (!days.has(label)) days.set(label, []);
     days.get(label).push({ number: task.issue_number, title, at: clockOf(task.landed_at),
-      work: [toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes) });
+      work: [toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes),
+      decided: task.own_decisions ? `${task.own_decisions} decided without asking you` : "" });
   }
   return [...days].map(([label, rows]) => ({ label, rows }));
 }

@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_names::{PresetKind, Proficiency};
+use crate::{
+    agent_names::{PresetKind, Proficiency},
+    own_decisions::Said,
+};
 
 pub(crate) mod endings;
 pub mod merges;
@@ -71,6 +74,10 @@ enum Event {
     },
     /// The person was told that the task ended, or ended it.
     EndTold,
+    /// What its pull request says that the agent decided without asking.
+    OwnDecisions {
+        said: Said,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +180,25 @@ pub(crate) fn record_pr_opened(project_root: &Path, issue_number: u64) {
     }
 }
 
+pub(crate) fn record_own_decisions(project_root: &Path, issue_number: u64, said: Said) {
+    if let Err(error) = append(project_root, issue_number, Event::OwnDecisions { said }) {
+        tracing::warn!(%error, issue_number, "what the agent decided by itself could not be recorded");
+    }
+}
+
+/// What the last pull request of the work on this Issue said of the decisions
+/// its agent made without asking.
+pub fn own_decisions_said(project_root: &Path, issue_number: u64) -> io::Result<Option<Said>> {
+    let own = read(project_root)?
+        .into_iter()
+        .rev()
+        .filter(|line| line.issue_number == issue_number);
+    Ok(own.into_iter().find_map(|line| match line.event {
+        Event::OwnDecisions { said } => Some(said),
+        _ => None,
+    }))
+}
+
 pub(crate) fn record_landing(project_root: &Path, issue_number: u64) -> io::Result<()> {
     append(project_root, issue_number, Event::Landed)
 }
@@ -220,6 +246,13 @@ pub struct FinishedTask {
     /// The pull request that brought the work in, where gwt saw it merged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_number: Option<u64>,
+    /// How many things its agent decided without asking.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub own_decisions: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// What the Tasks screen shows of finished work, read from the file once.
@@ -236,7 +269,17 @@ pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
     let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
     let mut finished = finished(&read(project_root)?, &closed_in(&cache));
     finished.truncate(FINISHED_LIMIT);
+    // Without the Board the list still says what finished.
+    let decided = if finished.is_empty() {
+        Default::default()
+    } else {
+        crate::own_decisions::read(project_root).unwrap_or_else(|error| {
+            tracing::warn!(%error, "what the agents decided by themselves could not be read");
+            Default::default()
+        })
+    };
     for task in &mut finished {
+        task.own_decisions = decided.get(&task.issue_number).map_or(0, Vec::len);
         task.title = crate::issue_cache::load_issue_title_from_cache(&cache, task.issue_number);
     }
     Ok(FinishedWork {
@@ -289,7 +332,8 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
             | Event::ReviewStarted { .. }
             | Event::GatesPassed { .. }
             | Event::MergeSeen { .. }
-            | Event::EndTold => {}
+            | Event::EndTold
+            | Event::OwnDecisions { .. } => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
@@ -304,6 +348,7 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
                     landed_at: line.at.clone(),
                     minutes: minutes(since, &line.at),
                     pr_number: merged.get(&line.issue_number).map(|(_, pr)| *pr),
+                    own_decisions: 0,
                 });
             }
         }
@@ -323,6 +368,7 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
                 landed_at: at.to_string(),
                 minutes: minutes(since, at),
                 pr_number: Some(pr_number),
+                own_decisions: 0,
             });
         }
     }
@@ -455,7 +501,8 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
             | Event::GatesPassed { .. }
             | Event::Merged { .. }
             | Event::MergeSeen { .. }
-            | Event::EndTold => {}
+            | Event::EndTold
+            | Event::OwnDecisions { .. } => {}
             Event::Landed => {
                 // A landing with no recorded start is older than this file.
                 let Some(run) = runs.get_mut(&line.issue_number).filter(|run| !run.landed) else {
