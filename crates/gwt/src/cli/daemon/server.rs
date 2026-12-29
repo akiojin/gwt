@@ -20172,9 +20172,12 @@ exit 0
             matches!(
                 restored.pending_effects(),
                 [crate::PendingSchedulerEffect {
-                    payload: crate::SchedulerEffectPayload::ReleaseClaim { claim_id, .. },
+                    payload: crate::SchedulerEffectPayload::ReleaseClaim {
+                        issue_number: 42,
+                        ..
+                    },
                     ..
-                }] if claim_id == "claim-a"
+                }]
             ),
             "a provider hold must not burn a claim, and gives back the one it had"
         );

@@ -34,8 +34,18 @@ async function pm(api, text) {
 }
 async function part(api, text, takesOver = false) {
   if (text.trim() === "$gwt-pm") {
+    // The question comes once more right after this, or it stands in the
+    // conversation without an answer.
     const open = api.unanswered();
-    if (/^How is /.test(open)) return part(api, open, true);
+    if (/^How is /.test(open)) {
+      await new Promise(done => setTimeout(done, 2000));
+      // What was typed meanwhile is read with the next tool.
+      await api.gwtd("scheduler.status");
+      const more = api.heard();
+      if (!more.length) return part(api, open, true);
+      for (const text of more) await pm(api, text);
+      return;
+    }
     await api.gwtd("scheduler.status");
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
