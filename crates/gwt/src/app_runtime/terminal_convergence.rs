@@ -331,7 +331,7 @@ impl AppRuntime {
         let commit_timeout = self.scheduler_fallback_commit_timeout;
         self.terminal_convergence_scan_in_flight = true;
         let fallback_grace = self.terminal_close_grace;
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             // The in-flight flag is cleared only by the completion event, so
             // a panicking worker must still send one (with no observations,
             // which drops every candidate) or the observer would stay wedged.

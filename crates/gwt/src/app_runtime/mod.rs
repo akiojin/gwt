@@ -687,9 +687,53 @@ pub(crate) type BlockingTestTask = Box<dyn FnOnce() + Send + 'static>;
 #[cfg(test)]
 pub(crate) type BlockingTestTaskQueue = Arc<Mutex<Vec<BlockingTestTask>>>;
 
+/// The work of the blocking pool that may still write what a person asked for,
+/// such as a task on its way to GitHub, and where it was started. The exit
+/// waits for it: nobody would see that it was lost.
+#[derive(Default)]
+pub(crate) struct OpenWork {
+    started: Mutex<(u64, BTreeMap<u64, &'static std::panic::Location<'static>>)>,
+    ended: std::sync::Condvar,
+}
+
+/// One piece of it, from the moment it is handed to a worker to its end.
+struct OpenWorkGuard(Arc<OpenWork>, u64);
+
+impl OpenWork {
+    fn begin(self: &Arc<Self>, from: &'static std::panic::Location<'static>) -> OpenWorkGuard {
+        let mut started = workspace_views::lock_recover(&self.started);
+        started.0 += 1;
+        let id = started.0;
+        started.1.insert(id, from);
+        OpenWorkGuard(Arc::clone(self), id)
+    }
+
+    /// Wait for all of it, up to `limit`. Returns where the rest was started.
+    pub(crate) fn wait(&self, limit: Duration) -> Vec<String> {
+        let (started, _) = self
+            .ended
+            .wait_timeout_while(
+                workspace_views::lock_recover(&self.started),
+                limit,
+                |started| !started.1.is_empty(),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        started.1.values().map(ToString::to_string).collect()
+    }
+}
+
+impl Drop for OpenWorkGuard {
+    fn drop(&mut self) {
+        workspace_views::lock_recover(&self.0.started)
+            .1
+            .remove(&self.1);
+        self.0.ended.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub enum BlockingTaskSpawner {
-    Tokio(tokio::runtime::Handle),
+    Tokio(tokio::runtime::Handle, Arc<OpenWork>),
     #[cfg(test)]
     Thread,
     #[cfg(test)]
@@ -699,8 +743,8 @@ pub enum BlockingTaskSpawner {
 }
 
 impl BlockingTaskSpawner {
-    pub(crate) fn tokio(handle: tokio::runtime::Handle) -> Self {
-        Self::Tokio(handle)
+    pub(crate) fn tokio(handle: tokio::runtime::Handle, open: Arc<OpenWork>) -> Self {
+        Self::Tokio(handle, open)
     }
 
     #[cfg(test)]
@@ -719,6 +763,7 @@ impl BlockingTaskSpawner {
         (Self::Queued(tasks.clone()), tasks)
     }
 
+    #[track_caller]
     pub(crate) fn spawn<F>(&self, task: F)
     where
         F: FnOnce() + Send + 'static,
@@ -726,7 +771,34 @@ impl BlockingTaskSpawner {
         self.try_spawn(task).expect("spawn blocking task");
     }
 
+    /// The exit waits for this work ([`OpenWork`]).
+    #[track_caller]
     pub(crate) fn try_spawn<F>(&self, task: F) -> Result<(), String>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        #[allow(irrefutable_let_patterns)]
+        let Self::Tokio(_, open) = self
+        else {
+            return self.try_spawn_reading(task);
+        };
+        let open = open.begin(std::panic::Location::caller());
+        self.try_spawn_reading(move || {
+            let _open = open;
+            task();
+        })
+    }
+
+    pub(crate) fn spawn_reading<F>(&self, task: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.try_spawn_reading(task).expect("spawn blocking task");
+    }
+
+    /// For work that only reads, or keeps a copy it can make again: the exit
+    /// leaves it behind.
+    pub(crate) fn try_spawn_reading<F>(&self, task: F) -> Result<(), String>
     where
         F: FnOnce() + Send + 'static,
     {
@@ -734,7 +806,7 @@ impl BlockingTaskSpawner {
         let span = tracing::trace_span!(target: "gwt_log_scope", parent: tracing::Span::current(), "blocking_task");
         let task = move || span.in_scope(task);
         match self {
-            Self::Tokio(handle) => {
+            Self::Tokio(handle, _) => {
                 drop(handle.spawn_blocking(task));
                 Ok(())
             }
@@ -1118,6 +1190,8 @@ pub(crate) struct RemoteRestoreRefusal {
 #[derive(Clone)]
 pub(crate) enum RemoteOwnerLaunchOutcome {
     RetainedManualFailure(gwt::project_runtime::events::OwnerRetainedManualLaunchFailure),
+    /// The queue took the launch back before anything of it ran.
+    Withdrawn,
     MonitorFailureClosed {
         detail: String,
     },
@@ -11490,7 +11564,7 @@ impl AppRuntime {
         });
         let proxy = self.proxy.clone();
         self.update_drain_scan_in_flight = true;
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 gwt_core::operation_deadline::now() + UPDATE_DRAIN_SCAN_BUDGET,
             );
@@ -12382,7 +12456,7 @@ impl AppRuntime {
     ) {
         let generation = self.register_agent_backend_connection_probe(&client_id, agent);
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event =
                 gwt::agent_backend_dispatch::test_connection_event(agent, &base_url, &api_key);
             proxy.send(UserEvent::AgentBackendConnectionProbeComplete {
@@ -17067,7 +17141,7 @@ impl AppRuntime {
         let id = id.to_string();
         let pending_id = id.clone();
         let proxy = self.proxy.clone();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -18388,6 +18462,9 @@ impl AppRuntime {
                     return Err("owner launch identity changed".into());
                 }
                 if let Some(value) = receipt.get("monitor_failure_closed") {
+                    if value.get("withdrawn").and_then(serde_json::Value::as_bool) == Some(true) {
+                        return Ok(RemoteOwnerLaunchOutcome::Withdrawn);
+                    }
                     let detail = value.get("detail").and_then(serde_json::Value::as_str)
                         .ok_or("owner Monitor failure receipt has no detail")?.to_string();
                     return Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail });
@@ -18678,6 +18755,16 @@ impl AppRuntime {
                         WindowProcessStatus::Error,
                         Some(failure.detail),
                     ),
+                Ok(RemoteOwnerLaunchOutcome::Withdrawn) => {
+                    if let Some(delivery_id) = self
+                        .pending_launch_feedback_contexts
+                        .remove(&window_id)
+                        .and_then(|feedback| feedback.scheduler_delivery_id)
+                    {
+                        self.scheduler_launch_deliveries.remove(&delivery_id);
+                    }
+                    self.apply_owner_window_removed_projection(&context, &window_id)
+                }
                 Ok(RemoteOwnerLaunchOutcome::MonitorFailureClosed { detail }) => {
                     let deferred_review = self
                         .pending_launch_feedback_contexts

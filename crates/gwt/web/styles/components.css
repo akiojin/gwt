@@ -566,8 +566,18 @@ li[data-state="current"] > .update-modal__step-mark {
   outline-offset: 2px;
 }
 
+/* AUTO now: a full circle for dark, a ring for light. */
 .op-theme-toggle__indicator {
-  font-size: 0.85em;
+  display: inline-block;
+  box-sizing: border-box;
+  inline-size: 8px;
+  block-size: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.op-theme-toggle__indicator[data-effective="dark"] {
+  background: currentColor;
 }
 
 /* ============================================================

@@ -65,7 +65,7 @@ impl AppRuntime {
         let proxy = self.proxy.for_project(context.clone());
         let cache = self.launch_wizard_cache.clone();
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let result = Self::prepare_scheduler_list(
                 &worker_context.project_root,
                 &cache,

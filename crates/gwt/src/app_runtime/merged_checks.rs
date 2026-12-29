@@ -50,7 +50,7 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
         let worker_reply = reply.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let read = gwt::merged_checks::merged_checks(&project_root, &items);
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
                 read.map_err(|error| error.to_string()),

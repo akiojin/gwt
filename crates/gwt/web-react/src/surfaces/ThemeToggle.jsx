@@ -33,9 +33,9 @@ export function ThemeToggle({ store, onSelect }) {
           {value === "auto" ? (
             <>
               <span className="op-theme-toggle__label">AUTO</span>
-              <span className="op-theme-toggle__indicator" id="op-theme-effective-indicator" aria-hidden="true">
-                {effective === "dark" ? "▮" : "▯"}
-              </span>
+              {/* Drawn, not written: no font has to hold the shape. */}
+              <span className="op-theme-toggle__indicator" id="op-theme-effective-indicator"
+                data-effective={effective} aria-hidden="true" />
             </>
           ) : value.toUpperCase()}
         </button>

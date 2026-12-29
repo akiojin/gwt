@@ -198,7 +198,7 @@ impl AppRuntime {
                 },
             )]));
         };
-        if let Err(error) = self.blocking_tasks.try_spawn(read) {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(read) {
             tracing::warn!(%error, "the agents' messages could not be read for Logs");
         }
     }
@@ -352,7 +352,7 @@ impl AppRuntime {
         }
         let (client, window, proxy) = (client_id.to_string(), id.to_string(), self.proxy.clone());
         let hub = gwt_core::process_console::global();
-        let read = self.blocking_tasks.try_spawn(move || {
+        let read = self.blocking_tasks.try_spawn_reading(move || {
             let event = gwt::command_output::news(&hub, window, after);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &client, event,

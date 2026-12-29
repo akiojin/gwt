@@ -1104,6 +1104,50 @@ impl Drop for EventLoopDispatchTimer<'_> {
 }
 
 const GUI_SHUTDOWN_BACKSTOP_GRACE: Duration = Duration::from_secs(5);
+
+/// How long the exit waits for work that may still write what a person asked
+/// for just before. [`GUI_SHUTDOWN_BACKSTOP_GRACE`] still ends it all.
+const GUI_OPEN_WORK_GRACE: Duration = Duration::from_secs(4);
+
+/// How long the exit waits for all other background work that already runs.
+const GUI_BACKGROUND_WORK_GRACE: Duration = Duration::from_millis(500);
+
+/// The runtime of the front door. A plain `Runtime` waits in its drop, without
+/// a limit, for every blocking task that has started: a slow `git` held a gwt
+/// that a person quit until the backstop ended it. Work that may write gets
+/// time to end; the rest is left behind.
+struct FrontDoorRuntime(Option<Runtime>, Arc<app_runtime::OpenWork>);
+
+impl std::ops::Deref for FrontDoorRuntime {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("the runtime lives until its drop")
+    }
+}
+
+impl Drop for FrontDoorRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            let started = std::time::Instant::now();
+            let left = self.1.wait(GUI_OPEN_WORK_GRACE);
+            if !left.is_empty() {
+                tracing::warn!(target: "gwt::shutdown", ?left, "work did not end before the exit");
+            }
+            runtime.shutdown_timeout(GUI_BACKGROUND_WORK_GRACE);
+            tracing::info!(
+                target: "gwt::shutdown",
+                waited_ms = started.elapsed().as_millis() as u64,
+                "background work ended or left behind"
+            );
+        }
+    }
+}
+/// How long a gwt that is opened during a Quit waits for the old one. The old
+/// one ends itself after [`GUI_SHUTDOWN_BACKSTOP_GRACE`] at the latest.
+const CLOSING_INSTANCE_WAIT: Duration = Duration::from_secs(10);
+/// The locks of a process that just ended may be free only a moment later.
+const CLOSED_INSTANCE_LOCK_WAIT: Duration = Duration::from_secs(2);
 const UPDATE_CONTROL_CLIENT_ID: &str = "update-control";
 
 /// Issue #3633: how often the GUI re-checks that a runtime daemon is serving
@@ -1402,6 +1446,10 @@ fn spawn_gui_exit_backstop(reason: GuiShutdownReason, grace: Duration) {
     // and startup cleanup share the same process-wide deadline.
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
+        // An update ends this process too, but its helper starts the next one.
+        if reason == GuiShutdownReason::QuitApp {
+            gwt::cli::tray::lock::mark_closing(&gwt_core::paths::gwt_home());
+        }
         thread::Builder::new()
             .name("gwt-gui-exit-backstop".to_string())
             .spawn(move || {
@@ -1420,6 +1468,27 @@ fn spawn_gui_exit_backstop(reason: GuiShutdownReason, grace: Duration) {
             })
             .expect("spawn gui exit backstop thread");
     });
+}
+
+/// Take a lock that a gwt which just quit may still hold for a moment.
+fn acquire_after_closing<T, E>(
+    took_over: bool,
+    mut acquire: impl FnMut() -> Result<T, E>,
+    is_running: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    let started = std::time::Instant::now();
+    loop {
+        match acquire() {
+            Err(error)
+                if took_over
+                    && is_running(&error)
+                    && started.elapsed() < CLOSED_INSTANCE_LOCK_WAIT =>
+            {
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Report a fatal front-door startup failure on every surface that can still
@@ -4879,6 +4948,75 @@ mod tests {
             ]
             .as_slice()
         );
+    }
+
+    fn front_door_runtime() -> super::FrontDoorRuntime {
+        super::FrontDoorRuntime(
+            Some(tokio::runtime::Runtime::new().unwrap()),
+            Default::default(),
+        )
+    }
+
+    /// A task that was added just before the Quit was lost, because GitHub had
+    /// not answered yet.
+    #[test]
+    fn the_exit_waits_for_what_a_person_asked_for_and_not_for_what_only_reads() {
+        let runtime = front_door_runtime();
+        let tasks = crate::app_runtime::BlockingTaskSpawner::tokio(
+            runtime.handle().clone(),
+            std::sync::Arc::clone(&runtime.1),
+        );
+        let (began, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let reading = began.clone();
+        tasks.spawn_reading(move || {
+            reading.send(()).unwrap();
+            let _ = held.recv();
+        });
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (written, done) = std::sync::mpsc::channel();
+        tasks.spawn(move || {
+            began.send(()).unwrap();
+            answered.recv().unwrap();
+            written.send(()).unwrap();
+        });
+        for _ in 0..2 {
+            gwt_core::test_support::recv_event(&started, "the background work");
+        }
+        let left = runtime.1.wait(std::time::Duration::ZERO);
+        assert_eq!(left.len(), 1, "only the work that may write: {left:?}");
+        assert!(
+            left[0].contains("main.rs"),
+            "names who started it: {left:?}"
+        );
+
+        let exit = std::thread::spawn(move || drop(runtime));
+        answer.send(()).unwrap();
+        exit.join().unwrap();
+
+        assert!(done.try_recv().is_ok(), "written before the exit");
+        drop(release);
+    }
+
+    /// A gwt that a person quit stayed until its backstop, five seconds later,
+    /// because its runtime waited for a command that still ran.
+    #[test]
+    fn the_exit_does_not_wait_for_background_work_that_still_runs() {
+        let runtime = front_door_runtime();
+        let (began, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (ended, over) = std::sync::mpsc::channel();
+        runtime.spawn_blocking(move || {
+            began.send(()).unwrap();
+            let _ = held.recv();
+            let _ = ended.send(());
+        });
+        gwt_core::test_support::recv_event(&started, "the background work");
+        // Returns while the work is held, or this test never ends.
+        drop(runtime);
+        assert!(over.try_recv().is_err());
+        release.send(()).unwrap();
+        gwt_core::test_support::recv_event(&over, "the end of the background work");
     }
 
     #[test]
@@ -12036,10 +12174,26 @@ fn main() -> std::io::Result<()> {
     // existing `Gui` kind so single-instance behaviour is unchanged.
     let lock_kind = gwt::gui_single_instance::LockKind::Gui;
     let lock_role_label = "GUI";
-    let _instance_lock_outcome = match gwt::gui_single_instance::acquire_instance_lock(
-        &gwt_core::paths::gwt_home(),
-        &startup_dir,
-        lock_kind,
+    let took_over = !gwt::gui_single_instance::force_new_instance_requested()
+        && gwt::cli::tray::lock::wait_for_closing_instance(
+            &gwt_core::paths::gwt_home(),
+            CLOSING_INSTANCE_WAIT,
+        );
+    let _instance_lock_outcome = match acquire_after_closing(
+        took_over,
+        || {
+            gwt::gui_single_instance::acquire_instance_lock(
+                &gwt_core::paths::gwt_home(),
+                &startup_dir,
+                lock_kind,
+            )
+        },
+        |error| {
+            matches!(
+                error,
+                gwt::gui_single_instance::GuiInstanceLockError::AlreadyRunning { .. }
+            )
+        },
     ) {
         Ok(outcome) => outcome,
         Err(error @ gwt::gui_single_instance::GuiInstanceLockError::AlreadyRunning { .. }) => {
@@ -12068,7 +12222,16 @@ fn main() -> std::io::Result<()> {
     // single-instance lock. A second `gwt` launched by the same user
     // simply prints the running URL on stderr and exits 0 — the
     // tray-resident process is one per OS-login user.
-    let mut tray_lock_handle = match gwt::cli::tray::lock::acquire(&gwt_core::paths::gwt_home()) {
+    let mut tray_lock_handle = match acquire_after_closing(
+        took_over,
+        || gwt::cli::tray::lock::acquire(&gwt_core::paths::gwt_home()),
+        |error| {
+            matches!(
+                error,
+                gwt::cli::tray::lock::TrayLockError::AlreadyRunning { .. }
+            )
+        },
+    ) {
         Ok(handle) => handle,
         Err(gwt::cli::tray::lock::TrayLockError::AlreadyRunning { url, .. }) => {
             // Issue #1764: not a failure, but from a console-less Windows
@@ -12103,7 +12266,7 @@ fn main() -> std::io::Result<()> {
     let runtime = {
         let _phase =
             gwt::perf::startup::PhaseTimer::start(gwt::perf::startup::StartupPhase::RuntimeInit);
-        Runtime::new().expect("tokio runtime")
+        FrontDoorRuntime(Some(Runtime::new().expect("tokio runtime")), Arc::default())
     };
 
     // SPEC-3287 FR-028..FR-030: commit the embedded-server port before any
@@ -12175,7 +12338,8 @@ fn main() -> std::io::Result<()> {
     );
     let bootstrap_proxy = proxy.clone();
     let bootstrap_uploads = attachment_uploads.clone();
-    let bootstrap_tasks = BlockingTaskSpawner::tokio(runtime.handle().clone());
+    let bootstrap_tasks =
+        BlockingTaskSpawner::tokio(runtime.handle().clone(), Arc::clone(&runtime.1));
     let bootstrap_router = log_handles.as_ref().map(|handles| handles.router());
     let mut bootstrap_job = Some(move || {
         bootstrap_app(

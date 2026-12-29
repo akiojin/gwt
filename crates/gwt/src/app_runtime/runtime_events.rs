@@ -261,7 +261,7 @@ impl AppRuntime {
         }
         for client in owners.into_values() {
             let accounts = accounts.to_vec();
-            if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
                 let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                     .map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(client.command(
                         gwt::project_runtime::events::OwnerCommand::ProviderUsageSnapshot { accounts })));

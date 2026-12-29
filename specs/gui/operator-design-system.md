@@ -2,8 +2,8 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 22
-revision: 2
+version: 23
+revision: 1
 status: current
 depends_on:
   - agent-color-coding
@@ -138,7 +138,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-021**: Sidebar (`op-sidebar`) は既定で auto-hide とし、画面左端の 4〜8px peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として 240px 展開する (canvas は reflow しない)。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない。Hotkey overlay の "Toggle sidebar / ⌘\" 行は削除する。（置き換え、2026-12-25 に明記：Sidebar を自動で隠し、端に触れて出す形は使わない。画面の移動は、全ページ共通の左の案内（オーナー決定 2026-12-25「この形で作る」）で行う。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **FR-022**: Bottom Window controls (Tile / Stack / Windows / Add window) は既定で auto-hide とし、canvas 内 bottom-right の peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として展開する。Tile / Stack / Windows / Add window は一つの連続した hover 維持対象として配置し、peek 帯から Add window へ移動する途中で Palette / Zoom controls や空白を横断する必要がないようにする。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` 永続化機構は提供しない。Palette と Zoom controls は対象外として元位置で常時表示する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。Tile、Stack、Windows、Add window の操作が無い。削除せず明記して残す）
 - **FR-023**: Sidebar は `Layers → Quick → Active Work` の順で表示し、伸縮する Active Work agent list が Quick 操作導線を画面外へ押し下げない。（廃止、2026-12-26 に明記：左の帯（Layers、Quick、Active Work）は無い。どの画面でも同じ左の案内を使う。後継は specs/gui/gui-full-refresh.md の FR-009・FR-011。削除せず明記して残す）
-- **FR-024**: テーマ切替 UI は AUTO / DARK / LIGHT を並列表示する 3 択 segmented control とする。サイクル方式は採用しない。各ボタンは `aria-pressed` を排他的に持ち、現在の preference を視覚的に明示する。`role="group"` でラップし、左右矢印キーで focus 移動、Enter/Space で確定する。AUTO 選択時は副次インジケータ（`▮` / `▯`）で effective theme を読み取れる。
+- **FR-024**: テーマ切替 UI は AUTO / DARK / LIGHT を並列表示する 3 択 segmented control とする。サイクル方式は採用しない。各ボタンは `aria-pressed` を排他的に持ち、現在の preference を視覚的に明示する。`role="group"` でラップし、左右矢印キーで focus 移動、Enter/Space で確定する。AUTO のボタンの副次インジケータ（暗い時は塗った丸、明るい時は輪）で effective theme を読み取れる。印は文字でなく CSS で描き、字体に形が無い環境でも同じに見えるようにする。
 - **FR-025**: 全ペイント可能領域（Project Bar / Sidebar Layers / Quick / Active Work / Branches / Agent window chrome / Floating actions / Board / Dialog / Modal / Drawer / Toast / Hotkey overlay）は `var(--color-*)` トークン経由でのみ前景・背景を指定する。インラインや hex/rgb のハードコードは禁止し、harness の `REQUIRED_PAIRS` は当該コンポーネントが実際に使う前景・背景ペアを網羅する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-026**: Light テーマは WCAG text contrast だけでなく、surface stack (`canvas` / `surface` / `surface-elevated`)、通常/強調 border、active tint の視覚分離を token-level regression test で保証する。既存 token 名は維持し、値の調整で改善する。
 - **FR-027**: Developer readability defaults として既存 Mona Sans / Hubot Sans / JetBrains Mono stack を維持しつつ、UI の最小 typography token は `--type-xs >= 0.75rem`、`--type-sm >= 0.875rem` とし、mono utility / counters / terminal の line-height は 1.4 以上（xterm は 1.25 以上）を既定にする。
@@ -411,3 +411,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v21 r1（2026-12-27、#7007、全画面の確かめ）：意味変更。キーボードだけ、画面読み上げ、狭い幅、大きい文字で使うための決まりを、FR-081〜FR-087・AC-099〜AC-105 に書いた。
 - v22 r1（2026-12-27、#7007）：意味変更。本文の字と行の間、画面の題、控えめな文字の色、入力欄の地を、モックの値にそろえた（FR-088・AC-106）。
 - v22 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 10 件に、置き換えの印を付けた（AC-021、AC-023、AC-026〜AC-030、AC-052、AC-069、AC-074）。
+- v23 r1（2026-12-28、Windows の実機で見つけた事）：意味変更。AUTO の副次インジケータを、文字（`▮` / `▯`）から、描いた丸と輪に替えた（FR-024）。Windows では、字体に無い字の代わりの四角に見えた。

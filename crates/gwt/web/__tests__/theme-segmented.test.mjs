@@ -157,11 +157,12 @@ test("AUTO option exposes an effective indicator that follows getEffective()", (
 
   const indicator = doc.getElementById("op-theme-effective-indicator");
   assert.ok(indicator, "AUTO option must expose an effective indicator span");
-  assert.equal(indicator.textContent, "▯", "light effective renders the unfilled glyph");
+  assert.equal(indicator.dataset.effective, "light");
+  assert.equal(indicator.textContent, "", "the mark is drawn, so no font has to hold it");
 
   const group = doc.getElementById("op-theme-toggle");
   assert.equal(group.getAttribute("aria-label"), "Theme: auto (currently light)");
   mgr._setEffective("dark");
   assert.equal(group.getAttribute("aria-label"), "Theme: auto (currently dark)");
-  assert.equal(indicator.textContent, "▮", "dark effective renders the filled glyph");
+  assert.equal(indicator.dataset.effective, "dark");
 });

@@ -343,6 +343,7 @@ fn commit_scheduler_preparations(
                             Err(error) => ("rpc_pipeline_error", error.as_str()),
                             Ok(Outcome::Runtime(..)) => ("runtime", ""),
                             Ok(Outcome::RetainedManualFailure(failure)) => ("retained_manual_failure", failure.detail.as_str()),
+                            Ok(Outcome::Withdrawn) => ("withdrawn", ""),
                             Ok(Outcome::MonitorFailureClosed { detail }) => ("monitor_failure_closed", detail.as_str()),
                             Ok(Outcome::CompensatedFailure(failure)) => ("compensated_failure", failure.error.as_str()),
                             Ok(Outcome::Failed { failure, .. }) => ("failed", failure.detail.as_str()),
@@ -11544,4 +11545,80 @@ fn quit_does_not_wait_for_the_held_records_of_a_refused_launch() {
         // Past the refusal and the cleanup that is refused with it.
         Some(Duration::from_secs(9)),
     );
+}
+
+/// A person who stops the project while an agent is still being prepared takes
+/// its delivery back. That launch ends without a failure.
+#[test]
+fn a_launch_whose_delivery_was_taken_back_ends_without_a_failure() {
+    use gwt::project_runtime::{
+        events::{OwnerCommand, OwnerEvent},
+        launch_payload::OwnerLaunchMetadata,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery_id) =
+        owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&root);
+    let mut monitor = gwt::SchedulerState::with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).unwrap(),
+    );
+    let launch = monitor.launch_identity(42);
+    let stopped = monitor.stop_only(
+        &gwt::scheduler::SchedulerStopTarget {
+            issue_number: 42,
+            claim_id: launch.claim_id,
+            delivery_id: launch.delivery_id,
+            window_id: launch.window_id,
+        },
+        "a person stopped everything",
+        "2026-12-28T00:00:00Z",
+    );
+    let left = monitor.prefs();
+    assert!(
+        left.pending_launch_deliveries.is_empty(),
+        "the stop took the delivery back: {stopped:?}"
+    );
+    gwt::save_scheduler_prefs(&prefs_path, &left).unwrap();
+    let mut events = owner.subscribe();
+    let id = owner.pane_id("agent");
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(root.clone());
+    feedback.scheduler_delivery_id = delivery_id;
+    let mut config = super::pane_control_tests::control_launch_config(&root, 42);
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    let outcome = owner_fixture_block_on(owner.client().command(OwnerCommand::LaunchAgent {
+        id: id.clone(),
+        operation_id: "launch-after-a-stop".into(),
+        tab_id: id.split_once("::").unwrap().0.into(),
+        config: Box::new(config),
+        metadata: Box::new(OwnerLaunchMetadata {
+            launch_feedback_context: Some(feedback),
+            ..Default::default()
+        }),
+        cols: 80,
+        rows: 24,
+    }));
+    assert_eq!(
+        outcome.expect("the owner settled the launch")["monitor_failure_closed"]["withdrawn"],
+        true
+    );
+    let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, OwnerEvent::LaunchFailed { .. })),
+        "nothing failed"
+    );
+    assert!(
+        events.iter().any(
+            |event| matches!(event, OwnerEvent::WindowRemoved { id: removed, .. } if removed == &id)
+        ),
+        "its window goes"
+    );
+    owner_fixture_block_on(owner.shutdown());
 }

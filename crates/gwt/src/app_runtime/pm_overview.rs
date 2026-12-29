@@ -84,7 +84,7 @@ impl AppRuntime {
         }
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
-        let spawned = self.blocking_tasks.try_spawn(move || {
+        let spawned = self.blocking_tasks.try_spawn_reading(move || {
             let whole = |(row, root): (PmRow, PathBuf)| with_start_block(row, &root);
             let mut overall = overall.map(whole);
             if let Some(row) = &mut overall {

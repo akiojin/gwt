@@ -18,7 +18,7 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
         let reply_client = client_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
+        let spawn = self.blocking_tasks.try_spawn_reading(move || {
             let event = specs_reply(&project_root, request_id, spec.as_deref());
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &reply_client,

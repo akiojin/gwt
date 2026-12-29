@@ -865,8 +865,10 @@ mod tests {
         let path = temp.path().join("session-state.json");
 
         {
-            let dispatcher =
-                PersistDispatcher::new(&BlockingTaskSpawner::tokio(runtime.handle().clone()));
+            let dispatcher = PersistDispatcher::new(&BlockingTaskSpawner::tokio(
+                runtime.handle().clone(),
+                Arc::default(),
+            ));
             for index in 0..25 {
                 dispatcher.enqueue(PersistSnapshot {
                     session_path: path.clone(),

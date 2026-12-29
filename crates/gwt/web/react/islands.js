@@ -19848,7 +19848,15 @@ function ThemeToggle({ store, onSelect }) {
       onKeyDown: (event) => handleKey(event, index),
       children: value === "auto" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-theme-toggle__label", children: "AUTO" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-theme-toggle__indicator", id: "op-theme-effective-indicator", "aria-hidden": "true", children: effective === "dark" ? "▮" : "▯" })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "span",
+          {
+            className: "op-theme-toggle__indicator",
+            id: "op-theme-effective-indicator",
+            "data-effective": effective,
+            "aria-hidden": "true"
+          }
+        )
       ] }) : value.toUpperCase()
     },
     value

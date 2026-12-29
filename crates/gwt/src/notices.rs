@@ -467,6 +467,10 @@ fn cause(text: &str) -> String {
     static STEERING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?-u:(Issue #\d+ steering requested) \(\d+\):)").expect("steering pattern")
     });
+    // The values in it change with every try.
+    if is_record_conflict(text) {
+        return "record-conflict".to_owned();
+    }
     let text = TIME.replace_all(text.trim(), "<time>");
     let text = SPAN.replace_all(&text, "<duration>");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -590,7 +594,20 @@ fn sign_in_reason(text: &str) -> Option<&str> {
     Some(text[start..].trim())
 }
 
+/// gwt's record of a project was changed outside of it. The text names inner
+/// values and a command for agents; a person only opens the project.
+const RECORD_CONFLICT: &str = "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.";
+
+fn is_record_conflict(text: &str) -> bool {
+    ["Agent mirror conflict", "Agent recovery floor conflict"]
+        .iter()
+        .any(|conflict| text.contains(conflict))
+}
+
 fn failure_message(text: &str) -> String {
+    if is_record_conflict(text) {
+        return RECORD_CONFLICT.to_owned();
+    }
     if let Some((said, _)) = closed_window(text) {
         return said.to_owned();
     }
@@ -830,7 +847,7 @@ impl NoticeList {
         );
         row.title = waits.then(|| HANDED_BACK.to_owned());
         let details = closed_window(text).map_or(text, |(_, cause)| cause);
-        row.set_details((failed || reworded).then_some(details));
+        row.set_details(((failed || reworded) && !is_record_conflict(text)).then_some(details));
         row.issue_number = issue_number;
         // The same stall, and one more try to start the same issue, are no
         // news once they were read.
@@ -977,6 +994,17 @@ impl NoticeList {
                 .filter(|text| !text.is_empty())
         };
         let (last_error, blackout) = (told(last_error), told(blackout));
+        if !last_error.as_deref().is_some_and(is_record_conflict) {
+            // A project that reports its tasks could read its record.
+            self.update(|row| {
+                let ends = row.project_key.as_ref() == Some(&project_key)
+                    && row.message == RECORD_CONFLICT
+                    && !row.resolved;
+                row.resolved |= ends;
+                row.unread &= !ends;
+                ends
+            });
+        }
         let first = !self.standing.contains_key(&project_key);
         let mut standing = self.standing.remove(&project_key).unwrap_or_default();
         let blackout_row = row_id(Some(&project_key), &["issues-blackout"]);
@@ -1067,7 +1095,7 @@ impl NoticeList {
                         failure_message(text),
                         now,
                     );
-                    row.set_details(Some(text));
+                    row.set_details((!is_record_conflict(text)).then_some(text));
                     row.state = Some(NoticeState::IssuesFailure);
                     self.record(row);
                 }
@@ -1228,7 +1256,13 @@ impl NoticeList {
             now,
         );
         row.title = Some(title.to_owned());
-        row.set_details(detail.as_deref());
+        row.set_details(detail.as_deref().map(|text| {
+            if is_record_conflict(text) {
+                RECORD_CONFLICT
+            } else {
+                text
+            }
+        }));
         row.issue_number = agent.issue_number;
         row.window_id = Some(window_id.to_owned());
         if reason.is_some() {

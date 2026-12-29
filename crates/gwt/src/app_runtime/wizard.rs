@@ -4462,7 +4462,7 @@ impl AppRuntime {
             let live_sessions = self.live_sessions_for_branch(&context.tab_id, &branch);
             let proxy = self.proxy.clone();
             self.scheduler_launch_queue[index].prefetch = SchedulerFactsPrefetch::Pending(token);
-            if self.blocking_tasks.try_spawn(move || {
+            if self.blocking_tasks.try_spawn_reading(move || {
                 let _span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_facts_prefetch", issue_number = request.issue_number, delivery_id = request.delivery_id.as_deref().unwrap_or("none")).entered();
                 let mut phase_started = std::time::Instant::now();
                 // This worker performs reads only. The normal head worker owns

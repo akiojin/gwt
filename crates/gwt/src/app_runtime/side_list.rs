@@ -182,7 +182,7 @@ impl AppRuntime {
         };
         let (root, client) = (context.project_root.clone(), client_id.clone());
         let proxy = self.proxy.for_project(context.clone());
-        let started = self.blocking_tasks.try_spawn(move || {
+        let started = self.blocking_tasks.try_spawn_reading(move || {
             let event = answer(project_pictures::in_repository(&root));
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client, event,

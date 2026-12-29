@@ -852,7 +852,7 @@ impl AppRuntime {
         let agent_cache = self.launch_wizard_cache.clone();
         let proxy = self.proxy.clone();
         let (reply_to, asked) = (client_id.to_owned(), (address.clone(), company.clone()));
-        match self.blocking_tasks.try_spawn(move || {
+        match self.blocking_tasks.try_spawn_reading(move || {
             let look = place(&address, company.as_deref()).and_then(|place| {
                 model_servers::look(place, key.as_ref().map(SecretInput::expose))
             });

@@ -39,7 +39,7 @@ impl AppRuntime {
         let scan = self.waiting_decisions.asked;
         let proxy = self.proxy.clone();
         let before = self.waiting_decisions.tasks.clone();
-        let _ = self.blocking_tasks.try_spawn(move || {
+        let _ = self.blocking_tasks.try_spawn_reading(move || {
             if gwt::overall_pm::enabled() {
                 roots.entry(gwt::overall_pm::home_root()).or_default();
             }

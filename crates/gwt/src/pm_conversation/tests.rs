@@ -175,6 +175,34 @@ fn codex_uses_response_items_only_and_deduplicates_item_ids() {
     );
 }
 
+/// Codex puts the text of a skill into the conversation in a person's name.
+#[test]
+fn codex_context_is_not_what_the_person_said() {
+    let said = |id: &str, texts: &[&str]| {
+        json!({"type":"response_item","payload":{"type":"message","id":id,"role":"user",
+            "content": texts.iter().map(|text| json!({"type":"input_text","text":text})).collect::<Vec<_>>()}})
+    };
+    let skill = "<skill>\n<name>gwt-pm</name>\n<path>C:\\skills\\gwt-pm\\SKILL.md</path>\n---\nInternal steps.\n</skill>";
+    let result = parse(
+        AgentId::Codex,
+        &[
+            codex_meta(),
+            said("rules", &["# AGENTS.md instructions for C:\\work\n\n<INSTRUCTIONS>\nRules\n</INSTRUCTIONS>"]),
+            said("skill", &[skill]),
+            said("both", &["<environment_context>\n</environment_context>", "Start the first task"]),
+            said("about", &["<skill> does not load. Why?"]),
+        ],
+    );
+    assert_eq!(
+        result
+            .messages
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Start the first task", "<skill> does not load. Why?"]
+    );
+}
+
 #[test]
 fn codex_excludes_explicit_nonhuman_origins() {
     let row = json!({"type":"response_item","payload":{"type":"message","id":"human",
