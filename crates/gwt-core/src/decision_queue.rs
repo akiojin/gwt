@@ -1256,13 +1256,14 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
     })
 }
 
-/// Say where an answer was written down. `by_waiter` is a session that is not
-/// the PM: it may only speak for a decision it waited on.
+/// Say where an answer was written down. A session that is not the PM may only
+/// speak for a decision it waited on: `waited` says so of the sessions it is or
+/// carries on.
 pub fn record(
     repo_path: &Path,
     id: &str,
     outcome: RecordOutcome,
-    by_waiter: Option<&str>,
+    waited: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DecisionItem> {
     let (RecordOutcome::Place(text) | RecordOutcome::Unneeded(text)) = &outcome;
     if text.trim().is_empty() || text.len() > MAX_RECORD_BYTES || text.contains('\n') {
@@ -1273,10 +1274,10 @@ pub fn record(
     update(repo_path, |queue| {
         let index = resolve_merged(queue, id)?;
         let waits = |item: &DecisionItem| {
-            by_waiter.is_none_or(|session| {
-                item.waiters.iter().any(|waiter| {
-                    matches!(waiter, Waiter::Session { session_id } if session_id == session)
-                })
+            waited.is_none_or(|waited| {
+                item.waiters.iter().any(
+                    |waiter| matches!(waiter, Waiter::Session { session_id } if waited(session_id)),
+                )
             })
         };
         let item = &mut queue.items[index];
@@ -2681,13 +2682,13 @@ mod tests {
         assert!(asks(&storage) && !asks(&technical));
 
         for refused in [
-            record(&repo, &storage, place("#7742"), Some("two")),
+            record(&repo, &storage, place("#7742"), Some(&|id| id == "two")),
             record(&repo, &storage, place("  "), None),
             record(&repo, &storage, place("a\nb"), None),
         ] {
             assert!(refused.is_err());
         }
-        record(&repo, &storage, place("#7742"), Some("one")).unwrap();
+        record(&repo, &storage, place("#7742"), Some(&|id| id == "one")).unwrap();
         let why = RecordOutcome::Unneeded("The spec says so already".into());
         record(&repo, &format, why.clone(), None).unwrap();
         let queue = snapshot(&repo).unwrap();

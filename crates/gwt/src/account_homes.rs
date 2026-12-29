@@ -1180,8 +1180,44 @@ pub(crate) fn claude_conversation_owner_matches(
 
 /// Called after validating the selected account's managed home. Previously
 /// enrolled accounts may still have the original shared history link.
-pub(crate) fn prepare_claude_history(home: &Path) -> io::Result<()> {
-    private_claude_projects(&user_home()?, home)
+pub(crate) fn prepare_claude_home(home: &Path) -> io::Result<()> {
+    let user_home = user_home()?;
+    private_claude_projects(&user_home, home)?;
+    skip_the_welcome_seen_before(&user_home, home)
+}
+
+/// The first screens of Claude Code (its welcome and the choice of a text
+/// style) wait for a key, in every home it has not run in. The person went
+/// through them in their usual home, so an added account goes on where nobody
+/// watches. Only these answers are taken over: what a folder may do, a sign-in
+/// and terms are asked for each account.
+fn skip_the_welcome_seen_before(user_home: &Path, home: &Path) -> io::Result<()> {
+    const WELCOME: [&str; 3] = ["hasCompletedOnboarding", "lastOnboardingVersion", "theme"];
+    let path = home.join(".claude.json");
+    let mut state = match fs::read(&path) {
+        // A file that Claude Code can't read either is left to it.
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(state)) => state,
+            _ => return Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error),
+    };
+    if state.get(WELCOME[0]) == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let Some(usual) = read_json(&user_home.join(".claude.json"))
+        .filter(|usual| usual[WELCOME[0]] == Value::Bool(true))
+    else {
+        return Ok(());
+    };
+    for name in WELCOME {
+        if let Some(answer) = usual.get(name) {
+            state.insert(name.to_string(), answer.clone());
+        }
+    }
+    let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic_private(&path, &body)
 }
 
 fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
@@ -1403,6 +1439,52 @@ fn copy_shared(source: &Path, destination: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_account_skips_only_the_welcome_the_person_saw() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().join("added");
+        fs::create_dir(&home).unwrap();
+        let write = |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap();
+        let of = |path: &Path| read_json(path).unwrap();
+        let (usual, own) = (user.path().join(".claude.json"), home.join(".claude.json"));
+
+        // Nobody saw it yet, so Claude Code still shows it.
+        write(usual.clone(), serde_json::json!({"theme": "dark"}));
+        skip_the_welcome_seen_before(user.path(), &home).unwrap();
+        assert!(!own.exists());
+
+        write(
+            usual.clone(),
+            serde_json::json!({
+                "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+                "oauthAccount": {"accountUuid": "one"}, "primaryApiKey": "fixture-key",
+                "customApiKeyResponses": {"approved": ["fixture"]},
+                "bypassPermissionsModeAccepted": true,
+                "projects": {"/work": {"hasTrustDialogAccepted": true}},
+            }),
+        );
+        let account = serde_json::json!({"accountUuid": "two"});
+        write(own.clone(), serde_json::json!({"oauthAccount": account}));
+        skip_the_welcome_seen_before(user.path(), &home).unwrap();
+        let expected = serde_json::json!({
+            "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+            "oauthAccount": account,
+        });
+        assert_eq!(of(&own), expected);
+
+        // Later choices in either home stay as they are.
+        write(
+            own.clone(),
+            serde_json::json!({"hasCompletedOnboarding": true, "theme": "light"}),
+        );
+        skip_the_welcome_seen_before(user.path(), &home).unwrap();
+        assert_eq!(of(&own)["theme"], "light");
+
+        fs::write(&own, "not json").unwrap();
+        skip_the_welcome_seen_before(user.path(), &home).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "not json");
+    }
 
     #[test]
     fn login_uses_the_account_home_and_clears_inherited_credentials() {

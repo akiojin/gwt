@@ -9,7 +9,10 @@ use gwt_core::timestamp::UtcTimestamp;
 
 use super::agent_dispatch::OwnerWindowRegistry;
 use super::installation::OwnerSavedSessionRestore;
-use crate::{cli::action_obligation, pm_conversation::broken_off::last_turn_was_broken_off};
+use crate::{
+    cli::action_obligation, pm_conversation::broken_off::last_turn_was_broken_off,
+    window_registry::WorkedAtEnd,
+};
 
 const GO_ON: &str = "[gwt] gwt ended while you worked, and has opened this conversation again. Go on where it stopped, and do not repeat what is done.";
 
@@ -21,10 +24,16 @@ pub(super) fn remember_who_worked(root: &Path, registry: &OwnerWindowRegistry) {
     else {
         return;
     };
-    let worked = saved.windows.into_iter().filter(|row| {
-        row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+    let worked = saved.windows.into_iter().filter_map(|row| {
+        let how = match row.status {
+            _ if !row.preset.is_agent_terminal() => return None,
+            _ if row.at_limit => WorkedAtEnd::AtALimit,
+            crate::WindowProcessStatus::Running => WorkedAtEnd::InATurn,
+            _ => return None,
+        };
+        Some((row.session_id?, how))
     });
-    registry.set_worked_at_end(worked.filter_map(|row| row.session_id).collect());
+    registry.set_worked_at_end(worked.collect());
 }
 
 /// The words are a part of the start itself, so one start says them once, and
@@ -41,14 +50,15 @@ pub(super) fn words_after_the_end_of_gwt(
         && !source.review_dispatch
         && source.launch_route == LaunchRoute::Autonomous
         && config.session_mode == SessionMode::Resume;
-    // A window that waited for an answer, for a limit or for a sign-in says so,
-    // also when the last hook was from inside a turn.
-    let worked = restore
-        .registry
-        .lock()
-        .is_ok_and(|mut registry| registry.take_worked_at_end(&source.id));
-    let at_work = worked
-        && source.cut_off_at_work()
+    // A window that waited for an answer or for a sign-in says so, also when
+    // the last hook was from inside a turn. One that waited for a limit goes on
+    // like any other: refused once more, it waits as it did before.
+    let worked = (restore.registry.lock().ok())
+        .and_then(|mut registry| registry.take_worked_at_end(&source.id));
+    let waited_for_a_limit = worked == Some(WorkedAtEnd::AtALimit);
+    let at_work = worked.is_some()
+        && (waited_for_a_limit || source.cut_off_at_work())
+        && source.restore_window_on_startup
         && action_obligation::paused_since(&source.worktree_path, &source.id).is_none()
         && !last_turn_was_broken_off(source);
     if !task_opened_again || !at_work {
@@ -57,13 +67,14 @@ pub(super) fn words_after_the_end_of_gwt(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root)).ok()?;
     let now = UtcTimestamp::now();
-    let at_limit = crate::conversation_move::is_at_limit(&source.id, now)
-        || prefs
-            .provider_quota_holds
-            .get(source.agent_id.command())
-            .is_some_and(|until| {
-                UtcTimestamp::parse_rfc3339(until).is_none_or(|until| until > now)
-            });
+    let at_limit = !waited_for_a_limit
+        && (crate::conversation_move::is_at_limit(&source.id, now)
+            || prefs
+                .provider_quota_holds
+                .get(source.agent_id.command())
+                .is_some_and(|until| {
+                    UtcTimestamp::parse_rfc3339(until).is_none_or(|until| until > now)
+                }));
     let stopping = prefs.task_stops.contains_key(&issue)
         || prefs
             .monitor_runtime_stop_requests
@@ -86,6 +97,7 @@ mod tests {
     struct Seat {
         root: tempfile::TempDir,
         window: WindowProcessStatus,
+        at_limit: bool,
         restore: OwnerSavedSessionRestore,
         config: LaunchConfig,
         prefs: crate::SchedulerPrefs,
@@ -136,6 +148,7 @@ mod tests {
                     ..Default::default()
                 },
                 window: WindowProcessStatus::Running,
+                at_limit: false,
                 root,
             }
         }
@@ -148,7 +161,7 @@ mod tests {
                     "id": "agent-1", "title": "Claude Code", "preset": "agent",
                     "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
                     "z_index": 1, "status": self.window, "agent_id": "claude",
-                    "session_id": self.restore.source.id,
+                    "session_id": self.restore.source.id, "at_limit": self.at_limit,
                 }],
                 "next_z_index": 2,
             }))
@@ -214,6 +227,22 @@ mod tests {
         // The opened conversation has not worked yet when gwt ends again.
         seat.restore.source.record_hook_event("SessionStart");
         assert_eq!(seat.words(), None);
+    }
+
+    /// Nobody else wakes it once the limit has ended.
+    #[test]
+    fn an_agent_that_waited_for_a_limit_is_told_to_go_on() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut seat = Seat::cut_off();
+        (seat.window, seat.at_limit) = (WindowProcessStatus::Waiting, true);
+        // The account that took it over had not heard of the work yet.
+        seat.restore.source.record_hook_event("SessionStart");
+        let holds = &mut seat.prefs.provider_quota_holds;
+        holds.insert("claude".into(), "9999-12-31T23:59:59Z".into());
+        assert_eq!(seat.words().as_deref(), Some(GO_ON));
+        seat.prefs.enabled = false;
+        assert_eq!(seat.words(), None, "Run automatically is off");
     }
 
     #[test]
