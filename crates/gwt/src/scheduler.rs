@@ -27414,14 +27414,23 @@ impl SchedulerState {
             .is_some_and(|release| release.operator_requested || release.reason == SIGNED_IN_AGAIN)
     }
 
-    /// The task was put back, and until the next scan nothing says that the
-    /// agent in this window goes on with it. No other launch has begun.
-    pub(crate) fn put_back_agent_is_not_found_yet(
+    /// The sign-in that ended at `since` stopped the agent in this window after
+    /// its task was put back, and before the next scan found that agent. An
+    /// older end is the one that the task was put back from.
+    pub(crate) fn put_back_agent_lost_its_sign_in(
         &self,
         issue_number: u64,
         window_id: &str,
+        since: &str,
     ) -> bool {
+        let time = gwt_core::timestamp::UtcTimestamp::parse_rfc3339;
         self.put_back_with_its_agent_open(issue_number)
+            && self
+                .released_failures
+                .get(&issue_number)
+                .and_then(|release| time(&release.released_at))
+                .zip(time(since))
+                .is_some_and(|(put_back, ended)| ended > put_back)
             && self.launch_bindings.get(window_id) == Some(&issue_number)
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
@@ -27441,9 +27450,7 @@ impl SchedulerState {
 
     /// What that agent reports says that it is there.
     pub(crate) fn find_put_back_agent(&mut self, issue_number: u64, window_id: &str) {
-        if self.put_back_agent_is_not_found_yet(issue_number, window_id) {
-            self.readopt_live_launch(issue_number, window_id);
-        }
+        self.readopt_live_launch(issue_number, window_id);
     }
 
     fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
