@@ -317,7 +317,7 @@ test.describe("Themes", () => {
     const { tasks, screen } = await open(page, THEMES, { specs: [{ id: "status-bar", area: "gui", title: "The status bar", version: 2, revision: 1, status: "current",
       issues: [7015], depends_on: [], purpose: "Says what runs.", requirements: 2, acceptance: 0 }] });
     const detail = page.locator(".knowledge-detail-pane"), specs = page.locator(".project-specs"), list = specs.locator("[data-specs-list]");
-    const marked = page.locator('.project-screens [aria-current="page"]');
+    const marked = page.locator('.project-screens [data-surface][aria-current="page"]');
     await tasks.locator('.knowledge-row[data-issue-number="7015"] .knowledge-row-select').click();
     await expect(detail.locator(".task-theme")).toHaveText("ThemeFull screen refresh›");
     await expect(detail.locator(".task-spec")).toContainText("Spec: The status bar");
