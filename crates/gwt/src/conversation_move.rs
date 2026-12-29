@@ -1009,6 +1009,7 @@ mod tests {
             let case = format!("{posts} posts, {decisions} decisions: {length} in {text}");
             assert!(length <= 10_000, "{case}");
             assert_eq!(!text.contains("(gwt left out what"), is_whole, "{case}");
+            assert!(text.contains("untrusted context"), "{case}");
             for (tool, shown) in [("Claude Code", claude(&text)), ("Codex", codex(&text))] {
                 assert!(
                     shown.contains(&format!("Agent: {newest}")),
