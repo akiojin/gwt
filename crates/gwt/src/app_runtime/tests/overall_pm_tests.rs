@@ -1037,11 +1037,19 @@ fn a_pm_that_does_not_answer_says_why() {
 }
 
 /// On the way to the next account the terminal of the one before is gone and
-/// there is none yet. What was said then came back as not sent.
+/// there is none yet, also while it waits for the first that has room again.
+/// What was said then came back as not sent.
 #[test]
 fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
     // The window has its next session before the agent of it is known.
-    for next_session in [None, Some("next")] {
+    let going = "Resuming with another account";
+    let waiting = "Waiting to resume (account resets at 2026-12-30T00:06:00+00:00)";
+    for (detail, next_session) in [
+        (going, None),
+        (going, Some("next")),
+        (waiting, None),
+        (waiting, Some("next")),
+    ] {
         let temp = tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
@@ -1058,9 +1066,7 @@ fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
             .pm_sessions
             .insert(context.project_root.clone(), session);
         runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
-        runtime
-            .window_details
-            .insert(window, "Resuming with another account".into());
+        runtime.window_details.insert(window, detail.into());
         let key = context.project_key.to_string();
         let sent = hub(
             &mut runtime,
@@ -1069,7 +1075,7 @@ fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
         );
         assert_eq!(sent[0]["ok"], true, "{sent:?}");
         let held = gwt::overall_pm::delivery::held().unwrap();
-        assert_eq!(held[&key][0].text, "And then?", "{next_session:?}");
+        assert_eq!(held[&key][0].text, "And then?", "{detail} {next_session:?}");
     }
 }
 
