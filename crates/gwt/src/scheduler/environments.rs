@@ -717,6 +717,15 @@ impl SchedulerPrefs {
     /// Why each of the project's tools cannot start this Issue now; empty when
     /// one can. The level is never changed instead.
     pub fn unavailable_tools_reason(&self, issue_number: u64) -> String {
+        self.unavailable_tools_reason_with(issue_number, |_| false)
+    }
+
+    /// The same, where a tool with room may be signed out.
+    pub fn unavailable_tools_reason_with(
+        &self,
+        issue_number: u64,
+        signed_out: impl Fn(&str) -> bool,
+    ) -> String {
         if let Err(error) = execution_environments::load_for_work() {
             return format!(
                 "gwt cannot read its list of tools and accounts, {}: {error}. Repair the file, or \
@@ -726,7 +735,14 @@ impl SchedulerPrefs {
         }
         self.tools_for_issue(issue_number)
             .into_iter()
-            .map(|(_, reason)| reason)
+            .map(|(tool, reason)| {
+                if !signed_out(&tool) {
+                    return reason;
+                }
+                let name = gwt_agent::resolve_agent_id(&tool)
+                    .map_or(tool.clone(), |agent| agent.display_name().to_string());
+                Some(format!("{name} is signed out"))
+            })
             .collect::<Option<Vec<_>>>()
             .map(|reasons| reasons.join("; "))
             .unwrap_or_default()
@@ -769,10 +785,8 @@ impl SchedulerPrefs {
                 .or_else(|| {
                     let reset = hold_reset_after(&holds, tool, now)?;
                     Some(match reset == super::PROVIDER_QUOTA_UNKNOWN_RESET_AT {
-                        true => {
-                            format!("{name} refused the last work and gave no time to wait for")
-                        }
-                        false => format!("{name} is at its usage limit until {reset}"),
+                        true => format!("{name} {REFUSED_WITHOUT_A_TIME}"),
+                        false => format!("{name} {AT_ITS_LIMIT} until {reset}"),
                     })
                 })
                 .or_else(|| {
@@ -783,12 +797,9 @@ impl SchedulerPrefs {
                         .map(|reset| format!(" until {}", reset.to_rfc3339()))
                         .unwrap_or_default();
                     Some(if room.left <= 0.0 {
-                        format!("{name} has nothing left of the limit for this model{until}")
+                        format!("{name} {NOTHING_LEFT}{until}")
                     } else {
-                        format!(
-                            "{name} has {:.0}% left, which is kept for the Project Manager{until}",
-                            room.left
-                        )
+                        format!("{name} has {:.0}% {KEPT_FOR_THE_PM}{until}", room.left)
                     })
                 })
         };
