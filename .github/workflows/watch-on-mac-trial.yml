@@ -22,7 +22,7 @@ jobs:
           git add -A && git commit -qm one
           for i in $(seq 600); do git worktree add -q --detach "../w$i"; done
           sleep 3
-          perl "$GITHUB_WORKSPACE/.github/trial/bulk-check.pl" "$RUNNER_TEMP/p/main"
+          python3 -I "$GITHUB_WORKSPACE/.github/trial/bulk-check.py" "$RUNNER_TEMP/p/main"
           sudo purge
-          perl "$GITHUB_WORKSPACE/.github/trial/bulk-check.pl" "$RUNNER_TEMP/p/w7"
+          python3 -I "$GITHUB_WORKSPACE/.github/trial/bulk-check.py" "$RUNNER_TEMP/p/w7"
           git -C ../w7 status --short | head
