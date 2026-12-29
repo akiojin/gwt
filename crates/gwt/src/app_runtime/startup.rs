@@ -1508,16 +1508,6 @@ pub(super) fn reap_defunct_active_generations(
     )
 }
 
-/// A seat whose every account is at its limit has no process, and goes on with
-/// this very work once one has room again.
-fn waits_at_a_limit(worktree: &Path, session_id: &str) -> bool {
-    let path = gwt::persistence::workspace_state_path(worktree);
-    gwt::load_workspace_state(&path).is_ok_and(|saved| {
-        let mut rows = saved.windows.iter();
-        rows.any(|row| row.at_limit && row.session_id.as_deref() == Some(session_id))
-    })
-}
-
 /// [`reap_defunct_active_generations`] for a caller with its own way to look
 /// at the owners.
 pub(super) fn reap_inspected_generations(
@@ -1599,7 +1589,7 @@ pub(super) fn reap_inspected_generations(
             summary.unchanged += 1;
             continue;
         }
-        if waits_at_a_limit(&candidate.worktree, &candidate.session_id) {
+        if gwt::persistence::waits_at_a_limit(&candidate.worktree, &candidate.session_id) {
             summary.protected += 1;
             continue;
         }

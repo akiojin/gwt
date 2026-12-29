@@ -267,6 +267,12 @@ type CodexOwners = HashMap<String, Vec<(UtcTimestamp, Option<String>)>>;
 
 fn codex_owners(sessions: &[Arc<gwt_agent::Session>]) -> CodexOwners {
     let mut owners = CodexOwners::new();
+    let with_a_home: HashSet<&str> = sessions
+        .iter()
+        .filter_map(|session| session.execution_account.as_ref())
+        .filter(|account| account.credential_home.is_some())
+        .map(|account| account.account_id.as_str())
+        .collect();
     for session in sessions {
         if session_provider(&session.agent_id) != Some(UsageProvider::Codex) {
             continue;
@@ -284,6 +290,13 @@ fn codex_owners(sessions: &[Arc<gwt_agent::Session>]) -> CodexOwners {
         ) {
             let runs = owners.entry(id.clone()).or_default();
             runs.push((session.created_at, account.clone()));
+            // A gwt that starts again opens a conversation under the Session's
+            // own id, also on another account: only the switch tells of the
+            // one before.
+            if let Some(switch) = session.account_switches.first() {
+                let before = Some(&switch.from).filter(|id| with_a_home.contains(id.as_str()));
+                runs.push((UtcTimestamp::MIN, before.cloned()));
+            }
         }
     }
     owners.retain(|_, runs| runs.iter().any(|(_, account)| account.is_some()));
@@ -2472,6 +2485,21 @@ mod tests {
         transcript += &said(1, ago(50), 1780020000);
         let back = (Some(1.0), Some(ago(50)));
         assert_eq!(read(&transcript, &runs), [back, second]);
+
+        // gwt started again, and opened the conversation of the first account
+        // under its own Session on the second.
+        let mut opened = gwt_agent::Session::clone(&ran(ago(300), Some(&added_home)));
+        opened.account_switches.push(gwt_agent::AccountSwitch {
+            from: "codex".into(),
+            to: "codex-2".into(),
+            reason: gwt_agent::AccountSwitchReason::Manual,
+            at: ago(300),
+        });
+        let transcript = said(100, ago(400), 1780003600) + &said(100, ago(350), 1780003602);
+        assert_eq!(
+            read(&transcript, &[Arc::new(opened)]),
+            [at_its_limit, (None, None)]
+        );
     }
 
     // Issue #7841 AC-2: pool accounts of tools without an official usage

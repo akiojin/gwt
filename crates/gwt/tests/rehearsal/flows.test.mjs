@@ -15,11 +15,16 @@ import { open, sleep } from "./rig.mjs";
 const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodbye as well as hello";
 const NUMBER = 2; // The theme is #1.
 
+// The flows run side by side, and most of their time is waiting. Only the start
+// of a gwt keeps a machine busy, so they start one after another.
+let started = Promise.resolve();
+const afterTheOthers = work => { const own = started.then(work); started = own.catch(() => {}); return own; };
+
 async function walk(options, body) {
   const rig = await open(options), passed = [], began = Date.now();
   const step = async (name, work) => { const from = Date.now(); const value = await work(); passed.push(`${((Date.now() - began) / 1000).toFixed(0)}s  ${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   try {
-    await step("gwt starts and opens the project", async () => {
+    await afterTheOthers(() => step("gwt starts and opens the project", async () => {
       await rig.start();
       // The first one is opened last, so it is the page the person looks at.
       for (const name of (options.projects ?? ["rehearsal"]).toReversed()) {
@@ -30,7 +35,7 @@ async function walk(options, body) {
         await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000);
         rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
       }
-    });
+    }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
     await step("nothing stopped a stand-in part", () => assert.deepEqual(rig.lines("mistakes.jsonl"), []));
@@ -104,7 +109,8 @@ function watching(rig) {
       for (const said of rig.messages) {
         if (said.kind !== "side_list") continue;
         if (said.full) rows.clear();
-        for (const task of said.tasks) rows.set(task.issue_number, task);
+        for (const id of said.removed ?? []) rows.delete(id);
+        for (const task of said.tasks) rows.set(task.id, task);
       }
       return [...rows.values()].sort((a, b) => a.issue_number - b.issue_number);
     },
