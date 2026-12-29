@@ -248,10 +248,6 @@ impl OwnerState {
         let works_on_a_task = agent.feedback.is_some()
             || (agent.snapshot.launch_route == gwt_agent::LaunchRoute::Autonomous
                 && agent.snapshot.linked_issue_number.is_some());
-        // The Project Manager looks again at what waits for it.
-        let starts_the_pm =
-            crate::pm_registry::is_canonical_pm_worktree(&agent.snapshot.worktree_path)
-                .then(|| crate::pm_registry::pm_bootstrap_prompt(&agent.snapshot.agent_id));
         if self.account_switches.get(id).is_some_and(|state| {
             state.request.as_ref().is_some_and(|request| {
                 request.incarnation == runtime.incarnation
@@ -312,8 +308,7 @@ impl OwnerState {
             state.replay = if works_on_a_task {
                 Some("Please continue the work.\r".into())
             } else {
-                let submitted = state.input.submitted.clone();
-                submitted.or_else(|| starts_the_pm.map(str::to_owned))
+                state.input.submitted.clone()
             };
         }
         true
@@ -954,6 +949,9 @@ impl OwnerState {
         }
         let (reason, incarnation) = (request.reason, request.incarnation);
         let retired = state.retired.take().expect("closed account pane");
+        if reason == AccountSwitchReason::RateLimit && state.replay.is_none() {
+            state.replay = pm_start_that_was_refused(&retired.source, &account_id);
+        }
         state.request = None;
         state.next_check = None;
         let lineage = crate::project_execution_policy::session_lineage(&self.root, &retired.source);
@@ -1135,6 +1133,17 @@ impl OwnerState {
             }),
         });
     }
+}
+
+/// A Project Manager that was refused at its very start looks at what waits for
+/// it once there is room. Only a conversation opened as it is starts without
+/// these words.
+fn pm_start_that_was_refused(source: &gwt_agent::Session, account_id: &str) -> Option<String> {
+    use crate::conversation_move::{conversation_move, ConversationMove};
+    let tool = source.agent_id.command();
+    (crate::pm_registry::is_canonical_pm_worktree(&source.worktree_path)
+        && conversation_move(source, tool, Some(account_id), None) == ConversationMove::Resume)
+        .then(|| crate::pm_registry::pm_bootstrap_prompt(&source.agent_id).to_owned())
 }
 
 /// The signed-in accounts a switch may choose from. A quota refusal switches
