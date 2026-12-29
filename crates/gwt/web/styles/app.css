@@ -3369,11 +3369,11 @@ summary.profile-group-title:focus-visible {
   }
 }
 
-/* The cards rest above the footer, and above the composer of a screen that has
-   one: they never cover what sends a message. */
+/* The cards rest above the footer, and above the composer or the bar of buttons
+   that stays at the foot of a screen: they never cover what is pressed there. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
-  .gwt-home__composer, .task-talk__composer { anchor-name: --notice-composer; }
+  .gwt-home__composer, .task-talk__composer, .repo-screen__picked { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
