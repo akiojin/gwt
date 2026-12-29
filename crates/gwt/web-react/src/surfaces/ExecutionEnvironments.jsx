@@ -214,6 +214,11 @@ function Detail({ model, row, headingRef, actions }) {
               {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
             </>
           )}
+          {usage?.windows.some(window => window.forecast) ? (
+            <p className="exec-env__hint">
+              The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
+            </p>
+          ) : null}
           <LastLimit usage={usage} />
           {usage?.provider === "claude_code" ? (
             <>

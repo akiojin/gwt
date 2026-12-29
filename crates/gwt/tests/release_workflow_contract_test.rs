@@ -288,7 +288,8 @@ fn a_release_lists_its_specs_and_its_shipped_parts() {
         "- name: Publish GitHub Release",
         "No release assets were downloaded",
         "ASSETS+=(lists/gwt-spec-evidence.json lists/gwt-sbom.cdx.json)",
-        "$(cat spec-notes.txt)",
+        "cat spec-notes.txt",
+        "--tail spec-notes.txt",
         "gh release create",
     ]
     .map(|part| {
@@ -297,6 +298,25 @@ fn a_release_lists_its_specs_and_its_shipped_parts() {
             .unwrap_or_else(|| panic!("missing: {part}"))
     });
     assert!(order.is_sorted(), "out of order: {order:?}");
+}
+
+/// v9.187.0 would have had a text of 266 KB. As one argument the system refuses
+/// it, and GitHub refuses it too, both only after everything was built.
+#[test]
+fn a_long_changelog_does_not_stop_the_release_at_its_last_step() {
+    let workflow = release_workflow();
+    let publish = workflow
+        .split("- name: Publish GitHub Release")
+        .nth(1)
+        .and_then(|rest| rest.split("- name: ").next())
+        .unwrap();
+    assert!(publish.contains("--notes-file release-notes.md"));
+    assert!(
+        !publish.contains("--notes \""),
+        "the text must not be an argument"
+    );
+    let written = publish.find("python3 scripts/release_notes.py").unwrap();
+    assert!(written < publish.find("gh release create").unwrap());
 }
 
 /// The built files are run once before they ship, and must report the version
