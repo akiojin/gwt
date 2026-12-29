@@ -1114,6 +1114,14 @@ pub(crate) fn prepare_owner_saved_session_restore(
     Ok(())
 }
 
+pub struct UnsettledGenesisLaunch {
+    pub active: ActiveAgentSession,
+    pub genesis: MaterializedGenesisLaunch,
+    pub reason: &'static str,
+    /// What refused the spawn, without the cleanup that is still open.
+    pub refusal: String,
+}
+
 pub struct InstallAgentLaunchInput {
     pub auto_resume_source_session_id: Option<String>,
     pub auto_resume_source_snapshot: Option<gwt_agent::Session>,
@@ -1134,6 +1142,8 @@ pub struct InstallAgentLaunchInput {
     pub pending_pm_project_root: Option<PathBuf>,
     pub project_root: PathBuf,
     pub removed_genesis_session: Option<gwt_agent::SessionExecutionIdentity>,
+    /// A refused spawn whose first generation is still to be taken back.
+    pub unsettled_genesis: Option<Box<UnsettledGenesisLaunch>>,
     pub sessions_dir: PathBuf,
     pub stage_id: u64,
     pub tab_id: String,
@@ -1608,10 +1618,26 @@ pub fn install_agent_launch(
                 handshake.retain_for_reconciliation();
             }
             return Err(if let Some(genesis) = genesis.as_ref() {
-                match rollback_worker_genesis(&input.sessions_dir, &input.project_root, &active, genesis,
-                    "genesis PTY spawn failed before launch readiness", &mut input.removed_genesis_session) {
+                let reason = "genesis PTY spawn failed before launch readiness";
+                match rollback_worker_genesis(
+                    &input.sessions_dir,
+                    &input.project_root,
+                    &active,
+                    genesis,
+                    reason,
+                    &mut input.removed_genesis_session,
+                ) {
                     Ok(()) => error,
-                    Err(rollback) => format!("{error}; failed genesis recovery retained exact evidence for retry: {rollback}"),
+                    Err(rollback) => {
+                        let detail = format!("{error}; failed genesis recovery retained exact evidence for retry: {rollback}");
+                        input.unsettled_genesis = Some(Box::new(UnsettledGenesisLaunch {
+                            active: active.clone(),
+                            genesis: genesis.clone(),
+                            reason,
+                            refusal: error,
+                        }));
+                        detail
+                    }
                 }
             } else {
                 error

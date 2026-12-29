@@ -30,6 +30,9 @@ use crate::{
 const IDLE_TIMEOUT_SECS: i64 = 60;
 const CODEX_PLACEHOLDER_SESSION_ID: &str = "agent-session";
 const SESSION_LEASE_WAIT: Duration = Duration::from_secs(2);
+/// Opens every refusal of a Session lease that another gwt operation holds.
+pub const SESSION_LEASE_HELD: &str =
+    "Session lease is held by another gwt operation; retry after it settles";
 const SESSION_LEASE_POLL: Duration = Duration::from_millis(25);
 
 std::thread_local! {
@@ -1554,17 +1557,15 @@ fn acquire_session_lock(
     operation: &str,
     deadline: Option<Instant>,
 ) -> io::Result<NamedFileLock> {
-    NamedFileLock::acquire_until(&session_lock_path(dir, session_id), operation, deadline)
-        .map_err(|error| {
+    NamedFileLock::acquire_until(&session_lock_path(dir, session_id), operation, deadline).map_err(
+        |error| {
             if error.kind() == io::ErrorKind::WouldBlock {
-                io::Error::new(
-                    error.kind(),
-                    format!("Session lease is held by another gwt operation; retry after it settles: {error}"),
-                )
+                io::Error::new(error.kind(), format!("{SESSION_LEASE_HELD}: {error}"))
             } else {
                 error
             }
-        })
+        },
+    )
 }
 
 /// Ordered Session path locks held until this guard is dropped.

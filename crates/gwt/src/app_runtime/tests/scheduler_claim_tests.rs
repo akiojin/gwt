@@ -11348,3 +11348,200 @@ fn update_drain_worker_snapshot_rechecks_a_pane_that_became_busy() {
     drain_queued_blocking_tasks(&tasks);
     close_test_owner_runtime(&mut runtime, "tab-1::agent-1");
 }
+
+/// What another gwt operation holds while a launch is being refused.
+#[derive(Clone, Copy, PartialEq)]
+enum HeldForLaunch {
+    Session,
+    /// An owner transaction that also reads the Session holds both.
+    OwnerAndSession,
+}
+
+/// Another gwt operation may hold a launch's records for longer than one
+/// launch waits for them. Once they are free the refused launch must be back in
+/// the queue, with its attempts intact, and the next try must start.
+fn check_launch_refused_by_held_records(
+    held_records: HeldForLaunch,
+    hold: Duration,
+    quit_after: Option<Duration>,
+) {
+    use gwt::project_runtime::{
+        events::OwnerCommand, launch_payload::OwnerLaunchMetadata, test_support::OwnerLaunchStage,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery_id) =
+        owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
+    let mut config = super::pane_control_tests::control_launch_config(&root, 42);
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    let spawn_launch = |pane: &str, delivery_id: Option<String>| {
+        let id = owner.pane_id(pane);
+        let mut feedback = scheduler_feedback(42);
+        feedback.scheduler_project_root = Some(root.clone());
+        feedback.scheduler_delivery_id = delivery_id;
+        let command = OwnerCommand::LaunchAgent {
+            id: id.clone(),
+            operation_id: format!("launch-{pane}"),
+            tab_id: id.split_once("::").unwrap().0.into(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(OwnerLaunchMetadata {
+                launch_feedback_context: Some(feedback),
+                ..Default::default()
+            }),
+            cols: 80,
+            rows: 24,
+        };
+        let client = owner.client();
+        let home = temp.path().to_path_buf();
+        thread::spawn(move || {
+            let _home = ScopedGwtHome::set(home);
+            owner_fixture_block_on(client.command(command))
+        })
+    };
+
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let refused = spawn_launch("refused", delivery_id);
+    let session = owner_fixture_block_on(async {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the actual materialization checkpoint.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, checkpoint.wait())
+            .await
+            .unwrap()
+    })
+    .session
+    .expect("the launch materialized its Session");
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let (holds, held) = std::sync::mpsc::channel();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let (home, sessions, session) =
+            (temp.path().to_path_buf(), sessions.clone(), session.clone());
+        thread::spawn(move || {
+            let _home = ScopedGwtHome::set(home);
+            let hold_session = || {
+                gwt_agent::with_session_path_lease(&sessions, &session.id, |_| {
+                    holds.send(()).unwrap();
+                    // test-hygiene: allow-wall-clock-deadline The launch must be refused, so this outlasts its own waits.
+                    let _ = freed.recv_timeout(hold);
+                    Ok(())
+                })
+            };
+            match held_records {
+                HeldForLaunch::Session => hold_session(),
+                HeldForLaunch::OwnerAndSession => {
+                    gwt::cli::execution_state::with_workspace_successor_supersession_lease(
+                        &session.worktree_path,
+                        gwt::cli::execution_state::ExecutionOwnerKey {
+                            kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+                            number: 42,
+                        },
+                        hold_session,
+                    )
+                }
+            }
+            .unwrap();
+        })
+    };
+    held.recv().unwrap();
+    checkpoint.release();
+    if let Some(quit_after) = quit_after {
+        thread::sleep(quit_after);
+        let quit = std::time::Instant::now();
+        owner_fixture_block_on(owner.shutdown());
+        let waited = quit.elapsed();
+        assert!(!holder.is_finished(), "the records were still held");
+        free.send(()).unwrap();
+        holder.join().unwrap();
+        // test-hygiene: allow-wall-clock-deadline Compares the shutdown with the much longer hold.
+        let quick = waited < hold / 3;
+        assert!(quick, "Quit waited {waited:?} for records held elsewhere");
+        let _ = refused.join();
+        return;
+    }
+    let outcome = refused.join().unwrap();
+    holder.join().unwrap();
+
+    let monitor = owner_monitor_read(&root, 42);
+    let row = monitor.inbox_item(42).expect("the Issue keeps its row");
+    assert_eq!(
+        (row.state, monitor.launch_identity(42).active),
+        (gwt::MonitorInboxState::Queued, false),
+        "a refusal that only asks to try again leaves the Issue in the queue: {:?}, {outcome:?}",
+        row.error_message
+    );
+    assert_eq!(monitor.attempt_count(42), 0, "the Issue spent no attempt");
+    let detail = outcome.unwrap()["monitor_failure_closed"]["detail"]
+        .as_str()
+        .expect("the owner settled the refused launch")
+        .to_string();
+    assert!(
+        detail.contains("retry") && detail.contains(gwt_agent::TRANSIENT_LAUNCH_RETRY_HINT),
+        "{detail}"
+    );
+    // The same text every time, so that the queue waits longer after each repeat.
+    assert!(!detail.contains("holder pid"), "{detail}");
+    assert!(
+        !sessions.join(format!("{}.toml", session.id)).exists(),
+        "the refused launch leaves no Session behind"
+    );
+
+    // The next try comes after the ordinary wait and finds nothing in its way.
+    let now =
+        (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::seconds(120)).to_rfc3339();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&root);
+    let fixture_prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
+    let mut supported = fixture_prefs.clone();
+    // As in the fixture, the claim needs a profile that the queue can start.
+    supported.set_launch_profile_pool(vec![pool_profile("codex")]);
+    gwt::save_scheduler_prefs(&prefs_path, &supported).unwrap();
+    let mut monitor = owner_monitor_read(&root, 42);
+    assert!(
+        monitor.apply_confirmed_claim(
+            42,
+            "claim-again",
+            "fixture-pm/session",
+            "effect-again",
+            &now
+        ),
+        "the queue offers the Issue again: {:?}",
+        monitor.inbox_item(42).map(|row| row.state)
+    );
+    let mut claimed = monitor.prefs();
+    claimed.set_launch_profile_pool(fixture_prefs.launch_profiles);
+    gwt::save_scheduler_prefs(&prefs_path, &claimed).unwrap();
+    let started = spawn_launch("again", Some("launch:effect-again".into()))
+        .join()
+        .unwrap()
+        .expect("the next launch starts");
+    assert!(started["child_pid"].as_u64().is_some(), "{started}");
+    owner_fixture_block_on(owner.shutdown());
+}
+
+#[test]
+fn a_launch_refused_by_a_held_session_starts_once_it_is_free() {
+    check_launch_refused_by_held_records(HeldForLaunch::Session, Duration::from_secs(5), None);
+}
+
+#[test]
+fn a_launch_whose_cleanup_was_refused_too_starts_once_its_records_are_free() {
+    check_launch_refused_by_held_records(
+        HeldForLaunch::OwnerAndSession,
+        Duration::from_secs(7),
+        None,
+    );
+}
+
+#[test]
+fn quit_does_not_wait_for_the_held_records_of_a_refused_launch() {
+    check_launch_refused_by_held_records(
+        HeldForLaunch::OwnerAndSession,
+        Duration::from_secs(60),
+        // Past the refusal and the cleanup that is refused with it.
+        Some(Duration::from_secs(9)),
+    );
+}

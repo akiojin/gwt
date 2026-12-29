@@ -55,6 +55,33 @@ fn enter_failed_launch_settlement_deadline(
     )
 }
 
+/// How soon a refused launch tries again to take back what it had prepared.
+/// Each try waits longer, up to the cap, while another gwt operation still
+/// holds the same records.
+const REFUSED_LAUNCH_SETTLEMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+const REFUSED_LAUNCH_SETTLEMENT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(10);
+const REFUSED_LAUNCH_EXIT_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What the queue reads for a launch that failed. A record that another gwt
+/// operation held for the moment says nothing about the Issue, so its launch
+/// goes back to the queue instead of waiting for a person.
+fn monitor_launch_failure_detail(detail: &str) -> String {
+    let held = detail.contains(gwt_agent::session::SESSION_LEASE_HELD)
+        || detail.contains(crate::cli::trusted_store::OWNER_WRITE_LEASE_HELD);
+    if held && !gwt_agent::is_transient_launch_failure(detail) {
+        // Who held it and since when differ every time, and only a repeated text
+        // makes the queue wait longer before the next try. The log keeps them.
+        tracing::warn!(target: "gwt.launch.timing", reason = %detail, "launch refused by held records");
+        format!(
+            "{}. {}",
+            gwt_agent::session::SESSION_LEASE_HELD,
+            gwt_agent::prepare::TRANSIENT_LAUNCH_RETRY_HINT
+        )
+    } else {
+        detail.to_string()
+    }
+}
+
 pub(super) fn spawn_owner_worker<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> thread::JoinHandle<T> {
@@ -7030,6 +7057,7 @@ impl OwnerState {
         #[cfg(any(test, feature = "test-gh-guard"))]
         let test_pty_start_gate = self.test_pty_start_gate.clone();
         let launch_requested = std::time::Instant::now();
+        let owner_residency = self.residency.subscribe();
         spawn_owner_worker(move || {
             let launch_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_owner_launch",
                 issue_number = linked_issue_number,
@@ -7284,6 +7312,7 @@ impl OwnerState {
                 pending_pm_project_root: None,
                 project_root: root.clone(),
                 removed_genesis_session: None,
+                unsettled_genesis: None,
                 sessions_dir: sessions_dir.clone(),
                 stage_id: incarnation,
                 tab_id,
@@ -7608,9 +7637,23 @@ impl OwnerState {
                     }
                     success
                 });
-            let _settlement_deadline = result
+            let mut settlement_deadline = result
                 .is_err()
                 .then(|| enter_failed_launch_settlement_deadline(&mut launch_deadline));
+            if let Err(error) = &mut result {
+                if admission_feedback
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scheduler_delivery_id.is_some())
+                {
+                    // Why it failed, and not what then held up its cleanup.
+                    let refusal = input.unsettled_genesis.as_ref();
+                    let refusal = refusal.map_or(&error.detail, |unsettled| &unsettled.refusal);
+                    let reported = monitor_launch_failure_detail(refusal);
+                    if reported != *refusal {
+                        error.detail = reported;
+                    }
+                }
+            }
             let mut unspawned_runtime_retired = false;
             if result.is_err()
                 && !input.physical_spawn_started
@@ -8053,7 +8096,7 @@ impl OwnerState {
                     },
                 );
             }
-            if let Err(error) = &result {
+            if let Err(error) = &mut result {
                 let launch = restored_monitor_launch.or_else(|| {
                     let feedback = input.launch_feedback_context.as_ref().filter(|feedback| {
                         feedback.scheduler_delivery_id.is_some()
@@ -8079,16 +8122,59 @@ impl OwnerState {
                         source: None,
                     })
                 });
-                if let Some(launch) = launch.filter(|_| {
+                let launch = launch.filter(|_| {
                     !monitor_failure_committed
                         && stale_monitor_cleanup.is_none()
                         && restore
                             .as_ref()
                             .is_none_or(|restore| restore.account_switch.is_none())
                         && input.failed_launch.is_none()
-                        && (!input.physical_spawn_started
-                            || unspawned_runtime_retired
-                            || durable_candidate_removed)
+                });
+                if let Some(launch) = launch.as_ref().filter(|_| {
+                    input.physical_spawn_started
+                        && !unspawned_runtime_retired
+                        && !durable_candidate_removed
+                }) {
+                    // The refused spawn left no process, only records that
+                    // another gwt operation held. Until they are taken back the
+                    // delivery cannot be settled, and nothing else would settle it.
+                    let mut wait = REFUSED_LAUNCH_SETTLEMENT_RETRY;
+                    loop {
+                        drop(settlement_deadline.take());
+                        settlement_deadline = Some(enter_failed_launch_settlement_deadline(
+                            &mut launch_deadline,
+                        ));
+                        match retry_refused_launch_cleanup(&sessions_dir, &root, &mut input) {
+                            Ok(true) => {
+                                durable_candidate_removed = true;
+                                if let Some(unsettled) = input.unsettled_genesis.take() {
+                                    error.detail =
+                                        monitor_launch_failure_detail(&unsettled.refusal);
+                                }
+                                break;
+                            }
+                            Ok(false) => break,
+                            Err(cleanup) => tracing::warn!(target: "gwt.launch.timing",
+                                window_id = %id, reason = %cleanup,
+                                "refused launch cleanup waits for its records"),
+                        }
+                        if owner_residency.borrow().exit_started || !launch.still_owns_delivery() {
+                            break;
+                        }
+                        // Quit waits for this worker, so it wakes to look for one.
+                        let mut left = wait;
+                        while !left.is_zero() && !owner_residency.borrow().exit_started {
+                            let step = left.min(REFUSED_LAUNCH_EXIT_CHECK);
+                            thread::sleep(step);
+                            left -= step;
+                        }
+                        wait = (wait * 2).min(REFUSED_LAUNCH_SETTLEMENT_RETRY_CAP);
+                    }
+                }
+                if let Some(launch) = launch.filter(|_| {
+                    !input.physical_spawn_started
+                        || unspawned_runtime_retired
+                        || durable_candidate_removed
                 }) {
                     let no_delivery_target = input.failure_session.as_ref()
                         .filter(|_| launch.feedback.scheduler_delivery_id.is_none()
@@ -14047,6 +14133,39 @@ fn abandon_agent_launch(
     Ok(())
 }
 
+/// Take back the generation of a launch whose spawn was refused after it had
+/// been attempted. `Ok(false)` means that it left nothing that a retry removes.
+fn retry_refused_launch_cleanup(
+    sessions_dir: &std::path::Path,
+    project_root: &std::path::Path,
+    input: &mut InstallAgentLaunchInput,
+) -> Result<bool, String> {
+    if let Some(unsettled) = input.unsettled_genesis.as_deref() {
+        let rollback = super::launch_finalization::rollback_worker_genesis(
+            sessions_dir,
+            project_root,
+            &unsettled.active,
+            &unsettled.genesis,
+            unsettled.reason,
+            &mut input.removed_genesis_session,
+        );
+        // The exact Session is gone; its receipt is recovered at the next start.
+        return rollback.map(|()| true).or_else(|error| {
+            input
+                .removed_genesis_session
+                .is_some()
+                .then_some(true)
+                .ok_or(error)
+        });
+    }
+    match input.pending_fresh_execution.as_ref() {
+        Some(pending) => {
+            super::launch_finalization::rollback_worker_fresh_execution(sessions_dir, pending)
+        }
+        None => Ok(false),
+    }
+}
+
 pub(super) fn retire_unspawned_launch_runtime(
     sessions_dir: &std::path::Path,
     expected: &gwt_agent::Session,
@@ -17975,6 +18094,7 @@ mod tests {
             pending_pm_project_root: None,
             project_root: root.path().into(),
             removed_genesis_session: None,
+            unsettled_genesis: None,
             sessions_dir: sessions.clone(),
             stage_id: 1,
             tab_id: "project".into(),
@@ -18383,6 +18503,7 @@ mod tests {
             pending_pm_project_root: None,
             project_root: root.path().into(),
             removed_genesis_session: None,
+            unsettled_genesis: None,
             sessions_dir: sessions.clone(),
             stage_id: 1,
             tab_id: "project".into(),
