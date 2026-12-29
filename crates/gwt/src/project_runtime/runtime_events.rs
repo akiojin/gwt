@@ -657,6 +657,13 @@ pub fn quota_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsagePr
     }
 }
 
+/// Whose request to sign in again gwt knows on the agent's screen.
+fn sign_in_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
+    let grok =
+        agent_id.and_then(gwt_agent::resolve_agent_id) == Some(gwt_agent::AgentId::GrokBuild);
+    quota_provider(agent_id).or(grok.then_some(gwt_core::usage::UsageProvider::GrokBuild))
+}
+
 pub fn composed_policy_status(
     state: &RuntimePolicyState,
     raw_status: crate::WindowProcessStatus,
@@ -1374,7 +1381,7 @@ pub fn observe_screen_policy(
         // A refused key of another company says nothing about the tool's own
         // sign-in.
         .filter(|provider| {
-            input.company.is_none() && Some(*provider) == quota_provider(input.agent_id)
+            input.company.is_none() && Some(*provider) == sign_in_provider(input.agent_id)
         })
         .map(gwt_core::usage::UsageProvider::agent_command);
     let mut detected = auth_agent
@@ -1924,6 +1931,39 @@ mod tests {
             &format!("{asked_again}\n\n❯ go on\n\n⏺ Reading it.")
         ));
         assert!(state.sign_in_notice.is_none());
+    }
+
+    /// tools-and-accounts FR-045: only the pane of Grok Build says something
+    /// about its sign-in, and work goes no further there.
+    #[test]
+    fn grok_build_that_asks_to_sign_in_again_waits_for_the_person() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let asks = "  Authentication required: your session has expired or your credentials were\n  rejected. Run /login to re-authenticate, then resend your message.";
+        let failure = |agent_id: &str| {
+            observe_screen_policy(
+                &mut RuntimePolicyState::default(),
+                ScreenPolicyInput {
+                    queued: false,
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some(agent_id),
+                    company: None,
+                    hook_state: None,
+                    cli: Default::default(),
+                    screen: Some(asks),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            )
+            .failure
+        };
+        assert!(matches!(
+            failure("grok"),
+            Some(crate::SchedulerFailure::ProviderAuthenticationRequired { provider, .. })
+                if provider == "grok"
+        ));
+        assert!(failure("claude").is_none());
     }
 
     /// skill-system-and-hooks FR-237: Claude Code says in its report that the

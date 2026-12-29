@@ -393,8 +393,13 @@ it lasts until then at the present pace, or around when it runs out. `—` or
   uses with it.
 - **Add a local model** connects a model that runs on this computer or in your
   network.
-- When an account reaches its limit, gwt goes on with the next one that has room.
-  When all of them are at their limit, the work waits.
+- When an account reaches its limit, gwt goes on with the next one that has room:
+  first another account of the same tool, then the next tool in the list. When all
+  of them are at their limit, the work waits.
+- Keys of Z.ai GLM, DeepSeek and Kimi are used in the same way, from when you add
+  them. A key of a plan with a fixed price takes its place in the list. One that is
+  billed for each use comes last, wherever it stands. What a task sends then goes
+  to that company.
 - A project uses the same accounts as this computer, or only the ones you choose
   under **Settings → This project**. The order is always this computer's.
 - **Tools** on the same screen installs and updates the tools. gwt never installs

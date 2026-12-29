@@ -5992,6 +5992,12 @@ pub(crate) fn provider_auth_state_now(
 ) -> ProviderAuthState {
     let state = provider_auth_state(agent_id, probe);
     let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::GrokBuild) => {
+            return match crate::account_homes::grok_is_signed_out() {
+                true => ProviderAuthState::Unauthenticated,
+                false => state,
+            };
+        }
         Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
         Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
         _ => return state,
@@ -6009,6 +6015,9 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
     let provider = match usage_provider_for_agent(agent_id) {
         Some(gwt_core::usage::UsageProvider::Codex) => "Codex",
         Some(gwt_core::usage::UsageProvider::ClaudeCode) => "Claude Code",
+        _ if gwt_agent::resolve_agent_id(agent_id) == Some(gwt_agent::AgentId::GrokBuild) => {
+            "Grok Build"
+        }
         _ => agent_id,
     };
     format!(

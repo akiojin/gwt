@@ -208,6 +208,9 @@ fn after_glyph(line: &str) -> &str {
 /// on, so one with a later answer or tool call of the agent below it is over.
 pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
     let lines: Vec<&str> = screen.lines().collect();
+    if grok_asks_to_sign_in(&lines) {
+        return Some(UsageProvider::GrokBuild);
+    }
     let mut standing = None;
     for response in native_screen_responses(&lines) {
         if let Some(provider) = auth_notice(response) {
@@ -226,6 +229,7 @@ pub fn count_provider_auth_notices(screen: &str) -> usize {
     responses_from(&lines, 0)
         .filter(|response| auth_notice(&response[..response.len().min(TAIL_LINES)]).is_some())
         .count()
+        + usize::from(grok_asks_to_sign_in(&lines))
 }
 
 /// A line that the CLI starts with the sign of its agent: an answer or a tool
@@ -275,6 +279,31 @@ fn claude_asks_to_sign_in(text: &str) -> bool {
             text.strip_prefix(cause)
                 .is_some_and(|rest| rest.starts_with(" · Please run /login"))
         })
+}
+
+/// The words of Grok Build when its maker refuses the sign-in. Grok draws its
+/// own screen, so they can stand behind a frame or a sign, and wrap.
+fn grok_asks_to_sign_in(lines: &[&str]) -> bool {
+    const ASKS: &str = "Authentication required: your session has expired or your credentials \
+                        were rejected. Run /login to re-authenticate";
+    let words = |line: &str| {
+        let framed = |c: char| c.is_whitespace() || (!c.is_ascii() && !c.is_alphanumeric());
+        line.trim_matches(framed).to_owned()
+    };
+    let last = lines.iter().rposition(|line| !words(line).is_empty());
+    let start = last.unwrap_or(0).saturating_sub(TAIL_LINES - 1);
+    let mut fenced = false;
+    lines.iter().enumerate().any(|(index, line)| {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let begins = words(line).starts_with("Authentication required:");
+        !fenced && index >= start && begins && {
+            let end = lines.len().min(index + ASKS.len());
+            let said: Vec<String> = lines[index..end].iter().map(|line| words(line)).collect();
+            normalize_tail(&said.join("\n")).starts_with(ASKS)
+        }
+    })
 }
 
 /// Shared tail boundary and quotation protection for provider-native notices.
@@ -668,6 +697,29 @@ mod tests {
             ),
         ] {
             assert_eq!(detect_provider_auth_notice(screen), Some(provider), "{screen}");
+        }
+    }
+
+    #[test]
+    fn grok_build_asks_to_sign_in_behind_its_own_frame() {
+        let asks = "Authentication required: your session has expired or your credentials were rejected. Run /login to re-authenticate, then resend your message.";
+        let wrapped = "  ┃ Authentication required: your session has expired or your      ┃\n  ┃ credentials were rejected. Run /login to re-authenticate, then ┃\n  ┃ resend your message.                                           ┃\n\n  ❯ ";
+        for screen in [asks, &format!("  ✗ {asks}"), wrapped] {
+            assert_eq!(
+                detect_provider_auth_notice(screen),
+                Some(UsageProvider::GrokBuild),
+                "{screen}"
+            );
+        }
+        for screen in [
+            format!("```\n{asks}\n```"),
+            format!("The log says: {asks}"),
+            format!("> {asks}"),
+            format!("{asks}\n{}", "ordinary output\n".repeat(TAIL_LINES)),
+            // Grok goes on by itself after a slow renewal.
+            "Your session is still signed in and will recover automatically — retry in a few seconds; no need to run /login.".into(),
+        ] {
+            assert_eq!(detect_provider_auth_notice(&screen), None, "{screen}");
         }
     }
 

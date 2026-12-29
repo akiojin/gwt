@@ -356,12 +356,33 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         Some(AgentId::GrokBuild) => read("auth.json").is_some_and(|auth| {
             auth.as_object().is_some_and(|profiles| {
                 profiles.values().any(|profile| {
-                    has_secret(&profile["key"]) || has_secret(&profile["refresh_token"])
+                    // Without a refresh token, a sign-in ends when its key does.
+                    let ended = profile["expires_at"]
+                        .as_str()
+                        .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                        .is_some_and(|end| end <= gwt_core::timestamp::UtcTimestamp::now());
+                    has_secret(&profile["refresh_token"]) || (has_secret(&profile["key"]) && !ended)
                 })
             })
         }),
         _ => false,
     }
+}
+
+/// Whether Grok Build's own sign-in on this computer is over: it was signed
+/// out, its key ended, or its maker refused it. A key of its own in the
+/// environment or in Grok's settings needs no sign-in.
+pub(crate) fn grok_is_signed_out() -> bool {
+    let Some(home) = gwt_core::usage::grok::grok_home().filter(|home| home.is_dir()) else {
+        return false;
+    };
+    let has_key = ["GROK_API_KEY", "XAI_API_KEY"]
+        .iter()
+        .any(|key| gwt_core::env::var(key).is_ok_and(|key| !key.trim().is_empty()))
+        || fs::read_to_string(home.join("config.toml"))
+            .is_ok_and(|config| config.contains("api_key") || config.contains("env_key"));
+    !has_key
+        && (!has_file_sign_in("grok", &home) || crate::sign_in_losses::is_lost("grok", Some(&home)))
 }
 
 /// Whether each use of this account is billed instead of drawing on a plan:
@@ -1480,6 +1501,45 @@ mod tests {
             assert!(!has_file_sign_in(tool, &root));
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
+        }
+    }
+
+    #[test]
+    fn a_grok_sign_in_ends_with_its_key_unless_grok_can_renew_it() {
+        let home = tempfile::tempdir().unwrap();
+        for (profile, signed_in) in [
+            (
+                r#"{"key":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                false,
+            ),
+            (
+                r#"{"key":"fixture","expires_at":"2999-01-01T00:00:00Z"}"#,
+                true,
+            ),
+            (r#"{"key":"fixture"}"#, true),
+            (
+                r#"{"key":"fixture","refresh_token":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                true,
+            ),
+        ] {
+            let auth = format!(r#"{{"https://auth.x.ai::fixture":{profile}}}"#);
+            fs::write(home.path().join("auth.json"), auth).unwrap();
+            assert_eq!(
+                has_file_sign_in("grok", home.path()),
+                signed_in,
+                "{profile}"
+            );
+            let _grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", home.path());
+            let _key = gwt_core::test_support::ScopedEnvOverride::unset("XAI_API_KEY");
+            let _other = gwt_core::test_support::ScopedEnvOverride::unset("GROK_API_KEY");
+            // Work goes to no tool whose sign-in is over.
+            assert_eq!(
+                crate::scheduler::provider_auth_state_from_env("grok"),
+                match signed_in {
+                    true => crate::scheduler::ProviderAuthState::Unknown,
+                    false => crate::scheduler::ProviderAuthState::Unauthenticated,
+                }
+            );
         }
     }
 
