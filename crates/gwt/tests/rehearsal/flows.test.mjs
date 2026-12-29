@@ -114,6 +114,8 @@ function watching(rig) {
     async goesOn(what, more = 3) { const from = rig.done(); await rig.until(what, () => rig.done() >= from + more, 90_000); },
     homeView: () => rig.ask({ kind: "load_home_conversation", request_id: 9 }, "home_conversation"),
     homePage: async () => (await rig.homeView()).projects.find(project => project.project_key === rig.key),
+    // The PM's answers to "How is this project doing?" that stand in its chat.
+    answers: async () => (await rig.homePage()).conversation.messages.filter(row => row.role === "assistant" && /and I changed nothing\.$/.test(row.text)).length,
     // The chat with the overall PM: what the person sees in it, and each thing
     // that PM or a project's PM was told in its terminal.
     all: async () => (await rig.homeView()).all,
@@ -372,12 +374,12 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
         assert.equal(told.category, "info");
         assert.deepEqual(rig.notices().filter(row => row.category === "decision"), []);
       });
-      const HOW = "How is this project doing?", answers = () => rig.lines("operations.jsonl").filter(row => row.operation === "pm.report.post" && row.ok && row.params.question === HOW).length;
+      const HOW = "How is this project doing?";
       await step("the PM waits too, with a question it was asked", async () => {
         await rig.tell(HOW);
         await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
         await sleep(3000);
-        assert.equal(answers(), 0);
+        assert.equal(await rig.answers(), 0);
       });
       let first = second.first(isAgent).length;
       if (killed) await step("gwt starts again", async () => {
@@ -397,9 +399,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
         assert.equal(second.first(isAgent).length, first + 1);
       });
       await step("and the PM answers its question, once", async () => {
-        await rig.until("the answer", answers, 120_000, 1000);
+        await rig.until("the answer", rig.answers, 120_000, 1000);
         await sleep(3000);
-        assert.equal(answers(), 1);
+        assert.equal(await rig.answers(), 1);
       });
       await step("checked, reviewed, merged and reported", () => rig.finishes());
       assert.equal(second.starts(isAgent).length, starts, "nothing starts on the account at its limit any more");
@@ -452,7 +454,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
     });
     await step("the PM answers the question it was asked before", async () => {
-      await rig.until("the answer", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && row.params.question === HOW), 120_000, 1000);
+      await rig.until("the answer", rig.answers, 120_000, 1000);
       assert.equal(codex(isPm).length, 1);
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());

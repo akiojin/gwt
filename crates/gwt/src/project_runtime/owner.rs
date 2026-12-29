@@ -13288,7 +13288,11 @@ impl OwnerState {
         expected_session: Option<&str>,
         status: crate::WindowProcessStatus,
     ) -> Result<(), String> {
-        let at_limit = self.stands_at_a_limit(id);
+        let ended = matches!(
+            status,
+            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+        );
+        let at_limit = !ended && self.stands_at_a_limit(id);
         let Some(raw) = id.strip_prefix(&format!("{}::", self.project_key)) else {
             return Ok(());
         };
