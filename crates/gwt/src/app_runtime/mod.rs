@@ -6229,7 +6229,7 @@ impl AppRuntime {
         let work_items_path = gwt_core::paths::gwt_workspace_work_items_path(&project_key);
         let state_path = gwt_core::paths::gwt_workspace_work_events_intake_state_path(&project_key);
         let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-intake", move || {
             let mut context = context;
             let mut project_root = project_root;
             let mut inventory = worktree_inventory;
@@ -6436,7 +6436,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         #[cfg(test)]
         let fixture_home = gwt_core::test_support::gwt_home_override();
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-merge-state", move || {
             #[cfg(test)]
             let _fixture_home = fixture_home
                 .as_ref()
@@ -6789,7 +6789,7 @@ impl AppRuntime {
             return;
         };
         let proxy = self.proxy.for_project(context);
-        thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-work-summary", move || {
             let inputs = build_ai_summary_inputs(&project_root, AI_SUMMARY_BRANCH_CAP);
             if inputs.is_empty() {
                 return;

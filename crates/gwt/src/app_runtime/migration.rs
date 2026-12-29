@@ -48,7 +48,7 @@ impl AppRuntime {
             .insert(project_root.clone(), (first, 0));
 
         let project_scope = self.project_log_scope_for_tab(tab_id).cloned();
-        std::thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-migration", move || {
             let _project_scope = project_scope
                 .as_ref()
                 .map(|scope| scope.enter())
