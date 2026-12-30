@@ -92,6 +92,7 @@ const ACCOUNT_CHOICES = {
   after_limit: "The account before it reached its limit.",
   only: "It is the only account of this tool that gwt may use here.",
   first: "It comes first in the order of the accounts.",
+  turn: "The accounts of this tool take turns, and it was the next one.",
   room: "The accounts before it had little left.",
   most_left: "No account that gwt may pick had much left, and this one had the most.",
   next_usable: "The account gwt would have picked could not be used.",
@@ -129,8 +130,8 @@ export function howItRuns(work, { open = false, agents = [], toolName, formatTim
     { id: "reasoning", title: "Reasoning", value: reasoningName(work.reasoning),
       note: work.reasoning_decided ? decided : "Decided by the kind of task." },
     ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: accountChoice(agent.choice), opens: "accounts" }))
-      : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. At its limit, gwt uses another one.`
-        : "gwt picks the one with room when the task starts." }] : []),
+      : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. ${work.tool_reason ? `Reason: ${work.tool_reason}. ` : ""}At its limit, gwt uses another one.`
+        : "gwt picks a tool when the task starts, and the accounts of that tool take turns." }] : []),
   ];
 }
 

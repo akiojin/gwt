@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
@@ -108,6 +109,7 @@ function SpecRow({ spec, current, onOpen }) {
 function SpecList({ view, actions }) {
   const [query, setQuery] = useState("");
   const [chosenArea, setArea] = useState("all");
+  const areaRow = useSlidingMark('[aria-pressed="true"]');
   const areas = useMemo(() => {
     const counts = new Map();
     for (const spec of view.specs) counts.set(spec.area, (counts.get(spec.area) || 0) + 1);
@@ -151,7 +153,7 @@ function SpecList({ view, actions }) {
             value={query}
             onChange={event => setQuery(event.target.value)}
           />
-          <div className="project-specs__areas" role="group" aria-label={COPY.areas}>
+          <div className="project-specs__areas" role="group" aria-label={COPY.areas} ref={areaRow}>
             {[{ area: "all", count: view.specs.length }, ...areas].map(entry => (
               <button type="button" key={entry.area} className="project-specs__area" data-spec-area={entry.area} aria-pressed={entry.area === area} onClick={() => setArea(entry.area)}>
                 {entry.area === "all" ? COPY.all : areaLabel(entry.area)}

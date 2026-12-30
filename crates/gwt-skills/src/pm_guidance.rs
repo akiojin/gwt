@@ -1557,11 +1557,15 @@ body cannot hold `plan` / `tasks` sections.
 - `reasoning` follows the kind when you leave it out: `high` for design,
   verification and bug fixes, `standard` for implementation. Set `low`,
   `standard`, `high` or `max` only when this Issue needs something else.
-- gwt picks the execution environment when the work starts, from those that have
-  the level and quota left, so leave the tool out. Pass `tool` only when the
-  record shows that this kind passes more often on one tool. It is a preference:
-  at that tool's limit, another one of the same level does the work. `tool:"any"`
-  takes it back.
+- gwt draws the tool when the work starts, out of those with a model of the
+  level. All are as likely until their results differ, so leave the tool out.
+  Name one only for a reason: pass `tool`, and `tool_reason` in one line.
+  `scheduler.tools` shows how each tool does and how likely it is now. What the
+  user says comes first: after words like "mainly Codex today", pass that `tool`
+  for each Issue you queue while they hold. At that tool's limit another one is
+  drawn. `tool:"any"` takes it back.
+- When an Issue repairs what a finished one brought in, pass `corrects` with the
+  number of the finished one. gwt counts it for the tool that did that work.
 - Every cycle, read `assignment_waits` in `scheduler.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided` (gwt put it there and nobody has decided)
