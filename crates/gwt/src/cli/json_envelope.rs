@@ -34,6 +34,8 @@ fn default_schema_version() -> u64 {
 
 struct ParsedEnvelope {
     operation: String,
+    /// As they were sent: what the user allows is this exact call.
+    params: Value,
     command: CliCommand,
     requested_project_root: Option<String>,
     /// Issue #3655 AC-1: the reason an agent gave when it declared itself
@@ -154,6 +156,15 @@ pub(super) fn dispatch_input<E: CliEnv>(
         if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
             return report_undelivered_response(env, prog, &operation, &error);
         }
+        let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
+        return 2;
+    }
+    if let Some(payload) = super::rule_gate::held_back(&operation, &parsed.params, env.repo_path())
+    {
+        if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+            return report_undelivered_response(env, prog, &operation, &error);
+        }
+        let message = payload["error"].as_str().unwrap_or_default();
         let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
         return 2;
     }
@@ -2941,6 +2952,61 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 })
             }
         }
+        "pm.rule.propose" => {
+            use gwt_core::user_rule::{Rule, RuleKind};
+            reject_unknown_params(
+                params,
+                &[
+                    "original",
+                    "kind",
+                    "rule",
+                    "stops",
+                    "replaces",
+                    "remove",
+                    "every_project",
+                ],
+                "pm.rule.propose",
+            )?;
+            let replaces = optional_string(params, "replaces")?;
+            let rule = if optional_bool(params, "remove")?.unwrap_or(false) {
+                if ["kind", "rule", "stops"]
+                    .iter()
+                    .any(|key| params.contains_key(*key))
+                    || replaces.is_none()
+                {
+                    return Err(CliParseError::InvalidValue {
+                        flag: "remove",
+                        reason: "ends the rule that `replaces` names and takes no new one",
+                    });
+                }
+                None
+            } else {
+                let kind = match required_string(params, "kind")?.as_str() {
+                    "never" => RuleKind::Never,
+                    "ask_first" => RuleKind::AskFirst,
+                    "go_ahead" => RuleKind::GoAhead,
+                    _ => {
+                        return Err(CliParseError::InvalidValue {
+                            flag: "kind",
+                            reason: "expected one of: never, ask_first, go_ahead",
+                        })
+                    }
+                };
+                let stops = optional_string_vec(params, "stops")?;
+                Some(
+                    Rule::new(kind, &required_string(params, "rule")?, &stops)
+                        .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+                )
+            };
+            CliCommand::Pm(crate::cli::pm::PmCommand::RulePropose(Box::new(
+                crate::cli::pm::RuleProposeRequest {
+                    original: required_string(params, "original")?,
+                    rule,
+                    replaces,
+                    every_project: optional_bool(params, "every_project")?.unwrap_or(false),
+                },
+            )))
+        }
         "pm.theme.record" => {
             reject_unknown_params(
                 params,
@@ -3186,6 +3252,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         .map(str::to_owned);
     Ok(ParsedEnvelope {
         operation: envelope.operation,
+        params: envelope.params,
         command,
         requested_project_root,
         declared_block,

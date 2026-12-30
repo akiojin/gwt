@@ -535,11 +535,31 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
     "obligation-suspension.json",
 ];
 
+/// What the user decided: their rules and instructions, and their answers on
+/// Decide cards (pm-agent FR-3431-R9).
+const USERS_WORD_FILES: &[&str] = &[
+    "/project-state/user-instructions.json",
+    "/machine-state/user-instructions.json",
+    "/project-state/decision-queue.json",
+];
+
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
     if !is_file_edit_tool(event) {
         return Ok(HookOutput::Silent);
     }
     let paths = event_target_paths(event);
+    let is_the_users_word = paths.iter().any(|path| {
+        let normalized = path.replace('\\', "/").to_lowercase();
+        USERS_WORD_FILES
+            .iter()
+            .any(|file| normalized.ends_with(file))
+    });
+    if is_the_users_word {
+        return Ok(HookOutput::pre_tool_use_permission(
+            "Only the user changes their rules and their answers",
+            "This file holds what the user decided: their rules, their standing instructions or their answers on Decide cards. They change it on gwt's screens. The PM proposes a rule with `pm.rule.propose`, and a question goes to the user with `decision.register`.",
+        ));
+    }
     let targets_trusted_state = paths.iter().any(|path| {
         // Lowercase so case-variant spellings on case-insensitive
         // filesystems cannot slip past the match.
@@ -1921,6 +1941,29 @@ mod tests {
                     HookOutput::PreToolUsePermission { .. }
                 ),
                 "direct edit of trusted store copy {trusted_path} must be blocked"
+            );
+        }
+
+        // AC-R9-2: nor does an agent write what the user decided.
+        for path in [
+            "/Users/u/.gwt/projects/abc123/project-state/user-instructions.json",
+            "C:\\Users\\u\\.gwt\\machine-state\\User-Instructions.json",
+            "/Users/u/.gwt/projects/abc123/project-state/decision-queue.json",
+        ] {
+            let event = HookEvent {
+                tool_name: Some("Write".to_string()),
+                tool_input: Some(serde_json::json!({ "file_path": path })),
+                transcript_path: None,
+                active_skill: None,
+                active_plugin: None,
+                cwd: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_trusted_state_write_guard(&event).expect("guard"),
+                    HookOutput::PreToolUsePermission { .. }
+                ),
+                "{path}"
             );
         }
 

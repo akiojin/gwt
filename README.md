@@ -373,9 +373,18 @@ Write as you would to a person. Some examples:
   and tells you when it is due.
 - "Always write the tests first" — it keeps this as a standing instruction. Read
   or remove those under **Standing instructions** in **gwt settings → PM**.
+- "Ask me before anything that costs money", "Never push to main", "You need not
+  ask about fixes that pass every check" — it puts a rule on a card under **Needs
+  you**. The rule holds for the PM and every agent once you press **Add the rule**.
 - "Update Codex", "open the repository owner/name" — it can press most of gwt's
   own buttons for you. A change that deletes, installs or loosens something asks
   you under **Needs you** first.
+
+Read, change and remove your rules under **Rules** in **gwt settings → PM**, or in
+a project's own settings. There are three kinds: **Never**, **Ask first** and **Go
+ahead**. Where two fit, the strictest wins. A rule never replaces what gwt itself
+asks you to approve. When a rule names a step, such as closing a pull request, gwt
+stops AI at that step by itself.
 
 Some things stay with you: signing in, entering keys, choosing and ordering
 accounts, and starting a project again after you stopped it.
@@ -2695,6 +2704,16 @@ redacted before storage. Memory search includes the saved originals and outcomes
 active standing instructions are reloaded at PM startup and each turn. You can add and
 withdraw them yourself: for every project in gwt settings under PM, and for one
 project in its Project settings. Withdrawing keeps the record.
+
+Rules are kept in the same record. The PM proposes one with `pm.rule.propose`:
+`original` (your latest message, unchanged), `kind` (`never`, `ask_first` or
+`go_ahead`) and `rule`. Optional `stops` names the gwt operations the rule itself
+speaks of, `replaces` changes a rule, `remove` ends it, and `every_project` makes it
+hold everywhere. Nothing holds before you approve the card. Every session reads the
+rules at its start and with each prompt, and hears of a change with its next tool
+call. An operation that a rule stops answers `RULE_SAYS_NEVER` or `RULE_ASKS_FIRST`.
+When the record cannot be read, gwt stops every operation a rule could name, and
+**Rules** in the settings shows the file and how to go on.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are

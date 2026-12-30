@@ -128,6 +128,18 @@ fn handle_with_observation(
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
         Some(intent_event) => {
             let output = append_pm_standing_context(output, intent_event, worktree_root, is_pm);
+            let rules = (intent_event != IntentBoundaryEvent::Stop
+                && matches!(
+                    output,
+                    HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+                ))
+            .then(|| {
+                run_value(event, "user-rules", || {
+                    super::user_rules::context(event, worktree_root, current_session)
+                })
+            })
+            .flatten();
+            let output = append_additional_context(output, intent_event, rules);
             let context = is_pm
                 .then(|| {
                     run_value(event, "overall-pm-context", || {
@@ -175,7 +187,11 @@ fn handle_with_observation(
             let kept = (!is_a_sub_agents_call(input))
                 .then(|| crate::pm_held_messages::hand_over(worktree_root, event))
                 .flatten();
-            append_boundary_advisory(output, event, kept)
+            let output = append_boundary_advisory(output, event, kept);
+            let rules = (!is_a_sub_agents_call(input))
+                .then(|| super::user_rules::context(event, worktree_root, current_session))
+                .flatten();
+            append_boundary_advisory(output, event, rules)
         } else {
             output
         }

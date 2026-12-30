@@ -744,6 +744,98 @@ pub fn authorize_confirmed(
     })
 }
 
+/// One call of an operation that the user's ask-first rule holds back.
+#[derive(Debug, Clone)]
+pub struct HeldStep<'a> {
+    pub operation: &'a str,
+    pub params: &'a Value,
+    pub caller: &'a str,
+    pub waiter: crate::decision_queue::Waiter,
+    pub issue: Option<u64>,
+    pub rule: &'a crate::user_rule::Rule,
+    /// Whether this call takes the step. One that only hands it on leaves the
+    /// approval for the call that does.
+    pub takes_it: bool,
+}
+
+/// Where a [`HeldStep`] stands with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAnswer {
+    /// The user allowed this exact step once.
+    Allowed,
+    Waiting(String),
+    Declined(String),
+}
+
+/// Spend the user's approval of one held step, or ask for it. It adds an
+/// approval to an operation and replaces none: whatever else the operation
+/// needs is checked after it.
+pub fn ask_for_held_step(repo: &Path, step: &HeldStep<'_>) -> io::Result<HeldAnswer> {
+    use crate::decision_queue::{self as queue, OperationConfirmation};
+    let scope = OperationScope {
+        operation: step.operation.into(),
+        params_sha256: digest(&serde_json::to_vec(&canonical_value(step.params))?),
+    };
+    locked(repo, |store| {
+        match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                if step.takes_it {
+                    store.consumed_confirmations.push(id.clone());
+                    audit(
+                        repo,
+                        serde_json::json!({"event":"rule_step_allowed", "at":UtcTimestamp::now(),
+                            "decision_id":id, "scope":scope, "caller_session":step.caller,
+                            "rule":step.rule.text}),
+                    )?;
+                }
+                return Ok(HeldAnswer::Allowed);
+            }
+            OperationConfirmation::Declined(id) => return Ok(HeldAnswer::Declined(id)),
+            // Whoever else wants the same step waits on the same card.
+            OperationConfirmation::Waiting(_)
+            | OperationConfirmation::Approved(_)
+            | OperationConfirmation::None => {}
+        }
+        let materials = serde_json::to_string_pretty(step.params)?;
+        if !crate::pm_change::shows_in_full(&materials) {
+            return Err(permission_denied(
+                "the step has a value that looks like a secret, so its card could not show all of it; ask in your own words with `decision.register`",
+            ));
+        }
+        let act = crate::user_rule::act_words(step.operation)
+            .ok_or_else(|| permission_denied("no rule can hold this operation"))?;
+        let mut changed = crate::pm_change::ChangeCard::new(step.operation, 0);
+        changed.effect = Some(format!("Your rule holds this back: {}", step.rule.title()));
+        changed.add(crate::pm_change::asked(
+            step.operation,
+            step.params,
+            &Value::Null,
+            None,
+            Vec::new(),
+        ));
+        let item = queue::register_rule_question(
+            repo,
+            queue::RuleQuestion {
+                scope: &scope,
+                waiter: step.waiter.clone(),
+                issue: step.issue,
+                act,
+                rule: &step.rule.text,
+                materials: &materials,
+                changed,
+            },
+        )
+        .map_err(io::Error::other)?;
+        audit(
+            repo,
+            serde_json::json!({"event":"rule_step_asked", "at":UtcTimestamp::now(),
+                "decision_id":item.id, "scope":scope, "caller_session":step.caller,
+                "rule":step.rule.text}),
+        )?;
+        Ok(HeldAnswer::Waiting(item.id))
+    })
+}
+
 /// A validated PM choice holds revoke/supersede locks until policy publication.
 pub struct ProjectChoiceAttemptGuard {
     attempt: Attempt,

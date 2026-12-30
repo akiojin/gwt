@@ -1,5 +1,5 @@
 // Settings > PM: how every Project Manager of this computer is, and the
-// standing instructions they follow (settings-and-profiles FR-039, FR-040).
+// rules and standing instructions they follow (settings-and-profiles FR-039, FR-040).
 //
 // Nothing polls. gwt is asked when the section opens, on a press, and when the
 // navigation's list of projects changes while the section is open.
@@ -69,5 +69,8 @@ export const createStandingInstructions = ({ send, replies }) => createSection({
   actions: ask => ({
     add: (scope, text) => ask("add", { scope, text }),
     withdraw: (scope, id) => ask("withdraw", { scope, id }),
+    addRule: (scope, text, rule) => ask("add_rule", { scope, text, rule }),
+    changeRule: (scope, id, { text, rule, stops }) => ask("change_rule", { scope, id, text, rule, stops }),
+    startAnew: scope => ask("start_anew", { scope }),
   }),
 });

@@ -1124,6 +1124,22 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   resize: vertical;
 }
 
+/* A rule about what AI may do: on its card, and by kind in the settings. */
+.rule-mark { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--color-neutral-soft); color: var(--color-text-muted); }
+.rule-mark svg { width: 14px; height: 14px; }
+.rule-mark[data-rule="never"] { background: var(--color-danger-soft); color: var(--color-state-blocked); }
+.rule-mark[data-rule="ask_first"] { background: var(--color-warning-soft); color: var(--color-warning); }
+.rule-mark[data-rule="go_ahead"] { background: var(--color-success-soft); color: var(--color-state-success); }
+.rule-stops { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.rule-asked { display: grid; justify-self: stretch; gap: var(--space-2); }
+.rule-line { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border-strong); border-left: 3px solid var(--rule-tone, var(--color-border-strong)); border-radius: var(--radius-md); background: var(--color-surface-elevated); }
+.rule-line[data-rule="never"] { --rule-tone: var(--color-state-blocked); }
+.rule-line[data-rule="ask_first"] { --rule-tone: var(--color-warning); }
+.rule-line[data-rule="go_ahead"] { --rule-tone: var(--color-state-success); }
+.rule-line p { display: grid; gap: var(--space-0-5); min-width: 0; margin: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.rule-line b { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
+.rule-line[data-gone] { border-style: dashed; background: transparent; color: var(--color-text-faint); }
+.rule-asked__says { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .need-actions { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin-left: calc(-1 * var(--space-2)); }
 .need-facts { display: grid; gap: var(--space-2); justify-self: stretch; }
 .need-facts > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: var(--space-3); }

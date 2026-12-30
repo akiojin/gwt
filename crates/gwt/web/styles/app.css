@@ -2364,10 +2364,13 @@ body {
   }
 }
 
-/* FR-040: a new instruction, under the ones there are. */
+/* FR-040: the rules by kind with a form under them, and a new instruction. */
 .settings-card > .settings-help,
 .settings-card > .settings-status,
-.settings-standing-add {
+.settings-standing-add,
+.rule-unread,
+.rule-add,
+.rule-edit {
   padding: 11px 14px;
 }
 
@@ -2381,11 +2384,133 @@ body {
   flex: 1;
   min-width: 0;
   width: auto;
+}
+
+[data-rules] {
+  margin-bottom: var(--space-5);
+}
+
+.rule-unread code {
+  overflow-wrap: anywhere;
+}
+
+.rule-group > h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) 14px var(--space-1);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.rule-group > h4 > span {
+  flex: none;
+}
+
+.rule-group > h4 > small {
+  min-width: 0;
+  color: var(--color-text-faint);
+  font-size: var(--type-xs);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+/* The rows stand under the words of their heading. */
+.rule-group > .settings-row,
+.rule-group > .rule-edit {
+  padding-left: calc(14px + 22px + var(--space-2));
+}
+
+.rule-group .settings-row-title {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.rule-add {
+  border-top: 1px solid var(--color-border);
+}
+
+.rule-form {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+:root[data-theme] .rule-form .settings-input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+:root[data-theme] :is(.settings-standing-add, .rule-form) .settings-input {
   height: auto;
   min-height: 4rem;
   padding-block: var(--space-2);
   line-height: 1.5;
   resize: vertical;
+}
+
+.rule-form__stops {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.rule-form__stops legend {
+  padding: 0;
+  color: var(--color-text-faint);
+}
+
+.rule-form__stops label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (max-width: 600px) {
+  .rule-group > h4 {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .rule-group > h4 > small {
+    grid-column: 2;
+  }
+
+  /* The words get the whole width, the buttons stand under them. */
+  .rule-group > .settings-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 0;
+  }
+
+  .rule-group > .settings-row > .settings-row-control {
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  .rule-group > .settings-row > :first-child {
+    flex-basis: 100%;
+  }
+
+  .rule-form .settings-segment {
+    justify-self: stretch;
+  }
+
+  .rule-form .settings-segment button {
+    flex: 1;
+    min-height: 40px;
+    padding-inline: var(--space-1);
+  }
+
+  .rule-form__stops label {
+    min-height: 40px;
+  }
 }
 
 /* The PM tab has a card for each part, like the other tabs. */

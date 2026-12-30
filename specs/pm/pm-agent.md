@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 42
+version: 43
 revision: 1
 status: current
 depends_on:
@@ -394,6 +394,15 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-3431-R6（自律実行の判断境界、2026-10-13 ユーザー指示）**: ユーザーの指示（逐語）:「gwt の自律実行ですが、PM が推奨の方法があればそれで実行すれば良いと思います。推奨がない、例えば仕様変更とか仕様の新規追加、破壊的な変更などが PM が判断できないものかと。」 PM に推奨案がある判断は、ユーザーに聞かずにその推奨で実行する。実行した結果は Reports と回答で報告する。 PM が決めずにユーザーへ回すのは、次の 3 類だけとする。 (a) 仕様の変更（既存 SPEC の FR・AC の意味を変える改訂、取り下げ） (b) 仕様の新規追加（ユーザーが求めていない新しい FR・AC・SPEC） (c) 破壊的な変更（データ・設定・履歴の削除や上書き、互換性を壊す変更）これ以外にユーザーへ回すのは、ユーザーにしかできない操作だけとする。ユーザーの要望を受けて PM が FR・AC に書き起こすことは、ユーザーが求めた範囲の中であれば (b) に当たらない。 (a)〜(c) を回すときは、質問、PM の推奨とその理由、そのまま貼れる回答例をつける。既存の Phase 30 / #5306 の「判断は PM が下す」と同じ向きで、この FR はその境界を明文化するもの。（原典はこの逐語指示を判断境界の正本とする。）
 - **FR-3431-R7（2026-10-13 PM 追補）**: Codex の `■` 行（model at capacity / Conversation interrupted / 同族の provider 停止表示）を provider error として検出し、Waiting の窓でも PM へ「[gwt] Agent stalled: <title> (#N) — <理由>」を 1 回通知する。FR-068 / FR-069 に従い、事実の通知に留め、slot の自動解放はしない。観測: 2026-10-13、Codex 窓が「■ Selected model is at capacity. Please try a different model.」や「■ Conversation interrupted - use /feedback if something went wrong」を表示したまま idle で止まっていた。gwt はどちらも通知せず、PM は自作スクリプトと手作業の pane.read でしか気づけず、30 分以上見逃した例が複数あった。 根拠: `crates/gwt-core/src/usage/api_error.rs:53` の `detect_provider_api_error` は行頭が `API Error` の行だけを拾い（:120）、記号の除去一覧（:114）に `■` が無い。さらに FR-3932-002 は Waiting を idle 通知の対象外にしている。（2026-12-27 補足、オーナーの発言「止まった時に、理由をもとに適切な処理を流す感じ」：画面を持つ側が分かれた後、この知らせは PM に届いていなかった。画面を持つ側が、止まった理由を状態と一緒に渡す。知らせるのは、ツール自身が言った終わり方に限る：Codex の `■` 行、Claude Code の `StopFailure` と `Interrupt`（specs/skills/skill-system-and-hooks.md FR-237）、使用量に余りがあるのに断られた時（specs/usage/provider-usage-and-rate-limits.md FR-054）。30 分は待たない。gwt が 1 回だけ続けさせる失敗は、それでもまた止まった時に知らせる。契約の上限、許可の待ち、サインインの待ちは、それぞれの決まりで扱い、ここでは知らせない）
 - **FR-3431-R8（Direct peer PM messages、2026-10-15、PM Board proposal を supersede）**: 登録済み PM は `pm.peer.send {project,kind,text,reply_to?}` の 1 operation で他 project の live registered PM へ request/reply/notice を送れる。project は明示的な project path で、pane/session selector ではない。未読 message は recipient の次の PM prompt に届き、exact reply が成功するまで残る。各 message は同じ durable record から両 project の Reports に 1 行として自動表示される。Board、thread/list/search API、専用 GUI はない。送信できるのは caller project の登録済み PM だけであり、実装 agent と未認証 CLI は送信できない。Replies は addressed peer から受信した message への acknowledgement のみ。Missing、stopped、stale、ambiguous な recipient PM は structured unavailable diagnostics を返し、sender Reports に waiting for the peer project として現れる。未回答 request の expiry は sender Reports に waiting for a PM response として現れる。既定 request deadline は 15 分、optional timeout_seconds は 1..86400。FR-062 の single-project mutation boundary は agent/execution operations について継続し、peer messages は明示的に認可された cross-project communication 例外であり、foreign agent control では決してない。AC-X3 drain checkpoint orchestration と AC-X4 resource negotiation は後続 slice。（2026-12-24 補足：common-pm-per-terminal FR-015 のスイッチがオンのときは、届いた伝言で相手の PM を起こす。全体の PM も、この伝言で頼みごとを送り、受け取る。同 FR-029）
+- **FR-3431-R9（AI に任せる範囲のルール、2026-12-30 オーナー決定）**: 人は、AI に任せる範囲をルールで決める。gwt を使う人は、良い品質と早い結果を gwt に任せたい。だから、決めるのは範囲だけでよい形にする。
+  1. **形**: ルールは、種類と、1 行の文（300 文字まで）からなる。種類は「しない」（`never`）、「先に聞く」（`ask_first`）、「聞かずに進める」（`go_ahead`）の 3 つ。1 つのプロジェクトのルールと、すべてのプロジェクトのルールがある。ずっと続ける指示（FR-3431-R2）と同じ記録に置き、指示とは分けて見せる。
+  2. **決まり方**: ルールは、本人が gwt の画面で押した時だけ、足され、変わり、外れる。道は 2 つ。PM がカードで提案し、本人がカードの 1 つ目の選択肢を押す。または、本人が設定に書く（specs/core/settings-and-profiles の FR-047）。PM の提案（`pm.rule.propose`）は、その時のターンを始めた本人の発言と一字一句同じ `original` がある時だけ通る。Issue、PR、ページ、ほかの担当の言葉からは提案できない。PM と gwtd の答え、自由に書いた答え、もう 1 つの選択肢では、何も変わらない。PM は、Q&A の記録の `supersedes` でルールを終わらせられない。担当は、記録のファイルを直接書き換えられない。
+  3. **カード**: 種類、文、効く範囲、本人の発言をそのまま出す。変える時は前のルールも出す。「聞かずに進める」と、止める側のルールが両方ある時は、どちらが勝つかを 1 行で出す。
+  4. **届き方**: ルールは、PM とすべての担当に、セッションの始まりと、毎回の指示で届く。作業の途中で変わった時は、次の道具の呼び出しで 1 回だけ届く。届く一覧は全部で、前の一覧を置き換える。重なる時は、しない、先に聞く、聞かずに進める、の順に強い。
+  5. **gwt が自分で止める操作**: 「しない」と「先に聞く」のルールは、gwt の操作を名指しできる（`stops`）。名指しした操作と、同じ結果になる操作を PM か担当が呼んだ時、「しない」は断り、「先に聞く」は、その操作とその中身だけの 1 回の承認のカードを出して断る。承認の後の同じ呼び出しは 1 回だけ通り、その操作がもともと持つ条件はそのまま確かめる。もともと 1 回ごとの承認が要る操作では、カードを二重に出さない。自分の端末から呼ぶ本人は止めない。本人の設定で gwt や GitHub が自動で行うこと（取り込まれた PR の Issue を閉じるなど）は、AI の手ではないので止めない。
+  6. **名指しは狭く**: PM が操作を名指しするのは、ルールの文がその手順を言っている時だけとする。費用や安全のような広い文のルールは、文だけで効かせる。ふだんの手順まで止めると、聞かずに進めてよいと言われた仕事が止まるからである。
+  7. **緩めない**: 「聞かずに進める」は、gwt の承認、検査、条件のどれの代わりにもならない。gwt のどこも、これを許可として読まない。
+  8. **読めない時**: ルールの記録を読めない時は、ルールが無いとはみなさない。ルールが名指しできる操作を止め、PM と担当に読めないことを伝え、直し方を設定の画面に出す（specs/core/settings-and-profiles の FR-047）。
 - **FR-3932-001**: composed Running → Idle transition は Monitor scan tick を待たずに登録済み quiet PM を wake しなければならない（MUST）。prompt は `[gwt] Agent idle: <window title> (#N)`（unlinked manual pane では Issue suffix を省略）とし、既存 protected submit path を使い、960 UTF-8 bytes に bounded な単一 physical line とする。
 - **FR-3932-002**: Dedupe は pane-scoped でなければならない（MUST）。連続する Idle observations は再通知せず、新しい Running → Idle edge がその pane を rearm する。Waiting（quota または human prompt）、PM 自身の pane、non-Agent panes は idle notification を作ってはならない（MUST NOT）。
 - **FR-3932-003**: Pending idle edges は busy PM、recent loop clocks、unsent composer input を生き延び、別 pane の notification を失わずに coalesce しなければならない（MUST）。Monitor tick から独立に再評価し、最初の quiet eligibility で 1 回配送する。既存 quiet timestamps と permission/submit boundaries は権威のままである。
@@ -826,6 +835,15 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-R7-1**: 2 つの文言それぞれについて、表示から 1 scan 以内に PM が通知を受け取る（fixture テストと実 pane の回帰）。
 - **AC-R7-2**: 同じ停止表示について、通知は 1 回だけ届く。窓が Working に戻った後に再発したら、再び通知する。
 - **AC-R7-3**: 通知の本文に窓の題名、Issue 番号、表示文言を含み、PM が pane.read せずに対応（続行の指示）を判断できる。
+
+### FR-3431-R9（2026-12-30 オーナー決定）: AI に任せる範囲のルール
+
+- **AC-R9-1**: 提案のカードがあるだけでは、ルールは誰にも届かず、何も止まらない。PM と gwtd の答えは断られ、自由に書いた答えともう 1 つの選択肢では何も変わらない。本人が 1 つ目の選択肢を押すと、文がそのまま効く。変える、外すも同じ形で、記録には前のルールが残る。（検証方法：`user_rule` のテスト）
+- **AC-R9-2**: `original` が今のターンの本人の発言と違う提案、登録された PM でない呼び手の提案は断られ、カードは出ない。Q&A の記録の `supersedes` でルールを名指しすると断られ、ルールは残る。担当のファイルを書く道具で、ルール、指示、答えの記録を書こうとすると断られる。（検証方法：`pm_reporting`、`user_rule`、`workflow_policy` のテスト）
+- **AC-R9-3**: PM と担当のどちらも、始まりと毎回の指示でルールの一覧を受け取る。途中で変わったルールは、次の道具の呼び出しで 1 回だけ届く。全部が外れた時は、そのことが 1 回届く。（検証方法：`user_rules` と `event_dispatcher` のテスト）
+- **AC-R9-4**: 名指しされた操作は、別の書き方の名前でも、同じ結果になる別の操作でも、`pm.operation.execute` ごしでも、別のプロジェクトからでも止まる。「先に聞く」の承認は、同じ中身の 1 回だけに効く。「聞かずに進める」のルールがあっても、もともと断られる操作は同じ理由で断られる。記録が読めない時は、名指しできる操作が止まる。（検証方法：`rule_gate` のテスト）
+- **AC-R9-5**: 設定で足す、変える、外すができる。変える時に、gwt が止める操作は減らせるが、増えない。（検証方法：`standing_instructions` のテスト）
+- **AC-R9-6**: 「聞かずに進める」と止める側のルールが両方ある時、カードにどちらが勝つかが出る。（検証方法：`user_rule` のテスト）
 
 ### FR-3431-R8 — Direct peer PM messages (2026-10-15, superseding PM Board proposal)（原典）
 
@@ -1314,6 +1332,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v43 r1（2026-12-30、オーナー決定）：意味変更。AI に任せる範囲を、しない・先に聞く・聞かずに進めるのルールで決め、本人の承認だけで効くことにした（FR-3431-R9、AC-R9-1〜AC-R9-6）。
 - v42 r1（2026-12-27、#7007）：意味変更。人が置いた印は、前のコンピューター名の列に残っている間は消さず、始まったタスクを gwt が戻した時は消す。PM がテーマを止めて外す時も先に聞く（FR-016）。障害の間に、止めたままにした課題を戻すと待つことを明記した（FR-221、動きは同じ）。
 - v41 r1（2026-12-27、#3431）：意味変更。障害の間も、始まっていた課題のやり直しと、質問の答えの後の続きは止めないこと、切れた追加の起動の理由に障害を書くことを明記した（FR-221、AC-145）。
 - v40 r1（2026-12-27、#7007）：意味変更。人が動かしたタスクを PM が待ち行列から外す時も先に聞き、外れたら印を消す。印は人が動かした時だけ付ける。対象にしない起動を明記した（FR-016）。
