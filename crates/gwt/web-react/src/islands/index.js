@@ -3,6 +3,7 @@ import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { PmOverview } from "../surfaces/PmOverview.jsx";
+import { PmReview } from "../surfaces/PmReview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
 import { ProjectCleanup } from "../surfaces/ProjectCleanup.jsx";
 import { ProjectContainers } from "../surfaces/ProjectContainers.jsx";
@@ -154,6 +155,7 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "pm-overview": PmOverview,
+  "pm-review": PmReview,
   "project-cleanup": ProjectCleanup,
   "project-containers": ProjectContainers,
   "standing-instructions": StandingInstructions,

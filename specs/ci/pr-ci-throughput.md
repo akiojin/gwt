@@ -2,7 +2,7 @@
 id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -31,7 +31,7 @@ PR の CI が遅く、すべての作業の着地が律速されている問題�
 ## 用語
 
 - **required check**: branch protection で必須とされた CI チェック（当初 11 件、後に 13 件）
-- **Flake detection**: 変更対象テストを反復実行して flake を検出する必須ジョブ
+- **Flake detection**: 変更対象テストを反復実行して flake を検出していたジョブ（v9 で実行をやめた。FR-030）
 - **base 同期**: PR ブランチへ base（develop）の取り込みを行うこと
 - **cancel_running**: 製品ツリー不変を証明できた場合に旧 run を取り消す classifier の判断
 - **仕様だけの変更**: 変更されたファイルがすべて `specs/` 配下の Markdown である変更（FR-020）
@@ -39,8 +39,8 @@ PR の CI が遅く、すべての作業の着地が律速されている問題�
 
 ## 振る舞い
 
-- CI の各ジョブは、正しさのゲートとして異なる目的を持つものだけを PR／push のクリティカルパスに置く。観測専用の計測は nightly／手動へ移す。
-- Flake detection の反復は、固定予算の使い切りではなく上限回数と総時間予算で制御する。develop 向け PR と develop push では実行せず、context の名前は skipped で報告する（FR-023）。
+- CI の各ジョブは、正しさのゲートとして異なる目的を持つものだけを PR／push のクリティカルパスに置く。結果で変更も先行版も止めない検査と計測は、流さない（FR-030）。
+- Flake detection と CI の Commit Message Lint は、どの変更でも実行しない。設定から名前を外すまで、同じ名前のまま skipped で報告する（FR-030）。
 - develop 向け PR では、変更を実際に止めている検査だけを実行する。Mac と Windows のテストなどは、先行版ごとに 1 回、マージ後のツリーで実行し、合格するまで先行版を公開しない（FR-023・FR-024）。変更の影響が及ばない検査は省く（FR-026）。Windows だけで使うコードの Clippy は、Linux の runner の上で、マージの前に検査する（FR-029）。
 - 仕様ファイルだけを変える変更では、仕様ファイルを検査する作業だけを実行し、仕様ファイルを読まない重い job は省く（FR-020〜FR-022）。
 - 計測は repo 内のスクリプト（`scripts/ci_throughput.py`）で行い、各子 Issue は変更前後の数値をそれで記録する。計測の修復（測り方の修正）を速度向上と扱わない。
@@ -57,13 +57,13 @@ PR の CI が遅く、すべての作業の着地が律速されている問題�
 
 Flake detection の総時間予算（子 Issue #5566 による AC-2 の改訂）:
 
-- **FR-005**: required CI の Flake job は、選択された変更対象だけを比較して 300 秒以内に終わらなければならない。detector の予算はコンパイル・テスト一覧取得・反復のすべてを含み、required CI では 220 秒に設定する（job の overhead の実測分を確保するため）。standalone 呼び出しの既定値は 600 秒で、これも総時間予算とする。この総時間の意味が、従来の「コンパイルを除く実行予算」の意味に優先する。追加の環境変数や互換モードは導入しない。残り予算は経過した setup と初回実行コストを差し引いて残りの対象で共有する。最大 20 回・library 2 回・診断の保持・決定的失敗の扱い・既存の品質ゲートは保持する（元は ID なし、転記時に付番。原典 #5566 節の規範内容）。
+- **FR-005**（v9 で終わり。FR-030）: required CI の Flake job は、選択された変更対象だけを比較して 300 秒以内に終わらなければならない。detector の予算はコンパイル・テスト一覧取得・反復のすべてを含み、required CI では 220 秒に設定する（job の overhead の実測分を確保するため）。standalone 呼び出しの既定値は 600 秒で、これも総時間予算とする。この総時間の意味が、従来の「コンパイルを除く実行予算」の意味に優先する。追加の環境変数や互換モードは導入しない。残り予算は経過した setup と初回実行コストを差し引いて残りの対象で共有する。最大 20 回・library 2 回・診断の保持・決定的失敗の扱い・既存の品質ゲートは保持する（元は ID なし、転記時に付番。原典 #5566 節の規範内容）。
 
 compiler 証拠に基づく Flake 選択（本 Issue の有限スライス）:
 
-- **FR-006**: Existing Flake selection treats every changed crate src file as part of its library; a bin-only main.rs in PR #7291 forced two complete library runs (384s/411s) even though mapped library changes were known. Improve AC-1/2/5/7 without weakening comparison or unknown-source coverage. Use the exact library executable in Cargo's completed listing and its matching rustc dep-info to prove which source files were compiled. Only an existing changed source proven absent may be ignored for that library. Missing/malformed metadata, an unmatched source root, a deleted source, or a compiled source without mapped tests retains the existing full-target fallback. Preserve the same complete test listing, selected-name semantics, two mandatory runs, integration ceiling, default threading, budget accounting, diagnostics and normal workspace/coverage gates.（元は ID なし、転記時に付番。原典「compiler-proven Flake library ownership」節の規範内容）
-- **FR-007**: Finite follow-on for AC-1/2/5/7. Native PR #7380 final9136edb0b5, Test run43632265619/job132561376051, reports that app_runtime/tests.rs is absent from the exact library dep-info, then falls back to all5869 tests. Build/list takes about192s; two unrelated library runs take353s/405s; detector964s. Preserve a positively proven empty library selection instead of treating it as missing evidence. Require at least one existing same-crate source positively excluded by matching compiler metadata; any compiled changed input, missing/deleted/unmapped input, manifest/build/config/other-crate change or unknown path retains full fallback. Permit only excluded same-crate Rust source/tests and noncompiled workflow/Work-event companions for the new empty path. Existing nonempty mappings, two mandatory comparisons per nonempty target, default threading, integration ceiling, budgets, diagnostic retention and normal workspace/coverage inventory remain unchanged.（元は ID なし、転記時に付番。原典「compiler-proven empty Flake selection」節の規範内容）
-- **FR-008**: Fix the shared root cause in both consumers: derive the owner's changes from the commit CI actually tests. On pull_request events the checkout is GitHub's merge commit whose first parent is the current base tip and whose second parent is the PR head. Only when HEAD has exactly two parents and the second equals the event's PR head SHA do the classifier and the detector compare first-parent...head. Every other shape (non-merge checkout, mismatched head, unreadable history) keeps the existing behaviour (PR files API / event base). push and merge_group paths are unchanged. Preserve the target mapping, the docs_only rule, every full-target fallback, the two mandatory comparisons, budgets, default threading, diagnostics, required contexts and coverage thresholds.（元は ID なし、転記時に付番。原典「current-base Flake selection」節の規範内容）
+- **FR-006**（v9 で終わり。FR-030）: Existing Flake selection treats every changed crate src file as part of its library; a bin-only main.rs in PR #7291 forced two complete library runs (384s/411s) even though mapped library changes were known. Improve AC-1/2/5/7 without weakening comparison or unknown-source coverage. Use the exact library executable in Cargo's completed listing and its matching rustc dep-info to prove which source files were compiled. Only an existing changed source proven absent may be ignored for that library. Missing/malformed metadata, an unmatched source root, a deleted source, or a compiled source without mapped tests retains the existing full-target fallback. Preserve the same complete test listing, selected-name semantics, two mandatory runs, integration ceiling, default threading, budget accounting, diagnostics and normal workspace/coverage gates.（元は ID なし、転記時に付番。原典「compiler-proven Flake library ownership」節の規範内容）
+- **FR-007**（v9 で終わり。FR-030）: Finite follow-on for AC-1/2/5/7. Native PR #7380 final9136edb0b5, Test run43632265619/job132561376051, reports that app_runtime/tests.rs is absent from the exact library dep-info, then falls back to all5869 tests. Build/list takes about192s; two unrelated library runs take353s/405s; detector964s. Preserve a positively proven empty library selection instead of treating it as missing evidence. Require at least one existing same-crate source positively excluded by matching compiler metadata; any compiled changed input, missing/deleted/unmapped input, manifest/build/config/other-crate change or unknown path retains full fallback. Permit only excluded same-crate Rust source/tests and noncompiled workflow/Work-event companions for the new empty path. Existing nonempty mappings, two mandatory comparisons per nonempty target, default threading, integration ceiling, budgets, diagnostic retention and normal workspace/coverage inventory remain unchanged.（元は ID なし、転記時に付番。原典「compiler-proven empty Flake selection」節の規範内容）
+- **FR-008**（v9 で終わり。FR-030）: Fix the shared root cause in both consumers: derive the owner's changes from the commit CI actually tests. On pull_request events the checkout is GitHub's merge commit whose first parent is the current base tip and whose second parent is the PR head. Only when HEAD has exactly two parents and the second equals the event's PR head SHA do the classifier and the detector compare first-parent...head. Every other shape (non-merge checkout, mismatched head, unreadable history) keeps the existing behaviour (PR files API / event base). push and merge_group paths are unchanged. Preserve the target mapping, the docs_only rule, every full-target fallback, the two mandatory comparisons, budgets, default threading, diagnostics, required contexts and coverage thresholds.（元は ID なし、転記時に付番。原典「current-base Flake selection」節の規範内容）
 
 重複 Test の回避（本 Issue の有限スライス）:
 
@@ -96,13 +96,18 @@ v1 で未転記だった原典の有限スライス（原文のまま。文中�
 
 develop 向け PR の検査を絞り、残りを先行版の前に置く（本 Issue の有限スライス。実測は 2026-12-24 採取）:
 
-- **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、Windows 向けのコードの Clippy（FR-029）、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、すべての検査を従来どおり実行する。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
-- **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build と Test のすべてが成功するまで、先行版を公開しない。Lint の失敗は公開を止めず、Issue で知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop への push で独立して実行する。
+- **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、Windows 向けのコードの Clippy（FR-029）、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、止める力を持つ検査をすべて実行する（FR-030・FR-031）。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
+- **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build と Test のすべてが成功するまで、先行版を公開しない。Lint の失敗は公開を止めず、Issue で知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop 向けの pull request と `merge_group` だけで実行し、develop への push と毎日の実行では測らない（同じテストは、先行版の前の Test がマージ後のツリーで実行する）。
 - **FR-025**: `coverage / Rust Coverage` は、ビルド、workspace の全テストの実行、行カバレッジの 2 つの基準の判定を、1 つの job で行う。分割して集計用の job を別に持つ形にはしない。基準、対象の範囲、全テストの棚卸しは変えない。
 - **FR-026**: develop 向けの pull request では、変更ファイルから影響が及ばないと判定できる次の作業を省く。(1) Python の索引 runner、CI のスクリプト、workflow のどれも変えない変更では、`Test (Python runner)`。(2) 画面のファイルとその試験の道具を変えない変更では、`Test (Frontend + WebView E2E)` の中の画面付きブラウザー試験。同じ job の他のテストは実行する。画面付きブラウザー試験を実行する場合、develop 向けの pull request では全ケースを暗い配色で 1 回、2 分割で並行に実行する。明るい配色を含む両方の配色は、先行版の公開の前、main 向けの pull request、本文で証拠（`Headed Evidence: CI`）を求めた pull request で実行する。判定に失敗した場合と変更の一覧が空の場合は、省かない。
 - **FR-027**: Rust の整形、rustdoc の警告、Markdown の書式は検査しない。CI、pre-push hook、`verify.plan` が導く必須の検証のどこにも置かない。これらは動作の誤りも、安全の問題も見つけない。検査を一部だけに残すと、別の変更が残した書式で、関係のない変更が止まる。`Clippy & Rustfmt` は required context の名前なので変えず、Clippy、使われていない依存、deny rule、リリース手順、hook の契約、仕様の検査を続ける。変更した文書に対するローカルの Markdown の確認は、文書だけの変更の検証として残してよい。
 - **FR-028**: 画面の証拠（`Headed Evidence: CI`）を求めた pull request では、必須の検査 `Test (Frontend + WebView E2E)` を、画面の試験とは別の軽い job にする。この job は、画面の試験の job が成功し、合格の記録が、その実行、証拠を作った回、pull request の先頭のコミットの 3 つに一致する場合だけ成功する。記録は pull request の作成者のものだけを認める。記録を待つ時間は 1 時間とする。記録が後から付いた場合は、失敗した job の再実行で、画面の試験を回し直さずに確かめられる。
-- **FR-029**: develop 向けの pull request では、Windows だけで使うコードの Clippy を、必須の検査 `Clippy & Rustfmt` の job の最後の作業として実行する。Linux の runner の上で、Windows 向けの target（`x86_64-pc-windows-gnu`）を指定し、`Clippy (Windows)` と同じ対象と条件で検査する。指摘が 1 つでもあれば job は失敗し、マージを止める。Rust のファイル、Cargo の設定、この検査自身のどれも変えない変更では省く。変更の一覧が空の場合と、読めない場合は、省かない。`Clippy (Windows)` と `Clippy (macOS)` は、これまでどおり先行版ごとに 1 回と、main 向けの pull request で実行する。
+- **FR-029**: develop 向けの pull request では、Windows だけで使うコードの Clippy を、必須の検査 `Clippy & Rustfmt` の job の最後の作業として実行する。Linux の runner の上で、Windows 向けの target（`x86_64-pc-windows-gnu`）を指定し、`Clippy (Windows)` と同じ対象と条件で検査する。指摘が 1 つでもあれば job は失敗し、マージを止める。Rust のファイル、Cargo の設定、この検査自身のどれも変えない変更では省く。変更の一覧が空の場合と、読めない場合は、省かない。Windows の runner の上で同じ検査を繰り返していた `Clippy (Windows)` は消す（v9）。`Clippy (macOS)` は、先行版ごとに 1 回実行する。main 向けの pull request は公開済みの先行版と同じ中身なので、そこでは繰り返さない。
+
+流れる検査は必ず止める（2026-12-30 のオーナーの指示。実測は同日採取）:
+
+- **FR-030**: CI で実行する検査は、失敗したら変更のマージか先行版の公開を止める。止める力を持たない検査は実行しない。検査でない仕事（リリースの組み立て、cache の準備、失敗を Issue で知らせる仕事など）は、この定めの対象にしない。次の物は実行をやめる。(1) `Flake detection (changed test targets)`（FR-005〜FR-008）。(2) CI の `Commit Message Lint`。コミットの文は、手元の commit-msg hook が検査する。(3) 毎晩の検査のすべて（`nightly.yml`）。(4) 毎日と develop push の coverage の計測、外部のサービスへの送信。(5) `Clippy (Windows)`。FR-029 が同じ検査をマージの前に行う。(6) 合否を見ない計測（build profile の比較、音声認識の正確さの比較）。(7) 公式インストーラーの週次の確認。必要な時に手で動かす。(1) と (2) は branch protection の必須の一覧に名前が残っているため、設定から外れるまで、実行しない job を同じ名前で残す。名前だけの job を先に消すと、すべての PR が報告されない検査を待って止まる。安全の検査（秘密の検出、依存部品の脆弱性、署名と公証の確かめ）は、この定めで消したり弱めたりしない。先行版ごとに実行する Lint の job（`Cargo Deny`、`Clippy (macOS)`、`Clippy & Rustfmt`）は、FR-024 のとおり公開を止めないため、止める形に変えるまでの間の例外とする。
+- **FR-031**: 毎晩の検査のうち、製品の不具合を見つける力を持ち、短く、安定している 2 つは、先行版の公開を止める必須の検査にする。(1) 実 E5 モデルを使う Windows の索引と検索の end-to-end。`Test (Rust, Windows)` の一部として実行する。(2) 検索の経路の時間の上限。`Test (Python runner)` の中で実行する。どちらも、main 向けの pull request でも実行し、develop 向けの pull request では実行しない。`Test (Python runner)` の中の実モデルの確認は、変更を選ばず実行し、失敗を見逃さない。
 
 ## 受け入れ基準
 
@@ -148,6 +153,11 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - **AC-031**: 契約テストが、必須の検査の job が画面の試験の成功を求めること、記録の照合が実行・証拠を作った回・先頭のコミット・作成者を見ること、画面の試験の job が記録を待たないことを固定する。（検証方法：`ci_concurrency_contract_test`）
 - **AC-032**: 契約テストが、Windows 向けのコードの Clippy が必須の job の最後にあり、`Clippy (Windows)` と同じ対象と条件で、失敗を見逃さないことを固定する。スクリプトのテストが、省く変更と省かない変更、指摘で失敗することを固定する。（検証方法：`ci_concurrency_contract_test`、`scripts/test_ci_clippy_windows.py`）
 
+流れる検査は必ず止める（FR-030・FR-031）の Acceptance:
+
+- **AC-033**: 契約テストが、pull request と develop push で動く workflow のすべての job について、必須の検査の名前を持つか、必須の検査が結果を求めるか、検査でない仕事の一覧にあるかのどれかであることを固定する。どれでもない job と、失敗を見逃す指定（`continue-on-error`）を足すと、テストが落ちる。必須の一覧に名前が残る検査は、実行しない job として名前が残ることも固定する。（検証方法：`ci_concurrency_contract_test`）
+- **AC-034**: 契約テストが、実 E5 モデルの Windows の end-to-end と、検索の経路の時間の上限が、先行版と main 向けの pull request で実行され、失敗が必須の検査を落とすことを固定する。（検証方法：`ci_test_budget_contract_test`）
+
 ## 非機能要件
 
 なし（数値目標と計測条件は受け入れ基準が保持する）。
@@ -167,7 +177,8 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - 見送った候補の記録（2026-12-09、PR #8356 で PM 了承）: Test workflow の group から `run_id` を外す案は採らない。同じ PR の重複 run は実測 0 件で、外すと Issue #5059 の base 同期の保護が壊れる。
 - develop 向け PR の検査を絞る変更（FR-023・FR-024）の根拠と比較: 2026-12-24 13:25 UTC の時点で約 430 job が runner を待ち、同時に動いていたのは約 30 job（macOS は 1〜2）だった。コードを含む PR 1 本の job 実行時間は、中央値の合計で約 265 分（Linux 155、Windows 87、macOS 24）で、新しい構成では約 49 分になる。2026-12-04〜12-24 の PR の失敗では、workspace のテストが落ちた 21 の head のうち 20 で coverage の shard も落ち、残る 1 件は head とマージ結果の差による。macOS の job だけが落ちた head は無かった。Clippy (Windows) の失敗 11 件は、`Check (Windows)` でも落ちた依存更新 4 件を除くと、使われていないコードと非推奨の警告だった。`Check (Windows)` が止めたのは、その依存更新 4 件だけである。Windows core の 5 回の反復は、PR で落ちた 4 件とも 5 回すべてが落ちた。比較した案: (a) macOS の 2 job を 1 つにまとめる。macOS の待ちは減るが、全体の約 9 割を占める Linux と Windows が残る。(b) 全検査を nightly へ移す。先行版は push ごとに配られるため、壊れた版が先に配られる。(c) 採用: 先行版の公開の前に置く。1 回の Release の中で実行し、Release は同じブランチで 1 つずつ動くため、マージが続いても検査は積み上がらない。
 - coverage の 1 job 化と影響による省略（FR-025・FR-026）の根拠と比較: 2026-12-24 の実測（中央値）で、coverage は 2 つの shard が 10.3 分ずつ、集計が 1.1 分で、合計 21.7 分だった。shard の内訳は、準備が約 100 秒、コンパイルが約 277 秒、テストが約 182 秒、出力が約 26 秒で、準備とコンパイルを 2 回行っていた。1 つの job にまとめると合計は約 13.5 分の見込みで、待つ job も 3 から 1 に減る。画面付きブラウザー試験は 1 つの配色で約 11.5 分かかり、2 つの配色が同じケースを繰り返していた。直近の PR 224 本のうち 96 本は Rust だけの変更で、画面のファイルを変えていなかった。比較した案: (a) shard を増やして所要時間を縮める。job の数と合計が増え、runner の待ちが延びる。(b) 変更した crate と依存先だけをテストする。workspace 全体の行カバレッジを判定できなくなる。(c) 採用: 1 つの job で全件を実行し、影響が及ばない作業だけを省く。
-- Windows 向けのコードの Clippy をマージの前に行う定め（FR-029）の根拠と比較: 2026-12-26 18:49 UTC からの 15 時間で、`Clippy (Windows)` は最後まで走った先行版のうち 8 回落ちた。原因は 3 つで、どれもマージの後に見つかり、直しに別の pull request が要った（その 1 つは試験のコンパイルも止める誤りだった）。同じ期間の `Clippy (macOS)` は 1 回も落ちていないので、足さない。置き場所は次のように比べた。(a) 必須の `Clippy & Rustfmt` の最後に足す：採用。この job は 5〜6 分で終わり、同じ pull request の coverage は 11〜18 分かかるので、足した分は待ち時間の余りに入る。branch protection も runner の数も変えない。(b) `Clippy (Windows)` を develop 向けの pull request でも動かす：不採用。必須の検査ではないのでマージを止めず、止めるには設定の変更が要り、Windows の runner を 1 つ余分に待つ。(c) 影響するファイルで絞る：Rust の変更の有無だけで判定する。直近 117 本のうち 108 本が Rust を変え、そのうち 101 本は OS で分ける条件を含むファイルに触れていて、細かく分けても減らない。Windows 向けの標準ライブラリと、C を含む部品のための MinGW（Ubuntu の `gcc-mingw-w64-x86-64-win32`）を入れる。MSVC だけの違いは、先行版の `Clippy (Windows)` が見つける。
+- Windows 向けのコードの Clippy をマージの前に行う定め（FR-029）の根拠と比較: 2026-12-26 18:49 UTC からの 15 時間で、`Clippy (Windows)` は最後まで走った先行版のうち 8 回落ちた。原因は 3 つで、どれもマージの後に見つかり、直しに別の pull request が要った（その 1 つは試験のコンパイルも止める誤りだった）。同じ期間の `Clippy (macOS)` は 1 回も落ちていないので、足さない。置き場所は次のように比べた。(a) 必須の `Clippy & Rustfmt` の最後に足す：採用。この job は 5〜6 分で終わり、同じ pull request の coverage は 11〜18 分かかるので、足した分は待ち時間の余りに入る。branch protection も runner の数も変えない。(b) `Clippy (Windows)` を develop 向けの pull request でも動かす：不採用。必須の検査ではないのでマージを止めず、止めるには設定の変更が要り、Windows の runner を 1 つ余分に待つ。(c) 影響するファイルで絞る：Rust の変更の有無だけで判定する。直近 117 本のうち 108 本が Rust を変え、そのうち 101 本は OS で分ける条件を含むファイルに触れていて、細かく分けても減らない。Windows 向けの標準ライブラリと、C を含む部品のための MinGW（Ubuntu の `gcc-mingw-w64-x86-64-win32`）を入れる。MSVC だけの違いは、Windows の runner の上のコンパイルとテストが見つける（v9 で `Clippy (Windows)` を消した。この定めが develop に入ってから、`Clippy (Windows)` は 1 回も落ちていない）。
+- 流れる検査は必ず止める定め（FR-030・FR-031）の根拠と比較: 2026-12-08〜12-30 の毎晩の検査は、23 晩のうち 23 晩で失敗し、通知の Issue は 2 か月以上開いたままだった。失敗のほとんどは試験の側の揺れで、止める力が無いため直されなかった。既定の並列度で Windows の全テストを 3 回くり返す検査は 23 晩とも失敗し、1 回に約 95 分かかる。先行版は多い日で 1 日に 15 回作られるので、これを公開の条件にすると先行版が出なくなる。同じ中身は、`gwt-core` の 5 回の反復と、分割した Windows のテストが先行版の前に確かめている。Windows の起動とトレイの計測は、12-25 の速さの直しの後は続けて合格しているが、上限に近く、1 回に約 12 分かかるので、公開の条件にせず、負荷を直した時に手で動かす。実 E5 の Windows の end-to-end は 23 晩のうち 22 晩成功し、ほかの検査が見ない経路を確かめるので、公開の条件へ移した。検索の経路の時間の上限は、7 回の失敗のすべてが runner の cache の権限によるもので、置き場所を直して移した。Flake detection は、main 向けの pull request だけで動き、main の必須の一覧には無いため、34 分使って落ちても何も止めなかった。develop 向けの pull request では v4 から実行していない。比較した案: (a) 毎晩の検査を直して残す。止める力が無いままでは、また赤のまま残る。(b) 毎晩の検査をすべて公開の条件にする。先行版の間隔より長い。(c) 採用: 短く安定した物だけを公開の条件へ移し、残りは消す。
 
 ## 変更履歴
 
@@ -180,3 +191,4 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - v6 r1（2026-12-24、#5170）：意味変更。整形・rustdoc・Markdown の書式の検査をやめる定めを追加し、FR-021・FR-022・AC-023・AC-024 と振る舞いの該当の語を合わせた（FR-027、AC-030）。根拠：オーナーの指示（「lintとか不要では？」「コード整形ってAIには不要と思ってるので」）。
 - v7 r1（2026-12-25、#5170）：意味変更。写真の判定を待つ所を、画面の試験から分けた（FR-028、AC-031）。待ち時間 12 分を過ぎると、判定の対象だった証拠ごと画面の試験をやり直すことになり、画面の pull request が何本も止まったためである。合格の条件は変えていない。
 - v8 r1（2026-12-27、#5170）：意味変更。develop 向け PR の必須の検査に、Windows 向けのコードの Clippy を足した（FR-029、AC-032、FR-023 と振る舞いの該当の語、設計 1 項）。根拠：1 日で 8 つの先行版が、マージの後に見つかる同じ種類の誤りで落ちた実測。
+- v9 r1（2026-12-30、#5170）：意味変更。失敗しても何も止めない検査を流さない定めを加え、毎晩の検査のうち 2 つを先行版の公開の条件へ移した（FR-030・FR-031、AC-033・AC-034、FR-023・FR-024・FR-029 と振る舞い・用語の該当の語、設計 1 項）。FR-005〜FR-008 は、番号と文面を残して終わりとした。FR-002 と AC-009 の「観測専用の計測を nightly へ移す」は、FR-030 が置き換える。根拠：オーナーの指示（「ワークフローでは、必須ではないものを実行する意味はないと思っています。」）と、2026-12-30 の実測。
