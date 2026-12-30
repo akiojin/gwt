@@ -1004,21 +1004,46 @@ module.exports = __toCommonJS(MovingRows_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_motion = require("src/hosts/motion.js");
+var import_usePressHold = require("src/hosts/usePressHold.js");
 var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 class MovingRows extends import_react.Component {
   list = (0, import_react.createRef)();
   pressed = -Infinity;
-  getSnapshotBeforeUpdate(before) {
-    const { order, scene, items } = this.props, list = this.list.current;
-    if (before.order === order || before.scene !== scene) return null;
+  // The order on the page. While a new one waits, `props` already names that.
+  shown = this.props;
+  holding = false;
+  shouldComponentUpdate(next) {
+    return !this.holding || next.order === this.shown.order || next.scene !== this.shown.scene;
+  }
+  getSnapshotBeforeUpdate() {
+    const { order, scene, items } = this.props, { shown } = this, list = this.list.current;
+    if (shown.order === order || shown.scene !== scene) return null;
     const asked = performance.now() - this.pressed < import_useSteadyPress.ASKED_MS;
     this.pressed = -Infinity;
     return (asked ? import_motion.mayMove : import_motion.mayShowChange)(list?.ownerDocument?.defaultView) ? (0, import_motion.placesOf)(list, items) : null;
   }
-  componentDidUpdate(before, _state, places) {
-    if (this.props.steady && before.order !== this.props.order) (0, import_useSteadyPress.rowsChanged)();
+  componentDidUpdate(_props, _state, places) {
+    if (this.props.steady && this.shown.order !== this.props.order) (0, import_useSteadyPress.rowsChanged)();
+    this.shown = this.props;
     if (places) (0, import_motion.slideFrom)(this.list.current, places, this.props.items);
   }
+  componentWillUnmount() {
+    this.stop?.();
+  }
+  hold = () => {
+    this.stop?.();
+    this.goOn?.();
+    const { items, steady, settle } = this.props, list = this.list.current;
+    this.goOn = steady || settle ? null : (0, import_motion.holdMoves)(list, items);
+    this.holding = true;
+    this.stop = (0, import_usePressHold.followPress)(list.ownerDocument.defaultView, () => {
+      this.holding = false;
+      this.goOn?.();
+      this.goOn = null;
+    }, () => {
+      if (this.shown !== this.props) this.forceUpdate();
+    });
+  };
   press = () => {
     this.pressed = performance.now();
   };
@@ -1030,8 +1055,8 @@ class MovingRows extends import_react.Component {
     if (event.key === "Enter") this.press();
   };
   render() {
-    const { order: _order, scene: _scene, items: _items, steady: _steady, as: List = "div", ...rest } = this.props;
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, onClickCapture: this.click, onSubmitCapture: this.press, onKeyDownCapture: this.key, ...rest });
+    const { order: _order, scene: _scene, items: _items, steady, settle, as: List = "div", ...rest } = this.props;
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, "data-settle": steady || settle ? "" : void 0, onPointerDownCapture: this.hold, onClickCapture: this.click, onSubmitCapture: this.press, onKeyDownCapture: this.key, ...rest });
   }
 }
 });
@@ -2488,6 +2513,7 @@ define("src/hosts/motion.js", (module, require) => {
 var motion_exports = {};
 __export(motion_exports, {
   SPRING: () => SPRING,
+  holdMoves: () => holdMoves,
   mayMove: () => mayMove,
   mayShowChange: () => mayShowChange,
   placesOf: () => placesOf,
@@ -2531,6 +2557,13 @@ function slideFrom(list, before, items) {
       moveIn(row, was > now ? "up" : "down", { transform: `translateY(${was - now}px)` });
     }
   }
+}
+function holdMoves(list, items) {
+  const held = rowsOf(list, items).map((row) => moves.get(row)).filter(Boolean);
+  for (const move of held) move.pause();
+  return () => {
+    for (const move of held) if (move.playState === "paused") move.play();
+  };
 }
 function moveIn(row, way, from) {
   const move = row.animate?.([from, { opacity: 1, transform: "none" }], { duration: MOVE_MS, easing: CURVE });
@@ -3326,6 +3359,59 @@ function useDrainControl(element) {
     return () => element.remove();
   }, [element]);
   return host;
+}
+});
+
+define("src/hosts/usePressHold.js", (module, require) => {
+var usePressHold_exports = {};
+__export(usePressHold_exports, {
+  followPress: () => followPress,
+  usePressHold: () => usePressHold
+});
+module.exports = __toCommonJS(usePressHold_exports);
+var import_react = require("react");
+const CLICK_MS = 80, LONGEST_PRESS_MS = 3e3;
+function followPress(view, letGo, show) {
+  let timer = 0;
+  const heard = [["pointerup", released], ["pointercancel", released], ["click", clicked]];
+  const deafen = () => {
+    for (const [name, listener] of heard) view.removeEventListener(name, listener, true);
+  };
+  const endIn = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      deafen();
+      letGo();
+      show();
+    }, ms);
+  };
+  function released() {
+    endIn(CLICK_MS);
+  }
+  function clicked() {
+    deafen();
+    letGo();
+    clearTimeout(timer);
+    timer = setTimeout(show);
+  }
+  for (const [name, listener] of heard) view.addEventListener(name, listener, true);
+  endIn(LONGEST_PRESS_MS);
+  return () => {
+    deafen();
+    clearTimeout(timer);
+  };
+}
+function usePressHold(value) {
+  const shown = (0, import_react.useRef)(value), held = (0, import_react.useRef)(false), stop = (0, import_react.useRef)(null), [, again] = (0, import_react.useReducer)((count) => count + 1, 0);
+  if (!held.current) shown.current = value;
+  (0, import_react.useEffect)(() => () => stop.current?.(), []);
+  return [shown.current, (event) => {
+    stop.current?.();
+    held.current = true;
+    stop.current = followPress(event.currentTarget.ownerDocument.defaultView, () => {
+      held.current = false;
+    }, again);
+  }];
 }
 });
 
@@ -12068,7 +12154,7 @@ function NotificationCenter({
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map((category) => [category, categoryLabels[category], categoryCounts[category]])];
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { as: "section", order: shown.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { settle: true, as: "section", order: shown.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "notification-center__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "notification-center-title", children: COPY.title }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lead })
@@ -14956,7 +15042,7 @@ const COPY = {
   counts: (requirements, acceptance) => `FR ${requirements} · AC ${acceptance}`,
   countsTitle: (requirements, acceptance) => `${requirements} requirements, ${acceptance} acceptance criteria`,
   emptyTitle: "No specs yet",
-  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.md. To start one, talk to this project's PM.",
+  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.",
   noneTitle: "No matching specs",
   noneSearch: (query) => `No spec contains “${query}”.`,
   noneSearchArea: (query, area) => `No spec in ${area} contains “${query}”.`,
@@ -20142,6 +20228,7 @@ var import_RollingNumber = require("src/components/RollingNumber.jsx");
 var import_ThemeKind = require("src/components/ThemeKind.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
+var import_usePressHold = require("src/hosts/usePressHold.js");
 var import_useSlidingMark = require("src/hosts/useSlidingMark.js");
 var import_useMenu = require("src/hosts/useMenu.js");
 var import_FinishedWork = require("src/surfaces/FinishedWork.jsx");
@@ -20339,8 +20426,8 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
   ] });
 });
 const orderOf = (rows) => rows.map((row) => row.number).join();
-function Section({ section, selected, scene, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": section.id, "data-theme-section": section.number ?? void 0, "aria-label": section.title, children: [
+function Section({ section, selected, scene, onPress, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": section.id, "data-theme-section": section.number ?? void 0, "aria-label": section.title, onPointerDownCapture: onPress, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-section__head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-section__fold", "aria-expanded": !section.folded, onClick: () => actions.fold(section.id, !section.folded), children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: !section.folded }),
@@ -20528,7 +20615,8 @@ function SelectionBar({ selection, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "bulk-clear", onClick: actions.clearPicked, children: COPY.clear })
   ] });
 }
-function List({ view, selected, actions }) {
+function List({ view: now, selected, actions }) {
+  const [view, onPress] = (0, import_usePressHold.usePressHold)(now);
   const inputRef = (0, import_react.useRef)(null);
   const filters = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]');
   const scene = `${view.filters.find((filter) => filter.current)?.key} ${view.query}`;
@@ -20611,7 +20699,7 @@ function List({ view, selected, actions }) {
         }
       )
     ] }) : null,
-    view.list ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section", "data-task-section": "list", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { order: orderOf(view.list.rows), scene, className: "task-rows", role: "list", "aria-label": COPY.title, children: [
+    view.list ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section", "data-task-section": "list", onPointerDownCapture: onPress, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { order: orderOf(view.list.rows), scene, className: "task-rows", role: "list", "aria-label": COPY.title, children: [
       view.list.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, current: row.number === selected, actions }, row.number)),
       view.list.more ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-more", "data-action": "show-more", onClick: () => actions.show("list", view.list.more.next), children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: true }),
@@ -20631,7 +20719,7 @@ function List({ view, selected, actions }) {
         }
       }
     ) : null,
-    view.sections.map((section) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section, selected, scene, actions }, section.id)),
+    view.sections.map((section) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section, selected, scene, onPress, actions }, section.id)),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LooseWork, { loose: view.loose, actions }),
     view.asked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Asked, { asked: view.asked, actions }) : null,
     view.reportNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
