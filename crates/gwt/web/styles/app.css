@@ -4647,6 +4647,7 @@ summary.profile-group-title:focus-visible {
 .start-similar ul:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .start-form > .start-read { min-height: 1.5em; margin-top: calc(-1 * var(--space-2)); font-size: var(--type-xs); line-height: 1.5; }
 .start-form > .start-read:not(.start-problem) { color: var(--color-text-faint); }
+.start-reasons { margin: calc(-1 * var(--space-2)) 0 0; padding-left: var(--space-5); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.5; overflow-wrap: anywhere; }
 .start-similar ul { display: flex; flex-direction: column; min-height: 0; margin: 0; overflow: auto; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
 .start-similar li { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); }
 .start-similar li + li { border-top: 1px solid var(--color-border); }
