@@ -337,6 +337,19 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         B::AgentRoster { roster, request_id } => {
             let mut roster = roster.clone();
             roster.tuning_choices = None;
+            // An agent of this computer can work for other projects too.
+            let own = |key: &str| key == project.as_str();
+            for member in &mut roster.members {
+                member.active_assignments.retain(|work| own(&work.project_key));
+                let known = &mut member.member;
+                known.only_projects.retain(|key| own(key));
+                known.pm_project_key = known.pm_project_key.take().filter(|key| own(key));
+                if known.last_owner_project_key.as_deref().is_some_and(|key| !own(key)) {
+                    known.last_owner_project_key = None;
+                    known.last_issue_number = None;
+                    known.last_spec_number = None;
+                }
+            }
             ForPhone::Own(Box::new(B::AgentRoster { roster, request_id: request_id.clone() }))
         }
         B::AgentRosterError { .. } | B::AgentSchedule { .. } | B::AgentScheduleError { .. } | B::Repository { .. } | B::Specs { .. } | B::SpecDetail { .. }
@@ -969,6 +982,14 @@ mod tests {
         }))
         .unwrap();
         roster.tuning_choices = Some(Vec::new());
+        let work = |key: &str| json!({"project_key": key, "project_name": key, "session_id": key, "issue_number": 7, "state": "Running"});
+        roster.members = serde_json::from_value(json!([{
+            "agent_member_id": "one", "name": "Fuji", "created_at": "2026-12-30T00:00:00Z",
+            "last_issue_number": 9, "last_owner_project_key": "fedcba9876543210",
+            "active_assignments": [work("0123456789abcdef"), work("fedcba9876543210")],
+            "history": [],
+        }]))
+        .unwrap();
         let event = BackendEvent::AgentRoster {
             roster,
             request_id: None,
@@ -978,6 +999,12 @@ mod tests {
             panic!("it comes in a copy");
         };
         assert!(serde_json::to_value(&event).unwrap()["roster"]["tuning_choices"].is_null());
+        let sent = serde_json::to_string(&event).unwrap();
+        assert!(sent.contains("0123456789abcdef"));
+        assert!(
+            !sent.contains("fedcba9876543210"),
+            "another project: {sent}"
+        );
     }
 
     #[test]
