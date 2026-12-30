@@ -1408,6 +1408,7 @@ pub fn observe_screen_policy(
         _ => {}
     }
     let mut not_the_limit = None;
+    let mut its_time_is_drawn_next = false;
     let limited = limited_tool(input.company, input.agent_id);
     if state.quota_hold.is_none() {
         let of_company = input.company.and_then(|company| {
@@ -1496,6 +1497,7 @@ pub fn observe_screen_policy(
                 let due = first_seen + time::Duration::seconds(settles);
                 if input.now < due {
                     state.quota_candidate_due = Some(due);
+                    its_time_is_drawn_next = settles == RESET_IS_DRAWN_SECS;
                 } else if usage == LimitUsage::Room {
                     state.quota_candidate_due = None;
                     not_the_limit = Some(gwt_core::usage::ProviderApiError {
@@ -1520,6 +1522,12 @@ pub fn observe_screen_policy(
                 }
             }
         }
+    }
+    if its_time_is_drawn_next {
+        // It is a limit, and only its time is missing. Told as another error
+        // until then, it would wake the Project Manager for each limit.
+        state.api_error = None;
+        return outcome;
     }
     let mut auth_agent = input
         .screen
@@ -1920,11 +1928,13 @@ mod tests {
                 now,
                 monotonic_now: std::time::Instant::now(),
             };
-            observe_screen_policy(&mut state, input).failure
+            let failure = observe_screen_policy(&mut state, input).failure;
+            (failure, super::early_stop(&state))
         };
         let above = format!("❯ How far is it?\n  ⎿  {refusal}\n");
-        assert_eq!(observe(&above), None);
-        let Some(crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. }) =
+        // Until then it is no other error that the Project Manager hears of.
+        assert_eq!(observe(&above), (None, None));
+        let (Some(crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. }), None) =
             observe(&format!("{above}\n{menu}"))
         else {
             panic!("the limit is told as soon as the menu is there");
