@@ -1579,6 +1579,18 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   assert.equal(fixture.document.getElementById("update-cta").textContent, "Update v9.99.0 ready — Restart now");
 });
 
+test("the countdown ends with the project that showed it, and is not drawn over the next one", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const fixture = createFixture(), project = new AbortController();
+  const controller = createUpdateCtaController({ ...fixture.options, signal: project.signal });
+  controller.handleUpdateAutoApply({ version: "9.91.0", phase: "scheduled", grace_secs: 60 });
+  assert.match(fixture.document.getElementById("update-cta").textContent, /applies in 60 s/);
+  project.abort();
+  fixture.document.getElementById("update-cta").parentElement.remove();
+  t.mock.timers.tick(5000);
+  assert.equal(fixture.document.querySelector("[data-update-cta-cancel]"), null, "nobody hears this Cancel any more");
+});
+
 test("issue #7250: scheduled auto-apply shows a countdown and a dedicated cancel button", (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const fixture = createFixture();

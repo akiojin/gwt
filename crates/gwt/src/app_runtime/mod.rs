@@ -1473,9 +1473,9 @@ pub(crate) use launch::AgentLaunchRuntimeContext;
 use launch::{
     codex_hook_discovery_mode_for_launch_config,
     codex_hook_discovery_mode_from_codex_version_output,
-    codex_hook_discovery_mode_from_detected_codex_version, dispatch_agent_launch_success,
-    effective_host_codex_config_path, folder_of_issue_to_trust, hand_started_codex_worktree,
-    maybe_register_codex_managed_hook_trust_for_launch,
+    codex_hook_discovery_mode_from_detected_codex_version, codex_knows_start_context_limit,
+    dispatch_agent_launch_success, effective_host_codex_config_path, folder_of_issue_to_trust,
+    hand_started_codex_worktree, maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
     scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt, trust_folder_for_this_start,
     validate_scheduler_managed_codex_worktree, HostEnvKeySemantics, SchedulerTrustCandidate,
@@ -12658,6 +12658,7 @@ impl AppRuntime {
                 .get(board_id)
                 .map(|address| address.tab_id.as_str()),
             FrontendEvent::PaneSendInput { session_id, .. }
+            | FrontendEvent::AnswerAgentQuestion { session_id, .. }
             | FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => self
                 .active_agent_sessions
                 .iter()
@@ -13962,7 +13963,10 @@ impl AppRuntime {
                 decision_id,
                 pm_chat::DecisionRequest::Reopen,
             ),
-            FrontendEvent::PaneName { .. } => Vec::new(),
+            // Both are answered on the project's own connection.
+            FrontendEvent::PaneName { .. } | FrontendEvent::AnswerAgentQuestion { .. } => {
+                Vec::new()
+            }
             FrontendEvent::PaneSendInput {
                 session_id,
                 text,

@@ -585,7 +585,9 @@ impl OwnerState {
     )> {
         use super::super::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
         let at_credits = refused.contains(gwt_terminal::pty::CREDITS_ARE_ASKED_FOR);
-        let at_a_menu = at_credits || [QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&refused);
+        let at_a_menu = at_credits
+            || refused.contains(gwt_terminal::pty::A_CHOICE_IS_OPEN)
+            || [QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&refused);
         let submits = std::str::from_utf8(&input.bytes).is_ok_and(|text| {
             let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
             submit.is_some() && !body.trim().is_empty()
@@ -2498,7 +2500,7 @@ mod tests {
         assert_eq!(replay, Some("Please continue the work.\r"));
     }
 
-    /// agent-interruption-lifecycle FR-083: a limit opens its menu a moment
+    /// agent-interruption-lifecycle FR-084: a limit opens its menu a moment
     /// before the tool tells of it. What a person sends right then goes to the
     /// next account, and never into the menu.
     #[cfg(unix)]

@@ -347,6 +347,8 @@ pub struct Pane {
     incomplete_output_tail: Vec<u8>,
     /// Claude Code's active screen ends in a numbered choice.
     choice_open: bool,
+    /// Whether a numbered menu of any tool takes the keys.
+    menu_open: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Parsed output that was not reported yet, oldest first. Each part ends at
@@ -512,6 +514,7 @@ impl Pane {
             output_seq: 0,
             incomplete_output_tail: Vec::new(),
             choice_open: false,
+            menu_open: false,
             query_prefix: Vec::new(),
             held_output: Vec::new(),
             position_read: AtomicBool::new(false),
@@ -711,6 +714,17 @@ impl Pane {
             self.choice_open = open;
             self.pty
                 .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
+        }
+        let numbered = |pointer| self.parser.screen().has_numbered_row(pointer);
+        if self.menu_open || numbered('❯') || numbered('›') {
+            self.menu_open = crate::submit::numbered_menu(&self.parser.screen().contents());
+            self.pty.set_menu_open(self.menu_open);
+        }
+        // Only while gwt has text on its way, as the whole screen is read.
+        if self.pty.awaits_typed_text() {
+            let screen = self.parser.screen();
+            self.pty
+                .look_for_typed_text(&screen.contents(), screen.size().1);
         }
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
@@ -1439,6 +1453,55 @@ mod tests {
         pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
         assert!(pty.reserve_input_transaction().is_ok());
         let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-083: whatever stands first in a menu that
+    /// opens between the text and its Enter, or before a second Enter, gwt does
+    /// not choose it. A person may.
+    #[test]
+    fn enter_of_gwt_never_reaches_a_menu() {
+        let _pty_guard = lock_pty_test();
+        const MENUS: [&str; 3] = [
+            "What do you want to do?\r\n\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Add funds to continue with usage credits",
+            "What do you want to do?\r\n\r\n❯ 1. Get more\r\n  2. Stop and wait",
+            "Out of room\r\n\r\n› 1. Buy more\r\n  2. Wait\r\n\r\nPress enter to continue",
+        ];
+        let input_line = |text: &str| format!("\x1b[2J\x1b[H────────\r\n❯ {text}\r\n────────");
+        for menu in MENUS {
+            let opened = format!("\x1b[2J\x1b[H❯ Go on\r\n\r\n{menu}");
+            let mut pane = test_pane("test-no-enter-into-a-menu", sleep_command("60"));
+            let pty = pane.shared_pty();
+
+            // It opens after the text.
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"\x1b[200~Go on\x1b[201~").unwrap();
+            pane.process_bytes(opened.as_bytes());
+            for enter in [&b"\r"[..], b"\n", b"\r\n"] {
+                assert!(reservation.write_input(enter).is_err(), "{menu}");
+                let authorized =
+                    reservation.write_input_authorized(enter, |commit| commit(&mut || {}));
+                assert!(authorized.is_err(), "{menu}");
+            }
+            // Nor does gwt type a text, or a number, into it.
+            assert!(reservation.write_input(b"1").is_err(), "{menu}");
+            assert!(pty.ensure_not_for_a_menu(b"1").is_err(), "{menu}");
+            drop(reservation);
+
+            // It opens after the first Enter.
+            pane.process_bytes(input_line("").as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"\x1b[200~Go on\x1b[201~").unwrap();
+            pane.process_bytes(input_line("Go on").as_bytes());
+            reservation
+                .write_input(b"\r")
+                .expect("the text waits there");
+            reservation.write_input(b"\r").expect("it still does");
+            pane.process_bytes(opened.as_bytes());
+            assert!(reservation.write_input(b"\r").is_err(), "{menu}");
+            drop(reservation);
+            assert!(!pty.awaits_typed_text(), "no more screens are read");
+            let _ = pane.kill();
+        }
     }
 
     /// Claude Code takes the number of a row at once, with no Enter after it. Read
