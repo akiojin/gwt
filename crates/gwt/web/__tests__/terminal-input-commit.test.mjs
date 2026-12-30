@@ -372,3 +372,32 @@ for (const [name, turn] of PACES) {
     assert.equal(field.sent.join(""), "日本a");
   });
 }
+
+// A browser tells of the key that begins a conversion before the conversion.
+// xterm then looks in a timer what that key changed in the field.
+test("a key right after a conversion on a busy page does not send the conversion again", async () => {
+  for (const [data, keyCode] of [["\x7f", 8], ["a", 65], ["\t", 9], ["\x1b[D", 37]]) {
+    const field = createField();
+    field.key("", 229);
+    field.start(); field.write("日"); field.write("日本語"); field.end();
+    field.key(data, keyCode); await field.idle();
+    assert.equal(field.sent.join(""), `日本語${data}`);
+  }
+});
+
+test("a conversion begun again after one taken back is whole, whichever timers ran between", () => {
+  const { setTimeout: later } = globalThis;
+  const timers = [];
+  globalThis.setTimeout = run => timers.push(run);
+  const run = count => { while (count-- && timers.length) timers.shift()(); };
+  try {
+    for (let before = 0; before < 5; before += 1) for (let after = 0; after < 5; after += 1) {
+      timers.length = 0;
+      const field = createField();
+      field.start(); field.write("に"); field.write(""); field.end(); run(before);
+      field.start(); field.write("日本語"); field.end(); run(after);
+      field.key("\r"); run(99);
+      assert.equal(field.sent.join(""), "日本語\r", `${before} ${after}`);
+    }
+  } finally { globalThis.setTimeout = later; }
+});

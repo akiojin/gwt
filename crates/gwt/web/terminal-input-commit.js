@@ -27,6 +27,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   /** @type {{ from: number, last: number } | null} */
   let unsent = null;
   let field = null;
+  // How much of the field a key has sent. xterm also looks in a timer what the
+  // key before the conversion changed, and would send that part again.
+  let sentByKey = 0;
 
   function retireLater(ids) {
     if (ids.length === 0) return;
@@ -51,15 +54,23 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     }
     retireLater(ids);
     // The timer that xterm sets now sends what no key has sent before it.
-    const ended = unsent?.last;
+    const ended = unsent;
     enqueue(() => enqueue(() => sentUpTo(ended)));
   }
 
-  // The conversion that began at `last` is with the PTY, and those before it.
-  function sentUpTo(last) {
-    if (!unsent || last === undefined) return;
-    if (unsent.last === last) unsent = null;
+  // The conversion that ended is with the PTY, and those before it.
+  function sentUpTo(ended) {
+    if (!unsent || !ended) return;
+    if (unsent === ended) unsent = null;
     else unsent.from = Math.max(unsent.from, unsent.last);
+  }
+
+  function unsentPart(text) {
+    if (!sentByKey || !text || inKeydown || inPaste) return text;
+    const written = String(field?.value ?? "");
+    const end = composing && unsent ? unsent.last : written.length;
+    const from = end - text.length;
+    return from < sentByKey && text === written.slice(from, end) ? written.slice(sentByKey, end) : text;
   }
 
   function wholeCommit(text) {
@@ -75,7 +86,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // ends stood, and only then the key itself.
     const { from } = unsent;
     unsent = null;
-    return written.includes(text) ? written.slice(from) : text;
+    if (!written.includes(text)) return text;
+    const upTo = sentByKey = written.length;
+    // Every timer of xterm that saw less of the field is older than this one.
+    enqueue(() => { if (sentByKey === upTo) sentByKey = 0; });
+    return written.slice(from);
   }
 
   function attach(target) {
@@ -90,6 +105,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     };
     const onKeydownBubble = () => {
       inKeydown = false;
+      // Enter empties the field.
+      sentByKey = Math.min(sentByKey, (target.value ?? "").length);
     };
     const onPasteCapture = () => {
       inPaste = true;
@@ -119,7 +136,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   function accept(data) {
-    const text = wholeCommit(typeof data === "string" ? data : "");
+    const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
     if (inKeydown && composing && text.length > 0) {
       pending.push({ id: nextId, text, closed: false });
       nextId += 1;
