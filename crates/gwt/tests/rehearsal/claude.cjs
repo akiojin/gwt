@@ -309,7 +309,12 @@ function submit() {
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
 function input(chunk) {
-  if (limited && weather().menu) return log("chosen.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  if (limited && weather().menu) {
+    // The real menu (2.1.358) takes keys and drops a paste, digits and all. One
+    // can meet it in the moment before gwt has read that the menu is open.
+    const keys = chunk.replace(/\x1b\[200~[^]*?\x1b\[201~/g, "");
+    return log(keys ? "chosen.jsonl" : "dropped.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  }
   let text = held + chunk; held = "";
   while (text) {
     if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
