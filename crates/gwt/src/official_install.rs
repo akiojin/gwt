@@ -1372,18 +1372,19 @@ printf '%s' \"{from}\""
             way("/home/me/.codex/packages/standalone/releases/1/bin/codex"),
             (true, None)
         );
+        // Folders of no machine: where `brew` is there, its own path is named.
         for (path, removal) in [
             (
-                "/opt/homebrew/Caskroom/codex/1.0.0/codex",
+                "/no-such-mac/homebrew/Caskroom/codex/1.0.0/codex",
                 "brew uninstall --cask codex",
             ),
             (
-                "/home/linuxbrew/.linuxbrew/Cellar/codex/1.0.0/bin/codex",
+                "/no-such-linux/.linuxbrew/Cellar/codex/1.0.0/bin/codex",
                 "brew uninstall codex",
             ),
             (
-                "/opt/homebrew/Cellar/node/24.0.0/lib/node_modules/@openai/codex/bin/codex.js",
-                "npm uninstall -g --prefix /opt/homebrew/Cellar/node/24.0.0 @openai/codex",
+                "/no-such-mac/homebrew/Cellar/node/24.0.0/lib/node_modules/@openai/codex/bin/codex.js",
+                "npm uninstall -g --prefix /no-such-mac/homebrew/Cellar/node/24.0.0 @openai/codex",
             ),
             (
                 "/home/me/.nvm/versions/node/v24.0.0/lib/node_modules/@openai/codex/bin/codex.js",
@@ -1550,6 +1551,8 @@ mod real {
             }
         }
         // What gwt does when it starts, here with the `PATH` from before.
+        let _guard = gwt_core::test_support::env_lock().lock().unwrap();
+        // test-hygiene: allow-process-env #9676 runs alone, on a machine that is thrown away; the PATH that gwt and what it starts see is the subject
         std::env::set_var("PATH", path);
         gwt_agent::environment::apply_host_path_hydration_to_std_env();
         for (tool, _) in tools {
@@ -1596,7 +1599,11 @@ mod real {
             let path = std::env::var_os("PATH").unwrap();
             let folders =
                 std::iter::once(official.to_path_buf()).chain(std::env::split_paths(&path));
-            std::env::set_var("PATH", std::env::join_paths(folders).unwrap());
+            {
+                let _guard = gwt_core::test_support::env_lock().lock().unwrap();
+                // test-hygiene: allow-process-env #9676 runs alone, on a machine that is thrown away; the PATH that gwt and what it starts see is the subject
+                std::env::set_var("PATH", std::env::join_paths(folders).unwrap());
+            }
             result = match npm {
                 true => use_official_copy(tool, config, cwd),
                 false => run(MaintenanceAction::Install),
