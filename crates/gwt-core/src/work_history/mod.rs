@@ -115,11 +115,15 @@ fn numberings() -> MutexGuard<'static, HashMap<PathBuf, (CorpusStamp, u64)>> {
 /// published last. A pass that is not published leaves no numbering behind: the
 /// next one may give the same numbers to other events.
 fn numbering_of(dir: &Path, corpus: &CorpusStamp) -> u64 {
-    static LAST: AtomicU64 = AtomicU64::new(0);
     match numberings().remove(dir) {
         Some((published, numbering)) if published == *corpus => numbering,
-        _ => LAST.fetch_add(1, Ordering::Relaxed) + 1,
+        _ => new_numbering(),
     }
+}
+
+fn new_numbering() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Released by hand: a child process another thread is just starting shares
@@ -256,7 +260,8 @@ impl WorkHistory {
     }
 
     /// Two passes with the same numbering mean the same event by an
-    /// [`EntryId`]. It never outlives the process.
+    /// [`EntryId`], and none came to share its shard name in between. It never
+    /// outlives the process.
     pub fn numbering(&self) -> u64 {
         self.numbering
     }
@@ -270,7 +275,18 @@ impl WorkHistory {
     /// nothing else is kept. `None`: nobody here can read the event.
     pub fn add_shard(&mut self, line: &str) -> Result<Option<EntryId>> {
         self.changed = true;
-        self.corpus()?.insert(line)
+        self.insert(line)
+    }
+
+    fn insert(&mut self, line: &str) -> Result<Option<EntryId>> {
+        let corpus = self.corpus()?;
+        let before = corpus.namesakes;
+        let id = corpus.insert(line)?;
+        // What a name stood for may have been the other event all along.
+        if corpus.namesakes > before {
+            self.numbering = new_numbering();
+        }
+        Ok(id)
     }
 
     /// Take in the event lines of content that was not read before. `None`
@@ -282,7 +298,7 @@ impl WorkHistory {
             if line.trim().is_empty() {
                 continue;
             }
-            match self.corpus()?.insert(line)? {
+            match self.insert(line)? {
                 Some(id) => ids.push(id),
                 None => rejected = true,
             }

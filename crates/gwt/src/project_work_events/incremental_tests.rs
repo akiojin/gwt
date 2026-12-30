@@ -885,6 +885,33 @@ fn only_the_bucket_that_moved_is_matched_again() {
     assert_eq!(project.answer(), project.complete_answer());
 }
 
+/// FR-005h: a name and a size settle what a file holds only until another event
+/// of that name and size is known.
+#[test]
+fn a_bucket_is_matched_again_when_one_of_its_names_means_two_events() {
+    let project = Project::new();
+    let line = |work: &str| portable_line("evt-x", work, "work/two");
+    write_shard_line(
+        &project.worktree("one", "work/one"),
+        "evt-x",
+        &line("work-a"),
+    );
+    project.pass();
+    let two = project.worktree("two", "work/two");
+    write_shard_line(&two, "evt-x", &line("work-b"));
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    project.pass();
+    assert!(project.items().iter().all(|item| item.id != "work-b"));
+
+    project.origin_branch_of("work/far", || {
+        vec![write_shard_line(&project.repo, "evt-x", &line("work-b"))]
+    });
+    project.pass();
+    write_shard(&two, "evt-y", "work-y");
+    project.pass();
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
 /// FR-005h: a sidecar waits until its store stands still, and a gwt that ends
 /// before finds everything with the one that is there.
 #[test]

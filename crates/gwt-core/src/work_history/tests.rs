@@ -392,6 +392,13 @@ fn a_number_means_the_same_event_for_as_long_as_the_numbering_stands() {
     assert_eq!(numbering(&store), published);
     assert_eq!(numbering(&store), published);
 
+    // Another event took the name of one: the name alone no longer tells.
+    store.origin("work/3", &[&event("e2", WorkEventKind::Start, "w3", 2)]);
+    let two_of_a_name = numbering(&store);
+    assert_ne!(two_of_a_name, published);
+    assert_eq!(numbering(&store), two_of_a_name);
+    let published = two_of_a_name;
+
     // Whoever comes after a pass that was not published begins anew.
     drop(store.discover());
     let after = numbering(&store);
@@ -404,7 +411,7 @@ fn a_number_means_the_same_event_for_as_long_as_the_numbering_stands() {
     let anew = numbering(&store);
     assert_ne!(anew, after);
     let mine = numberings().remove(&store.works.with_file_name(DIR));
-    store.origin("work/3", &[&event("e3", WorkEventKind::Start, "w3", 3)]);
+    store.origin("work/4", &[&event("e3", WorkEventKind::Start, "w3", 3)]);
     numbering(&store);
     numberings().insert(store.works.with_file_name(DIR), mine.unwrap());
     assert_ne!(numbering(&store), anew);
