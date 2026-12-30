@@ -1115,17 +1115,15 @@ pub(super) fn run<E: CliEnv>(
             if !caller_is_registered_pm(&repo_path) {
                 return Err(refusal("pm.theme.record requires the registered PM".into()));
             }
-            let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
-                .map_err(SpecOpsError::LocalIo)?
-                .ok_or_else(|| {
-                    refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
-                })?;
-            let (session_id, message_id) = super::hook::pm_reporting::instruction_prompt_identity(
-                &repo_path, &turn, &original,
-            )
-            .map_err(|_| {
-                refusal("pm.theme.record: original must exactly match the latest human message of this PM turn".into())
-            })?;
+            let (turn, session_id, message_id) =
+                super::hook::pm_reporting::theme_message(&repo_path, &original)
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => refusal("pm.theme.record: original must exactly match a message of the user in this PM turn that has no theme decision yet".into()),
+                        _ => SpecOpsError::LocalIo(error),
+                    })?
+                    .ok_or_else(|| {
+                        refusal("pm.theme.record needs a message of the user; automatic prompts are not recorded as themes".into())
+                    })?;
             let source = crate::themes::ThemeSource {
                 session_id,
                 message_id,
@@ -1143,6 +1141,7 @@ pub(super) fn run<E: CliEnv>(
                 if let Err(error) = crate::overall_pm::conversation::note_theme(
                     &crate::overall_pm::project_key(&repo_path),
                     number,
+                    &original,
                 ) {
                     tracing::warn!(%error, "the theme was not noted on the Home message");
                 }
