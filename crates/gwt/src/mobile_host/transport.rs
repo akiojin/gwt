@@ -3457,6 +3457,7 @@ mod tests {
                     }
                 }
             }
+            // test-hygiene: allow-short-duration a step of the made-up clock
             now = next.max(now + Duration::from_millis(1));
             for peer in both.iter_mut() {
                 peer.handle_input(Input::Timeout(now))?;
