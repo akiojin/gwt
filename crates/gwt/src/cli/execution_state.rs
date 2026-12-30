@@ -2559,13 +2559,14 @@ fn reap_active_generation(
                     &exact_session,
                 )? {
                     // The first launch of a task is Active before its process is
-                    // there, and says so by its receipt until it stands.
+                    // there, and says so by its receipt until it stands. One that
+                    // gwt itself died in is for the recovery of the next start.
                     ExactSessionRuntimeDisposition::Absent
-                        if session.status == gwt_agent::AgentStatus::Unknown
-                            && crate::session_launch::recovery::first_launch_is_under_way(
-                                sessions_dir,
-                                &exact_session,
-                            ) =>
+                    | ExactSessionRuntimeDisposition::HostDead
+                        if crate::session_launch::recovery::first_launch_is_under_way(
+                            sessions_dir,
+                            &exact_session,
+                        ) =>
                     {
                         return Ok(StartupActiveGenerationReapOutcome::Protected)
                     }
@@ -24110,12 +24111,8 @@ mod tests {
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let owner = generation_owner();
         let session_id = "first-launch-under-way";
-        let (candidate, identity) = startup_reaper_active_fixture_with_status(
-            worktree.path(),
-            owner,
-            session_id,
-            gwt_agent::AgentStatus::Unknown,
-        );
+        let (candidate, identity) =
+            startup_reaper_active_fixture(worktree.path(), owner, session_id);
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session =
             gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
@@ -24145,9 +24142,66 @@ mod tests {
         )
         .unwrap());
 
-        // The launch is over, and nothing runs.
-        recovery::clear_durable_launch_recovery(&sessions_dir, session_id).unwrap();
+        // gwt died after the process stood: the next start recovers it whole.
+        let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, session_id);
+        let host = crate::process::host_process_start_time(std::process::id()).unwrap();
+        let process_of_a_gwt_started_at = |started_at| {
+            gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Running,
+                &identity,
+                std::process::id(),
+                started_at,
+                i32::MAX as u32,
+                1,
+            )
+            .save(&runtime_path)
+            .unwrap()
+        };
+        process_of_a_gwt_started_at(host + 1);
+        assert_eq!(reap(), StartupActiveGenerationReapOutcome::Protected);
+
+        // The process stood and ended, and gwt could not clear up after it.
+        process_of_a_gwt_started_at(host);
         assert_eq!(reap(), StartupActiveGenerationReapOutcome::Reaped);
+    }
+
+    /// Issue #9734: once a launch is over, a holder without a process is closed.
+    #[test]
+    fn a_first_launch_that_is_over_is_cleared_away() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = generation_owner();
+        let session_id = "first-launch-over";
+        let (candidate, identity) =
+            startup_reaper_active_fixture(worktree.path(), owner, session_id);
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+        use crate::session_launch::recovery;
+        recovery::persist_durable_launch_recovery_with_identity(
+            &sessions_dir,
+            recovery::DurableLaunchRecoveryKind::Genesis,
+            session_id,
+            worktree.path(),
+            worktree.path(),
+            owner,
+            session.execution_binding.as_ref(),
+            Some(&session.agent_id),
+            Some(&identity),
+        )
+        .unwrap();
+        recovery::clear_durable_launch_recovery(&sessions_dir, session_id).unwrap();
+        assert_eq!(
+            reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
+                .unwrap(),
+            StartupActiveGenerationReapOutcome::Reaped
+        );
     }
 
     /// SPEC-2359 W-37 / Issue #3735: the startup coordinator terminalizes only
