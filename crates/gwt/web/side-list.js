@@ -157,7 +157,8 @@ function sideView({ list, waiting, currentKey, open }) {
   return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
 }
 
-export function createSideList({ currentKey = null } = {}) {
+export function createSideList({ currentKey: firstKey = null } = {}) {
+  let currentKey = firstKey;
   let list = { loaded: false, projects: [], tasks: [], pm: null };
   let waiting = {}, open = null;
   const store = createUiStateStore(sideView({ list, waiting, currentKey, open }));
@@ -177,6 +178,14 @@ export function createSideList({ currentKey = null } = {}) {
     taskInWindow(windowId) {
       const { tasks, more } = store.read();
       return [...tasks, ...more].find(task => task.windowId === windowId) ?? null;
+    },
+    // Another project has taken over the page: only the marks of what is in view
+    // move, and the rows stay as they are.
+    setCurrent(projectKey) {
+      if (projectKey === currentKey) return;
+      currentKey = projectKey;
+      open = null;
+      draw();
     },
     // The task in view on this page ({ issue, lone, title }, as task-screen.js
     // says it), or null on another screen.

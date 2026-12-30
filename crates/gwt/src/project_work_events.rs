@@ -2867,14 +2867,22 @@ fn verified_group_record(
 
 /// Whether the digest buckets of an event store still make up this digest.
 fn buckets_stand_as(digest: &str, events_dir: &Path) -> bool {
-    let stand = |buckets| shard_buckets_digest(&buckets) == digest;
-    // What cannot be said in one go, or is said otherwise, as on exFAT, is asked
-    // of each bucket.
     #[cfg(target_os = "macos")]
-    if settled_buckets_in_one_go(events_dir).is_some_and(stand) {
-        return true;
-    }
-    settled_buckets(events_dir).is_some_and(stand)
+    let in_one_go = settled_buckets_in_one_go;
+    #[cfg(not(target_os = "macos"))]
+    let in_one_go = |_: &Path| None;
+    buckets_stand_as_asked(digest, events_dir, in_one_go)
+}
+
+/// What `in_one_go` cannot say, or says otherwise, as on exFAT, is asked of each
+/// bucket.
+fn buckets_stand_as_asked(
+    digest: &str,
+    events_dir: &Path,
+    in_one_go: impl FnOnce(&Path) -> Option<BTreeMap<String, ShardDirIdentity>>,
+) -> bool {
+    let stand = |buckets| shard_buckets_digest(&buckets) == digest;
+    in_one_go(events_dir).is_some_and(stand) || settled_buckets(events_dir).is_some_and(stand)
 }
 
 /// The digest buckets of an event store, each as it stands. `None` when one of

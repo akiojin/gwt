@@ -27,6 +27,7 @@ fn view(hand_overs: Vec<TeamHandOver>, work: Vec<TeamWork>) -> TeamView {
         schema_version: 1,
         work,
         hand_overs,
+        overlaps: Vec::new(),
         not_fresh: Vec::new(),
     }
 }

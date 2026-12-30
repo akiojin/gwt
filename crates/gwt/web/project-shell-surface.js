@@ -26,6 +26,7 @@ export function createProjectShellSurface({
   isModalOpen = () => false,
   onAddProject,
   onLeaveProject,
+  signal,
 }) {
       // The screen without a project, and the one for a folder gwt cannot work in.
       const entryModel = createUiStateStore({ shown: false, opening: false, error: "", recent: [], setup: null });
@@ -234,7 +235,7 @@ export function createProjectShellSurface({
           (event) => {
             handleOpenFolderHotkey(event);
           },
-          true,
+          { capture: true, signal },
         );
       }
 
