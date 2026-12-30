@@ -1,8 +1,8 @@
 version: 2
 
 # Dependabot はデフォルトでは Conventional Commits を満たさない
-# (例: "Bump foo from 1.0.0 to 1.0.1") ため commitlint に弾かれる。
-# commit-message 設定で `chore(deps): ...` 形式に統一し、CI の commitlint を通過させる。
+# (例: "Bump foo from 1.0.0 to 1.0.1")。
+# commit-message 設定で、ほかのコミットと同じ `chore(deps): ...` 形式にそろえる。
 #
 # GitHub の security update PR は下記の target-branch 設定ではなく default branch
 # (main) を向く。main は pr-source-check により develop からの PR だけを許可するため、
