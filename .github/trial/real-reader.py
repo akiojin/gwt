@@ -12,36 +12,33 @@ put('''/// Takes each notice from the system at once''', '''#[cfg(test)]
 static SEEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Takes each notice from the system at once''')
-put('''    read: impl Fn(notify::Result<notify::Event>) + Send + 'static,
-    most: usize,
-) -> notify::Result<impl notify::EventHandler> {
-''', '''    read: impl Fn(notify::Result<notify::Event>) + Send + 'static,
-    most: usize,
-) -> notify::Result<Box<dyn FnMut(notify::Result<notify::Event>) + Send>> {
-    let read = move |event: notify::Result<notify::Event>| {
-        let from = std::time::Instant::now();
-        #[cfg(test)]
-        if event.as_ref().map_or(true, |event| event.need_rescan()) {
-            SEEN[2].fetch_add(1, Ordering::SeqCst);
-            if SEEN[2].load(Ordering::SeqCst) < 4 { eprintln!("  dropped: {event:?}"); }
-        }
-        read(event);
-        #[cfg(test)]
-        {
-            SEEN[0].fetch_add(1, Ordering::SeqCst);
-            SEEN[1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::SeqCst);
-        }
-    };
-    if std::env::var_os("DIRECT").is_some() {
-        return Ok(Box::new(read));
-    }
+# What is inside the call of the system is timed, and what the reader does.
+put('''                if sieve.keeps(&notice) {
+                    aside.handle_event(notice);
+                }
+''', '''                let from = std::time::Instant::now();
+                #[cfg(test)]
+                if notice.as_ref().map_or(true, |event| event.need_rescan()) {
+                    SEEN[2].fetch_add(1, Ordering::SeqCst);
+                }
+                let env = |name: &str| std::env::var_os(name).is_some();
+                static WAYS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+                let (sieved, queued) = *WAYS.get_or_init(|| (env("SIEVE"), env("QUEUE")));
+                if !sieved || sieve.keeps(&notice) {
+                    #[cfg(test)]
+                    SEEN[3].fetch_add(1, Ordering::SeqCst);
+                    if queued { aside.handle_event(notice); } else { direct.read(notice); }
+                }
+                #[cfg(test)]
+                {
+                    SEEN[0].fetch_add(1, Ordering::SeqCst);
+                    SEEN[1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::SeqCst);
+                }
 ''')
-put('''    Ok(move |notice| {
-        while''', '''    Ok(Box::new(move |notice| {
-        while''')
-put('''        let _ = taken.send(notice);
-    })''', '''        let _ = taken.send(notice);
-    }))''')
+put('''        let reader = self.reader();
+        let mut sieve''', '''        let reader = self.reader();
+        let direct = self.reader();
+        let mut sieve''')
 i = s.rindex('}')
 s = s[:i] + '''
     #[test]
@@ -79,8 +76,8 @@ s = s[:i] + '''
                 thread::sleep(Duration::from_secs(4));
             }
             let seen = |n: usize| SEEN[n].load(Ordering::SeqCst);
-            eprintln!("REAL direct={} {at_once} at once in {written:.1?}: {} events, {} DROPS, reader {:.1} us/event",
-                std::env::var_os("DIRECT").is_some(), seen(0), seen(2), seen(1) as f64 / 1e3 / seen(0).max(1) as f64);
+            eprintln!("REAL sieve={} queue={} {at_once} at once in {written:.1?}: {} events, {} kept, {} DROPS, taken in {:.1} us/event",
+                std::env::var_os("SIEVE").is_some(), std::env::var_os("QUEUE").is_some(), seen(0), seen(3), seen(2), seen(1) as f64 / 1e3 / seen(0).max(1) as f64);
         }
     }
 }

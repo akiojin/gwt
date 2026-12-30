@@ -5,19 +5,45 @@ on:
 permissions:
   contents: read
 jobs:
-  drops:
+  real:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: How slow may the reader be
+          path: trial
+      - uses: actions/checkout@v7
+        with:
+          ref: bridge/notices-read-aside
+          persist-credentials: false
+          path: gwt
+      - name: Reset broken pre-installed Rust on macOS runners
         run: |
-          cd .github/trial/drops; cargo build --release --locked; D=target/release/drops
-          n=0
-          for at in 3 6; do for again in 1 2; do
-            for way in "direct 0" "direct 2" "direct 5" "direct 15" "handoff 15"; do
-              n=$((n+1)); mkdir -p "$RUNNER_TEMP/d$n"; $D run "$RUNNER_TEMP/d$n" $way 0 $at
-            done
-          done; done
+          set -e
+          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: The reader of gwt, before and after
+        working-directory: gwt
+        run: |
+          python3 ../trial/.github/trial/real-reader.py
+          cargo test --release --locked -p gwt --bin gwt --no-run
+          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_the_real_reader --nocapture 2>&1 | grep -a "REAL\|dropped\|test result\|panicked"; }
+          for i in 1 2; do t; SIEVE=1 t; QUEUE=1 t; SIEVE=1 QUEUE=1 t; done
+      - name: The tests of the watch
+        if: ${{ !cancelled() }}
+        working-directory: gwt
+        run: |
+          git checkout crates
+          for i in 1 2 3; do cargo test --release --locked -p gwt --bin gwt -- work_scans 2>&1 | grep -a "test result\|FAILED\|panicked"; done
