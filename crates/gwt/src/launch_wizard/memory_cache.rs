@@ -282,9 +282,6 @@ impl LaunchWizardMemoryCache {
                     needs_node: missing
                         && !has_npm
                         && crate::agent_maintenance::installs_with_npm(tool),
-                    install_page: crate::setup_checks::install_page(tool)
-                        .filter(|_| missing)
-                        .map(str::to_owned),
                     id: descriptor.command.to_string(),
                     name: descriptor.display_name.to_string(),
                     installed: detected.is_some(),
@@ -292,6 +289,11 @@ impl LaunchWizardMemoryCache {
                     update_check_error: None,
                     update_available: false,
                     up_to_date: false,
+                    auto_update: None,
+                    kept_version: None,
+                    keep_refusal: crate::agent_maintenance::keep_refusal(descriptor),
+                    copies: Vec::new(),
+                    auto_update_refusal: crate::agent_maintenance::auto_update_refusal(descriptor),
                     install_supported: !matches!(
                         descriptor.distribution,
                         gwt_agent::DistributionRoute::None

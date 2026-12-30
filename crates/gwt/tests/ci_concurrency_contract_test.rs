@@ -1304,6 +1304,8 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/web/notification-center.js",
     "crates/gwt/web/project-index-search-surface.js",
     "crates/gwt/web/react/islands.js",
+    // Reads every file, in a step of the Lint job that runs on any change.
+    "scripts/check-hidden-characters.mjs",
     "scripts/ci_specs_only.py",
     "scripts/format-specs.mjs",
     "scripts/release_spec_evidence.mjs",

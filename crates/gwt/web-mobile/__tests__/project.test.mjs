@@ -144,6 +144,32 @@ test("the computer's own Tasks screen is asked for when it is looked at, and hid
   assert.ok(screen.panes.tasks.classList.contains("own"));
 });
 
+test("the computer's other screens are listed under More, and open where the Tasks are", () => {
+  const went = [];
+  const { screen, press } = open({ openTasks: again => went.push(again ? "the list of tasks" : "tasks"), openScreen: id => went.push(id) });
+  const more = screen.tabs.at(-1).tab;
+  const current = () => screen.nav.querySelector("[aria-current]").textContent;
+  assert.equal(more.hidden, true, "an earlier gwt has none");
+  screen.offer([{ id: "specs", name: "<b>Specs</b>" }, { id: "agents", name: "Agent history" }]);
+  assert.equal(more.hidden, false);
+
+  press("More");
+  assert.deepEqual([...screen.more.querySelectorAll("button")].map(row => row.textContent), ["<b>Specs</b>", "Agent history"]);
+  screen.more.querySelector("button").onclick();
+  assert.deepEqual([screen.panes.more.hidden, screen.panes.tasks.hidden, current()], [true, false, "More"]);
+  // A page there leads to a task, and back to another of its screens.
+  screen.marks("task");
+  assert.equal(current(), "Tasks");
+  screen.marks("agents");
+  assert.equal(current(), "More");
+  press("Tasks");
+  press("Tasks");
+  assert.deepEqual(went, ["specs", "tasks", "the list of tasks"]);
+  press("PM");
+  screen.marks("specs");
+  assert.equal(current(), "PM", "what the frame does unseen moves nobody");
+});
+
 test("what was typed and where the person was outlive a lost connection", () => {
   const kept = keptWords();
   const first = open({ kept });

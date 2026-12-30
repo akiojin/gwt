@@ -199,34 +199,34 @@ const installable = (over = {}) => ({
 // tools-and-accounts FR-012: nothing is installed before the person has seen
 // the command, where it comes from, and what else changes.
 test("installing shows what it does first, and starts only on the second press", () => {
-  const missing = { id: "hermes", state: "missing", reason: "not_installed", tool: { ...installable({ source: "hermesagent.com", also_installs: "Python and Node.js" }), name: "Hermes Agent" } };
+  const missing = { id: "muse", state: "missing", reason: "not_installed", tool: { ...installable({ source: "dev.meta.ai" }), name: "Muse Code" } };
   const { find, press, sent } = fixture({ found: checks({ codex: missing }) });
-  const row = () => find('[data-setup-check="hermes"]');
-  assert.match(row().textContent, /^Hermes Agent/, "a tool brings its own name");
-  press('[data-setup-check="hermes"] [data-setup-action="plan"]');
+  const row = () => find('[data-setup-check="muse"]');
+  assert.match(row().textContent, /^Muse Code/, "a tool brings its own name");
+  press('[data-setup-check="muse"] [data-setup-action="plan"]');
   assert.equal(sent("maintain_supported_agent").length, 0);
   assert.equal(row().querySelector("code").textContent, "npm install -g example");
-  assert.match(row().textContent, /from hermesagent\.com.*also installs Python and Node\.js.*startup file/);
-  press('[data-setup-check="hermes"] [data-setup-action="cancelInstall"]');
+  assert.match(row().textContent, /from dev\.meta\.ai.*startup file/);
+  press('[data-setup-check="muse"] [data-setup-action="cancelInstall"]');
   assert.equal(row().querySelector("code"), null);
-  press('[data-setup-check="hermes"] [data-setup-action="plan"]');
-  press('[data-setup-check="hermes"] [data-setup-action="install"]');
-  assert.deepEqual(sent("maintain_supported_agent"), [{ kind: "maintain_supported_agent", agent_id: "hermes", action: "install" }]);
+  press('[data-setup-check="muse"] [data-setup-action="plan"]');
+  press('[data-setup-check="muse"] [data-setup-action="install"]');
+  assert.deepEqual(sent("maintain_supported_agent"), [{ kind: "maintain_supported_agent", agent_id: "muse", action: "install" }]);
 });
 
 test("a tool gwt cannot install or ask about says so", () => {
   const { find, press, sent } = fixture({ found: { ...checks(), checks: [...checks().checks,
-    { id: "zcode", state: "missing", reason: "not_installed", tool: { name: "ZCode", sign_in: "elsewhere", runs_work: false, install_page: "https://example.test/install" } },
-    { id: "qwen", state: "unknown", reason: "no_answer", tool: { name: "Qwen Code", sign_in: "in_tool", runs_work: false } },
+    { id: "other", state: "missing", reason: "not_installed", tool: { name: "Other CLI", sign_in: "terminal", runs_work: false } },
+    { id: "muse", state: "unknown", reason: "no_answer", tool: { name: "Muse Code", sign_in: "in_tool", runs_work: false } },
   ] } });
-  const zcode = find('[data-setup-check="zcode"]');
-  assert.equal(zcode.querySelector("code"), null);
-  press('[data-setup-check="zcode"] [data-setup-action="plan"]');
-  assert.equal(zcode.querySelector('[data-setup-action="install"]'), null);
-  assert.equal(zcode.querySelector("code").textContent, "https://example.test/install");
-  assert.match(find('[data-setup-check="qwen"]').textContent, /no way to tell gwt/);
-  press('[data-setup-check="qwen"] [data-setup-action="signIn"]');
-  assert.deepEqual(sent("start_tool_sign_in"), [{ kind: "start_tool_sign_in", tool: "qwen" }]);
+  const other = find('[data-setup-check="other"]');
+  press('[data-setup-check="other"] [data-setup-action="plan"]');
+  assert.equal(other.querySelector('[data-setup-action="install"]'), null);
+  assert.equal(other.querySelector("code"), null);
+  assert.match(other.textContent, /Install it yourself, then press Check again\./);
+  assert.match(find('[data-setup-check="muse"]').textContent, /no way to tell gwt/);
+  press('[data-setup-check="muse"] [data-setup-action="signIn"]');
+  assert.deepEqual(sent("start_tool_sign_in"), [{ kind: "start_tool_sign_in", tool: "muse" }]);
 });
 
 test("a failed install says why and how to do it by hand, then checks again", () => {

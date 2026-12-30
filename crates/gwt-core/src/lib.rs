@@ -7,6 +7,7 @@
 pub mod atomic_file;
 pub mod board_escalation;
 pub mod board_remote_roots;
+pub mod boost;
 pub mod concern;
 pub mod config;
 pub mod coordination;
@@ -27,6 +28,7 @@ pub mod github_conditional;
 pub mod github_identity;
 pub mod github_quota;
 pub mod github_sign_in;
+pub mod hidden_text;
 pub mod index;
 pub mod index_coordinator;
 pub mod logging;

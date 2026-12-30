@@ -2,7 +2,7 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 10
+version: 12
 revision: 1
 status: current
 depends_on: []
@@ -2534,13 +2534,13 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Functional Requirements
 
-- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.
+- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.
+- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.
+- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.
+- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **FR-005**: The provider-event hook adapter must normalize OpenCode, OpenClaw, and Hermes Agent native hook event names into the existing canonical gwt events without duplicating runtime-state, workflow-policy, Board reminder, or skill stop-check logic.
 
@@ -3215,7 +3215,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Functional requirements
 
-- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。
+- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。（2026-12-29 追記：起動ごとに版を選ぶ画面は戻していない。不具合の時にツールの版を 1 つに固定する決まりは、tools-and-accounts の FR-040 にある。）
 
 - **FR-1921-L2** bunx / npx 経由の起動経路と、それを案内する診断文言（`launch_errors.rs`）を削除する。
 
@@ -3331,7 +3331,8 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - **FR-254**: Issues から始めた Codex の担当で、フォルダーの信頼を登録するのは、FR-227 の確かめを通り、かつ、gwt が作業フォルダーを置く場所（枝の名前の場所と、そこが埋まっている時の 2 からの番号付きの場所）にあるフォルダーと、検証用の使い捨てのフォルダーだけとする。それ以外の場所では、始めるのを止めずに登録だけしない。Codex の問いは FR-232 で人の番になる。前に登録された信頼は変えない。FR-227 の「証明を作れない時は始める前に止める」を、置き場所の違いについてだけ置き換える。
 - **FR-253**: Antigravity CLI の担当も、gwt が自分で作った作業フォルダーだけは、フォルダーの信頼を聞かれずに始める。対象は、課題のタスクが使う gwt の作業フォルダーと検証用のフォルダー（FR-254 の範囲の物）、手で始めた担当の FR-252 のフォルダーだけである。人が選んだ枝、人が作ったフォルダー、プロジェクト自身、上のフォルダー、PM の部屋、Docker は対象にしない。渡し方は、その回の起動だけに効く `--settings '{"trustedWorkspaces": [〈そのフォルダー〉]}'` とし、本人の設定のファイルには書かない。本人が起動の引数で `--settings` を渡している時は、足さずに本人の物を使う。信頼すると、そのフォルダーの設定、フック、命令が確認なしで動く。（オーナー決定 2026-12-29「信頼してよい」）
 - **FR-255**: 始まった担当が、人に聞くための自分の道具（Claude Code の `AskUserQuestion`、Codex の `request_user_input` など）を呼び、端末にその選択の画面が出ている間は、状態を Running ではなく Waiting にし、「〈ツール〉 asks you something.」と出す。「Needs you」の件数にも数える。道具を呼んだという hook と画面の両方がそろった時だけにし、会話の中の番号付きの一覧や、断られた呼び出しでは変えない。下で働く補助の担当の hook では、待っている事を消さない。画面から選択が消えるか、道具が終わったと hook が知らせたら、Running に戻す。gwt は答えを選ばない。人が会話で答える形は [[task-conversation-screen]] FR-089。
-- **FR-256**: 起動の時の自動の更新は、まず全部のツールの版を同時に確かめる。新しい版の出たツールが無ければ、確かめた所で終わり、待たせていた PM と担当の開始を通す。新しい版があれば、そのツールの更新が終わるまで待たせる（FR-1921-L14 の「起動を止めない」の具体化）。
+- **FR-256**: 起動の時の自動の更新は、まず全部のツールの版を同時に確かめる。新しい版の出たツールが無ければ、確かめた所で終わり、待たせていた PM と担当の開始を通す。新しい版があれば、そのツールの更新が終わるまで待たせる。待たせる相手は FR-257 で決める（FR-1921-L14 の「起動を止めない」の具体化）。
+- **FR-257**: 起動の時の自動の更新の間も、gwt が更新しないツール（Claude Code など）で動く PM と、戻す担当は、待たせずに始める。gwt が更新するツールで動く物は、どのツールを更新するかが決まるまで待ち、そのツールに更新が無いと分かった所で始める。更新するツールで動く物は、そのツールの更新が終わるか失敗した所で始め、ほかのツールの更新は待たない。どのツールで動くか gwt に分からない物は、全部の更新が終わってから始める。Issue の新しい担当の開始は、更新するツールを選ぶ事があるので、今までどおり全部の更新が終わるまで待つ。更新の途中に開いたプロジェクトも、同じ決まりに従う。更新を始めた事、更新するツール、終わった事を、かかった時間と一緒に記録に残す。
 
 ## 受け入れ基準
 
@@ -3339,9 +3340,9 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Success Criteria
 
-- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.
+- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.
+- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **SC-003**: Focused agent launch, Launch Wizard, settings-local, and provider-event adapter tests pass, and broad build/test/clippy verification remains clean.
 
@@ -3709,6 +3710,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - **AC-1921-254**: Issues から始めた担当では、gwt の置き場所と、番号付きの置き場所のフォルダーだけが信頼の対象になる。プロジェクト自身と、ほかの場所のフォルダーでは、登録せずに始まる（FR-254）。
 - **AC-1921-255**: 質問の道具を呼んだ担当は、選択の画面が出たら Waiting になり、補助の担当がほかの道具を使っても Waiting のままで、画面が消えるか道具が終わると Running に戻る。道具を呼んでいない担当の画面に同じ形があっても変わらない（FR-255）。
 - **AC-1921-256**: 新しい版の無い起動では、1 つのツールの新しい版を 1 回だけ尋ね、入れ直しをせず、待たせていた開始が通る。新しい版のあるツールは、今までどおり更新してから開始が通る。（検証方法：自動テスト。FR-256）
+- **AC-1921-257**: Codex だけに新しい版がある起動では、Claude Code の PM と担当は版の確かめも待たずに、Grok の担当は確かめの後に始まる。Codex の PM と担当は、更新が終わってから 1 回だけ始まる。（検証方法：自動テスト。FR-257）
 
 ## 非機能要件
 
@@ -3857,3 +3859,5 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v8 r1（2026-12-29、#1921）：意味変更。Antigravity CLI にも、gwt が作った作業フォルダーだけを、その回の起動に限って信頼させることにした（FR-253、AC-1921-253）。
 - v9 r1（2026-12-30、#1921）：意味変更。更新するツールが無い起動では、版を確かめた所で PM と担当の開始を通すことにした（FR-256、AC-1921-256）。
 - v10 r1（2026-12-29、#7007）：意味変更。始まった後に担当が自分の道具で質問して待つ間を Waiting と出し、「Needs you」に数えることにした（FR-255、AC-1921-255）。Running のままで、待っている事に気付けなかった。
+- v11 r1（2026-12-30、オーナー決定 2026-12-25）：意味変更。Hermes Agent、OpenClaw、OpenCode を候補に出す決まりを廃止とした。FR-1921-L1 に、版の固定（specs/core/tools-and-accounts.md の FR-040）への案内を足した。
+- v12 r1（2026-12-30、#1921）：意味変更。更新するツールがある起動でも、更新しないツールで動く PM と担当は待たせないことにした（FR-257、AC-1921-257）。新しい版があった日に、PM の開始が 80 秒ほど後になっていた。

@@ -655,6 +655,7 @@ fn initial_prompt_transport(
     agent_id: &AgentId,
     prompt: String,
 ) -> (Vec<String>, Option<(String, String)>) {
+    let prompt = gwt_core::hidden_text::without_hidden(&prompt).into_owned();
     match agent_id {
         // A bare argument names the project to open.
         AgentId::OpenCode => (vec!["--prompt".to_string(), prompt], None),
@@ -686,6 +687,37 @@ impl LaunchConfig {
         for (key, value) in worktree_config_env(&self.agent_id, dir, self.skip_permissions) {
             self.env_vars.entry(key.to_string()).or_insert(value);
         }
+    }
+
+    /// agent-tool-configuration FR-020: work that nobody watches starts without
+    /// the notes its tool took by itself in other conversations. What the user
+    /// wrote for it, such as `CLAUDE.md` and `AGENTS.md`, is read as ever.
+    ///
+    /// Only this start is told so. The user's settings and notes stay as they
+    /// are, and a value the user gave the environment is kept. A tool that is
+    /// not named here has no documented way to say it for one start.
+    pub fn leave_out_own_memory(&mut self) {
+        if self.launch_route != LaunchRoute::Autonomous {
+            return;
+        }
+        let (key, value) = match self.agent_id {
+            AgentId::ClaudeCode => ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            AgentId::GrokBuild => ("GROK_MEMORY", "0"),
+            AgentId::Codex => {
+                // An older Codex only warns about a feature it does not know.
+                const OFF: &str = "features.memories=false";
+                if let Some(at) = codex_runner_prefix_len(&self.command, &self.args)
+                    .filter(|_| !self.args.iter().any(|arg| arg == OFF))
+                {
+                    self.args.splice(at..at, ["-c".into(), OFF.into()]);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.env_vars
+            .entry(key.to_string())
+            .or_insert_with(|| value.to_string());
     }
 
     /// Append an initial task using the provider's interactive CLI syntax.
@@ -1868,6 +1900,60 @@ mod tests {
     use crate::custom::{CustomAgentType, CustomCodingAgent, ModeArgs};
 
     use super::*;
+
+    /// autonomous-execution-auto-merge AC-024
+    #[test]
+    fn a_first_prompt_carries_nothing_hidden() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let before = config.args.clone();
+        let prompt = format!("Read the Issue{order}");
+        config.append_initial_prompt(prompt.clone());
+        assert_eq!(
+            config.args.last().unwrap(),
+            "Read the Issue[hidden characters removed by gwt: 4]"
+        );
+        config.remove_initial_prompt(&prompt);
+        assert_eq!(config.args, before);
+    }
+
+    /// agent-tool-configuration AC-010
+    #[test]
+    fn only_work_that_nobody_watches_starts_without_the_tools_own_memory() {
+        let start = |agent: AgentId, route: LaunchRoute, set: &[(&str, &str)]| {
+            let mut config = AgentLaunchBuilder::new(agent).launch_route(route).build();
+            for (key, value) in set {
+                config.env_vars.insert(key.to_string(), value.to_string());
+            }
+            config.append_initial_prompt("the task".into());
+            let before = (config.args.clone(), config.env_vars.clone());
+            config.leave_out_own_memory();
+            config.leave_out_own_memory();
+            (before, config)
+        };
+        for (agent, key, value) in [
+            (AgentId::ClaudeCode, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            (AgentId::GrokBuild, "GROK_MEMORY", "0"),
+        ] {
+            let ((args, _), config) = start(agent.clone(), LaunchRoute::Autonomous, &[]);
+            assert_eq!(config.env_vars.get(key).map(String::as_str), Some(value));
+            assert_eq!(config.args, args);
+            let (_, config) = start(agent, LaunchRoute::Autonomous, &[(key, "the user's")]);
+            assert_eq!(config.env_vars[key], "the user's");
+        }
+        let ((args, _), mut config) = start(AgentId::Codex, LaunchRoute::Autonomous, &[]);
+        assert_eq!(config.args[..2], ["-c", "features.memories=false"]);
+        assert_eq!(config.args[2..], args);
+        assert_eq!(config.take_appended_prompt().as_deref(), Some("the task"));
+
+        for agent in [AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild] {
+            let (before, config) = start(agent, LaunchRoute::Manual, &[]);
+            assert_eq!((config.args, config.env_vars), before);
+        }
+    }
 
     #[test]
     fn repo_hash_from_subdirectory_does_not_require_git_on_path() {
