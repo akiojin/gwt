@@ -442,15 +442,17 @@ mod tests {
     fn a_review_that_passed_is_news_and_each_commit_is_news_once() {
         let root = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(root.path().join("home"));
-        let seen = |phase, sha: &str| {
-            let mut prefs = SchedulerState::default().prefs();
-            prefs.autonomous_records = vec![crate::AutonomousIssueRecord {
-                issue_number: 2,
-                phase,
-                reviewed_sha: Some(sha.into()),
-                ..Default::default()
-            }];
-            let monitor = SchedulerState::with_prefs(Default::default(), prefs);
+        let seen = |phase: &str, sha: &str| {
+            let record = serde_json::json!({
+                "issue_number": 2, "phase": phase, "reviewed_sha": sha
+            });
+            let monitor = SchedulerState::with_prefs(
+                Default::default(),
+                crate::SchedulerPrefs {
+                    autonomous_records: vec![serde_json::from_value(record).unwrap()],
+                    ..Default::default()
+                },
+            );
             observe(
                 root.path(),
                 &monitor,
@@ -460,12 +462,12 @@ mod tests {
             )
             .snapshot
         };
-        let reviewing = seen(AutonomousPhase::Reviewing, "a");
-        assert_eq!(seen(AutonomousPhase::Implementing, "a"), reviewing);
-        let passed = seen(AutonomousPhase::Delivering, "a");
+        let reviewing = seen("reviewing", "a");
+        assert_eq!(seen("implementing", "a"), reviewing);
+        let passed = seen("delivering", "a");
         assert_ne!(passed, reviewing);
-        assert_eq!(seen(AutonomousPhase::Delivering, "a"), passed);
-        assert_ne!(seen(AutonomousPhase::Delivering, "b"), passed);
+        assert_eq!(seen("delivering", "a"), passed);
+        assert_ne!(seen("delivering", "b"), passed);
     }
 
     #[test]
