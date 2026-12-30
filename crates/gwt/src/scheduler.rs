@@ -1968,9 +1968,9 @@ impl SchedulerPrefs {
                 let members = roster.members.iter().filter(|member| {
                     self.registered_member_can_take(member, scheduled, issue_number)
                 });
-                let environment_tool = |fast| match (&work, &usable) {
-                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
-                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                let environment_tool = || match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work),
+                    _ => self.agent_environment_tool(store, work.clone(), &allowed),
                 };
                 return self.member_candidates_with_store(
                     store,
@@ -7214,11 +7214,6 @@ pub struct AutonomousIssueRecord {
     /// authorize a healthy-provider bypass by deadline coincidence alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hold_provider: Option<String>,
-    /// The tool whose usage limit stopped this work last. Unlike the hold, a
-    /// new launch keeps it: while that limit holds, the work goes on with the
-    /// next tool in the machine's order (launch-resolver FR-024).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub left_at_limit: Option<String>,
     /// SPEC #3200 T-044/T-045/FR-013: RFC3339 of the last observed liveness
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
@@ -8270,7 +8265,6 @@ impl AutonomousIssueRecord {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -28374,9 +28368,6 @@ impl SchedulerState {
         let record = self.autonomous_record_mut(issue_number);
         record.retry_not_before = floor;
         record.retry_hold_reason = reason;
-        if retry_hold_provider.is_some() {
-            record.left_at_limit.clone_from(&retry_hold_provider);
-        }
         record.retry_hold_provider = retry_hold_provider;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
@@ -37057,7 +37048,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37201,7 +37191,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
             had_started: false,
             pr_number: None,
@@ -37291,7 +37280,6 @@ mod tests {
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
-                left_at_limit: None,
                 last_heartbeat: None,
                 had_started: false,
                 pr_number: None,
@@ -37381,7 +37369,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37460,7 +37447,6 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
-            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -48552,7 +48538,6 @@ mod tests {
         successor_disk.autonomous_records = vec![AutonomousIssueRecord {
             phase: AutonomousPhase::Implementing,
             retry_hold_provider: None,
-            left_at_limit: None,
             ..AutonomousIssueRecord::new(42)
         }];
         let mut observer = test_monitor_with_prefs(SchedulerConfig::default(), durable_reopen);
