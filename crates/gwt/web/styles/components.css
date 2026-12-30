@@ -519,7 +519,7 @@ li[data-state="current"] > .update-modal__step-mark {
   padding: 1px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-border-strong);
-  background: color-mix(in oklab, var(--color-text-muted) 8%, transparent);
+  background: color-mix(in oklab, var(--color-text-muted) 6%, transparent);
   gap: 2px;
 }
 
