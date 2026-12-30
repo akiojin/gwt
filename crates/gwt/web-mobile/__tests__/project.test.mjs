@@ -133,6 +133,17 @@ test("a task opens its terminal while it has one", () => {
   assert.equal(screen.panes.terminal.hidden, false);
 });
 
+test("the computer's own Tasks screen is asked for when it is looked at, and hides the short list only once it is there", () => {
+  let asked = 0;
+  const { screen, press } = open({ openTasks: () => asked++ });
+  assert.equal(asked, 0);
+  press("Tasks");
+  assert.equal(asked, 1);
+  assert.ok(!screen.panes.tasks.classList.contains("own"));
+  screen.showScreens();
+  assert.ok(screen.panes.tasks.classList.contains("own"));
+});
+
 test("what was typed and where the person was outlive a lost connection", () => {
   const kept = keptWords();
   const first = open({ kept });

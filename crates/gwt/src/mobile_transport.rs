@@ -42,6 +42,7 @@ use crate::{
     mobile_project::{
         MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectView,
     },
+    mobile_screen::ScreenLane,
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
@@ -187,6 +188,8 @@ struct Computer<'a> {
     os: &'static str,
     /// It understands `terminals`, so a page can ask for the view alone.
     quiet: bool,
+    /// It shows its own screens on a phone.
+    screen: bool,
 }
 
 #[derive(Serialize)]
@@ -478,6 +481,14 @@ impl MobileReadDelivery {
         }
     }
 
+    fn of(project: &ProjectKey, frame: String) -> Self {
+        Self {
+            project: project.clone(),
+            pane_ids: Vec::new(),
+            frames: vec![frame],
+        }
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -552,6 +563,8 @@ pub struct MobileReadPump {
     sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
     repair_panes: Vec<String>,
+    /// The computer's own screens. Everything else goes before them.
+    screen: ScreenLane,
 }
 
 impl MobileReadPump {
@@ -572,6 +585,7 @@ impl MobileReadPump {
             sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
+            screen: ScreenLane::default(),
         }
     }
 
@@ -619,7 +633,24 @@ impl MobileReadPump {
                 continue;
             }
             let (payload, source_project, repair_panes) = match queue.try_next() {
-                None => return Ok(MobileReadPumpStatus::Idle),
+                None => {
+                    let Some(frame) = self.screen.next_frame() else {
+                        return Ok(MobileReadPumpStatus::Idle);
+                    };
+                    let delivery = MobileReadDelivery::of(&self.project, frame.to_owned());
+                    if !delivery.try_send_frame(
+                        0,
+                        peer,
+                        connection,
+                        client,
+                        &mut now,
+                        &allows_pane,
+                    )? {
+                        return Ok(MobileReadPumpStatus::Backpressure);
+                    }
+                    self.screen.sent();
+                    continue;
+                }
                 Some(DrainStep::Closed(_)) => return Ok(MobileReadPumpStatus::Closed),
                 Some(DrainStep::Message {
                     payload,
@@ -739,6 +770,7 @@ impl MobileReadPump {
             name,
             os: std::env::consts::OS,
             quiet: true,
+            screen: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
@@ -889,6 +921,19 @@ pub enum MobileCommand {
         cols: u16,
         rows: u16,
     },
+    /// The phone shows the computer's own screens, or no longer.
+    Screen {
+        on: bool,
+    },
+    /// The files those screens are made of, unless the phone has them.
+    ScreenFiles {
+        have: Option<String>,
+    },
+    /// A part of what one of those pages asks.
+    ScreenAsk {
+        part: String,
+        more: bool,
+    },
     /// The device key's proof that keeps this session (`auth_challenge`).
     AuthProof {
         challenge_id: String,
@@ -921,6 +966,17 @@ enum WireCommand {
         window: String,
         cols: u16,
         rows: u16,
+    },
+    Screen {
+        on: bool,
+    },
+    ScreenFiles {
+        #[serde(default)]
+        have: Option<String>,
+    },
+    ScreenAsk {
+        part: String,
+        more: bool,
     },
     AuthProof {
         challenge_id: String,
@@ -966,6 +1022,9 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
         WireCommand::TerminalSize { window, cols, rows } => {
             Ok(MobileCommand::TerminalSize { window, cols, rows })
         }
+        WireCommand::Screen { on } => Ok(MobileCommand::Screen { on }),
+        WireCommand::ScreenFiles { have } => Ok(MobileCommand::ScreenFiles { have }),
+        WireCommand::ScreenAsk { part, more } => Ok(MobileCommand::ScreenAsk { part, more }),
         WireCommand::AuthProof {
             challenge_id,
             signature,
@@ -996,6 +1055,16 @@ pub enum MobileInbound {
         window: String,
         cols: u16,
         rows: u16,
+    },
+    /// Register the computer's screens as a client of the Project, or not.
+    Screen { on: bool },
+    /// Send the files of those screens.
+    ScreenFiles { have: Option<String> },
+    /// Decide about it by its kind, then hand it to the runtime.
+    ScreenAsk {
+        part: String,
+        more: bool,
+        access: MobileAccess,
     },
     /// Check against the challenge this session sent last.
     AuthProof {
@@ -1033,6 +1102,11 @@ pub fn admit_command(
 ) -> Result<MobileInbound, MobileCommandError> {
     let command = decode_command(frame, binary)?;
     let binding = peer.peer_binding().ok_or(HostWebRtcError::Channel)?;
+    let access = || MobileAccess {
+        connection: connection.clone(),
+        peer: binding.clone(),
+        project: project.clone(),
+    };
     connection
         .with_authorized_read(project, &binding, now, || {
             Ok(client.while_current(project, || match command {
@@ -1041,16 +1115,19 @@ pub fn admit_command(
                 MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
                 MobileCommand::ProjectAsk { id, ask } => {
                     Some(MobileInbound::ProjectAsk(Box::new(MobileAskRequest {
-                        access: MobileAccess {
-                            connection: connection.clone(),
-                            peer: binding.clone(),
-                            project: project.clone(),
-                        },
+                        access: access(),
                         client_id: client_id.to_owned(),
                         id,
                         ask,
                     })))
                 }
+                MobileCommand::Screen { on } => Some(MobileInbound::Screen { on }),
+                MobileCommand::ScreenFiles { have } => Some(MobileInbound::ScreenFiles { have }),
+                MobileCommand::ScreenAsk { part, more } => Some(MobileInbound::ScreenAsk {
+                    part,
+                    more,
+                    access: access(),
+                }),
                 MobileCommand::AuthProof {
                     challenge_id,
                     signature,
@@ -1898,6 +1975,20 @@ async fn run_session(
                                 request_project(MobileProjectRequest::Ask(request));
                             }
                         }
+                        Ok(MobileInbound::Screen { on: true }) => {
+                            pump.screen.open(hub, client_id, project);
+                        }
+                        Ok(MobileInbound::Screen { on: false }) => pump.screen.close(),
+                        Ok(MobileInbound::ScreenFiles { have }) => {
+                            if let Some(request) = pump.screen.ask_files(have) {
+                                request_project(request);
+                            }
+                        }
+                        Ok(MobileInbound::ScreenAsk { part, more, access }) => {
+                            if let Some(request) = pump.screen.take(&part, more, access) {
+                                request_project(request);
+                            }
+                        }
                         Ok(MobileInbound::AuthProof {
                             challenge_id,
                             signature,
@@ -1965,6 +2056,7 @@ async fn run_session(
                 }
             }
             _ = queue.wait_ready() => {}
+            _ = pump.screen.wait() => {}
             Some(tab) = projected.recv() => {
                 if !pump.quiet {
                     resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;

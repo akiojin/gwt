@@ -33,6 +33,7 @@ const MAX_REPLY_BYTES: usize = 2000;
 pub enum FindingKind {
     AgainstADecision,
     SaidDoneButIsNot,
+    OwnRule,
     OldInformation,
     NeedlessQuestion,
 }
@@ -40,13 +41,17 @@ pub enum FindingKind {
 impl FindingKind {
     /// The user hears of these. The auditor never says what is important.
     pub fn is_important(self) -> bool {
-        matches!(self, Self::AgainstADecision | Self::SaidDoneButIsNot)
+        matches!(
+            self,
+            Self::AgainstADecision | Self::SaidDoneButIsNot | Self::OwnRule
+        )
     }
 
     pub fn text(self) -> &'static str {
         match self {
             Self::AgainstADecision => "Against something you decided",
             Self::SaidDoneButIsNot => "Said to be done, but is not",
+            Self::OwnRule => "Took its own rule for yours",
             Self::OldInformation => "Acted on old information",
             Self::NeedlessQuestion => "Asked you without need",
         }

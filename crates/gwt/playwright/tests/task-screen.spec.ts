@@ -285,7 +285,12 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();
-      await expect(held.getByRole("button", { name: "Putting it back…" })).toBeDisabled();
+      const back = held.getByRole("button", { name: "Putting it back…" });
+      await expect(back).toBeDisabled();
+      // It is still the button that was pressed, not a grey one.
+      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.backgroundColor, style.transitionProperty]; }))
+        .toEqual([await held.evaluate(() => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = "var(--color-button-bg)"; const color = getComputedStyle(probe).color; probe.remove(); return color; }), "transform"]);
+      await photo(page, info, "task-putting-back");
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
     });
 
@@ -300,6 +305,13 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const facts = screen.locator(".task-talk__facts");
       await expect(facts).toContainText("Waiting for its turn since");
       await expect(facts).toContainText("every check slot of this computer is taken. It waits up to 5 minutes.");
+      // Every word of it can be read, and on a narrow screen the conversation
+      // makes room for it.
+      const why = facts.getByRole("region", { name: "Why it is not finished" });
+      const inside = await why.evaluate(node => { const box = node.getBoundingClientRect(), side = node.closest(".task-talk__facts")!.getBoundingClientRect(); return box.top >= side.top && box.bottom <= side.bottom; });
+      expect(inside).toBe(true);
+      const narrow = page.viewportSize()!.width < 760, said = screen.locator("[data-message=m2]");
+      if (narrow) await expect(said).toBeHidden(); else await expect(said).toBeVisible();
       const [asked] = (await sent(page)).filter(message => message.kind === "load_task_tokens");
       expect(asked.issue_number).toBe(8231);
       await page.evaluate(request_id => (window as any).__taskScreenEmit({ kind: "task_tokens", request_id, issue_number: 8231,
@@ -312,6 +324,11 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await facts.evaluate(node => { node.scrollTop = 0; });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-check-waits");
+      if (narrow) {
+        await screen.getByRole("button", { name: "Conversation", exact: true }).click();
+        await expect(facts).toHaveCount(0);
+        await expect(said).toBeVisible();
+      }
       await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }, [{ session_id: "session-mika", reason: "place_missing",
         message: "The folder this agent worked in no longer exists.", at: "2026-12-26T00:00:00Z" }]));
       await expect(screen.locator("[data-reason]")).toHaveText("It did not go on when gwt was opened again. The folder this agent worked in no longer exists.");
