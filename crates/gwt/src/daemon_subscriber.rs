@@ -1311,13 +1311,32 @@ const GUI_QUIT_DELIVERY_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
 
 const HEALTH_TIMEOUT: &str = "Project health request timed out";
 
+/// How long a new owner may take to its first answer. It reads the records of
+/// its project before that, and right after gwt starts every owner does so at
+/// the same time.
+const OWNER_START_ALLOWANCE: Duration = Duration::from_secs(120);
+
 #[derive(Default)]
 struct OwnerWedgeTracker {
     identity: Option<(u32, u64)>,
     timeouts: u32,
+    /// The last owner that answered: from then on silence is trouble.
+    answered: Option<(u32, u64)>,
 }
 
 impl OwnerWedgeTracker {
+    /// Whether `identity` is silent because it has not finished starting.
+    fn is_starting(&self, identity: Option<(u32, u64)>, age: Option<Duration>) -> bool {
+        identity.is_some()
+            && self.answered != identity
+            && age.is_some_and(|age| age < OWNER_START_ALLOWANCE)
+    }
+
+    fn answered(&mut self, owner: &ProjectOwnerIdentity) {
+        self.observe(None, false);
+        self.answered = Some((owner.pid, owner.host_started_at));
+    }
+
     fn observe(&mut self, identity: Option<(u32, u64)>, timeout: bool) -> bool {
         if !timeout || identity.is_none() || self.identity != identity {
             self.timeouts = 0;
@@ -1408,6 +1427,15 @@ pub fn restart_wedged_owner(
     crate::owner_recovery::terminate(&captured.target, diagnostics)
 }
 
+const OWNER_STARTING: &str =
+    "gwt is still starting this project. Right after gwt starts, this can take a minute.";
+
+fn process_age(pid: u32) -> Option<Duration> {
+    let started = std::time::UNIX_EPOCH
+        + Duration::from_secs(crate::process::host_process_start_epoch_secs(pid)?);
+    std::time::SystemTime::now().duration_since(started).ok()
+}
+
 /// What the page of a project is told whose record gwt refuses. Nothing of it
 /// runs until a person says which side of the record is right.
 fn refused_record_health(project_key: &str) -> Option<crate::protocol::ProjectOwnerHealthView> {
@@ -1495,7 +1523,7 @@ impl DaemonSubscriber {
                         let identity = inspect_project_owner(&client, &endpoint).await?;
                         stream = Some(Box::pin(tokio::time::timeout(OWNER_REQUEST_TIMEOUT, client.gui_events()).await.map_err(|_| "Project event connection timed out".to_string())??));
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
-                        wedge.observe(None, false);
+                        wedge.answered(&identity);
                         publish(connection_id, Some(identity.clone()), State::Healthy, None);
                         let mut schedule = OwnerHealthSchedule::answered(tokio::time::Instant::now());
                         let alarm = tokio::time::sleep_until(schedule.due());
@@ -1548,7 +1576,9 @@ impl DaemonSubscriber {
                 if let Err(error) = result {
                     let target = observed_endpoint.as_ref().and_then(|endpoint| crate::owner_recovery::OwnerRecoveryTarget::capture_endpoint(endpoint).ok());
                     let identity = target.as_ref().map(|target| (target.pid, target.started_at));
-                    let wedged = wedge.observe(identity, error == HEALTH_TIMEOUT);
+                    let starting = error == HEALTH_TIMEOUT
+                        && wedge.is_starting(identity, identity.and_then(|(pid, _)| process_age(pid)));
+                    let wedged = wedge.observe(identity, error == HEALTH_TIMEOUT && !starting);
                     if wedged {
                         let endpoint = observed_endpoint.expect("a live owner was observed");
                         let target = target.expect("a live identity was captured");
@@ -1574,7 +1604,9 @@ impl DaemonSubscriber {
                     } else {
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
                         let health = refused_record_health(&project_key).unwrap_or_else(|| ProjectOwnerHealthView {
-                            record_repair: None, recovery_id: None, project_key: project_key.clone(), state: State::Degraded, detail: Some(error),
+                            record_repair: None, recovery_id: None, project_key: project_key.clone(),
+                            state: if starting { State::Connecting } else { State::Degraded },
+                            detail: Some(if starting { OWNER_STARTING.into() } else { error }),
                         });
                         on_health(connection_id, None, health);
                     }
@@ -1830,6 +1862,30 @@ mod wedge_tests {
         }
         let schedule = OwnerHealthSchedule::answered(start + second * 31);
         assert_eq!(schedule.due(), start + second * 37);
+    }
+
+    #[test]
+    fn a_new_owner_is_starting_until_its_first_answer_or_two_minutes() {
+        let owner = Some((42, 123));
+        let young = Some(Duration::from_secs(119));
+        let mut tracker = OwnerWedgeTracker::default();
+        assert!(tracker.is_starting(owner, young));
+        assert!(!tracker.is_starting(owner, Some(OWNER_START_ALLOWANCE)));
+        assert!(!tracker.is_starting(owner, None), "its age is not known");
+        assert!(!tracker.is_starting(None, young), "it has ended");
+        tracker.answered(&ProjectOwnerIdentity {
+            pid: 42,
+            host_started_at: 123,
+            host_instance_id: "instance".into(),
+        });
+        assert!(
+            !tracker.is_starting(owner, young),
+            "an owner that answered once has started"
+        );
+        assert!(
+            tracker.is_starting(Some((43, 200)), young),
+            "the one that replaces it starts anew"
+        );
     }
 
     #[test]
