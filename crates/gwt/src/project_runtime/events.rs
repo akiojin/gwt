@@ -7,6 +7,11 @@ pub const MOBILE_INPUT_PERMIT_PROTOCOL_VERSION: u64 = 1;
 /// Why a text of gwt was refused. None of it was written.
 pub const QUESTION_ON_SCREEN: &str = "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first.";
 
+/// Why a text that waited for its turn was refused in the end. Not
+/// `QUESTION_ON_SCREEN`: keys pressed meanwhile were not meant for a question
+/// that nobody had seen yet.
+pub const QUESTION_CAME_UP: &str = "The agent began to ask a question while this waited, so nothing was sent. Answer it in the terminal first.";
+
 /// Read-only physical input facts; consumers cannot grant input with this snapshot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct OwnerInputObservation {

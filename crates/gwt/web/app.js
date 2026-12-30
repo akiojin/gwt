@@ -4259,14 +4259,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
       const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
-      createNoticeCards({
+      const noticeCards = createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
-        show: (card, notice) => {
-          const source = [projectNoticeName(activeProjectTab()), notice.issue_number && `#${notice.issue_number}`];
-          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => notificationCenter.activate(notice.id) });
-          if (notice.category === "decision") notificationSettings.decisionArrived();
+        show: (card, [notice, ...more]) => {
+          const source = [projectNoticeName(activeProjectTab()), !more.length && notice.issue_number && `#${notice.issue_number}`];
+          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => (more.length ? notificationCenter.open() : notificationCenter.activate(notice.id)) });
+          if ([notice, ...more].some(({ category }) => category === "decision")) notificationSettings.decisionArrived();
         },
       });
+      notificationCenter.onOpenChange(open => { if (open) noticeCards.listOpened(); });
       const noticeChanges = createUiStateStore(null);
       noticeChanges.subscribe(event => event, event => { if (event) noticeList.receive(event); });
 
@@ -5936,7 +5937,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onReport: context => bugReport.open(context),
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
-        onGo: to => ({ needs: () => (window.gwtPhone ? window.gwtPhone.openQuestions() : openSurface("needs")), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
           limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => openPage(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
@@ -6050,6 +6051,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else openSurface(target);
         }
       }
+      // On a phone the page around gwt has the navigation. What the
+      // person chose there meanwhile opens now, over what the address names.
+      window.gwtPhone?.onOpen(screen => {
+        if (screen === "issues") return openTasks();
+        if (screen === "specs") projectSpecs.forgetIssue();
+        openSurface(screen);
+      });
       // A session opened from Home or from another project's Agents names its
       // window or its Session, and its Issue: the window when it is here, else
       // the Issue. All leave the address once used.

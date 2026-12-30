@@ -317,6 +317,7 @@ impl AppRuntime {
             let starting = self.project_state_for_root(root).is_some_and(|state| {
                 self.starts_a_pm(state)
                     || self.pending_startup_pm_tabs.contains(&state.context.tab_id)
+                    || self.pm_waits_for_agent_update(&state.context.tab_id)
             });
             return Some(if starting {
                 PmHold::Starting

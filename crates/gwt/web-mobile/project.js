@@ -10,6 +10,7 @@ const TABS = [
   ["questions", "Needs you"],
   ["tasks", "Tasks"],
   ["terminal", "Terminal"],
+  ["more", "More"],
 ];
 const TASKS = {
   waiting: ["Needs you", "–"],
@@ -103,9 +104,10 @@ export const justMoved = () => performance.now() - movedAt < MOVED_MS;
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
-  /// back to the person's computers.
-  constructor(element, { ask, openTerminal, openTasks, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, openTasks, leaveTasks, leave, atDesk, kept, now });
+  /// back to the person's computers. `openTasks` hears whether the Tasks were
+  /// open already: then the person goes back to their list.
+  constructor(element, { ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -158,6 +160,8 @@ export class ProjectScreen {
     this.tasks = element("ul", { className: "tasks" });
     // The computer's own Tasks screen, once it is there.
     this.screens = element("div", { className: "screens" });
+    this.others = new Set();
+    this.more = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
@@ -165,10 +169,11 @@ export class ProjectScreen {
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
+      more: element("section", { className: "pane", ariaLabel: "More" }, this.more),
     };
     this.tabs = TABS.map(([key, label]) => {
       const count = element("span", { className: "count", hidden: true });
-      const tab = element("button", { type: "button" }, label, count);
+      const tab = element("button", { type: "button", hidden: key === "more" }, label, count);
       tab.onclick = () => this.show(key);
       return { key, tab, count };
     });
@@ -193,22 +198,50 @@ export class ProjectScreen {
     this.open(key);
   }
 
-  open(key) {
+  mark(key) {
     this.node.dataset.screen = key;
-    for (const [name, pane] of Object.entries(this.panes)) pane.hidden = name !== key;
     for (const { key: name, tab } of this.tabs) {
       if (name === key) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     }
+  }
+
+  open(key, shown = key) {
+    const again = this.node.dataset.screen === key;
+    this.mark(key);
+    for (const [name, pane] of Object.entries(this.panes)) pane.hidden = name !== shown;
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
-    if (key === "tasks") this.openTasks?.();
-    else this.leaveTasks?.();
+    if (key === "tasks") this.openTasks?.(again);
+    if (shown !== "tasks") this.leaveTasks?.();
   }
 
   /// The computer's own screen takes the place of the short list.
   showScreens() {
     this.panes.tasks.classList.add("own");
+  }
+
+  /// The computer's own screens beside Tasks, each with its id and its name.
+  offer(screens) {
+    this.others = new Set(screens.map(({ id }) => id));
+    this.more.replaceChildren(...screens.map(({ id, name }) => {
+      const row = this.element("button", { type: "button", className: "screen" }, name);
+      row.onclick = () => this.openOther(id);
+      return this.element("li", {}, row);
+    }));
+    this.tabs.at(-1).tab.hidden = !screens.length;
+  }
+
+  /// One of them, in the place where the Tasks are.
+  openOther(id) {
+    this.showScreens();
+    this.open("more", "tasks");
+    this.openScreen?.(id);
+  }
+
+  /// A page of the computer went to another of its screens by itself.
+  marks(id) {
+    if (!this.panes.tasks.hidden) this.mark(this.others.has(id) ? "more" : "tasks");
   }
 
   receive(view) {

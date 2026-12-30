@@ -1540,12 +1540,16 @@ impl PtyHandle {
         self.ensure_no_usage_credits_choice()
     }
 
+    /// Whether the menu on the screen could spend usage credits.
+    pub fn asks_for_usage_credits(&self) -> bool {
+        self.usage_credits_choice.load(Ordering::Acquire)
+    }
+
     /// Only a person may agree to spend usage credits (Issue #9052).
     fn ensure_no_usage_credits_choice(&self) -> Result<(), TerminalError> {
-        if self.usage_credits_choice.load(Ordering::Acquire) {
+        if self.asks_for_usage_credits() {
             return Err(TerminalError::PtyIoError {
-                details: "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt"
-                    .to_string(),
+                details: CREDITS_ARE_ASKED_FOR.to_string(),
             });
         }
         Ok(())
@@ -2803,11 +2807,14 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
     Ok((command, components.collect()))
 }
 
+/// Why nothing is typed for a person who has to agree to spend usage credits.
+pub const CREDITS_ARE_ASKED_FOR: &str = "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt";
+
 /// How long a tool may take to draw that a text is gone.
 const LEFT_TEXT_GOES_WITHIN: Duration = Duration::from_secs(1);
 
 /// Why gwt types nothing while the screen takes the keys for a choice.
-const A_CHOICE_IS_OPEN: &str =
+pub const A_CHOICE_IS_OPEN: &str =
     "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
 
 fn is_submit(data: &[u8]) -> bool {

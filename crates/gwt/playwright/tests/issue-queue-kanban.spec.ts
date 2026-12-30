@@ -1517,6 +1517,8 @@ for (const width of [1440, 390]) {
       fixture.__queueConfirm([1, 2], {});
     });
     const detail = page.locator(".knowledge-detail-pane");
+    // The task leaves the queue on the list first: a press before that is on a row that moves.
+    await expect(inGroup(page, "backlog", 3)).toContainText("Report 3");
     await openTaskIssue(page.locator(".surface-knowledge"), 3);
     await expect(detail.locator('[data-action="queue-push"]')).toHaveCount(1);
     await expect(detail.getByRole("button", { name: "Add to queue task #3", exact: true })).toBeVisible();
