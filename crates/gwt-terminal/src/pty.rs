@@ -2988,6 +2988,7 @@ impl PtyInputReservation {
                     {
                         state.last_human_input_at = Some(gwt_core::operation_deadline::now());
                     }
+                    state.menu_open = self.handle.menu_open.load(Ordering::Acquire);
                     state.note_user_input(data);
                     drop(state);
                     mark_attempted();

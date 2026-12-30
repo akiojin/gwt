@@ -3625,6 +3625,14 @@ mod tests {
         for key in ["\x1b[B", "\x1bOB", "\x1b"] {
             pty.write_input(key.as_bytes()).unwrap();
         }
+        // The keys of a phone come this way.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        for key in ["\x1b[B", "\x1b"] {
+            reservation
+                .write_ordinary_input_authorized(key.as_bytes(), |commit| commit(&mut || {}))
+                .unwrap();
+        }
+        drop(reservation);
         pane.process_bytes(empty.as_bytes());
         let reservation = pty.reserve_input_transaction().unwrap();
         reservation.write_input(b"next").expect("nothing waits");
