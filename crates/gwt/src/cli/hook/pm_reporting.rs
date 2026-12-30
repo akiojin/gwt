@@ -49,7 +49,14 @@ struct ThemeToDecide {
     recorded: bool,
     #[serde(default)]
     reminder_sent: bool,
+    /// Turns that ended while the tool's own conversation did not have it.
+    #[serde(default)]
+    not_found: u8,
 }
+
+/// Words taken back before the tool took them up, or kept by it in another
+/// form, never show up. Each look reads the whole conversation.
+const MAX_LOOKS: u8 = 3;
 
 /// More than a turn takes up; the oldest give way.
 const MAX_THEMES_TO_DECIDE: usize = 20;
@@ -67,6 +74,7 @@ impl TurnReceipt {
                 prompt_sha256,
                 recorded: false,
                 reminder_sent: self.theme_reminder_sent,
+                not_found: 0,
             });
         }
         left.retain(|theme| Some(theme.prompt_sha256.as_str()) != next);
@@ -865,13 +873,17 @@ pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookO
         let mut earlier = Vec::new();
         if !receipt.themes_to_decide.is_empty() {
             let conversation = native_conversation(&session)?;
-            for theme in &mut receipt.themes_to_decide {
-                if let Some(message) = native_message(&conversation, &theme.prompt_sha256) {
-                    theme.reminder_sent = true;
-                    changed = true;
-                    earlier.push(beginning_of(&message.text));
+            changed = true;
+            receipt.themes_to_decide.retain_mut(|theme| {
+                match native_message(&conversation, &theme.prompt_sha256) {
+                    Some(message) => {
+                        theme.reminder_sent = true;
+                        earlier.push(beginning_of(&message.text));
+                    }
+                    None => theme.not_found += 1,
                 }
-            }
+                theme.not_found < MAX_LOOKS
+            });
         }
         if changed {
             write_receipt(worktree, &receipt)?;
@@ -1405,6 +1417,19 @@ mod tests {
         submit(notice);
         assert_eq!(stop(), "");
         assert!(record(second).is_err());
+
+        // Words that never reach the conversation are looked for a few times.
+        write_native(&[notice]);
+        submit("やっぱりやめた");
+        submit(notice);
+        let waiting = || {
+            let receipt = read_receipt(&worktree, "pm-session").unwrap().unwrap();
+            receipt.themes_to_decide.len()
+        };
+        for left in [1, 1, 0, 0] {
+            assert_eq!(stop(), "");
+            assert_eq!(waiting(), left);
+        }
 
         // The same words again need one decision.
         write_native(&[first, notice, first]);

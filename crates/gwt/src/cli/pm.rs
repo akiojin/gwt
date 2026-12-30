@@ -1125,6 +1125,7 @@ pub(super) fn run<E: CliEnv>(
                 if let Err(error) = crate::overall_pm::conversation::note_theme(
                     &crate::overall_pm::project_key(&repo_path),
                     number,
+                    &original,
                 ) {
                     tracing::warn!(%error, "the theme was not noted on the Home message");
                 }
