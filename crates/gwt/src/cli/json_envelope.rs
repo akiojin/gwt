@@ -15,7 +15,7 @@ use super::{
     memory::MemoryAddCommand, perf::PerfCommand, ActionsCommand, CliCommand, CliEnv, CliParseError,
     DaemonCommand, DesignCommand, DiagnosticsCommand, HandoverCommand, HookCommand, IndexCommand,
     IndexScope, IssueCommand, IssueLabelAction, MemoryCommand, PaneCommand, PrCommand,
-    SearchCommand, SkillStateAction, SpecCommand, WorkspaceCommand,
+    SearchCommand, SkillStateAction, SpecCommand, SpecFileCommand, WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -1638,7 +1638,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
             agent_member_id: optional_string(params, "agent_member_id")?,
-            settings: work_settings_change(params)?,
+            settings: crate::scheduler::IssueWorkSettingsChange {
+                corrects: optional_u64(params, "corrects")?,
+                ..work_settings_change(params)?
+            },
         }),
         "scheduler.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -1804,6 +1807,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "scheduler.merges" => CliCommand::Issue(IssueCommand::MonitorMergeRecords {
             project_root: optional_path(params, "project_root")?,
             issue_number: optional_u64(params, "number")?,
+        }),
+        "scheduler.tools" => CliCommand::Issue(IssueCommand::MonitorTools {
+            project_root: optional_path(params, "project_root")?,
         }),
         "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
             project_root: optional_path(params, "project_root")?,
@@ -2154,6 +2160,62 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 return Err(CliParseError::MissingFlag("specs|unchanged"));
             }
             CliCommand::Spec(SpecCommand::Decide { specs, unchanged })
+        }
+        "spec.read" => {
+            reject_unknown_params(params, &["spec", "ids", "sections"], "spec.read")?;
+            CliCommand::SpecFile(SpecFileCommand::Read {
+                spec: required_string(params, "spec")?,
+                ids: optional_string_vec(params, "ids")?,
+                sections: optional_string_vec(params, "sections")?,
+            })
+        }
+        "spec.find" => {
+            reject_unknown_params(params, &["text", "spec"], "spec.find")?;
+            CliCommand::SpecFile(SpecFileCommand::Find {
+                text: required_string(params, "text")?,
+                spec: optional_string(params, "spec")?,
+            })
+        }
+        "spec.edit" => {
+            let allowed = ["spec", "header", "changes", "note", "editorial"];
+            reject_unknown_params(params, &allowed, "spec.edit")?;
+            CliCommand::SpecFile(SpecFileCommand::Edit {
+                spec: required_string(params, "spec")?,
+                header: optional_object(params, "header", "spec.edit")?,
+                changes: optional_object(params, "changes", "spec.edit")?,
+                note: optional_string(params, "note")?.unwrap_or_default(),
+                editorial: optional_bool(params, "editorial")?.unwrap_or(false),
+            })
+        }
+        "spec.new" => {
+            reject_unknown_params(params, &["spec", "header", "changes", "note"], "spec.new")?;
+            CliCommand::SpecFile(SpecFileCommand::New {
+                path: required_string(params, "spec")?,
+                header: optional_object(params, "header", "spec.new")?,
+                changes: optional_object(params, "changes", "spec.new")?,
+                note: required_string(params, "note")?,
+            })
+        }
+        "spec.format" => {
+            reject_unknown_params(params, &["specs"], "spec.format")?;
+            CliCommand::SpecFile(SpecFileCommand::Format {
+                specs: optional_string_vec(params, "specs")?,
+            })
+        }
+        "spec.merge" => {
+            reject_unknown_params(params, &["spec", "choices"], "spec.merge")?;
+            CliCommand::SpecFile(SpecFileCommand::Merge {
+                spec: optional_string(params, "spec")?,
+                choices: optional_object(params, "choices", "spec.merge")?,
+            })
+        }
+        "spec.convert" => {
+            reject_unknown_params(params, &["specs"], "spec.convert")?;
+            let specs = optional_string_vec(params, "specs")?;
+            if specs.is_empty() {
+                return Err(CliParseError::MissingFlag("specs"));
+            }
+            CliCommand::SpecFile(SpecFileCommand::Convert { specs })
         }
         "handover.read" => {
             reject_unknown_params(params, &["session", "before"], "handover.read")?;
@@ -4325,16 +4387,19 @@ fn optional_u64(
     }
 }
 
-/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment, and
+/// why it names that tool.
 fn work_settings_change(
     params: &Map<String, Value>,
 ) -> Result<crate::scheduler::IssueWorkSettingsChange, CliParseError> {
-    let change = ["kind", "level", "reasoning", "tool"]
+    let change = ["kind", "level", "reasoning", "tool", "tool_reason"]
         .into_iter()
         .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
         .collect::<Map<_, _>>();
     serde_json::from_value(Value::Object(change)).map_err(|error| {
-        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+        CliParseError::InvalidJson(format!(
+            "kind, level, reasoning, tool or tool_reason: {error}"
+        ))
     })
 }
 
@@ -4506,6 +4571,28 @@ fn parse_monitor_stop(params: &Map<String, Value>) -> Result<IssueCommand, CliPa
         claim_id: optional_string(params, "claim_id")?,
         delivery_id: optional_string(params, "delivery_id")?,
         window_id: optional_string(params, "window_id")?,
+    })
+}
+
+/// A list or a map of its own form; empty when it is left out. The error names
+/// the form and nothing the caller wrote.
+fn optional_object<T: serde::de::DeserializeOwned + Default>(
+    params: &Map<String, Value>,
+    key: &'static str,
+    operation: &str,
+) -> Result<T, CliParseError> {
+    let Some(value) = lookup(params, key) else {
+        return Ok(T::default());
+    };
+    serde_json::from_value(value.clone()).map_err(|_| {
+        CliParseError::InvalidParams(format!(
+            "{operation}: `{key}` is not of its form. {}",
+            match key {
+                "changes" => "It is a list; each has `id`, or `section`, with any of text, find, replace, remove, kind, title, source, status, replaced_by, impl, verify, excluded.",
+                "choices" => "It is a map from each `key` of `left` to \"ours\", \"shared\" or {\"text\": \"…\"}.",
+                _ => "It is a map with any of title, status, depends_on, issues, supersedes_issues.",
+            }
+        ))
     })
 }
 
@@ -8579,6 +8666,10 @@ mod tests {
         assert_eq!(
             ok("scheduler.timing", json!({})),
             CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.tools", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTools { project_root: None })
         );
         assert_eq!(
             ok(

@@ -1,5 +1,8 @@
 import { memo, useState } from "react";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { RollingNumber } from "../components/RollingNumber.jsx";
 import { StateIcon } from "../components/StateIcon.jsx";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { clockOf, dateAndClock } from "../../../web/time-format.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
@@ -146,23 +149,27 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
   );
 });
 
+// What stands under a row that goes takes its place, the foot of the screen too.
+const ROWS = ".notification-center__day-title, .notification-center__item, .notification-center__dropped, .notification-center__footer";
+
 export function NotificationCenter({
   rows, categories, categoryCounts, categoryLabels, filter, dropped, unread, now,
   setFilter, clear, markAllRead, bindFooter, lead = COPY.lead, openSettings, ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
+  const tabs = useSlidingMark('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
   return (
-    <section className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
+    <MovingRows settle as="section" order={shown.map(row => row.id).join()} scene={filter} items={ROWS} className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
       <header className="notification-center__header">
         <h2 id="notification-center-title">{COPY.title}</h2>
         <p>{lead}</p>
       </header>
       <div className="notification-center__bar">
-        <div className="notification-center__categories" role="group" aria-label={COPY.filters}>
+        <div className="notification-center__categories" role="group" aria-label={COPY.filters} ref={tabs}>
           {filters.map(([value, label, count]) => (
             <button type="button" key={value} className="notification-center__category-count" data-category={value}
-              aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} <span>{count}</span></button>
+              aria-pressed={filter === value} onClick={() => setFilter(value)}>{label} <span><RollingNumber value={count} /></span></button>
           ))}
         </div>
         <div className="notification-center__actions">
@@ -194,6 +201,6 @@ export function NotificationCenter({
           </div>
         ) : null}
       </footer>
-    </section>
+    </MovingRows>
   );
 }

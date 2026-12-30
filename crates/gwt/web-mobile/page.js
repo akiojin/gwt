@@ -927,6 +927,7 @@ function linkTo(computer) {
     },
     openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
     openScreen: screen => showScreens(link, screen),
+    leaveTasks: () => link.screens?.away(),
     leave: showComputers,
     kept: words,
     atDesk,

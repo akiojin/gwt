@@ -592,7 +592,7 @@ test("a task says how it runs, and only the PM changes it", async (t) => {
     ["Kind", "The PM decides it before the task starts.", "Not decided"],
     ["Level", "The first level of this kind of task. The PM raises it when the work is returned.", "Level 2"],
     ["Reasoning", "Decided by the kind of task.", "Standard"],
-    ["Account", "gwt picks the one with room when the task starts."],
+    ["Account", "gwt picks a tool when the task starts, and the accounts of that tool take turns."],
   ]);
   const decided = { kind: "bug_fix", level: "level_3", reasoning: "high", level_decided: true, reasoning_decided: false, decided_by: "pm", decided_at: "9:00" };
   assert.deepEqual(show(12, { work: { ...decided, tool: "codex" } }).slice(1), [
@@ -600,6 +600,8 @@ test("a task says how it runs, and only the PM changes it", async (t) => {
     ["Reasoning", "Decided by the kind of task.", "High"],
     ["Account", "The PM picked Codex. At its limit, gwt uses another one."],
   ]);
+  assert.equal(show(12, { work: { ...decided, tool: "codex", tool_reason: "Mainly Codex today" } }).at(-1)[1],
+    "The PM picked Codex. Reason: Mainly Codex today. At its limit, gwt uses another one.");
   assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "me@example.com"], "the account it runs on now");
   choice = "room";
   assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "The accounts before it had little left.", "me@example.com"]);

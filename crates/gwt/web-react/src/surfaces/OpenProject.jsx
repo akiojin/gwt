@@ -3,6 +3,7 @@ import { AccountChoice } from "../components/AccountChoice.jsx";
 import { SettingsSelect } from "../components/SettingsControls.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // Opening a project for the first time. The host (crates/gwt/web/open-project.js)
@@ -10,6 +11,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 const selectModel = state => state;
 
 function Pick({ view, actions, titleRef }) {
+  const sources = useSlidingMark('[aria-pressed="true"]');
   const label = { github: view.query, folder: view.path, url: view.url }[view.source];
   const placeholder = { github: view.queryHint, folder: view.pathPlaceholder, url: view.urlPlaceholder }[view.source];
   const submit = view.source === "github" ? (view.busy ? view.searchingLabel : view.search) : view.go;
@@ -17,7 +19,7 @@ function Pick({ view, actions, titleRef }) {
     <>
       <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
       <p className="gwt-initial__lead">{view.lead}</p>
-      <div className="gwt-open__sources" role="group" aria-label={view.title}>
+      <div className="settings-segment gwt-open__sources" role="group" aria-label={view.title} ref={sources}>
         {view.tabs.map(tab => (
           <button key={tab.id} type="button" data-open-source={tab.id} aria-pressed={tab.id === view.source} onClick={() => actions.source(tab.id)}>{tab.label}</button>
         ))}

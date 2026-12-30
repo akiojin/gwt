@@ -222,7 +222,7 @@ fn number(text: &str) -> Option<&str> {
         .unwrap_or(text.len());
     let id = text[..end].trim_end_matches(['-', '.']);
     let (kind, rest) = id.split_once('-')?;
-    let criterion = matches!(kind, "FR" | "AC" | "NF" | "NFR" | "INV");
+    let criterion = matches!(kind, "FR" | "AC" | "NF" | "NFR" | "INV" | "AS");
     let written = kind.chars().all(|c| c.is_ascii_uppercase()) && !kind.is_empty();
     let numbered = rest.contains(|c: char| c.is_ascii_digit());
     (!rest.is_empty() && written && (criterion || numbered)).then_some(id)

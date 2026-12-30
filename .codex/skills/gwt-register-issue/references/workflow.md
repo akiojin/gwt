@@ -60,7 +60,7 @@ Do not use this for an existing Issue. Use `gwt-execute #N` instead.
 A project keeps its specs in exactly one store. Decide it from the repository,
 not from the request:
 
-- **File store**: the repository has spec files at `specs/<area>/<id>.md` with
+- **File store**: the repository has spec files at `specs/<area>/<id>.json` (or `.md`) with
   an `id:` front matter key (for example a `specs/core/spec-management.md`
   that governs them). A new spec is one new file delivered by a pull request.
   Follow [spec file registration](spec-file.md). Do not create a SPEC
