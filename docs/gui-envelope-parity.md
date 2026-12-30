@@ -134,6 +134,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AnswerDecision` | 対応 | `decision.answer` | 判断キューの判断へ回答する。GUI は操作者として、envelope は正規 PM または利用者の直接呼び出しとして記録し、どちらも gwtd が待機セッションへ配送する。 |
 | `DeferDecision` | 対応 | `decision.defer` | 判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `PaneSendInput` | 対応 | `pane.send` | agent transport で呼び出し元自身のペインに入力を送る。 |
+| `AnswerAgentQuestion` | 人だけ | — | 担当が自分の道具で出した質問に、会話の画面で人が選んだ答えを渡す。担当は利用者の答えとして受け取るので、PM は代わりに選ばない。 |
 | `PmPaneSendInput` | 対応 | `pm.message.send` | PM 権限を確認して同じプロジェクトの対象ペインへ送信する。 |
 | `AgentSchedulerScanNow` | GUI 内部 | — | agent transport 専用の即時スキャン要求。envelope の再キュー等が内部の通知経路として使う場合がある。 |
 | `PasteImage` | GUI 内部 | — | 旧クライアントによる直接ペーストを拒否し、アップロード経由へ誘導する。 |

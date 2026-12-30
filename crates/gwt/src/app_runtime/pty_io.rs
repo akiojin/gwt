@@ -312,6 +312,9 @@ impl AppRuntime {
                     | OwnerCommand::SendInput {
                         id, incarnation, ..
                     }
+                    | OwnerCommand::AnswerQuestion {
+                        id, incarnation, ..
+                    }
                     | OwnerCommand::Resize {
                         id, incarnation, ..
                     }
@@ -968,6 +971,51 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            },
+        )
+    }
+
+    /// A person's choice for the question that an agent asks in its terminal.
+    pub(crate) fn answer_agent_question_events(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        asking: String,
+        answers: Vec<gwt::project_runtime::agent_question::QuestionAnswer>,
+        request_id: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::AnswerQuestion {
+                id,
+                incarnation,
+                asking,
+                answers,
+            },
+        )
+    }
+
+    fn write_to_project_session(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
         let target = self
             .tabs
             .iter()
@@ -992,7 +1040,7 @@ impl AppRuntime {
                 },
             )];
         };
-        self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+        self.write_to_window_events(client_id, &window_id, request_id, command)
     }
 
     /// Tell the open agents of the tasks that no longer wait for a sign-in to go
@@ -1116,6 +1164,22 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
+        self.write_to_window_events(client_id, window_id, request_id, |id, incarnation| {
+            gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            }
+        })
+    }
+
+    fn write_to_window_events(
+        &mut self,
+        client_id: ClientId,
+        window_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
         let kind = super::RemoteRuntimeCommandKind::Input {
             reply_client: Some(client_id),
             request_id,
@@ -1127,15 +1191,8 @@ impl AppRuntime {
                 "no live runtime for remote pane".into(),
             );
         };
-        self.queue_remote_runtime_command(
-            window_id,
-            gwt::project_runtime::events::OwnerCommand::SendInput {
-                id: runtime.owner_pane_id.clone(),
-                incarnation: runtime.incarnation,
-                text: text.to_string(),
-            },
-            kind,
-        )
+        let command = command(runtime.owner_pane_id.clone(), runtime.incarnation);
+        self.queue_remote_runtime_command(window_id, command, kind)
     }
 
     /// Issue #9048: a window that still starts has no program to read a key.

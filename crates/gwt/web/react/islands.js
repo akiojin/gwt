@@ -339,6 +339,72 @@ function AccountChoice({ choice, disabled = false, onChoose }) {
 }
 });
 
+define("src/components/AgentQuestion.jsx", (module, require) => {
+var AgentQuestion_exports = {};
+__export(AgentQuestion_exports, {
+  AgentQuestion: () => AgentQuestion
+});
+module.exports = __toCommonJS(AgentQuestion_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
+function Choice({ asking, at, actions }) {
+  const { question, multiple, options, words } = asking.questions[at];
+  const name = (0, import_react.useId)(), { sessionId, busy } = asking;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "agent-question", disabled: busy, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("legend", { className: "task-talk__plain", children: [
+      question,
+      multiple ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Choose one or more" }) : null
+    ] }),
+    options.map((option, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: multiple ? "checkbox" : "radio", name, checked: option.chosen, onChange: () => actions.chooseOption(sessionId, at, index) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        option.label,
+        option.recommended ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Recommended" }) : null,
+        option.effect ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: option.effect }) : null
+      ] })
+    ] }, index)),
+    multiple ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name, checked: words !== null, onChange: () => actions.writeAnswer(sessionId, at, "") }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "In your own words" })
+    ] }),
+    words === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "input",
+      {
+        type: "text",
+        className: "task-talk__reason",
+        autoFocus: true,
+        "aria-label": `Your own answer: ${question}`,
+        value: words,
+        onInput: (event) => actions.writeAnswer(sessionId, at, event.currentTarget.value)
+      }
+    )
+  ] });
+}
+function AgentQuestion({ asking, actions }) {
+  const { sessionId, onePress, questions, busy, error, ready } = asking;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__question", "data-agent-question": asking.id, "aria-label": "Needs your answer", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: asking.name ? `${asking.name} needs your answer` : "Needs your answer" }),
+    onePress ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: questions[0].question }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_DecisionOptions.DecisionOptions, { options: questions[0].options, busy, onAnswer: (index) => actions.chooseOption(sessionId, 0, index) })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { onSubmit: (event) => {
+      event.preventDefault();
+      actions.sendAnswers(sessionId);
+    }, children: [
+      questions.map((question, at) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { asking, at, actions }, at)),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send-answers", disabled: !ready, children: questions.length > 1 ? "Send the answers" : "Send the answer" })
+    ] }),
+    busy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", role: "status", children: "Sending your answer…" }) : null,
+    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__error", role: "alert", children: [
+      error,
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "question-terminal", onClick: () => actions.showTerminal(sessionId), children: "See its terminal" })
+    ] }) : null
+  ] });
+}
+});
+
 define("src/components/ComposerFiles.jsx", (module, require) => {
 var ComposerFiles_exports = {};
 __export(ComposerFiles_exports, {
@@ -18809,6 +18875,7 @@ var import_scroll = require("src/hosts/scroll.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_SessionFacts = require("src/components/SessionFacts.jsx");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
+var import_AgentQuestion = require("src/components/AgentQuestion.jsx");
 var import_MergedChecks = require("src/components/MergedChecks.jsx");
 var import_NoteReply = require("src/components/NoteReply.jsx");
 var import_QueuePlace = require("src/components/QueuePlace.jsx");
@@ -18853,6 +18920,7 @@ const LAUNCH_STAGES = {
 const BLOCKED = {
   loading: "Reading the conversation…",
   unread: "The conversation could not be read, so nothing can be sent yet.",
+  question: "Answer the question above first.",
   running: "This agent is running. Its state is being read again.",
   project_manager: "Write to the Project Manager in its own conversation.",
   no_conversation: "This agent left no conversation to go on from. Start the task again instead.",
@@ -19318,8 +19386,8 @@ function Composer({ composer, actions }) {
       "textarea",
       {
         rows: 2,
-        "aria-label": `Message to ${composer.name}`,
-        placeholder: `Message ${composer.name}…`,
+        "aria-label": composer.answers ? `Your own answer to ${composer.name}` : `Message to ${composer.name}`,
+        placeholder: composer.answers ? "Or answer in your own words…" : `Message ${composer.name}…`,
         value: composer.draft,
         disabled: Boolean(blocked) && !["loading", "unread"].includes(composer.blocked),
         readOnly: composer.sending,
@@ -19338,7 +19406,7 @@ function Composer({ composer, actions }) {
         }
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.AttachButton, { disabled: Boolean(blocked) || composer.sending, onChoose: actions.addFiles }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.AttachButton, { disabled: Boolean(blocked) || composer.sending || composer.answers, onChoose: actions.addFiles }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send", disabled: !composer.ready, children: "Send" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: composer.error && !blocked ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: note })
   ] });
@@ -19415,7 +19483,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
@@ -19477,13 +19545,15 @@ function Conversation({ view, actions, askToStop }) {
         ] }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,
         view.answered && !view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { said: view.answered, actions }) : null,
-        view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }) : null
+        view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }) : null,
+        view.asking.map((asking) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentQuestion.AgentQuestion, { asking, actions }, asking.sessionId))
       ]
     }
   );
 }
 function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
+  const asking = view.asking.find(({ sessionId }) => sessionId === selected.id);
   const live = output.state === "live", id = selected.windowId ?? selected.id;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__terminal", children: [
     view.unreadable ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__quiet", "data-unreadable": "", children: [
@@ -19498,6 +19568,13 @@ function Terminal({ view, actions, openTerminal }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary is-compact", "data-action": "answer-in-conversation", onClick: () => actions.openTab("conversation"), children: "Answer in the conversation" })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }),
+    asking && !view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__asks", "data-agent-question": asking.id, "aria-label": "Needs your answer", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Needs your answer" }),
+        asking.questions[0].question
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary is-compact", "data-action": "answer-in-conversation", onClick: () => actions.openTab("conversation"), children: "Answer in the conversation" })
+    ] }) : null,
     actions.copyOutput && (live || output.state === "ready") ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tools", role: "group", "aria-label": "Terminal actions", children: [
       live && actions.selectKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__hint", children: [
         "Hold ",
@@ -19534,7 +19611,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   (0, import_react.useEffect)(() => {
     if (facts && view?.number) actions.readTokens?.();
   }, [facts, view?.key]);
-  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending;
+  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending && !view.composer.answers;
   const drop = (0, import_useFileDrop.useFileDrop)(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
@@ -19594,7 +19671,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
       "."
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
-    selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
+    selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
       view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id, next) => {
         actions.select(id);

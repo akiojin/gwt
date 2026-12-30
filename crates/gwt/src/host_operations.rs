@@ -532,6 +532,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("AddExecutionEnvironment", ACCOUNT_LIST),
     ("AddPoolAccount", SIGN_IN),
     (
+        "AnswerAgentQuestion",
+        "Choose the answer in the agent's conversation or in its terminal. The agent takes it as the user's own.",
+    ),
+    (
         "ApplyUpdateRestartNow",
         "Restarting now stops running agents. Press Restart now in the update dialog, or let the PM request update.apply_when_idle.",
     ),

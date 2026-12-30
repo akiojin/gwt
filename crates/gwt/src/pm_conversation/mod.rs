@@ -69,6 +69,9 @@ pub struct HomeConversationPage {
     /// Session has any; a PM's conversation is words alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work: Vec<SessionWork>,
+    /// The question of an agent that waits for its answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<SessionAsking>,
 }
 
 impl HomeConversationPage {
@@ -111,7 +114,8 @@ mod codex;
 pub(crate) mod recorded;
 mod session;
 pub use session::{
-    SessionStep, SessionStepKind, SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
+    SessionAsking, SessionQuestion, SessionQuestionOption, SessionStep, SessionStepKind,
+    SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
 };
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -384,6 +388,7 @@ impl CachedConversation {
                     &[start..end.unwrap_or(start), latest..messages.len()],
                 )
             }),
+            asking: self.work.as_ref().and_then(|work| work.asking().cloned()),
             older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
             has_older: start > 0,
         }
@@ -412,6 +417,7 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         older_messages: Vec::new(),
         has_older: false,
         work: Vec::new(),
+        asking: None,
     }
 }
 
