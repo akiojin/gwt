@@ -16,6 +16,7 @@ pub mod home;
 pub mod locale;
 pub mod notifications_config;
 pub mod profile;
+mod screen_language;
 pub mod settings;
 pub mod task_sharing_config;
 pub mod team_config;
@@ -42,6 +43,7 @@ pub use locale::{
 };
 pub use notifications_config::{NotificationsConfig, QuietHours};
 pub use profile::{Profile, ProfilesConfig};
+pub use screen_language::ScreenLanguage;
 pub use settings::{OpenScreen, PerfBudgetOverrides, PerfConfig, ServerConfig, Settings};
 pub use task_sharing_config::TaskSharingConfig;
 pub use team_config::TeamConfig;

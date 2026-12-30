@@ -420,7 +420,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("settings.environment_set.delete", &[], Delete, Project, &["name"]),
     op("settings.environment_set.list", &[], Read, Project, &[]),
     op("settings.machine.read", &[], Read, Machine, &[]),
-    op("settings.machine.set", &[], Change, Machine, &["terminal_shell|projects_folder|open_screen|measurement_enabled|measurement_retention_days|worker_count|lower_when_busy|speed"]),
+    op("settings.machine.set", &[], Change, Machine, &["terminal_shell|projects_folder|open_screen|screen_language|measurement_enabled|measurement_retention_days|worker_count|lower_when_busy|speed"]),
     op("settings.notifications.read", &[], Read, Machine, &[]),
     op("settings.notifications.set", &[], Change, Machine, &["settings"]),
     op("settings.system.read", &[], Read, Machine, &[]),

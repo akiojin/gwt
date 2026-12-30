@@ -5664,6 +5664,9 @@ pub enum BackendEvent {
         projects_folder_note: Option<String>,
         /// What gwt shows when it is opened.
         open_screen: gwt_config::OpenScreen,
+        /// The language of gwt's own screens. None follows this computer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        screen_language: Option<String>,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
