@@ -271,10 +271,6 @@ const pooled = () => {
     environments: [environment("claude", "claude", "claude"), environment("codex", "codex", "codex"), environment("codex:hermes", "codex", "hermes", "via")],
     pm: { entries: ["codex", "claude"].map(environment_id => ({ environment_id })) },
     pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude" }],
-    via_options: [
-      { account_id: "claude", via_tool: "openclaw", via_tool_name: "OpenClaw", blocked_reason: "No." },
-      { account_id: "codex", via_tool: "openclaw", via_tool_name: "OpenClaw" },
-    ],
   };
   return { view, rows: connectionRows(view, accountPools(view, []), environmentRows(view, { accounts: [] }, null)) };
 };
@@ -286,9 +282,6 @@ test("each sign-in and each other tool on its plan has its own details", () => {
     ["claude", "Claude Code 1", "Claude sign-in", true],
     ["claude-2", "Claude Code 2", "Claude sign-in", true],
     ["codex:hermes", "codex:hermes", "ChatGPT plan, set up in hermes", false],
-  ]);
-  assert.deepEqual(rows.map(row => row.shares?.map(item => [item.toolName, item.blockedReason])), [
-    [["OpenClaw", null]], [["OpenClaw", "No."]], [], undefined,
   ]);
 });
 

@@ -214,7 +214,6 @@ pub(crate) fn execution_environments_view(
         model_servers: Vec::new(),
         pm,
         // No tool gwt works with takes the plan of another one's account.
-        via_options: Vec::new(),
         agent_priorities: store.agent_priorities.clone(),
         windows_shell_supported: cfg!(windows),
         tools_without_hooks: tools_without_hooks(store),

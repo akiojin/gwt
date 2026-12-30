@@ -336,7 +336,7 @@ export function connectionRows(view, pools, environments) {
       }];
     }
     return pool.accounts.map(account => ({
-      ...base, id: account.id, account, shares: shareChoices(view, account),
+      ...base, id: account.id, account,
       name: pool.accounts.length === 1 ? environment.name : account.name,
       connection: view?.accounts_found_on_a_key?.[account.id] != null ? pool.toolName : `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
@@ -492,16 +492,6 @@ export function addChoices(view) {
     blockedReason: refusal || null, ways: [{ kind: "company", label: "API key", service: name }],
   }));
   return view ? [...choices, ...companies, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
-}
-
-// The other tools that can use the plan of one account, for its details.
-function shareChoices(view, { id }) {
-  const account = view.accounts.find(item => item.id === id);
-  const used = new Set((view?.environments || []).filter(item => item.account_id === account.id).map(item => item.via_tool));
-  return (view?.via_options || []).filter(option => option.account_id === account.id && !used.has(option.via_tool)).map(option => ({
-    tool: option.via_tool, toolName: option.via_tool_name, name: `${account.service_name || account.tool_name} (${option.via_tool_name})`,
-    blockedReason: option.blocked_reason || null, note: hookNote(view, option.via_tool),
-  }));
 }
 
 // The version alone, without the name and the build a tool prints with it
@@ -781,7 +771,6 @@ export function createExecutionEnvironments({
     onUseOfficial: id => supportedAgents.send({ kind: "use_official_agent", agent_id: id }),
     onKeep: (id, version) => supportedAgents.send({ kind: "keep_agent_version", agent_id: id, version }),
     onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
-    onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),

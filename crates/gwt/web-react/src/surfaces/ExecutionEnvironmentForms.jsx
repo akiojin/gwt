@@ -21,33 +21,6 @@ export function LaterProjects({ projects }) {
   );
 }
 
-// The other tools on one account's plan. A tool that may not use it stays
-// listed with the reason.
-export function SharedTools({ account, choices = [], sharing, saving, onOpen, onAdd }) {
-  if (!account || (!choices.length && !sharing.length)) return null;
-  return (
-    <section className="exec-env__detail" aria-label="Other tools on this plan">
-      <h2>Other tools on this plan</h2>
-      <ul className="gwt-env__choices gwt-account__tools">
-        {sharing.map(item => (
-          <li key={item.id}>
-            <span><b>{item.toolName}</b></span>
-            <button type="button" aria-label={`Details for ${item.toolName}`} onClick={() => onOpen(item.id)}>Details</button>
-          </li>
-        ))}
-        {choices.map(item => (
-          <li key={item.tool} data-blocked={item.blockedReason ? "" : undefined}>
-            <span><b>{item.toolName}</b>{item.blockedReason || item.note ? <span>{item.blockedReason || item.note}</span> : null}</span>
-            {item.blockedReason ? null : (
-              <button type="button" aria-label={`Use this plan in ${item.toolName}`} disabled={saving} onClick={() => onAdd({ account_id: account.id, via_tool: item.tool, name: item.name })}>Use here</button>
-            )}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 // `automatic` is what stands there until the person gives a name.
 export function EnvironmentName({ name, automatic = null, onSave }) {
   const [value, setValue] = useState(name);

@@ -138,8 +138,6 @@ impl AppRuntime {
             gwt::LaunchWizardAction::SetFastMode { .. } => "set_fast_mode",
             gwt::LaunchWizardAction::SetCodexFastMode { .. } => "set_codex_fast_mode",
             gwt::LaunchWizardAction::SetAccount { .. } => "set_account",
-            gwt::LaunchWizardAction::SetHermesOption { .. } => "set_hermes_option",
-            gwt::LaunchWizardAction::SetHermesSafeMode { .. } => "set_hermes_safe_mode",
             gwt::LaunchWizardAction::RunAgentSetup => "run_agent_setup",
             gwt::LaunchWizardAction::Submit => "submit",
             gwt::LaunchWizardAction::GotoStep { .. } => "goto_step",

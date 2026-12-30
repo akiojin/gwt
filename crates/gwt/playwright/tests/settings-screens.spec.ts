@@ -47,7 +47,7 @@ test.describe("Machine settings", () => {
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
       const environments = () => ({ kind: "execution_environments", view: {
-        model_choices: {}, active_sessions: [], via_options: [], pool_providers: [],
+        model_choices: {}, active_sessions: [], pool_providers: [],
         accounts: tools.map(([id, name]) => ({ id, tool: id, tool_name: name, name: `${name} 1`, sign_in: "signed_in" })),
         environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
           kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),

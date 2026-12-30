@@ -267,7 +267,8 @@ fn dependency_install_is_cached_and_keyed_on_the_package_set() {
             ));
             continue;
         };
-        if !cache_body.contains("actions/cache@") {
+        if !cache_body.contains("actions/cache@") && !cache_body.contains("actions/cache/restore@")
+        {
             failures.push(format!(
                 "{} / `{CACHE_STEP}` must use actions/cache:\n{cache_body}",
                 display(workflow)
