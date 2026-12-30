@@ -35,6 +35,7 @@ const COPY = {
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
+  old: days => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -135,6 +136,7 @@ export function Answer({ card, busy, onAsk, actions }) {
   return (
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
+      {card.askedDaysAgo ? <p className="need-card__lead" data-need-old>{COPY.old(card.askedDaysAgo)}</p> : null}
       {card.rule ? <RuleAsked rule={card.rule} /> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
       {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}

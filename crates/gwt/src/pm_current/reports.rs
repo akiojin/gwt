@@ -532,8 +532,10 @@ pub fn waiting_queue(repo: &Path) -> Option<WaitingQueue> {
 /// when the next call has to try again.
 fn sync_decisions(repo: &Path) -> Option<Vec<SourceStamp>> {
     static BRIDGED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<SourceStamp>>>,
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (i64, Vec<SourceStamp>)>>,
     > = std::sync::OnceLock::new();
+    // An old report is taken back by its age, so each day it is asked anew.
+    let day = gwt_core::timestamp::UtcTimestamp::now().timestamp() / (24 * 60 * 60);
     let bridged = BRIDGED.get_or_init(Default::default);
     let queue = gwt_core::decision_queue::queue_path(repo);
     let mut stamps = Vec::new();
@@ -544,7 +546,7 @@ fn sync_decisions(repo: &Path) -> Option<Vec<SourceStamp>> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(repo)
-            == Some(&stamps)
+            .is_some_and(|(then, seen)| *then == day && *seen == stamps)
     {
         return Some(stamps);
     }
@@ -574,7 +576,7 @@ fn sync_decisions(repo: &Path) -> Option<Vec<SourceStamp>> {
         Err(error) => stamped && unreadable_content(error),
     };
     if settled {
-        bridged.insert(repo.to_owned(), stamps.clone());
+        bridged.insert(repo.to_owned(), (day, stamps.clone()));
         Some(stamps)
     } else {
         bridged.remove(repo);
