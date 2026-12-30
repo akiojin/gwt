@@ -336,3 +336,18 @@ fn a_rule_that_moved_and_changed_stands_once() {
         assert_eq!(last["entries"], json!([rule("FR-001", "一を直す。")]));
     }
 }
+
+/// Two sections with one heading are not brought together: the second would be
+/// lost.
+#[test]
+fn a_heading_that_is_there_twice_is_refused() {
+    let twice = changed("twice", 4, |spec| {
+        let again = json!({ "heading": "機能要件", "entries": [{ "text": "二つ目の中身。" }] });
+        spec["sections"].as_array_mut().unwrap().push(again);
+    });
+    let error = merge(&base(), &changed("a", 4, |_| ()), &twice, &BTreeMap::new()).unwrap_err();
+    assert!(
+        error.contains("機能要件") && error.contains("shared"),
+        "{error}"
+    );
+}
