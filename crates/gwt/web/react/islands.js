@@ -20758,6 +20758,7 @@ __export(TeamSettings_exports, {
   Attention: () => Attention,
   Press: () => Press,
   TeamSettings: () => TeamSettings,
+  directText: () => directText,
   handOverText: () => handOverText,
   overlapText: () => overlapText,
   plural: () => plural,
@@ -20824,11 +20825,15 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
 }
 const count = (value) => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
+const DELIVERY = {
+  waiting: " It has not arrived yet. gwt sends it when both computers are on.",
+  dropped: " It did not arrive, and is not sent any more."
+};
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false, direct = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own || direct ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${direct ? ` It goes directly, not through GitHub.${DELIVERY[direct] ?? ""}` : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
 const PMS_TALK = {
   agreed: (other) => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
@@ -20844,12 +20849,80 @@ function OtherPerson({ person: { account, talk }, pending, actions }) {
     talk === "stopped" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Stop: ${account}`, onClick: () => actions.stopPerson(account, true), children: "Stop" })
   ] });
 }
+const computerText = ({ name, number }) => `${name}, number ${number}`;
+const HINDRANCES = {
+  app: "Not possible here: gwt writes to GitHub as its App in this project, and an App stands for no person.",
+  not_asked: "Not possible yet: GitHub has not said who you are. Press Refresh above."
+};
+function directText({ account, wanted = false, told = false, computers = [] }, number) {
+  if (!wanted) return {
+    title: `${account}: questions go through GitHub`,
+    help: `Directly, they go from computer to computer, and nothing of them is on GitHub. For that, gwt writes the key of this computer into your latest question with ${account} there. ${account}'s computer then sees the addresses of yours, on the internet and in your home or office network.`
+  };
+  if (computers.length === 0) return {
+    title: `${account}: not connected yet`,
+    help: told ? `${account} was told about this computer, number ${number}. The PMs talk directly once ${account} agrees, too.` : `${account} is told about this computer in the next question between you two on GitHub.`
+  };
+  return {
+    title: `${account}: the PMs talk directly`,
+    help: `New questions go from computer to computer. If you two compare, ${account} sees the number ${number ?? "of this computer"} for yours.`
+  };
+}
+const computerState = ({ connected, unused, clocks_differ: clocks }) => [
+  connected ? "connected now" : unused ? "not used for so long that nothing comes from it any more" : "connects when there is something to say",
+  clocks && "its clock and the one here may differ, so check both"
+].filter(Boolean).join("; ");
+function DirectTalk({ account, direct, pending, actions }) {
+  const person = direct.people.find((one) => one.account.toLowerCase() === account.toLowerCase()) ?? { account };
+  const { wanted = false, computers = [], offered = [] } = person;
+  const hindrance = HINDRANCES[direct.hindrance];
+  const start = !wanted && offered.length === 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      import_SettingsRow.SettingsRow,
+      {
+        ...directText({ ...person, account }, direct.number),
+        details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          computers.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `Their computer is ${computerText(computer)}: ${computerState(computer)}.` }, computer.id)),
+          hindrance ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: hindrance }) : null
+        ] }),
+        children: [
+          start ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending || !!hindrance, "aria-label": `Talk directly: ${account}`, onClick: () => actions.talkDirectly(account, true), children: "Talk directly" }) : null,
+          wanted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `End direct talk: ${account}`, onClick: () => actions.talkDirectly(account, false), children: "Go back to GitHub" }) : null
+        ]
+      }
+    ),
+    offered.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: `${account} offers a computer: ${computerText(computer)}`,
+        help: `If you do not know of it, ask ${account} for its number in person or by phone first.`,
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending || !!hindrance, "aria-label": `Talk directly: ${account}, ${computer.number}`, onClick: () => actions.agreeToComputer(account, computer.id), children: "Talk directly" })
+      },
+      computer.id
+    ))
+  ] });
+}
+function OwnComputer({ computer, pending, actions }) {
+  const [asked, setAsked] = (0, import_react.useState)(false);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: `Your other computer: ${computerText(computer)}`,
+      help: asked ? "No gwt will talk with it again. This cannot be undone." : "If it is lost, take it back here. Everybody's gwt then stops talking with it.",
+      children: asked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsked(false), children: "Keep it" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.takeBackComputer(computer.id), children: "Take it back for good" })
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Take back: ${computer.number}`, onClick: () => setAsked(true), children: "Take back" })
+    }
+  );
+}
 function Replies({ question: { replies } }) {
   if (replies.length === 0) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "team-question-replies", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What was said" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text, direct }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}${DELIVERY[direct] ? `.${DELIVERY[direct]}` : ""}` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-question-text", children: text })
     ] }, id)) })
   ] });
@@ -20872,6 +20945,9 @@ const ACTS = {
   all_questions_stopped: (who) => `${who} stopped the questions in every project`,
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  direct_agreed: (who, _issue, to) => `${who} let the PMs talk directly with ${to}'s computer`,
+  direct_stopped: (who, _issue, to) => `${who} ended the direct talk with ${to}`,
+  computer_taken_back: (who) => `${who} took a computer back`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
   not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
@@ -20970,7 +21046,7 @@ function OfferedWork({ view, pending, error, actions }) {
 }
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions, people = [], unsent = [] } = view;
+  const { team, questions, people = [], unsent = [], direct = null } = view;
   const stale = team?.not_fresh ?? [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Connection", children: [
@@ -21016,7 +21092,12 @@ function View({ view, pending, error, actions, openSharing }) {
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
-      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }, person.account)),
+      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }),
+        direct && person.talk === "agreed" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DirectTalk, { account: person.account, direct, pending, actions }) : null
+      ] }, person.account)),
+      direct?.problem ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Direct talk rests", help: `gwt tries again in a minute: ${direct.problem}` }) : null,
+      direct?.own.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OwnComputer, { computer, pending, actions }, computer.id)),
       unsent.map(({ question, to, issue, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsRow.SettingsRow,
         {

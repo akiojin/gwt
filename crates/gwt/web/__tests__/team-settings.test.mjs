@@ -175,6 +175,60 @@ test("the PM of another person talks with yours after one press, and one press s
   assert.match(text(), /to mio about #7 did not go: the questions with mio were stopped/);
 });
 
+// SPEC direct-pm-talk.
+test("the PMs talk directly after a press for the person and for each new computer", async () => {
+  const { sent, text, labelled, answer } = setUp();
+  const people = [{ account: "mio", talk: "agreed" }, { account: "rei", talk: "asked" }];
+  const mac = { id: "aa", name: "a Mac", number: "11111 00000 00000 22222", connected: true, unused: false, clocks_differ: false };
+  const direct = change => ({ people, direct: { people: [], own: [], ...change } });
+  const mio = change => direct({ number: "66666 00000 00000 55555", people: [{ account: "mio", wanted: true, told: true, computers: [], offered: [], ...change }] });
+  await answer(direct({ hindrance: "app" }));
+  assert.ok(labelled("Talk directly: mio").disabled);
+  assert.match(text(), /an App stands for no person/);
+  await answer(direct({}));
+  assert.match(text(), /mio: questions go through GitHub.*sees the addresses of yours, on the internet and in your home/);
+  assert.equal(labelled("Talk directly: rei"), null, "their PM may not talk yet");
+  labelled("Talk directly: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "talk_directly", account: "mio", enabled: true });
+
+  await answer(mio({ told: false }));
+  assert.match(text(), /is told about this computer in the next question/);
+  await answer(mio({}));
+  assert.match(text(), /number 66666 00000 00000 55555\. The PMs talk directly once mio agrees, too/);
+  await answer(mio({ computers: [mac], offered: [{ ...mac, id: "bb", number: "22222 00000 00000 22222", connected: false }] }));
+  assert.match(text(), /mio: the PMs talk directly.*a Mac, number 11111 00000 00000 22222: connected now\./);
+  assert.match(text(), /mio offers a computer: a Mac, number 22222 00000 00000 22222If you do not know of it/);
+  labelled("Talk directly: mio, 22222 00000 00000 22222").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 3, action: "agree_to_computer", account: "mio", computer: "bb" });
+  await answer(mio({ computers: [{ ...mac, connected: false, clocks_differ: true }] }));
+  assert.match(text(), /connects when there is something to say; its clock and the one here may differ/);
+  labelled("End direct talk: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 4, action: "talk_directly", account: "mio", enabled: false });
+});
+
+test("a lost computer is taken back with a second press", async () => {
+  const { host, sent, text, labelled, answer } = setUp();
+  const own = [{ id: "cc", name: "a Windows PC", number: "33333 00000 00000 33333", connected: false, unused: false, clocks_differ: false }];
+  await answer({ direct: { people: [], own, problem: "disk full" } });
+  assert.match(text(), /tries again in a minute: disk full/);
+  labelled("Take back: 33333 00000 00000 33333").click();
+  await settle();
+  assert.equal(sent.length, 1, "nothing is done yet");
+  assert.match(text(), /This cannot be undone/);
+  [...host.querySelectorAll("button")].find(({ textContent }) => textContent === "Take it back for good").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "take_back_computer", computer: "cc" });
+});
+
+test("a direct question says that it is not on GitHub, and what did not arrive", async () => {
+  const { text, answer } = setUp();
+  const reply = { id: "a", from: null, by_person: false, at: "2026-12-25T01:00:00Z", text: "8080", direct: "dropped" };
+  await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "waiting", agent_replies_left: 0, replies: [reply] }],
+    record: [{ at: reply.at, act: "direct_agreed", role: "person", with: "mio" }] });
+  assert.match(text(), /Tell your PM if it should ask again\. It goes directly, not through GitHub\. It has not arrived yet\./);
+  assert.match(text(), /did not arrive, and is not sent any more/);
+  assert.match(text(), /You let the PMs talk directly with mio's computer/);
+});
+
 // SPEC team-work-on-github FR-043 and FR-046.
 test("work that meets here and a post that waits for a press are named", async () => {
   const { text, answer } = setUp();

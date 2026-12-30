@@ -25,6 +25,7 @@ use super::{
     wire::{self, TopicKey},
     Failure, Reason, PUBLIC,
 };
+use crate::direct_talk::agreement;
 
 /// Bounds of one round. With one probe a round they cap a busy project at
 /// about 20 queries and 5 writes a minute, whatever its history holds.
@@ -161,6 +162,7 @@ impl<R: Remote> Engine<'_, R> {
             state.became_public =
                 repository.visibility == PUBLIC && (state.became_public || was_private);
             state.visibility = Some(repository.visibility);
+            state.repository_id = Some(repository.id.clone());
             if state.became_public {
                 return Err(Failure::of(Reason::BecamePublic));
             }
@@ -269,6 +271,7 @@ impl<R: Remote> Engine<'_, R> {
         // Cleared only by reaching the end below, so a failure keeps it set.
         topic.unread = true;
         let (key, number) = (topic.key, topic.number);
+        let repository = state.repository_id.clone().unwrap_or_default();
         let mut position = self.store.position(number);
         if position.older.is_none() {
             position.checking = topic.seen.clone();
@@ -355,7 +358,7 @@ impl<R: Remote> Engine<'_, R> {
         }
         // The position is saved last: a crash in between reads these again,
         // and both the Board and the ledger ignore what they already hold.
-        round.received += self.accept(key, id, arrivals, ledger, now)?;
+        round.received += self.accept(key, id, &repository, arrivals, ledger, now)?;
         self.store.save_position(number, &position)?;
         let topic = state.topics.get_mut(id).expect("a listed topic");
         topic.unread = !finished || topic.seen != position.checking;
@@ -368,6 +371,7 @@ impl<R: Remote> Engine<'_, R> {
         &self,
         key: TopicKey,
         topic: &str,
+        repository: &str,
         arrivals: Vec<Arrival>,
         ledger: &mut Ledger,
         now: UtcTimestamp,
@@ -395,6 +399,14 @@ impl<R: Remote> Engine<'_, R> {
             let Some(entry) = wire::decode(&comment, key, parent.as_deref(), now) else {
                 continue;
             };
+            let introduces = entry.person_question.as_ref();
+            if let Some(it) = introduces.and_then(|part| part.introduces.as_ref()) {
+                // Before the ledger has it, so that a round that ends early
+                // reads it again.
+                let author = &comment.author;
+                agreement::introduced(self.root, repository, author, it, &comment.id, now)
+                    .map_err(|error| Failure::new(Reason::LocalError, error))?;
+            }
             if let Some(recorded) = recorded {
                 // A round that ended early may not have put it on the Board,
                 // which takes a post only once. Edited since, it can name

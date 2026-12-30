@@ -1,5 +1,5 @@
 // Project settings > Team (specs/core/team-work-on-github.md FR-024..FR-028).
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -49,11 +49,17 @@ export function handOverText({ from, from_this_machine: here, to, branch, declin
 const count = value => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
 
-export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
+// What arrived says nothing, so that nobody takes it for read.
+const DELIVERY = {
+  waiting: " It has not arrived yet. gwt sends it when both computers are on.",
+  dropped: " It did not arrive, and is not sent any more.",
+};
+
+export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false, direct = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own || direct ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${direct ? ` It goes directly, not through GitHub.${DELIVERY[direct] ?? ""}` : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
 
 const PMS_TALK = {
@@ -73,12 +79,68 @@ function OtherPerson({ person: { account, talk }, pending, actions }) {
   </SettingsRow>;
 }
 
+const computerText = ({ name, number }) => `${name}, number ${number}`;
+const HINDRANCES = {
+  app: "Not possible here: gwt writes to GitHub as its App in this project, and an App stands for no person.",
+  not_asked: "Not possible yet: GitHub has not said who you are. Press Refresh above.",
+};
+
+export function directText({ account, wanted = false, told = false, computers = [] }, number) {
+  if (!wanted) return { title: `${account}: questions go through GitHub`,
+    help: `Directly, they go from computer to computer, and nothing of them is on GitHub. For that, gwt writes the key of this computer into your latest question with ${account} there. ${account}'s computer then sees the addresses of yours, on the internet and in your home or office network.` };
+  if (computers.length === 0) return { title: `${account}: not connected yet`,
+    help: told ? `${account} was told about this computer, number ${number}. The PMs talk directly once ${account} agrees, too.`
+      : `${account} is told about this computer in the next question between you two on GitHub.` };
+  return { title: `${account}: the PMs talk directly`,
+    help: `New questions go from computer to computer. If you two compare, ${account} sees the number ${number ?? "of this computer"} for yours.` };
+}
+
+const computerState = ({ connected, unused, clocks_differ: clocks }) => [
+  connected ? "connected now" : unused ? "not used for so long that nothing comes from it any more" : "connects when there is something to say",
+  clocks && "its clock and the one here may differ, so check both",
+].filter(Boolean).join("; ");
+
+// request-task-sharing, direct talk: once for each person and each computer,
+// and only by a press here or on the card.
+function DirectTalk({ account, direct, pending, actions }) {
+  const person = direct.people.find(one => one.account.toLowerCase() === account.toLowerCase()) ?? { account };
+  const { wanted = false, computers = [], offered = [] } = person;
+  const hindrance = HINDRANCES[direct.hindrance];
+  const start = !wanted && offered.length === 0;
+  return <>
+    <SettingsRow {...directText({ ...person, account }, direct.number)}
+      details={<>
+        {computers.map(computer => <Help key={computer.id} role="status">{`Their computer is ${computerText(computer)}: ${computerState(computer)}.`}</Help>)}
+        {hindrance ? <Help role="status">{hindrance}</Help> : null}
+      </>}>
+      {start ? <Press disabled={!!pending || !!hindrance} aria-label={`Talk directly: ${account}`} onClick={() => actions.talkDirectly(account, true)}>Talk directly</Press> : null}
+      {wanted ? <Press disabled={!!pending} aria-label={`End direct talk: ${account}`} onClick={() => actions.talkDirectly(account, false)}>Go back to GitHub</Press> : null}
+    </SettingsRow>
+    {offered.map(computer => <SettingsRow key={computer.id} title={`${account} offers a computer: ${computerText(computer)}`}
+      help={`If you do not know of it, ask ${account} for its number in person or by phone first.`}>
+      <Press disabled={!!pending || !!hindrance} aria-label={`Talk directly: ${account}, ${computer.number}`} onClick={() => actions.agreeToComputer(account, computer.id)}>Talk directly</Press>
+    </SettingsRow>)}
+  </>;
+}
+
+// It cannot be undone, so the first press only asks.
+function OwnComputer({ computer, pending, actions }) {
+  const [asked, setAsked] = useState(false);
+  return <SettingsRow title={`Your other computer: ${computerText(computer)}`}
+    help={asked ? "No gwt will talk with it again. This cannot be undone." : "If it is lost, take it back here. Everybody's gwt then stops talking with it."}>
+    {asked ? <>
+      <Press onClick={() => setAsked(false)}>Keep it</Press>
+      <Press disabled={!!pending} onClick={() => actions.takeBackComputer(computer.id)}>Take it back for good</Press>
+    </> : <Press disabled={!!pending} aria-label={`Take back: ${computer.number}`} onClick={() => setAsked(true)}>Take back</Press>}
+  </SettingsRow>;
+}
+
 function Replies({ question: { replies } }) {
   if (replies.length === 0) return null;
   return <details className="team-question-replies">
     <summary>What was said</summary>
-    <ul>{replies.map(({ id, from, by_person: person, at, text }) => <li key={id}>
-      <Help>{`${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}`}</Help>
+    <ul>{replies.map(({ id, from, by_person: person, at, text, direct }) => <li key={id}>
+      <Help>{`${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}${DELIVERY[direct] ? `.${DELIVERY[direct]}` : ""}`}</Help>
       <span className="team-question-text">{text}</span>
     </li>)}</ul>
   </details>;
@@ -102,6 +164,9 @@ const ACTS = {
   all_questions_stopped: who => `${who} stopped the questions in every project`,
   all_questions_resumed: who => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  direct_agreed: (who, _issue, to) => `${who} let the PMs talk directly with ${to}'s computer`,
+  direct_stopped: (who, _issue, to) => `${who} ended the direct talk with ${to}`,
+  computer_taken_back: who => `${who} took a computer back`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
   not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: who => `${who} turned on "Show how far my work is"`,
@@ -206,7 +271,7 @@ function OfferedWork({ view, pending, error, actions }) {
 
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions, people = [], unsent = [] } = view;
+  const { team, questions, people = [], unsent = [], direct = null } = view;
   const stale = team?.not_fresh ?? [];
   return <>
     <Section title="Connection">
@@ -233,7 +298,12 @@ function View({ view, pending, error, actions, openSharing }) {
         details={view.all_questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in any project until you turn this off, also after a restart. A project that you stopped on its own stays stopped.</Help> : null}>
         <Switch label="Stop them in every project" checked={view.all_questions_stopped} disabled={!!pending} onChange={actions.stopAllQuestions} />
       </SettingsRow>
-      {people.map(person => <OtherPerson key={person.account} person={person} pending={pending} actions={actions} />)}
+      {people.map(person => <Fragment key={person.account}>
+        <OtherPerson person={person} pending={pending} actions={actions} />
+        {direct && person.talk === "agreed" ? <DirectTalk account={person.account} direct={direct} pending={pending} actions={actions} /> : null}
+      </Fragment>)}
+      {direct?.problem ? <SettingsRow title="Direct talk rests" help={`gwt tries again in a minute: ${direct.problem}`} /> : null}
+      {direct?.own.map(computer => <OwnComputer key={computer.id} computer={computer} pending={pending} actions={actions} />)}
       {unsent.map(({ question, to, issue, text }) => <SettingsRow key={`${question}:${text}`} title={text}
         help={`Not sent yet. Your PM wants to tell ${to}'s PM this${issue ? `, about #${issue}` : ""}. Answer under "Needs you".`} />)}
       {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)}

@@ -33,6 +33,31 @@ pub struct PersonQuestion {
     /// The GitHub account, on the question only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The post says nothing to the question. It tells the other side with
+    /// which computer it could talk without GitHub in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduces: Option<Introduction>,
+}
+
+/// One computer of the person who writes this under their own account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Introduction {
+    pub version: u32,
+    /// GitHub's id of the repository.
+    pub repository: String,
+    pub account: String,
+    /// The public key, in hex digits.
+    pub computer: String,
+    /// Shown to people. Never an identity.
+    pub name: String,
+    /// The computer is not theirs any more, from now on for ever.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+}
+
+impl Introduction {
+    pub const VERSION: u32 = 1;
 }
 
 /// How a question ended (FR-044).
@@ -664,6 +689,10 @@ impl BoardDiscussionStore {
     /// Count a post of a question to another person. Posts of this machine's
     /// other agents stay out: only what the other person can read counts.
     fn person_reply(&mut self, entry: &BoardEntry) -> bool {
+        let introduces = |part: &PersonQuestion| part.introduces.is_some();
+        if entry.person_question.as_ref().is_some_and(introduces) {
+            return false;
+        }
         let person = entry.author_kind == AuthorKind::User;
         let Some(thread) = self
             .questions
@@ -941,6 +970,7 @@ mod tests {
         ask.person_question = Some(PersonQuestion {
             question_id: ask.id.clone(),
             to: Some("sota".into()),
+            introduces: None,
         });
         let answer = |author_kind| {
             let mut answer = reply("b", &ask);
@@ -949,6 +979,7 @@ mod tests {
                 answer.person_question = Some(PersonQuestion {
                     question_id: ask.id.clone(),
                     to: None,
+                    introduces: None,
                 });
             }
             answer

@@ -49,6 +49,7 @@ pub mod daemon_supervisor;
 pub mod daily_tokens;
 pub mod decision_premises;
 pub mod design_catalog;
+pub mod direct_talk;
 pub mod discussion_call;
 mod discussion_resume;
 pub mod disk_space;

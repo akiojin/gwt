@@ -10,7 +10,7 @@ use std::{path::Path, sync::OnceLock};
 use gwt_core::{
     coordination::{
         AuthorKind, BoardConclusionAct, BoardDiscussionAct, BoardEntry, BoardEntryKind,
-        BoardMention, BoardMentionTargetKind, PersonQuestion,
+        BoardMention, BoardMentionTargetKind, Introduction, PersonQuestion,
     },
     feedback::mask_shared_text,
     timestamp::UtcTimestamp,
@@ -160,6 +160,10 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
             .clone()
             .map(|question| PersonQuestion {
                 to: optional(&question.to),
+                introduces: question.introduces.map(|it| Introduction {
+                    name: mask(&it.name),
+                    ..it
+                }),
                 ..question
             }),
         discussion: entry
@@ -378,7 +382,13 @@ pub fn decode(
     entry.audience = meta.audience;
     entry.discussion = meta.discussion;
     entry.conclusion = meta.conclusion;
-    entry.person_question = meta.person_question;
+    entry.person_question = meta.person_question.map(|mut part| {
+        // Under the name of its author, but perhaps in the words of another.
+        // To take a computer back is safe in anybody's words.
+        part.introduces
+            .take_if(|it| !(comment.as_written || it.gone));
+        part
+    });
     Some(entry)
 }
 
@@ -490,6 +500,7 @@ mod tests {
             body,
             author: "owner".into(),
             created_at: UtcTimestamp::now(),
+            as_written: true,
         }
     }
 
@@ -622,14 +633,47 @@ mod tests {
             post.person_question = Some(PersonQuestion {
                 question_id: id.clone(),
                 to: None,
+                introduces: None,
             });
             assert!(encode(&post, None, root).is_err());
             post.person_question = Some(PersonQuestion {
                 question_id: real.clone(),
                 to: Some(token.clone()),
+                introduces: None,
             });
             assert!(!encode(&post, None, root).unwrap().contains(&token));
         }
+    }
+
+    #[test]
+    fn an_introduction_counts_only_as_it_was_written() {
+        let introduces = |gone| Introduction {
+            version: Introduction::VERSION,
+            repository: "R_7".into(),
+            account: "owner".into(),
+            computer: "ab".repeat(32),
+            name: "laptop".into(),
+            gone,
+        };
+        let read = |gone, as_written| {
+            let mut post = entry(BoardEntryKind::Status, "owner can talk directly");
+            post.person_question = Some(PersonQuestion {
+                question_id: uuid::Uuid::new_v4().to_string(),
+                to: None,
+                introduces: Some(introduces(gone)),
+            });
+            let question = post.person_question.as_ref().unwrap().question_id.clone();
+            let body = encode(&post, Some(&question), Path::new("/r")).unwrap();
+            let comment = DiscussionComment {
+                as_written,
+                ..comment(body)
+            };
+            let read = decode(&comment, TopicKey::Project, None, UtcTimestamp::now()).unwrap();
+            read.person_question.unwrap().introduces
+        };
+        assert_eq!(read(false, true), Some(introduces(false)));
+        assert_eq!(read(false, false), None);
+        assert_eq!(read(true, false), Some(introduces(true)));
     }
 
     #[test]

@@ -128,6 +128,9 @@ rfd = { version = "0.18", features = ["common-controls-v6"] }
 reqwest.workspace = true
 sha2.workspace = true
 ring = "0.17"
+# Seals what two computers write before they talk directly
+# (specs/core/direct-pm-talk.md). Pinned: a new version is reviewed first.
+hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
 # SPEC #6476 T-003l1u: coordinator TLS material, same version/features as the
 # rustls/tokio-rustls already locked through reqwest; ring provider only.
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }

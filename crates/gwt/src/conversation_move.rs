@@ -1579,6 +1579,7 @@ mod tests {
         entry.person_question = Some(PersonQuestion {
             question_id: entry.id.clone(),
             to: Some("sota".into()),
+            introduces: None,
         });
         crate::board_discussions::receive_for_test(&session.worktree_path, &entry, "Mio");
         let mut handover = Handover::default();

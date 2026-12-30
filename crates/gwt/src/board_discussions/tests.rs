@@ -3,7 +3,8 @@
 use std::cell::{Cell, RefCell};
 
 use gwt_core::coordination::{
-    AuthorKind, BoardDiscussionAct, BoardEntryDraft, BoardEntryKind, PersonQuestion, QuestionEnding,
+    AuthorKind, BoardDiscussionAct, BoardEntryDraft, BoardEntryKind, Introduction, PersonQuestion,
+    QuestionEnding,
 };
 use gwt_github::client::http::{
     BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
@@ -64,6 +65,7 @@ fn as_comment(comment: &Comment) -> Option<DiscussionComment> {
         body: comment.body.clone(),
         author: comment.author.into(),
         created_at: UtcTimestamp::now(),
+        as_written: true,
     })
 }
 
@@ -910,6 +912,7 @@ fn a_question_to_a_person_is_shared_while_it_is_open() {
         entry.person_question = Some(PersonQuestion {
             question_id: question.map_or(&entry.id, |question| &question.id).clone(),
             to: question.is_none().then(|| "sota".to_string()),
+            introduces: None,
         });
         coordination::post_entry(machine.root(), entry.clone()).unwrap();
         machine.outbox().file_post(&entry).unwrap();
@@ -959,6 +962,59 @@ fn a_question_to_a_person_is_shared_while_it_is_open() {
 }
 
 #[test]
+fn an_introduction_reaches_the_other_side_and_is_no_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let (github, a, b) = (GitHub::default(), Machine::new(), Machine::new());
+    let post = |machine: &Machine, draft: BoardEntryDraft, part: PersonQuestion| {
+        let mut entry = draft.finalize().unwrap();
+        entry.person_question = Some(PersonQuestion {
+            question_id: match part.question_id.as_str() {
+                "" => entry.id.clone(),
+                id => id.into(),
+            },
+            ..part
+        });
+        coordination::post_entry(machine.root(), entry.clone()).unwrap();
+        machine.outbox().file_post(&entry).unwrap();
+        entry
+    };
+    let ask = Machine::draft(BoardEntryKind::Question, "which port?", None);
+    let asks = PersonQuestion {
+        question_id: String::new(),
+        to: Some("sota".into()),
+        introduces: None,
+    };
+    let question = post(&a, ask, asks);
+    a.settle(&github);
+    let repository = a.store().state().repository_id.unwrap();
+    let introduction = Introduction {
+        version: Introduction::VERSION,
+        repository,
+        account: "owner".into(),
+        computer: "ab".repeat(32),
+        name: "laptop".into(),
+        gone: false,
+    };
+    let tells = Machine::draft(BoardEntryKind::Status, "can talk directly", Some(&question));
+    let part = PersonQuestion {
+        question_id: question.id.clone(),
+        to: None,
+        introduces: Some(introduction),
+    };
+    post(&a, tells, part);
+    a.settle(&github);
+    b.settle(&github);
+
+    let person = crate::direct_talk::agreement::person(b.root(), "owner").unwrap();
+    assert_eq!(person.new.len(), 1);
+    assert!(person.computers.is_empty(), "nobody pressed anything");
+    let there = coordination::load_discussion_store(b.root()).unwrap();
+    let thread = there.questions[0].person.as_ref().unwrap();
+    assert_eq!((thread.replies.len(), thread.agent_replies), (0, 0));
+}
+
+#[test]
 fn stopped_questions_stay_here_and_hold_nothing_else_back() {
     let home = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -969,6 +1025,7 @@ fn stopped_questions_stay_here_and_hold_nothing_else_back() {
     question.person_question = Some(PersonQuestion {
         question_id: question.id.clone(),
         to: Some("sota".into()),
+        introduces: None,
     });
     coordination::post_entry(a.root(), question.clone()).unwrap();
     a.outbox().file_post(&question).unwrap();

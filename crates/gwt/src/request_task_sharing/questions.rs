@@ -36,13 +36,17 @@ use super::{
 use crate::{
     board_discussions::{self, Reason},
     board_read_receipts::project_store,
+    direct_talk::{
+        agreement,
+        store::{self as direct_talk, Way, Whose},
+    },
 };
 
-const MAX_TEXT_CHARS: usize = 4_000;
+pub(crate) const MAX_TEXT_CHARS: usize = 4_000;
 /// The six posts of one question say nothing about how many questions there
 /// are, so those have limits of their own.
-const OPEN_FOR_A_PERSON: usize = 3;
-const ASKED_IN_A_DAY: usize = 10;
+pub(crate) const OPEN_FOR_A_PERSON: usize = 3;
+pub(crate) const ASKED_IN_A_DAY: usize = 10;
 /// What an agent reads where a held question stands.
 const HELD_NOTE: &str =
     "The person has not agreed yet that the PM behind this post talks with yours. gwt asks them.";
@@ -139,6 +143,9 @@ pub struct QuestionView {
     pub waits_for_this_side: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
+    /// It goes from computer to computer, and nothing of it is on GitHub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Way>,
     /// Between two computers of this person: `from` and `to` are their names.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_computers: bool,
@@ -157,6 +164,9 @@ pub struct ReplyView {
     pub by_person: bool,
     pub at: UtcTimestamp,
     pub text: String,
+    /// How far a post of a direct talk got.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Way>,
     /// The PM may not read it: neither of the two sides wrote it, and the
     /// person has not agreed to talk with who did.
     #[serde(skip)]
@@ -198,10 +208,34 @@ pub(crate) fn set_all_stopped(stopped: bool) -> io::Result<()> {
     write_stop(stop_all_file(), stopped)
 }
 
+/// Says when, and stays after the questions go on again.
+fn last_stop_file(stop: &Path) -> PathBuf {
+    stop.with_extension("last")
+}
+
+/// When the person last stopped the questions, of this project or of all.
+/// What waited to be sent directly at that time never is.
+pub(crate) fn last_stop(root: &Path) -> io::Result<Option<UtcTimestamp>> {
+    let mut last = None;
+    for stop in [stop_file(root), stop_all_file()] {
+        match std::fs::read_to_string(last_stop_file(&stop)) {
+            Ok(at) => {
+                let at = UtcTimestamp::parse_from_rfc3339(&at).map_err(io::Error::other)?;
+                last = last.max(Some(at));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(last)
+}
+
 fn write_stop(path: PathBuf, stopped: bool) -> io::Result<()> {
     if stopped {
         std::fs::create_dir_all(path.parent().expect("the folder of the stop"))?;
-        return gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n");
+        gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n")?;
+        let now = UtcTimestamp::now().to_rfc3339_nanos();
+        return gwt_core::atomic_file::write_atomic(&last_stop_file(&path), now.as_bytes());
     }
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -457,9 +491,21 @@ pub(crate) fn hide_held(root: &Path, entries: &mut [BoardEntry]) -> Vec<(usize, 
     hidden
 }
 
-/// Whether a post of this machine must not leave: the person stopped the
-/// questions, or those with the other side of this one.
+/// Whether a post of this machine must not leave for GitHub: the person
+/// stopped the questions, or those with the other side of this one, or it
+/// belongs to a question that is talked over directly.
 pub(crate) fn may_not_leave(root: &Path, entry: &BoardEntry, account: &Account) -> bool {
+    let above = entry.person_question.as_ref().map(|part| &part.question_id);
+    if above.is_some() || entry.parent_id.is_some() {
+        // A record that cannot be read may name it.
+        let Ok(whose) = direct_talk::whose(root) else {
+            return true;
+        };
+        let named = [Some(&entry.id), above, entry.parent_id.as_ref()];
+        if named.into_iter().flatten().any(|id| whose(id).is_some()) {
+            return true;
+        }
+    }
     let Some(part) = &entry.person_question else {
         return false;
     };
@@ -521,7 +567,11 @@ pub(crate) fn set_person(root: &Path, account: &str, may_talk: bool) -> io::Resu
             "{account:?} is not a GitHub account"
         )));
     }
-    people::set(root, account, may_talk)
+    people::set(root, account, may_talk)?;
+    if !may_talk {
+        direct_talk::drop_waiting(root, account, None)?;
+    }
+    Ok(())
 }
 
 fn open_questions(
@@ -540,6 +590,11 @@ fn open_questions(
         return Ok(shown);
     }
     let me = me();
+    let direct = direct_talk::whose(root).map_err(|error| error.to_string())?;
+    let way = |id: &str| match direct(id)? {
+        Whose::Mine { way, .. } => Some(way),
+        Whose::Theirs { .. } => Some(Way::Received),
+    };
     let spent = record::spent_by_question(root).unwrap_or_default();
     for (question, thread) in open {
         let from = account(&question.entry_id);
@@ -572,6 +627,7 @@ fn open_questions(
                     by_person,
                     at: reply.created_at,
                     text: reply.body,
+                    direct: way(id),
                     id: reply.id,
                 });
             }
@@ -592,6 +648,7 @@ fn open_questions(
             waits_for_this_side: !is_own(last, me.as_deref()),
             held: held(own, from.as_deref(), &thread.to, talk),
             own_computers: false,
+            direct: way(&question.entry_id),
             from,
             replies,
         });
@@ -678,12 +735,25 @@ pub(crate) fn act(
     let post = entry.id.clone();
     // A yes to an answer is a cost of the same question.
     let to = other_side(root, &entry, &account, me)?;
-    let shown = asking::needs_a_press(
-        matches!(action, QuestionAction::Ask { .. }),
-        talk(&to),
-        visibility.as_deref(),
-    );
-    if shown {
+    let asks = matches!(action, QuestionAction::Ask { .. });
+    // A question ends on the way it began, and one that went directly never
+    // turns to GitHub by itself.
+    let directly = if asks {
+        agreement::computer_of(root, &to, UtcTimestamp::now())
+    } else {
+        direct_talk::talked_with(root, &id)
+    }
+    .map_err(|error| error.to_string())?;
+    let shown = directly.is_none() && asking::needs_a_press(asks, talk(&to), visibility.as_deref());
+    if let Some(other) = directly {
+        // Ending a question is always possible, also when only this side can
+        // know of it.
+        if !matches!(action, QuestionAction::Close { .. }) {
+            agreement::may_talk(root, &other, UtcTimestamp::now())
+                .map_err(|no| format!("{to}'s computer cannot be reached directly: {no}"))?;
+        }
+        direct_talk::say(root, &other, entry).map_err(|error| error.to_string())?;
+    } else if shown {
         asking::show(root, entry, &to, visibility.as_deref())?;
     } else {
         crate::board_provider::post_entry_outcome(root, entry)
@@ -883,6 +953,7 @@ fn write(
     entry.person_question = Some(PersonQuestion {
         question_id: entry.parent_id.clone().unwrap_or_else(|| entry.id.clone()),
         to,
+        introduces: None,
     });
     Ok(entry)
 }

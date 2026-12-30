@@ -509,6 +509,9 @@ pub struct DiscussionComment {
     pub body: String,
     pub author: String,
     pub created_at: UtcTimestamp,
+    /// GitHub says that nobody edited it. Whoever maintains the repository can
+    /// edit the comments of others, which stay under the name of their author.
+    pub as_written: bool,
 }
 
 /// Identity returned after creating a Discussion in this client's repository.
@@ -2195,15 +2198,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                     return Err(ApiError::NotFound(IssueNumber(number)));
                 }
             }
-            if query == board_topics::TOPIC_DELTA
-                && errs.as_array().is_some_and(|errors| {
-                    !errors.is_empty()
-                        && errors.iter().all(|error| {
-                            error["type"] == "NOT_FOUND"
-                                && error["path"] == json!(["repository", "discussion"])
-                        })
-                })
-            {
+            let may_be_missing = match query {
+                board_topics::TOPIC_DELTA => json!(["repository", "discussion"]),
+                board_topics::COMMENT => json!(["node"]),
+                _ => Value::Null,
+            };
+            if errs.as_array().is_some_and(|errors| {
+                !errors.is_empty()
+                    && errors.iter().all(|error| {
+                        error["type"] == "NOT_FOUND"
+                            && error["path"].is_array()
+                            && error["path"] == may_be_missing
+                    })
+            }) {
                 return Ok(value);
             }
             // Issue #3928: GitHub answers a secondary rate limit with HTTP 200
