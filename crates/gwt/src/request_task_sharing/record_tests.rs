@@ -211,6 +211,7 @@ fn questions_are_read_from_the_board_with_their_cost() {
         entry.person_question = Some(PersonQuestion {
             question_id: parent.unwrap_or(&entry.id).to_string(),
             to: to.map(str::to_string),
+            introduces: None,
         });
         coordination::post_entry(root, entry.clone()).unwrap();
         entry.id

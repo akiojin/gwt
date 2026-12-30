@@ -726,7 +726,7 @@ export function createExecutionEnvironments({
       if (login.terminal) login.terminal.appendOutput(event.data_base64);
       else login.chunks.push(event.data_base64);
     } else if (event.kind === "pool_account_login_finished") {
-      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true } }));
+      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true, alreadyAdded: event.already_added } }));
       reload();
     }
   }
@@ -822,7 +822,7 @@ export function createExecutionEnvironments({
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
     onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }, { name: "environments", key: null }),
-    onResumeNextPoolAccount: id => request({ kind: "resume_next_pool_account", id }),
+    onResumeNextPoolAccount: (id, account_id) => request({ kind: "resume_next_pool_account", id, account_id }),
     onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
   });
   function dispose() {

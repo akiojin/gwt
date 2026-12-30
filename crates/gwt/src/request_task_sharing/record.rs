@@ -53,6 +53,11 @@ pub enum Act {
     /// The PMs may talk with one other person's, or may not any more.
     PersonAgreed,
     PersonStopped,
+    /// The PMs may talk without GitHub in between, or may not any more.
+    DirectAgreed,
+    DirectStopped,
+    /// A computer of this person is nobody's any more.
+    ComputerTakenBack,
     /// What the person agreed to could not go any more.
     NotSent,
     ProgressShown,

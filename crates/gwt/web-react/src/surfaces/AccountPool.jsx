@@ -152,13 +152,14 @@ export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
 // What the terminal of a tool asks for, where its words alone are not enough.
 const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
 
-export function AccountLogin({ login, row, error, onMount, onClose }) {
+export function AccountLogin({ login, row, already, error, onMount, onClose }) {
   const terminal = useRef(null);
   useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
   let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
     status = error ? "The terminal has closed."
       : login.checking ? "Checking sign-in…"
+        : already ? `You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return (
@@ -199,13 +200,13 @@ export function AccountSessions({ sessions, rows, saving, account = null, onResu
               </ul>
             ) : null}
             <div className="exec-env__actions">
-              {session.next_account_id ? <button type="button" disabled={saving} onClick={() => onResume(session.id)}>{`Go on with ${name(session.next_account_id)}`}</button>
+              {session.other_account_ids?.length ? session.other_account_ids.map(id => <button key={id} type="button" disabled={saving} onClick={() => onResume(session.id, id)}>{`Go on with ${name(id)}`}</button>)
                 : <p className="exec-env__hint">No other account of this tool is signed in.</p>}
             </div>
           </li>
         ))}
       </ul>
-      {usingAccounts.some(session => session.next_account_id) ? <p className="exec-env__hint">It changes after the reply at work. The conversation goes on from where it was.</p> : null}
+      {usingAccounts.some(session => session.other_account_ids?.length) ? <p className="exec-env__hint">It changes after the reply at work. The conversation goes on from where it was.</p> : null}
     </section>
   );
 }

@@ -119,6 +119,7 @@ pub(super) fn read(project_root: &Path) -> Result<(Vec<QuestionView>, Vec<String
             },
             to_this_person: Some(!thread.mine),
             own_computers: true,
+            direct: None,
             asked_at: thread.asked.at,
             text: thread.asked.text.clone(),
             replies: thread
@@ -130,6 +131,7 @@ pub(super) fn read(project_root: &Path) -> Result<(Vec<QuestionView>, Vec<String
                     by_person: false,
                     at: line.at,
                     text: line.text.clone(),
+                    direct: None,
                     held: false,
                 })
                 .collect(),
