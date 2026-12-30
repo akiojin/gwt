@@ -83,8 +83,8 @@ function Add({ scope, state, disabled, actions }) {
 // that one could name. The way out is the user's, and here.
 function Unread({ list, busy, actions }) {
   return <div className="settings-ask rule-unread" role="alert">
-    <b>gwt cannot read the record of your rules and standing instructions.</b>
-    <Help>Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the rules and instructions in the old one is in use then, so add them again. The old file stays next to it.</Help>
+    <b>{list.missing ? "The record of your rules and standing instructions is missing." : "gwt cannot read the record of your rules and standing instructions."}</b>
+    <Help>{list.missing ? "There were rules in it." : null} Until gwt can read it, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the earlier rules and instructions is in use then, so add them again.{list.missing ? null : " The old file stays next to it."}</Help>
     <Help><code>{list.file}</code></Help>
     <div className="settings-link-row">
       <SettingsButton disabled={busy} onClick={() => actions.startAnew(list.scope)}>Start a new record</SettingsButton>

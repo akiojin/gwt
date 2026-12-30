@@ -1121,9 +1121,9 @@ const RULE_WORDS = {
 function RuleMark({ kind }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rule-mark", "data-rule": kind, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: SHAPES[kind] }) });
 }
-function RuleStops({ words }) {
+function RuleStops({ words, freed = false }) {
   return words.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "rule-stops", children: [
-    "gwt stops AI before it can: ",
+    freed ? "gwt no longer stops AI before it can: " : "gwt stops AI before it can: ",
     words.join(", ")
   ] }) : null;
 }
@@ -11023,12 +11023,13 @@ const RuleLine = ({ rule: { kind, text }, gone = false }) => /* @__PURE__ */ (0,
     gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("s", { children: text }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: text })
   ] })
 ] });
-function RuleAsked({ rule: { old, now, ends, stops, beside, holdsFor, said } }) {
+function RuleAsked({ rule: { old, now, ends, stops, freed, beside, holdsFor, said } }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "rule-asked", "data-rule-asked": now.kind, children: [
     old ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleLine, { rule: old, gone: true }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleLine, { rule: now, gone: ends }),
     ends ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "rule-asked__says", children: import_RuleMark.RULE_WORDS[now.kind].says }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: stops }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: freed, freed: true }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: [...beside ? [{ label: COPY.whereBothFit, value: beside }] : [], { label: COPY.holdsFor, value: holdsFor }, { label: COPY.youSaid, value: said }] })
   ] });
 }
@@ -16559,8 +16560,12 @@ function Add({ scope, state, disabled, actions }) {
 }
 function Unread({ list, busy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask rule-unread", role: "alert", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt cannot read the record of your rules and standing instructions." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the rules and instructions in the old one is in use then, so add them again. The old file stays next to it." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: list.missing ? "The record of your rules and standing instructions is missing." : "gwt cannot read the record of your rules and standing instructions." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+      list.missing ? "There were rules in it." : null,
+      " Until gwt can read it, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the earlier rules and instructions is in use then, so add them again.",
+      list.missing ? null : " The old file stays next to it."
+    ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: list.file }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-link-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: busy, onClick: () => actions.startAnew(list.scope), children: "Start a new record" }) })
   ] });

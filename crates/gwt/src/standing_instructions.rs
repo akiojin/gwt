@@ -103,6 +103,9 @@ pub struct StandingList {
     /// The record could not be read, so how many there are is not known.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+    /// It cannot be read because its file is gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     /// Where that record is, as the person writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
@@ -152,6 +155,7 @@ fn list(scope: StandingScope, path: &Path) -> StandingList {
         scope,
         items,
         unreadable,
+        missing: unreadable && store::is_missing(path),
         file: unreadable.then(|| crate::home_path::shown(path)),
         put_aside: store::put_aside(path).map(|file| crate::home_path::shown(&file)),
     }
@@ -411,7 +415,7 @@ mod tests {
         assert!(lists(Some(&project))[1].file.is_none());
         std::fs::write(&path, b"broken").unwrap();
         let shown = lists(Some(&project)).remove(1);
-        assert!(shown.file.unwrap().ends_with("user-instructions.json"));
+        assert!(!shown.missing && shown.file.unwrap().ends_with("user-instructions.json"));
         assert!(ask(StandingRequest::StartAnew { scope })
             .unwrap()
             .is_empty());
@@ -430,6 +434,15 @@ mod tests {
             .any(|(event, _)| *event == "StandingInstructions"));
         std::fs::write(&path, b"[]").unwrap();
         assert!(ask(StandingRequest::StartAnew { scope }).is_err());
+
+        // Neither does a record of rules go missing unsaid.
+        user_rule::set_in_settings(&path, &rule, None).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let shown = lists(Some(&project)).remove(1);
+        assert!(shown.unreadable && shown.missing && shown.file.is_some());
+        ask(StandingRequest::StartAnew { scope }).unwrap();
+        let anew = lists(Some(&project)).remove(1);
+        assert!(!anew.unreadable && anew.put_aside.is_none());
     }
 
     #[test]

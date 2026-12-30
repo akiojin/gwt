@@ -63,7 +63,11 @@ export function changeLines({ effect, older = 0, changes = [] }) {
 export function decisionMessageLines(item) {
   if (item.detailText) return [item.detailText];
   // The question says the rule already.
-  if (item.rule) return [item.question, ...(item.changed?.changes[0]?.rows || []).slice(1, -1).map(({ label, after }) => `${label}: ${after}`)];
+  if (item.rule) {
+    const [rule, ...rows] = item.changed?.changes[0]?.rows || [];
+    const old = item.rule.rule && rule?.before ? [`In place of: ${rule.before}`] : [];
+    return [item.question, ...old, ...rows.slice(0, -1).map(({ label, after }) => `${label}: ${after}`)];
+  }
   return [
     ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,

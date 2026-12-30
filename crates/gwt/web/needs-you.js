@@ -67,12 +67,12 @@ function ruleOf({ rule: asked, changed }) {
   if (!asked) return null;
   const old = asked.replaces?.rule ?? null, now = asked.rule ?? null;
   const row = name => (changed?.changes[0]?.rows ?? []).find(({ label }) => label === name)?.after;
-  const held = row("gwt stops AI before it can");
+  const held = row("gwt stops AI before it can"), freed = row("gwt no longer stops AI before it can");
   return {
     asks: RULE_ASKS[now ? (old ? "change" : "add") : "end"],
     old: now && old ? { kind: old.kind, text: old.text } : null,
     now: { kind: (now ?? old).kind, text: (now ?? old).text }, ends: !now,
-    stops: now && held ? [held] : [], beside: row("Where both fit"), holdsFor: HOLDS_FOR[asked.scope], said: asked.original,
+    stops: now && held ? [held] : [], freed: freed ? [freed] : [], beside: row("Where both fit"), holdsFor: HOLDS_FOR[asked.scope], said: asked.original,
   };
 }
 

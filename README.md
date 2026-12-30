@@ -2729,7 +2729,8 @@ speaks of, `replaces` changes a rule, `remove` ends it, and `every_project` make
 hold everywhere. Nothing holds before you approve the card. Every session reads the
 rules at its start and with each prompt, and hears of a change with its next tool
 call. An operation that a rule stops answers `RULE_SAYS_NEVER` or `RULE_ASKS_FIRST`.
-When the record cannot be read, gwt stops every operation a rule could name, and
+The card also says what gwt would no longer stop.
+When the record cannot be read, or one that held rules is gone, gwt stops every operation a rule could name, and
 **Rules** in the settings shows the file and how to go on.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,

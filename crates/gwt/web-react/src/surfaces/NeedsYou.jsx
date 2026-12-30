@@ -93,13 +93,14 @@ const RuleLine = ({ rule: { kind, text }, gone = false }) => (
 );
 
 // The rule as it will be followed, word for word, and what the user said.
-function RuleAsked({ rule: { old, now, ends, stops, beside, holdsFor, said } }) {
+function RuleAsked({ rule: { old, now, ends, stops, freed, beside, holdsFor, said } }) {
   return (
     <div className="rule-asked" data-rule-asked={now.kind}>
       {old ? <RuleLine rule={old} gone /> : null}
       <RuleLine rule={now} gone={ends} />
       {ends ? null : <p className="rule-asked__says">{RULE_WORDS[now.kind].says}</p>}
       <RuleStops words={stops} />
+      <RuleStops words={freed} freed />
       <Facts facts={[...(beside ? [{ label: COPY.whereBothFit, value: beside }] : []), { label: COPY.holdsFor, value: holdsFor }, { label: COPY.youSaid, value: said }]} />
     </div>
   );

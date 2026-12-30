@@ -21,7 +21,7 @@ export function RuleMark({ kind }) {
   return <span className="rule-mark" data-rule={kind}><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">{SHAPES[kind]}</svg></span>;
 }
 
-/** What gwt keeps from happening by itself, whoever tries. */
-export function RuleStops({ words }) {
-  return words.length ? <p className="rule-stops">gwt stops AI before it can: {words.join(", ")}</p> : null;
+/** What gwt keeps from happening by itself, whoever tries, or does no longer. */
+export function RuleStops({ words, freed = false }) {
+  return words.length ? <p className="rule-stops">{freed ? "gwt no longer stops AI before it can: " : "gwt stops AI before it can: "}{words.join(", ")}</p> : null;
 }

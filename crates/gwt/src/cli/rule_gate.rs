@@ -321,6 +321,17 @@ mod tests {
                 .contains("PM > Rules"));
         }
         assert_eq!(code(&held_back("issue.view", &json!({}), &repo)), "runs");
+
+        // Rules whose record is gone hold back the same, elsewhere too.
+        let other = project.repo("other");
+        std::fs::remove_file(RuleScope::EveryProject.path(&repo)).unwrap();
+        assert_eq!(code(&held_back("pr.close", &json!({}), &other)), "runs");
+        set(&repo, RuleScope::EveryProject, RuleKind::Never, &[asks]);
+        std::fs::remove_file(RuleScope::EveryProject.path(&repo)).unwrap();
+        assert_eq!(
+            code(&held_back("pr.close", &json!({}), &other)),
+            "RULES_UNAVAILABLE"
+        );
     }
 
     /// What a rule may name is an operation gwt has, under its own name.

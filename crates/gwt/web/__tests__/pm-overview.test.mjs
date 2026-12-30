@@ -249,6 +249,11 @@ test("rules that cannot be read say what is stopped, where the file is and the w
   assert.equal(named("New rule").disabled, false);
   button("Start a new record").click();
   assert.equal(sent.at(-1).scope, "every_project");
+  // A file that is gone is said to be, and no old file is promised.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { ...lost("project"), missing: true }] });
+  assert.match(host.querySelector(".rule-unread").textContent, /is missing\.There were rules in it\. Until.*AI cannot do.*put it back.*~\/\.gwt\/project/s);
+  assert.doesNotMatch(host.querySelector(".rule-unread").textContent, /old file/);
+  assert.ok(button("Start a new record"));
   // The empty list says why it is empty and where the old record is.
   await answer({ lists: [{ scope: "every_project", items: [] }, { scope: "project", items: [], put_aside: "~/.gwt/x/user-instructions.unreadable-1.json" }] });
   assert.equal(host.querySelector(".rule-unread"), null);

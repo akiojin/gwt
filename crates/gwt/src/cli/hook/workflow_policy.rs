@@ -1963,6 +1963,7 @@ mod tests {
             "C:\\Users\\u\\.gwt\\machine-state\\User-Instructions.json",
             "/Users/u/.gwt/projects/abc123/project-state/decision-queue.json",
             "/Users/u/.gwt/machine-state/user-instructions.unreadable-1.json",
+            "/Users/u/.gwt/machine-state/user-instructions.holds-rules",
         ] {
             let event = HookEvent {
                 tool_name: Some("Write".to_string()),

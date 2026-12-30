@@ -360,7 +360,6 @@ impl ChangeCard {
     /// its own for one.
     pub fn of_a_rule(proposal: &crate::user_rule::RuleProposal) -> Self {
         let old = proposal.replaces.as_ref().map(|old| &old.rule);
-        let shown = proposal.rule.as_ref().or(old);
         let mut rows = vec![ChangeRow {
             label: "Rule".into(),
             before: old.map(|rule| rule.title()),
@@ -369,13 +368,25 @@ impl ChangeCard {
                 .as_ref()
                 .map_or_else(|| "Removed".into(), |rule| rule.title()),
         }];
-        let stops = shown.map(crate::user_rule::Rule::stops_words);
-        if let Some(stops) = stops.filter(|stops| !stops.is_empty()) {
-            rows.push(ChangeRow {
-                label: "gwt stops AI before it can".into(),
-                before: None,
-                after: stops.join(", "),
-            });
+        let words = |rule: Option<&crate::user_rule::Rule>| {
+            rule.map(crate::user_rule::Rule::stops_words)
+                .unwrap_or_default()
+        };
+        let stops = words(proposal.rule.as_ref());
+        // What the user would no longer be kept from must not go unsaid.
+        let mut freed = words(old);
+        freed.retain(|word| !stops.contains(word));
+        for (label, words) in [
+            ("gwt stops AI before it can", stops),
+            ("gwt no longer stops AI before it can", freed),
+        ] {
+            if !words.is_empty() {
+                rows.push(ChangeRow {
+                    label: label.into(),
+                    before: None,
+                    after: words.join(", "),
+                });
+            }
         }
         if let Some(beside) = &proposal.beside {
             rows.push(ChangeRow {

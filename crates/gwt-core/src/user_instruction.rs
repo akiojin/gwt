@@ -93,8 +93,33 @@ pub fn load_from(path: &Path) -> Result<Vec<UserInstruction>> {
             )
             .into()
         }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !is_missing(path) => {
+            Ok(Vec::new())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the record that held the user's rules is missing",
+        )
+        .into()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// There while the record beside it holds a rule in use, so that a record that
+/// went missing is not taken for one that never was.
+fn holds_rules(path: &Path) -> PathBuf {
+    path.with_extension("holds-rules")
+}
+
+/// The record held rules, and its file is not there any more.
+pub fn is_missing(path: &Path) -> bool {
+    holds_rules(path).exists() && !path.exists()
+}
+
+fn no_rules_held(path: &Path) -> io::Result<()> {
+    match fs::remove_file(holds_rules(path)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -235,13 +260,18 @@ pub fn withdraw_standing(path: &Path, id: &str) -> Result<()> {
 }
 
 /// Put a record that cannot be read beside a new, empty one, on the user's own
-/// press. Nothing is deleted. The answer is where the old one is now.
-pub fn start_anew(path: &Path) -> Result<PathBuf> {
+/// press. Nothing is deleted. The answer is where the old one is now, unless it
+/// is missing.
+pub fn start_anew(path: &Path) -> Result<Option<PathBuf>> {
     let _lock = locked(path)?;
     if load_from(path).is_ok() {
         return Err(GwtError::Config(
             "The record can be read again, so it stays as it is.".into(),
         ));
+    }
+    if is_missing(path) {
+        no_rules_held(path)?;
+        return Ok(None);
     }
     // The time leads the name, so the newest is the last.
     let kept = path.with_extension(format!(
@@ -250,7 +280,8 @@ pub fn start_anew(path: &Path) -> Result<PathBuf> {
         uuid::Uuid::new_v4().simple()
     ));
     fs::rename(path, &kept)?;
-    Ok(kept)
+    no_rules_held(path)?;
+    Ok(Some(kept))
 }
 
 const UNREADABLE: &str = "unreadable-";
@@ -383,12 +414,25 @@ fn record_inner(
         previous.superseded_by = Some(saved.id.clone());
     }
     records.push(saved.clone());
+    let bytes = serde_json::to_vec(&records)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let holds = records
+        .iter()
+        .any(|entry| entry.rule.is_some() && entry.is_active_standing());
+    // The mark comes before the first rule and goes after the last one, so no
+    // rule is ever without it.
+    let marked = holds_rules(path).exists();
+    if holds && !marked {
+        crate::workspace_projection::write_atomic(&holds_rules(path), b"")?;
+    }
     // The existing Work publisher syncs both the payload and its parent.
-    crate::workspace_projection::write_atomic(
-        path,
-        &serde_json::to_vec(&records)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-    )?;
+    let written = crate::workspace_projection::write_atomic(path, &bytes);
+    if (written.is_ok() && !holds) || (written.is_err() && !marked) {
+        if let Err(error) = no_rules_held(path) {
+            tracing::warn!(%error, "the mark of the user's rules could not be taken away");
+        }
+    }
+    written?;
     Ok(saved)
 }
 

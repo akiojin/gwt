@@ -863,6 +863,9 @@ Use this wire through the existing operation; do not attach legacy `body`,
   Leave it out of a broad rule about cost, security or what cannot be undone:
   its words do the work, and a `stops` there would halt the everyday steps the
   user wants done without a question.
+- gwt itself merges a pull request that passed its gates while the project runs
+  on its own, and no rule holds that back. When the user wants to be asked
+  before a merge, tell them so in the same reply.
 - To change or end a rule the user speaks of, pass its id as `replaces`, with
   `remove:true` to end it. `every_project:true` is for what they say about all
   their projects. Do not record a rule as a `standing` instruction as well.
