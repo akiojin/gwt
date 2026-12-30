@@ -195,7 +195,10 @@ pub(crate) enum PmPeriodicWakeSkip {
     DeliveryInFlight,
     HeldWake,
     NoLivePane,
+    /// Words of a person wait there, not sent.
     InputNotQuiet,
+    /// A person wrote there a moment ago, and sent or cleared it.
+    TypedLately,
     PaneBusy,
     LoopStateUnwritable,
 }
@@ -209,6 +212,7 @@ impl PmPeriodicWakeSkip {
             Self::HeldWake => Some("held_wake"),
             Self::NoLivePane => Some("no_live_pane"),
             Self::InputNotQuiet => Some(pm_registry::PM_WAKE_STALL_INPUT),
+            Self::TypedLately => Some("typed_lately"),
             Self::PaneBusy => Some("pane_busy"),
             Self::LoopStateUnwritable => Some("loop_state_unwritable"),
         }
@@ -2467,7 +2471,13 @@ impl AppRuntime {
                 revision: Some(
                     runtime
                         .quiet_input_revision(Duration::from_secs(interval_secs))
-                        .ok_or(Skip::InputNotQuiet)?,
+                        .ok_or_else(|| {
+                            if self.pane_has_unsent_user_input(&window_id) {
+                                Skip::InputNotQuiet
+                            } else {
+                                Skip::TypedLately
+                            }
+                        })?,
                 ),
             },
             None => PmPeriodicWakeInput {

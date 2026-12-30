@@ -2119,6 +2119,31 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
     );
 }
 
+/// pm-agent FR-222: words that were sent wait for nothing, however late they
+/// came, so the title does not ask for them.
+#[test]
+fn periodic_wake_after_sent_words_does_not_tell_of_unsent_ones() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
+
+    let _ = runtime.terminal_input_events(&pm_window_id, "go on\r");
+    drain_pm_wake_delivery_tasks(&mut runtime);
+    assert!(!runtime.pane_has_unsent_user_input(&pm_window_id));
+    for now in ["2026-08-10T01:00:00Z", "2026-08-10T03:00:00Z"] {
+        let _ = runtime.pm_periodic_wake_events_at(&repo, now);
+    }
+    assert_ne!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
+}
+
 /// Issue #3702 AC-1: Issues activity wake uses the same inject
 /// path and must also wait while the user is mid-prompt.
 #[test]
