@@ -2329,6 +2329,19 @@ mod tests {
         store
     }
 
+    /// tools-and-accounts FR-042 and FR-055: the key of another company takes
+    /// work, and a tool gwt no longer works with does not.
+    #[test]
+    fn work_goes_to_other_companies_and_not_to_retired_tools() {
+        let zai = gwt_agent::model_connection::OtherCompany::ZAi.tool();
+        for tool in ["claude", "codex", "grok", "agy", zai] {
+            assert!(takes_work(tool), "{tool}");
+        }
+        for tool in ["hermes", "openclaw", "opencode", "qwen", "zcode", "gh"] {
+            assert!(!takes_work(tool), "{tool}");
+        }
+    }
+
     /// tools-and-accounts FR-055 (AC-061): what is saved for a tool gwt no
     /// longer works with stays, and nothing the person does here trips on it.
     #[test]

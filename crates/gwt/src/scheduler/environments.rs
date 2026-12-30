@@ -67,7 +67,17 @@ pub(super) fn agent_environment_tools(
     store: Option<&Store>,
 ) -> Option<Vec<String>> {
     let mut list = normalize_project_execution_environments(saved.to_vec());
-    list.retain(|entry| !crate::execution_environments::is_retired(&entry.tool));
+    let of_retired_account = |entry: &ProjectExecutionEnvironment| {
+        execution_environments::is_retired(&entry.tool)
+            && execution_environments::carries_own_account(&entry.tool)
+    };
+    let chose_one = list.iter().any(of_retired_account);
+    list.retain(|entry| !execution_environments::is_retired(&entry.tool));
+    if chose_one && list.is_empty() {
+        // Its account was chosen, so no other plan is used instead
+        // (tools-and-accounts FR-055).
+        return Some(Vec::new());
+    }
     if let Some(store) = store {
         if list.is_empty() {
             let mut seen = BTreeSet::new();
@@ -531,10 +541,24 @@ impl SchedulerPrefs {
         &self,
         pool: Vec<SchedulerLaunchProfile>,
     ) -> Vec<SchedulerLaunchProfile> {
-        let Some(tools) =
-            self.saved_environment_tools(execution_environments::load_for_work().ok().as_ref())
-        else {
-            return pool;
+        let store = execution_environments::load_for_work().ok();
+        let retired = |profile: &SchedulerLaunchProfile| {
+            execution_environments::is_retired(&profile.agent_id)
+        };
+        let tools = match self.saved_environment_tools(store.as_ref()) {
+            Some(tools) => tools,
+            // Nothing is left of what was saved: the project goes on like one
+            // that saved nothing (tools-and-accounts FR-055).
+            None if !pool.is_empty() && pool.iter().all(retired) => {
+                let mut tools = self
+                    .environment_tools_in(store.as_ref())
+                    .unwrap_or_default();
+                if let Some(store) = &store {
+                    self.leave_out_what_waits_for_a_yes(store, &mut tools);
+                }
+                tools
+            }
+            None => return pool.into_iter().filter(|saved| !retired(saved)).collect(),
         };
         tools
             .iter()
@@ -759,10 +783,21 @@ impl SchedulerPrefs {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let tools = self.environment_tools_in(Some(&store)).unwrap_or_else(|| {
             let agents = self.agent_roster.iter().flat_map(|roster| &roster.members);
-            let tools: BTreeSet<_> = agents
+            let agents = agents
                 .filter(|member| member.implementation_eligible())
-                .filter_map(|member| normalize_scheduler_provider(member.agent_id.as_deref()?))
-                .collect();
+                .filter_map(|member| normalize_scheduler_provider(member.agent_id.as_deref()?));
+            // Where only tools gwt no longer works with were saved, they say so.
+            let mut saved = self.launch_profile_pool();
+            if !saved
+                .iter()
+                .all(|profile| execution_environments::is_retired(&profile.agent_id))
+            {
+                saved.clear();
+            }
+            let retired = saved
+                .iter()
+                .filter_map(|profile| normalize_scheduler_provider(&profile.agent_id));
+            let tools: BTreeSet<_> = agents.chain(retired).collect();
             tools.into_iter().collect()
         });
         if !work.level_decided {
@@ -776,8 +811,12 @@ impl SchedulerPrefs {
         let holds = self.holds_by_account(&store);
         let reason = |tool: &String| {
             let name = tool_name(tool);
-            used.tool_waits_for_a_yes(tool)
-                .then(|| execution_environments::waits_for_a_yes_reason(tool))
+            gwt_agent::resolve_agent_id(tool)
+                .and_then(|agent| agent.retired_notice())
+                .or_else(|| {
+                    used.tool_waits_for_a_yes(tool)
+                        .then(|| execution_environments::waits_for_a_yes_reason(tool))
+                })
                 .or_else(|| level_unavailable(tool, work.level))
                 .or_else(|| {
                     (has_levels(tool) != known)
@@ -1009,7 +1048,9 @@ impl SchedulerPrefs {
         if normalize_scheduler_provider(&profile.agent_id) != tool {
             return None;
         }
-        if level_is_missing(&profile.agent_id) {
+        if level_is_missing(&profile.agent_id)
+            || execution_environments::is_retired(&profile.agent_id)
+        {
             return None;
         }
         let mut candidate = if profile
@@ -2259,6 +2300,59 @@ mod tests {
         .unwrap();
         assert_eq!(pick(&prefs, 42).as_deref(), Some("codex"));
         assert!(!prefs.environment_allows_tool("claude"));
+    }
+
+    /// tools-and-accounts FR-055: a saved candidate of a tool gwt no longer
+    /// works with starts nothing, whether or not the project has agents.
+    #[test]
+    fn a_saved_candidate_of_a_retired_tool_makes_way_for_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &[], &["gpt-8-astra"]);
+        let saved = |tools: &[&str]| {
+            let mut prefs = SchedulerPrefs::default();
+            prefs.set_launch_profile_pool(tools.iter().map(|tool| candidate(tool, None)).collect());
+            prefs
+        };
+        let notice = gwt_agent::AgentId::Hermes.retired_notice().unwrap();
+        let mut with_agents = roster_prefs();
+        for member in &mut with_agents.agent_roster.as_mut().unwrap().members {
+            member.agent_id = Some("hermes".into());
+        }
+        with_agents.set_launch_profile_pool(vec![candidate("hermes", Some("m-claude"))]);
+
+        // Nothing else is there: the work waits and says why.
+        assert_eq!(
+            pick(&saved(&["hermes", "claude"]), 1).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(saved(&["hermes", "claude"]).unavailable_tools_reason(1), "");
+        for prefs in [&saved(&["hermes"]), &with_agents] {
+            assert_eq!(pick(prefs, 1), None);
+            assert_eq!(prefs.unavailable_tools_reason(1), notice);
+            assert_eq!(prefs.launch_profile_pool()[0].agent_id, "hermes");
+        }
+
+        // With another tool on the computer it goes on there.
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        for prefs in [&saved(&["hermes"]), &with_agents] {
+            assert_eq!(pick(prefs, 1).as_deref(), Some("claude"));
+            assert_eq!(prefs.unavailable_tools_reason(1), "");
+        }
+
+        // One that chose only such an account waits: no other plan is used.
+        for tool in ["qwen", "zcode"] {
+            let mut prefs = SchedulerPrefs::default();
+            prefs.execution_environments = vec![ProjectExecutionEnvironment {
+                environment_id: tool.into(),
+                tool: tool.into(),
+                ..Default::default()
+            }];
+            assert_eq!(pick(&prefs, 1), None, "{tool}");
+        }
     }
 
     /// runtime-environment-model FR-015: a project that uses this computer's
