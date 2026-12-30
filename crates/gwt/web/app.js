@@ -5635,6 +5635,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
             message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
         } : null,
+        // On a phone the page around gwt has the terminal.
+        openElsewhere: window.gwtPhone ? id => window.gwtPhone.openTerminal(id) : null,
         // The key that selects text while the agent's tool takes the mouse.
         selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
@@ -5931,7 +5933,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onReport: context => bugReport.open(context),
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
-        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+        onGo: to => ({ needs: () => (window.gwtPhone ? window.gwtPhone.openQuestions() : openSurface("needs")), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
           limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => openPage(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
@@ -5964,7 +5966,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
       splitSurfaces = createSplitSurfaces({
         document,
-
+        // A phone has some of the screens so far, and says so for the rest.
+        mayShow: surface => window.gwtPhone?.mayShow(surface) ?? true,
         windowCatalogModel,
         getWindows: catalog => catalogActiveWindows(catalog).map(windowWithSettingsSection),
         isRead: projectIsRead,

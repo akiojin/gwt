@@ -11,7 +11,7 @@ const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "re
 // inactive live views stay connected in an inert cache so view lifecycle
 // checks keep their state alive.
 export function createSplitSurfaces({
-  document, windowCatalogModel, getWindows, getElement, isRead = () => true, openSurface, onChange, onLayout, sendKey = () => {},
+  document, windowCatalogModel, getWindows, getElement, isRead = () => true, mayShow = () => true, openSurface, onChange, onLayout, sendKey = () => {},
   onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onRequestHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
   onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
@@ -106,7 +106,7 @@ export function createSplitSurfaces({
   }
 
   function show(surface) {
-    if (!SURFACES[surface]) return false;
+    if (!SURFACES[surface] || !mayShow(surface)) return false;
     const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = null;
@@ -118,7 +118,7 @@ export function createSplitSurfaces({
   function showWindow(id) {
     const data = getWindows(windowCatalogModel.read().catalog).find(data => data.id === id);
     const surface = surfaceForWindow(data);
-    if (!surface) return false;
+    if (!surface || !mayShow(surface)) return false;
     const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = HOSTED.includes(surface) ? null : id;

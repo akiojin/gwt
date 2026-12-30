@@ -13046,6 +13046,14 @@ fn main() -> std::io::Result<()> {
                 }
                 Event::UserEvent(UserEvent::RuntimeHook(event))
             }
+            Event::UserEvent(UserEvent::MobileProject(
+                gwt::mobile_project::MobileProjectRequest::Screen(request),
+            )) => {
+                let Some(event) = app.mobile_screen_event(*request) else {
+                    return;
+                };
+                Event::UserEvent(event)
+            }
             event => event,
         };
         let event = match event {
