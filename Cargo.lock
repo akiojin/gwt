@@ -1649,6 +1649,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "dunce",
+ "flate2",
  "fs2",
  "futures-util",
  "gwt",
