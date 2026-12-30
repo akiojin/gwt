@@ -190,6 +190,7 @@ pub(crate) fn execution_environments_view(
             .into_iter()
             .filter(shown_account)
             .collect(),
+        pm_tools: gwt::pm_registry::tools_of_project_managers(store),
         accounts_off: store
             .accounts_not_used()
             .into_iter()

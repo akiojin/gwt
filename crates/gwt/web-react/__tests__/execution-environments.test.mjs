@@ -216,6 +216,7 @@ test("accounts are signed in to, moved and switched off from the list", async ()
   await click(press("codex", "up"));
   assert.match(document.querySelector('.repo-screen__sr[role="status"]').textContent, /^Codex 1 is number 2 now\.$/);
   assert.deepEqual([...document.querySelectorAll("[data-moved]")].map(row => row.dataset.account), ["codex"], "the row that moved stands out");
+  assert.match(document.querySelector("[data-same-chance]").textContent, /all are equally likely, also one that is billed for each use/);
   await click(rowOf(document, "claude").querySelector('[role="switch"]'));
   assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
 });

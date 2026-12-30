@@ -62,3 +62,25 @@ test("results stand by kind and the highest level first, and a row without a mod
   assert.deepEqual(resultsView({ rows: [] }, { tokens: null, verification: null }).measured, [], "what could not be measured is left out");
   assert.deepEqual(resultsView({ rows: [] }).measured, []);
 });
+
+test("each tool stands with its chance now and why it has it", () => {
+  const score = (finished, rest = {}) => ({ finished, first_try: finished, returned: 0, corrected: 0, worked_minutes: 25, quality: 1, speed: 1, weight: 1, ...rest });
+  const row = (tool, chance, own) => ({ tool, name: "", level: "level_2", model: "m", chance, score: own });
+  const { tools } = resultsView({ rows: [], tools: [
+    row("claude", 50, score(12, { first_try: 9, returned: 2, corrected: 1, quality: 1.2, speed: 1.4 })),
+    row("codex", 25, score(9, { quality: 0.5 })),
+    row("grok", 13, score(10, { speed: 0.6 })),
+    row("glm", 12, score(30)),
+    row("copilot", null, null),
+  ] });
+  assert.deepEqual(tools.map(({ chance, why }) => [chance, why]), [
+    ["50%", "Less of its work comes back and it is faster than usual"],
+    ["25%", "Its results count once it has finished 10"],
+    ["13%", "It is slower than usual"],
+    ["12%", "As good and as fast as usual"],
+    ["—", "Takes no new work now"],
+  ]);
+  assert.deepEqual(tools[0].counts, [["Finished", 12], ["First try", 9], ["Came back", 3]]);
+  assert.deepEqual([tools[0].level, tools[0].time, tools[4].time], ["Level 2", "25m", "—"]);
+  assert.deepEqual(resultsView({ rows: [] }).tools, [], "an answer of an older gwt has none");
+});

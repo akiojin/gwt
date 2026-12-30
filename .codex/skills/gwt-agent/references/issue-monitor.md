@@ -84,6 +84,18 @@ into the plan; ask again:
 JSON
 ```
 
+See how each tool does here at each level, and how likely gwt draws it for the
+next work: finished tasks, those done at the first try, how often its work came
+back or had to be corrected later, and how long the tool itself worked. Until a
+tool has finished `enough_work` tasks of a level, its chance is that of any
+other. `chance` is null while the tool takes no new work:
+
+```bash
+"$GWT_BIN" <<'JSON'
+{"schema_version":1,"operation":"scheduler.tools","params":{}}
+JSON
+```
+
 Read what each merge without a person stood on: the gates, the reviewer's tool
 and model, the reviewed and the merged commit, the attempts and the times.
 `number` narrows it to one Issue:

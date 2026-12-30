@@ -186,18 +186,16 @@ fn with_room(
             RankedModel::Unavailable { .. } => None,
         }
     })?;
-    let (account, room) = crate::usage_reading::account_with_room(
+    let account = crate::usage_reading::account_to_start(
         usage,
         store,
         tool.command(),
         model.as_deref().unwrap_or_default(),
-        PROJECT_MANAGER_SHARE,
+        |_| PROJECT_MANAGER_SHARE,
+        None,
         now,
     );
-    if room.is_some_and(|room| room.left <= PROJECT_MANAGER_SHARE) {
-        return None;
-    }
-    let account = store.account(account)?;
+    let account = store.account(Some(account).filter(|account| account.open)?.id)?;
     if crate::account_homes::sign_in_was_refused(account) {
         return None;
     }

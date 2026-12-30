@@ -201,9 +201,16 @@ mod tests {
         let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
         assert_eq!(places, expected, "the Project Manager");
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        let (first, _) =
-            crate::usage_reading::account_with_room(&[], &store, "codex", "any", 20.0, now);
-        assert_eq!(first, expected[0], "new work");
+        let first = crate::usage_reading::account_to_start(
+            &[],
+            &store,
+            "codex",
+            "any",
+            |_| 20.0,
+            None,
+            now,
+        );
+        assert_eq!(first.id, expected[0], "new work");
         let pool = store.accounts_in_order("codex").into_iter();
         let pool: Vec<_> = pool.map(|account| account.id.clone()).collect();
         assert_eq!(pool, expected, "what a limit goes on to");

@@ -62,8 +62,8 @@ fn starts<'a>(
             Event::Started {
                 level, sent_back, ..
             } => starts.push((line.at.as_str(), *level, *sent_back)),
-            Event::Landed if Some(line.at.as_str()) == end => break,
-            Event::Landed => starts.clear(),
+            Event::Landed { .. } if Some(line.at.as_str()) == end => break,
+            Event::Landed { .. } => starts.clear(),
             _ => {}
         }
     }
@@ -123,6 +123,7 @@ mod tests {
                 sent_back,
                 limited: Vec::new(),
                 queued_at: None,
+                chosen: None,
             },
         }
     }
@@ -131,7 +132,7 @@ mod tests {
         Line {
             issue_number,
             at: at(day),
-            event: Event::Landed,
+            event: Event::Landed { worked_secs: None },
         }
     }
 
