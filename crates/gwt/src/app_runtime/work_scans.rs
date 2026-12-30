@@ -375,40 +375,14 @@ impl WorkScanInputs {
     }
 
     fn watch(&self, folders: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
-        let changes = Arc::clone(&self.changes);
-        let revision = Arc::clone(&self.revision);
-        let healthy = Arc::clone(&self.healthy);
-        let watched = Arc::clone(&self.watched);
-        let stores = self.stores.as_ref().map(|stores| Arc::clone(&stores.0));
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let roots = watched
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let Some(roots) = roots else {
-                return;
-            };
-            if let Some(stores) = &stores {
-                stores.note(&event, RESCANS_ARE_LOCAL);
-            }
-            let lost = event
-                .as_ref()
-                .map_or_else(|_| Vec::new(), |event| roots.lost(event));
-            let about = event.as_ref().ok();
-            let about = about.map(|event| (event.need_rescan(), event.paths.first().cloned()));
-            // Whoever reads the new revision finds what changed with it.
-            let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
-                let wide = [StatusScope::Everywhere, StatusScope::Unknown];
-                if wide.iter().any(|scope| scopes.contains(scope)) {
-                    changes.reason = Some(match about {
-                        Some((true, path)) => format!("the system dropped changes in {path:?}"),
-                        Some((false, path)) => format!("a change that may count for all: {path:?}"),
-                        None => "the watch failed".to_owned(),
-                    });
-                }
-                changes.note(scopes);
-                changes.lost.extend(lost);
+        let reader = self.reader();
+        let mut sieve = NoticeSieve {
+            watched: Arc::clone(&self.watched),
+            elsewhere: None,
+        };
+        let watcher = notify::recommended_watcher(move |notice| {
+            if sieve.keeps(&notice) {
+                reader.read(notice);
             }
         });
         // Together: macOS starts all of them again for each one that is added.
@@ -423,6 +397,16 @@ impl WorkScanInputs {
                 tracing::warn!(%error, folders, "worktrees cannot be watched; each scan asks Git about all of them");
             })
             .ok()
+    }
+
+    fn reader(&self) -> NoticeReader {
+        NoticeReader {
+            changes: Arc::clone(&self.changes),
+            revision: Arc::clone(&self.revision),
+            healthy: Arc::clone(&self.healthy),
+            watched: Arc::clone(&self.watched),
+            stores: self.stores.as_ref().map(|stores| Arc::clone(&stores.0)),
+        }
     }
 
     pub(super) fn current_revision(&self) -> Option<u64> {
@@ -448,6 +432,105 @@ impl WorkScanInputs {
         self.roots = None;
         self.external = None;
         self.stores = None;
+    }
+}
+
+/// What a watch tells goes into these.
+struct NoticeReader {
+    changes: Arc<Mutex<StatusChanges>>,
+    revision: Arc<AtomicU64>,
+    healthy: Arc<AtomicBool>,
+    watched: Arc<RwLock<Option<Arc<RootIndex>>>>,
+    stores: Option<Arc<StoreWatch>>,
+}
+
+impl NoticeReader {
+    fn read(&self, event: notify::Result<notify::Event>) {
+        let roots = self
+            .watched
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(roots) = roots else {
+            return;
+        };
+        if let Some(stores) = &self.stores {
+            stores.note(&event, RESCANS_ARE_LOCAL);
+        }
+        let lost = event
+            .as_ref()
+            .map_or_else(|_| Vec::new(), |event| roots.lost(event));
+        // macOS says who was too slow: this reader or itself.
+        let dropped = event.as_ref().ok().filter(|event| event.need_rescan());
+        let dropped = dropped.map(|event| event.info().unwrap_or("not told why").to_owned());
+        let path = event
+            .as_ref()
+            .ok()
+            .map(|event| event.paths.first().cloned());
+        // Whoever reads the new revision finds what changed with it.
+        let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(scopes) = record_change(event, &roots, &self.revision, &self.healthy) {
+            let wide = [StatusScope::Everywhere, StatusScope::Unknown];
+            if wide.iter().any(|scope| scopes.contains(scope)) {
+                changes.reason = Some(match (path, dropped) {
+                    (Some(path), Some(why)) => {
+                        format!("the system dropped changes in {path:?} ({why})")
+                    }
+                    (Some(path), None) => {
+                        format!("a change that may count for all: {path:?}")
+                    }
+                    (None, _) => "the watch failed".to_owned(),
+                });
+            }
+            changes.note(scopes);
+            changes.lost.extend(lost);
+        }
+    }
+}
+
+/// Leaves out what no root is concerned by, at a small part of what the reader
+/// needs to say so. Where worktrees share a watched folder, that is each file of
+/// a new one until it is a root too, tens of thousands at once.
+struct NoticeSieve {
+    watched: Arc<RwLock<Option<Arc<RootIndex>>>>,
+    /// A folder that is in none of these roots. The next notice is mostly about
+    /// a file beside the last one.
+    elsewhere: Option<(Arc<RootIndex>, PathBuf)>,
+}
+
+impl NoticeSieve {
+    fn keeps(&mut self, notice: &notify::Result<notify::Event>) -> bool {
+        let Ok(event) = notice else {
+            return true;
+        };
+        if event.need_rescan() || event.paths.is_empty() {
+            return true;
+        }
+        let roots = {
+            let watched = self.watched.read();
+            watched.unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        roots.is_none_or(|roots| event.paths.iter().any(|path| self.concerns(&roots, path)))
+    }
+
+    fn concerns(&mut self, roots: &Arc<RootIndex>, path: &Path) -> bool {
+        // A short name of Windows (`GWT~1`) hides which folder it is.
+        let hidden = path.as_os_str().as_encoded_bytes().contains(&b'~');
+        let Some(folder) = path.parent().filter(|_| !hidden) else {
+            return true;
+        };
+        if roots.is_root(path) || roots.above.contains(path) {
+            return true;
+        }
+        let known = self.elsewhere.as_ref();
+        if known.is_some_and(|(of, known)| Arc::ptr_eq(of, roots) && known == folder) {
+            return false;
+        }
+        if folder.ancestors().any(|folder| roots.is_root(folder)) {
+            return true;
+        }
+        self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        false
     }
 }
 
@@ -1320,6 +1403,11 @@ mod tests {
         dunce::canonicalize(repo).unwrap()
     }
 
+    fn created(path: &Path) -> notify::Result<notify::Event> {
+        let created = notify::EventKind::Create(notify::event::CreateKind::File);
+        Ok(notify::Event::new(created).add_path(path.to_path_buf()))
+    }
+
     fn wait_for_change(inputs: &WorkScanInputs, previous: u64) -> u64 {
         // test-hygiene: allow-wall-clock-deadline Real OS notify integration must prove delivery; this only bounds a hung probe.
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -2089,6 +2177,82 @@ mod tests {
         let before = inputs.current_revision().unwrap();
         fs::write(two.join("edited"), "in the new folder").unwrap();
         wait_for_change(&inputs, before);
+    }
+
+    #[test]
+    fn what_the_sieve_leaves_out_would_say_nothing_to_the_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let paths = linked_worktrees(temp.path(), &repo);
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths[..1]).expect("watch");
+        // Only what is fed here counts.
+        inputs.watchers.clear();
+        let (reader, stores) = (inputs.reader(), &inputs.stores.as_ref().unwrap().0);
+        let heard = || {
+            let revision = inputs.revision.load(Ordering::SeqCst);
+            (revision, inputs.status_changes().latest, stores.position())
+        };
+        let mut sieve = NoticeSieve {
+            watched: Arc::clone(&inputs.watched),
+            elsewhere: None,
+        };
+        let mut left_out = Vec::new();
+        for name in [
+            "",
+            "one",
+            "one/src/a.rs",
+            "one/.gwt/work/events/0a/0a.jsonl",
+            "two",
+            "two/a",
+            "two/b",
+            "two/.gwt/work/events/0a/0a.jsonl",
+            "two/.gwt/work/events/0a/0b.jsonl",
+            "ON~1/src/a.rs",
+            "repo",
+            "repo/a.rs",
+            "repo/.git",
+            "repo/.git/index",
+            "repo/.git/objects/0a/0a",
+            "repo/.git/worktrees/one/HEAD",
+            "another",
+        ] {
+            let removed = notify::EventKind::Remove(notify::event::RemoveKind::Any);
+            for kind in [created(&root).unwrap().kind, removed] {
+                let notice = notify::Event::new(kind).add_path(root.join(name));
+                if sieve.keeps(&Ok(notice.clone())) {
+                    continue;
+                }
+                left_out.push(name);
+                let before = heard();
+                reader.read(Ok(notice));
+                assert_eq!(heard(), before, "{name}");
+                assert!(inputs.status_changes().lost.is_empty(), "{name}");
+            }
+        }
+        left_out.dedup();
+        let of_two = ["two", "two/a", "two/b"].map(str::to_owned);
+        let shards = ["0a", "0b"].map(|name| format!("two/.gwt/work/events/0a/{name}.jsonl"));
+        let expected = [
+            &of_two[..],
+            &shards,
+            &["repo/a.rs".to_owned(), "another".to_owned()],
+        ];
+        assert_eq!(left_out, expected.concat());
+
+        // Once it is a root, nothing below it is left out.
+        let first = root.join("two/.gwt/work/events/0a/0b.jsonl");
+        assert!(!sieve.keeps(&created(&first)));
+        let both = WatchRoots::capture(&repo, &paths).unwrap().index();
+        *inputs.watched.write().unwrap() = Some(Arc::new(both));
+        assert!(sieve.keeps(&created(&first)));
+
+        assert!(sieve.keeps(&Err(notify::Error::generic("lost"))));
+        let dropped = notify::Event::new(notify::EventKind::Other);
+        let dropped = dropped.set_flag(notify::event::Flag::Rescan);
+        assert!(sieve.keeps(&Ok(dropped.add_path(root.join("another")))));
     }
 
     /// Issue #8631: `work/a` was cleaned up, `work/a/b` came, and nobody

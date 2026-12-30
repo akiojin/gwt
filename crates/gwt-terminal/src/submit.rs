@@ -237,7 +237,7 @@ mod tests {
         assert!(!typed("How is it going?", &[]).takes_enter(true, false));
     }
 
-    /// agent-interruption-lifecycle INV: gwt never chooses to pay.
+    /// agent-interruption-lifecycle FR-083: gwt never chooses to pay.
     #[test]
     fn enter_is_never_pressed_for_a_menu() {
         for menu in [LIMIT, PAYS_FIRST, SPEND_LIMIT, YES] {

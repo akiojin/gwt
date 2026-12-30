@@ -1455,7 +1455,7 @@ mod tests {
         let _ = pane.kill();
     }
 
-    /// agent-interruption-lifecycle INV-007: whatever stands first in a menu that
+    /// agent-interruption-lifecycle FR-083: whatever stands first in a menu that
     /// opens between the text and its Enter, or before a second Enter, gwt does
     /// not choose it. A person may.
     #[test]
