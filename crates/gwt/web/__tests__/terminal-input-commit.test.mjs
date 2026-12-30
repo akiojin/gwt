@@ -468,6 +468,20 @@ test("only a key that went down in the terminal is typed into it", () => {
   assert.deepEqual(typed, [false, true, true, false, false]);
 });
 
+test("a key that is held while the terminal opens is not typed into it", () => {
+  const { gate, parent } = createField();
+  const down = (key, repeat) => {
+    const event = { eventPhase: 1, key, repeat };
+    parent.dispatch("keydown", "capture", event);
+    const typing = gate.typing();
+    event.eventPhase = 0;
+    return typing;
+  };
+  // Enter started the agent, and repeats in its terminal: it answers nothing there.
+  assert.deepEqual([down("Enter", true), down("Enter", true)], [false, false]);
+  assert.deepEqual([down("a", false), down("a", true), down("Enter", false)], [true, true, true]);
+});
+
 // The field gets such a letter after it is sent, and the timer of the key that
 // began the conversion then finds it there.
 test("a Space or a capital right after a conversion on a busy page is sent once", async () => {

@@ -22,6 +22,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   // A Space and a capital come in the keypress, before they are in the field.
   let press = null;
   let lastDown = null;
+  // A key that is held since before this field had the focus repeats in it.
+  let heldFromElsewhere = false;
   let inPaste = false;
   let composing = false;
   let nextId = 1;
@@ -136,7 +138,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // commit. Capture on the ancestor runs first and arms the commit in time.
     const keydownRoot = target.parentElement || target.parentNode || target;
     const onKeydownCapture = (event) => {
-      key = lastDown = event ?? {};
+      key = event ?? {};
+      heldFromElsewhere = Boolean(key.repeat) && (heldFromElsewhere || key.key !== lastDown?.key);
+      lastDown = key;
     };
     const onKeydownBubble = () => {
       key = null;
@@ -201,8 +205,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   // Whether a key that went down in this field is what sends now. A key that
-  // went down elsewhere and moved the focus here is not typed into it.
-  const typing = () => inKeydown() || Boolean(press?.eventPhase) && press.key === lastDown?.key;
+  // went down elsewhere and moved the focus here is not typed into it, however
+  // long it is held.
+  const typing = () => !heldFromElsewhere && (inKeydown() || Boolean(press?.eventPhase) && press.key === lastDown?.key);
 
   return { attach, accept, typing };
 }
