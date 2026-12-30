@@ -953,7 +953,6 @@ test.describe("shared header and footer", () => {
           environments: [{ id: "codex", name: "Codex 1", kind: "set", account_id: "codex", account_name: "Codex 1",
             via_tool: "codex", via_tool_name: "Codex", runtime: {}, tool_installed: true, projects: [] }],
           pm: { saved: false, entries: [{ environment_id: "codex" }] },
-          via_options: [],
         } });
         // SPEC #7347: the backend lists each provider with its default account.
         (window as any).__gwtHubReply({ kind: "provider_usage",

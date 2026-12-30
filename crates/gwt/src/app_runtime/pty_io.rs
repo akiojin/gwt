@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use super::window::PeerPaneCloseReply;
 
 use super::{
-    combined_window_id, AppRuntime, BackendEvent, ClientId, OutboundEvent, UserEvent,
-    WindowCloseMonitorResult, WindowProcessStatus,
+    combined_window_id, terminal_snapshot_reply, AppRuntime, BackendEvent, ClientId, OutboundEvent,
+    ProjectContext, UserEvent, WindowCloseMonitorResult, WindowProcessStatus,
 };
 
 pub(super) const REMOTE_COMMAND_RECOVERY_GRACE: Duration = Duration::from_secs(10);
@@ -965,6 +965,27 @@ impl AppRuntime {
         for id in pane_ids {
             events.extend(self.request_owner_snapshot(id, Some(client_id.to_string())));
         }
+        events
+    }
+
+    /// The screens of the named terminals of this project, for one client: a
+    /// terminal that was given another session needs its own screen only.
+    pub(crate) fn terminal_snapshot_events(
+        &mut self,
+        client_id: &str,
+        context: &ProjectContext,
+        mut ids: Vec<String>,
+    ) -> Vec<OutboundEvent> {
+        ids.sort();
+        ids.dedup();
+        ids.retain(|id| self.project_key_for_window(id) == Some(&context.project_key));
+        let mut events = Vec::new();
+        for (id, screen) in self.launch_error_screens(context) {
+            if ids.contains(&id) {
+                events.push(terminal_snapshot_reply(client_id, id, screen, None));
+            }
+        }
+        events.extend(self.client_pane_snapshot_repair_events(client_id, &ids));
         events
     }
 

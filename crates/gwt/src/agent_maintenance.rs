@@ -36,6 +36,10 @@ pub struct MaintenanceResult {
     pub after_version: Option<String>,
     pub success: bool,
     pub message: String,
+    /// The maker's installer does not give out the newest version yet: there is
+    /// nothing the person can put right.
+    #[serde(default)]
+    pub not_out_yet: bool,
 }
 
 pub fn latest_version(
@@ -285,6 +289,7 @@ pub fn run_maintenance(
         after_version: None,
         success: false,
         message: String::new(),
+        not_out_yet: false,
     };
     let Some(descriptor) = gwt_agent::builtin_agent_descriptor_for_command(agent_id) else {
         result.message = "Choose an agent from the supported catalog".into();
@@ -486,6 +491,7 @@ pub fn run_maintenance(
             // The registry can name a version its maker's installer does not
             // give out yet.
             if actual.cmp_precedence(&target).is_lt() && by_script {
+                result.not_out_yet = true;
                 return Err(format!(
                     "The installer of {} still gives {}; {} is not there yet. Try again later.",
                     descriptor.display_name, actual, target

@@ -115,11 +115,6 @@ impl LaunchWizardState {
                     supports_model_input: !models.is_empty()
                         || state.current_agent_supports_freetext_model(),
                     models,
-                    model_suggestions: if state.current_agent_supports_hermes_options() {
-                        state.hermes_choices.models_for(&state.hermes_provider)
-                    } else {
-                        Vec::new()
-                    },
                     default_model,
                     reasoning_options: state.reasoning_options_view(),
                     default_reasoning: state
@@ -147,10 +142,6 @@ impl LaunchWizardState {
         let fast_mode = self.fast_mode_enabled_for_current_agent();
         // Issue #7771: the tool stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
-        let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
-        // The section holds the model alone.
-        let show_opencode_options =
-            show_setup_form && self.current_agent_is_opencode() && !self.work_model_is_chosen();
         // Nobody picks a model or its reasoning where gwt knows the tool's
         // models (Issue #9052), so the form offers neither.
         let work_model_is_chosen = self.work_model_is_chosen();
@@ -240,11 +231,6 @@ impl LaunchWizardState {
                 .then(|| super::codex_models::ultrafast_unavailable_reason(&self.model))
                 .flatten(),
             codex_speed: self.codex_speed,
-            show_hermes_options,
-            hermes_needs_setup: show_hermes_options && self.agent_needs_configuration("hermes"),
-            show_opencode_options,
-            opencode_needs_setup: show_opencode_options
-                && self.agent_needs_configuration("opencode"),
             agent_setup: self.agent_setup_view(show_setup_form),
             safety_hooks_notice: self
                 .launch_target_is_agent()
@@ -258,17 +244,6 @@ impl LaunchWizardState {
             scheduler_pool: None,
             execution_environment: None,
             issue_plan: self.issue_plan_view(),
-            hermes_provider: self.hermes_provider.clone(),
-            hermes_provider_options: self.hermes_choices.providers.clone(),
-            hermes_model_options: self.hermes_choices.models_for(&self.hermes_provider),
-            hermes_profile: self.hermes_profile.clone(),
-            hermes_profile_options: self.hermes_choices.profiles.clone(),
-            hermes_toolsets: self.hermes_toolsets.clone(),
-            hermes_toolset_options: self.hermes_choices.toolsets.clone(),
-            hermes_skills: self.hermes_skills.clone(),
-            hermes_skill_options: self.hermes_choices.skills.clone(),
-            hermes_max_turns: self.hermes_max_turns.clone(),
-            hermes_safe_mode: self.hermes_safe_mode,
             show_branch_controls: self.wizard_mode == LaunchWizardMode::Branch
                 && if self.issue_plan_active() {
                     show_runtime_confirmation
@@ -1927,7 +1902,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         };
         let mut state = LaunchWizardState::open_start_work_with_previous_profile(
             context(branch("origin/develop"), "work/20260523-1406"),
@@ -2676,7 +2650,6 @@ mod tests {
                     docker_service: None,
                     docker_lifecycle_intent: Default::default(),
                     windows_shell: None,
-                    hermes: Default::default(),
                 },
             ))
         };
@@ -3574,7 +3547,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 

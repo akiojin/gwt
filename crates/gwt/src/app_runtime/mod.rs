@@ -1630,19 +1630,24 @@ pub fn build_frontend_sync_events(
     // reconnect replay delivers lightweight state (wizard, statuses, update)
     // before scrollback payloads, instead of burying it behind them.
     for (id, snapshot, stream_seq) in terminal_snapshots {
-        events.push(
-            OutboundEvent::reply(
-                client_id,
-                BackendEvent::TerminalSnapshot {
-                    id,
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(snapshot),
-                },
-            )
-            .with_terminal_stream_seq(stream_seq),
-        );
+        events.push(terminal_snapshot_reply(client_id, id, snapshot, stream_seq));
     }
 
     events
+}
+
+fn terminal_snapshot_reply(
+    client_id: &str,
+    id: String,
+    snapshot: Vec<u8>,
+    stream_seq: Option<u64>,
+) -> OutboundEvent {
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(snapshot);
+    OutboundEvent::reply(
+        client_id,
+        BackendEvent::TerminalSnapshot { id, data_base64 },
+    )
+    .with_terminal_stream_seq(stream_seq)
 }
 
 #[derive(Debug, Clone)]
@@ -9835,9 +9840,11 @@ impl AppRuntime {
         }
     }
 
-    /// Give every open project's Board its turn with GitHub Discussions.
+    /// Give every open project's Board its turn with GitHub Discussions, and
+    /// keep the PMs that talk directly connected.
     pub(crate) fn share_boards_of_open_projects(&self) {
         let roots = self.settled_project_roots();
+        gwt::direct_talk::host::serve(&roots);
         if roots.is_empty() {
             return;
         }
@@ -12604,7 +12611,7 @@ impl AppRuntime {
             | FrontendEvent::RecoverRestoredWindow { id, .. }
             | FrontendEvent::StopWindow { id, .. }
             | FrontendEvent::RestartWindow { id, .. }
-            | FrontendEvent::ResumeNextPoolAccount { id }
+            | FrontendEvent::ResumeNextPoolAccount { id, .. }
             | FrontendEvent::TerminalInput { id, .. }
             | FrontendEvent::LoadPmConversation { id }
             | FrontendEvent::LoadPmReports { id, .. }
@@ -13292,7 +13299,7 @@ impl AppRuntime {
             | FrontendEvent::RecoverRestoredWindow { id, .. }
             | FrontendEvent::StopWindow { id, .. }
             | FrontendEvent::RestartWindow { id, .. }
-            | FrontendEvent::ResumeNextPoolAccount { id }
+            | FrontendEvent::ResumeNextPoolAccount { id, .. }
             | FrontendEvent::TerminalInput { id, .. }
             | FrontendEvent::LoadPmConversation { id }
             | FrontendEvent::LoadPmReports { id, .. }
@@ -13550,6 +13557,9 @@ impl AppRuntime {
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));
                 events
+            }
+            FrontendEvent::LoadTerminalSnapshots { ids } => {
+                self.terminal_snapshot_events(&client_id, context, ids)
             }
             FrontendEvent::ProjectViewReady {
                 generation,
@@ -14719,7 +14729,7 @@ impl AppRuntime {
             // only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
             FrontendEvent::SchedulerRequeue { issue_number } => {
-                let reason = "operator requeue from Issues surface";
+                let reason = gwt::scheduler::PUT_BACK_TO_GO_ON;
                 let publication = self.publish_project_scheduler_control(
                     context,
                     serde_json::json!({
@@ -15153,6 +15163,19 @@ impl AppRuntime {
         events
     }
 
+    /// What the terminals of this project show whose agent never started.
+    pub(crate) fn launch_error_screens(&self, context: &ProjectContext) -> Vec<(String, Vec<u8>)> {
+        let details = self.launch_error_terminal_details.iter();
+        details
+            .filter(|(id, _)| {
+                self.project_key_for_window(id) == Some(&context.project_key)
+                    && !self.runtimes.contains_key(*id)
+                    && self.window_status(id) == Some(WindowProcessStatus::Error)
+            })
+            .map(|(id, detail)| (id.clone(), Self::launch_error_terminal_bytes(detail)))
+            .collect()
+    }
+
     pub(crate) fn frontend_project_sync_events(
         &mut self,
         client_id: &str,
@@ -15208,19 +15231,8 @@ impl AppRuntime {
             .collect::<std::collections::HashSet<_>>();
         // Live projections contain only the visible grid. Request the owner's
         // semantic history instead of replacing xterm's scrollback with it.
-        let mut terminal_snapshots = Vec::new();
-        for (id, detail) in &self.launch_error_terminal_details {
-            if self.project_key_for_window(id) == Some(&context.project_key)
-                && !runtime_snapshot_ids.contains(id)
-                && self.window_status(id) == Some(WindowProcessStatus::Error)
-            {
-                terminal_snapshots.push((
-                    id.clone(),
-                    Self::launch_error_terminal_bytes(detail),
-                    None,
-                ));
-            }
-        }
+        let screens = self.launch_error_screens(context).into_iter();
+        let terminal_snapshots = screens.map(|(id, screen)| (id, screen, None)).collect();
 
         let mut events = build_frontend_sync_events(
             client_id,

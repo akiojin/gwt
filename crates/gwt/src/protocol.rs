@@ -525,6 +525,11 @@ pub enum FrontendEvent {
         observation_token: String,
     },
     FrontendReady,
+    /// frontend-protocol FR-089: the screens of these terminals, and nothing
+    /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].
+    LoadTerminalSnapshots {
+        ids: Vec<String>,
+    },
     ProjectClientAttention {
         visible: bool,
         focused: bool,
@@ -1782,6 +1787,9 @@ pub enum FrontendEvent {
     },
     ResumeNextPoolAccount {
         id: String,
+        /// The account the person chose, of those the view names.
+        #[serde(default)]
+        account_id: Option<String>,
     },
     PoolAccountLoginInput {
         login_id: String,
@@ -3579,6 +3587,9 @@ pub struct SupportedAgentView {
     pub available_version: Option<String>,
     pub update_check_error: Option<String>,
     pub update_available: bool,
+    /// Why the automatic update to `available_version` failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_failure: Option<String>,
     pub up_to_date: bool,
     /// What was chosen for this tool alone; without it the tool follows the
     /// choice for all tools (tools-and-accounts FR-039).
@@ -3867,9 +3878,9 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
-    /// The account it goes on with when a person asks for another one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_account_id: Option<String>,
+    /// The accounts a person can have it go on with, in the order of use.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_account_ids: Vec<String>,
     /// The task it works on, and the project that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_number: Option<u64>,
@@ -4071,17 +4082,6 @@ pub struct ExecutionEnvironmentView {
     pub delete_impact: Option<PoolAccountDeletionImpact>,
 }
 
-/// One account and tool pair the Add screen offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ExecutionEnvironmentViaOptionView {
-    pub account_id: String,
-    pub via_tool: String,
-    pub via_tool_name: String,
-    /// Why this pair cannot be registered, when it cannot.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_reason: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectExecutionEnvironmentView {
     pub environment_id: String,
@@ -4175,7 +4175,6 @@ pub struct ExecutionEnvironmentsView {
     pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
-    pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
     pub pm: PmExecutionEnvironmentsView,
     pub agent_priorities:
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
@@ -4848,6 +4847,10 @@ pub enum BackendEvent {
     },
     PoolAccountLoginFinished {
         login_id: String,
+        /// The account of the list that this sign-in belongs to. The new one
+        /// was not kept.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        already_added: Option<String>,
     },
     /// What a look at a local model's server found, or why there is nothing.
     ModelServerLook {

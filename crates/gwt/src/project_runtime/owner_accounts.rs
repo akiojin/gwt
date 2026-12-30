@@ -372,6 +372,15 @@ const ACCOUNT_READ_RETRY: time::Duration = time::Duration::minutes(1);
 
 const LIMIT_DETAIL: &str = "Agent requires provider recovery";
 
+/// The account a person asked for, or without one the first other account.
+fn asked_for_by_hand<'a>(
+    mut signed_in: impl Iterator<Item = &'a str>,
+    current: &str,
+    chosen: Option<&str>,
+) -> Option<&'a str> {
+    signed_in.find(|account| *account != current && chosen.is_none_or(|chosen| *account == chosen))
+}
+
 fn next_account_check(reset: Option<UtcTimestamp>, now: UtcTimestamp) -> UtcTimestamp {
     let recheck = now + ACCOUNT_RECHECK;
     reset.map_or(recheck, |reset| reset.min(recheck))
@@ -390,6 +399,8 @@ struct SwitchRequest {
     refusal: Option<crate::SchedulerFailure>,
     /// The tool has no second account, so only another tool can go on.
     no_other_account: bool,
+    /// The account the person chose. A limit that comes first keeps it.
+    chosen: Option<String>,
 }
 
 struct RetiredAccountPane {
@@ -493,6 +504,7 @@ impl OwnerState {
         id: &str,
         incarnation: u64,
         deleted: Option<&str>,
+        chosen: Option<String>,
     ) -> Result<(), String> {
         let runtime = self.exact(id, incarnation)?;
         let agent = runtime
@@ -511,6 +523,9 @@ impl OwnerState {
         let state = self.account_switches.entry(id.into()).or_default();
         if let Some(request) = &mut state.request {
             request.account_deleted |= deleted.is_some();
+            if request.selected.is_none() {
+                request.chosen = chosen.or(request.chosen.take());
+            }
         } else {
             state.request = Some(SwitchRequest {
                 incarnation,
@@ -522,6 +537,7 @@ impl OwnerState {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen,
             });
             state.next_check = None;
             state.replay = None;
@@ -599,12 +615,16 @@ impl OwnerState {
             .as_deref()
             .and_then(UtcTimestamp::parse_rfc3339)
             .filter(|reset| *reset > now);
-        state.attempts.record_limit(&account_id, resets_at);
+        state.attempts.record_limit(&account_id, resets_at, now);
         // The limit replaces a request that waited because its account is gone.
         let account_deleted = state
             .request
             .as_ref()
             .is_some_and(|request| request.incarnation == incarnation && request.account_deleted);
+        // Who chose an account shortly before the limit still goes there.
+        let chosen = (state.request.take())
+            .filter(|request| request.incarnation == incarnation)
+            .and_then(|request| request.chosen);
         state.request = Some(SwitchRequest {
             incarnation,
             account_id,
@@ -615,6 +635,7 @@ impl OwnerState {
             read_failed: false,
             refusal: Some(failure.clone()),
             no_other_account,
+            chosen,
         });
         state.next_check = None;
         state.replay_incarnation = None;
@@ -1122,20 +1143,34 @@ impl OwnerState {
             self.end_stopped_wait(id);
             return;
         }
-        let signed_in = pool.signed_in.iter().map(String::as_str);
-        // An explicit request looks at the configured priority. A quota
-        // refusal instead walks forward from the account that was refused.
-        request.selected = match request.reason {
-            AccountSwitchReason::Manual => signed_in
-                .clone()
-                .find(|account| *account != request.account_id),
-            AccountSwitchReason::RateLimit => {
-                state
-                    .attempts
-                    .next_account(signed_in.clone(), &request.account_id, now)
-            }
+        if state.attempts.lacks_a_reset() {
+            use gwt_core::usage::account_limits::{account_limits_path, read_account_limits};
+            let limits = read_account_limits(&account_limits_path());
+            state.attempts.learn_resets(&limits);
         }
-        .map(str::to_owned);
+        let signed_in = pool.signed_in.iter().map(String::as_str);
+        // An explicit request goes to the account it names, or else looks at the
+        // configured priority. A quota refusal instead walks forward from the
+        // account that was refused.
+        request.selected = match request.reason {
+            AccountSwitchReason::Manual => asked_for_by_hand(
+                signed_in.clone(),
+                &request.account_id,
+                request.chosen.as_deref(),
+            )
+            .map(str::to_owned),
+            AccountSwitchReason::RateLimit => {
+                let next = |pool: Vec<&str>| {
+                    let next = state.attempts.next_account(pool, &request.account_id, now);
+                    next.map(str::to_owned)
+                };
+                // The account the person chose first, while it has room.
+                let chosen = signed_in
+                    .clone()
+                    .filter(|account| Some(*account) == request.chosen.as_deref());
+                next(chosen.collect()).or_else(|| next(signed_in.clone().collect()))
+            }
+        };
         let missing_conversation = request.account_deleted
             && state.retired.is_none()
             && !(request.reason == AccountSwitchReason::RateLimit
@@ -1931,7 +1966,7 @@ mod tests {
         let now = "2026-12-25T00:00:00Z".parse().unwrap();
         let next = |accounts: &[super::Account], current: &str| {
             let mut attempt = super::PoolSwitchAttempt::default();
-            attempt.record_limit(current, None);
+            attempt.record_limit(current, None, now);
             let pool = candidates(accounts, current, RateLimit);
             attempt
                 .next_account(pool.iter().map(String::as_str), current, now)
@@ -2071,7 +2106,7 @@ mod tests {
         // goes on where it was once that account has room again.
         let reset = "2026-12-26T05:00:00Z".parse().unwrap();
         let mut attempt = super::PoolSwitchAttempt::default();
-        attempt.record_limit("pro", Some(reset));
+        attempt.record_limit("pro", Some(reset), now);
         let pool: Vec<_> = accounts[..2]
             .iter()
             .map(|account| account.id.as_str())
@@ -2209,10 +2244,13 @@ mod tests {
                         evidence: None,
                     }),
                     no_other_account,
+                    chosen: None,
                 }),
                 ..Default::default()
             };
-            switch.attempts.record_limit("used", Some(reset));
+            switch
+                .attempts
+                .record_limit("used", Some(reset), super::UtcTimestamp::now());
             state.account_switches.insert("pane".into(), switch);
             // The answer to a switch by hand that the limit overtook. It lists
             // an account that is billed by its API key, which no limit takes.
@@ -2329,6 +2367,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_person_chooses_among_three_accounts() {
+        let to = |chosen| super::asked_for_by_hand(["a", "b", "c"].into_iter(), "a", chosen);
+        assert_eq!(to(None), Some("b"));
+        assert_eq!(to(Some("c")), Some("c"));
+        // It was signed out, or the agent is on it by now.
+        assert_eq!(to(Some("d")), None);
+        assert_eq!(to(Some("a")), None);
+    }
+
     /// An agent that goes on by itself is not moved for a limit it no longer
     /// waits for.
     #[test]
@@ -2347,6 +2395,7 @@ mod tests {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen: None,
             }),
             ..Default::default()
         };
@@ -2421,6 +2470,7 @@ mod tests {
                         read_failed: false,
                         refusal: None,
                         no_other_account: false,
+                        chosen: None,
                     }),
                     ..Default::default()
                 },
@@ -2513,6 +2563,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 ..Default::default()
             },
@@ -2569,6 +2620,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 ..Default::default()
             },
@@ -2712,6 +2764,28 @@ mod tests {
         assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
         let replay = state.account_switches["pane"].replay.as_deref();
         assert_eq!(replay, Some("Please continue the work.\r"));
+
+        // The limit comes before the turn ends after which it was to move: it
+        // still goes to the account the person chose, not to the next one.
+        state.account_switches.clear();
+        state
+            .request_account_switch("pane", 1, None, Some("chosen".into()))
+            .unwrap();
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        state.runtimes.get_mut("pane").unwrap().hook_status =
+            Some(super::WindowProcessStatus::Idle);
+        state.input_jobs += 1;
+        let pool = super::AccountPoolProbe {
+            asked_for: gwt_agent::AccountSwitchReason::RateLimit,
+            signed_in: vec![plan.id.clone(), "next".into(), "chosen".into()],
+            missing_model: None,
+            other_environments: Vec::new(),
+            other_tool_is_free: false,
+            task_is_over: false,
+        };
+        state.account_pool_probed("pane", 1, Ok(pool));
+        let request = state.account_switches["pane"].request.as_ref().unwrap();
+        assert_eq!(request.selected.as_deref(), Some("chosen"));
     }
 
     /// agent-interruption-lifecycle FR-084: a limit opens its menu a moment
@@ -2720,8 +2794,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn words_sent_into_the_menu_of_a_limit_go_to_the_next_account() {
-        use super::super::super::events::{OwnerReply, QUESTION_ON_SCREEN};
+        use super::super::super::events::{OwnerCommand, OwnerReply, QUESTION_ON_SCREEN};
         use super::super::tests::unbound_fixture;
+        use super::super::OwnerMessage;
         use super::{InputCapture, Instant, UtcTimestamp, GO_ON};
         use gwt_terminal::pty::CREDITS_ARE_ASKED_FOR;
         let root = tempfile::tempdir().unwrap();
@@ -2747,11 +2822,12 @@ mod tests {
             credential_home: home,
             owner_identity: None,
         });
-        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let (mut state, receiver, _handle) = super::super::owner_fixture(root.path());
         let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         state
             .install_pane("pane".into(), 1, pane, current.clone())
             .unwrap();
+        state.register_owner_writer("pane").unwrap();
         let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
         agent.active.agent_id = "codex".into();
         agent.feedback = None;
@@ -2777,6 +2853,55 @@ mod tests {
             answer
         };
 
+        // The menu opens between the words and their Enter. The agent did not
+        // get them, so they go on as if the menu had been there before.
+        const ASKED: &str = "What is left to do?";
+        let (reply, mut asked) = tokio::sync::oneshot::channel::<OwnerReply>();
+        let request = super::super::super::events::OwnerRequest {
+            command: OwnerCommand::SendInput {
+                id: "pane".into(),
+                incarnation: 1,
+                text: format!("{ASKED}\r"),
+            },
+            project_key: state.project_key.clone(),
+        };
+        state.request(request, reply);
+        let screen = state.runtimes["pane"].pane.clone();
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        loop {
+            let mut pane = screen.lock().unwrap();
+            if pane.screen().contents().contains(ASKED) {
+                pane.process_bytes("\x1b[2J\x1b[HWhat do you want to do?\r\n\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Add funds to continue with usage credits\r\n\r\nEnter to confirm".as_bytes());
+                break;
+            }
+            drop(pane);
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+            assert!(Instant::now() < deadline, "the terminal shows the words");
+            std::thread::yield_now();
+        }
+        loop {
+            let message = gwt_core::test_support::recv_event(&receiver, "the write ends");
+            if let OwnerMessage::InputWritten {
+                reply,
+                result,
+                input,
+            } = message
+            {
+                state.input_jobs -= 1;
+                assert!(result.is_err(), "Enter is not for the menu");
+                state.finish_input(reply, result, input);
+                break;
+            }
+        }
+        assert!(asked.try_recv().is_err(), "it waits for the limit");
+        assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
+        assert_eq!(asked.try_recv().unwrap().unwrap()["ok"], true);
+        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
+        assert_eq!(replay(&state).as_deref(), Some(ASKED));
+        state.account_switches.clear();
+        screen.lock().unwrap().process_bytes(b"\x1b[2J\x1b[H");
+
         // The words come first and the limit right after: nobody is told that
         // they were refused, and nothing holds the move back.
         let mut first = refuse(&mut state, "How far is it?\r", CREDITS_ARE_ASKED_FOR);
@@ -2790,7 +2915,6 @@ mod tests {
             .is_none_or(|switch| switch.input_writes == 0));
         assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
         assert_eq!(first.try_recv().unwrap().unwrap()["ok"], true);
-        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
         assert_eq!(replay(&state).as_deref(), Some("How far is it?"));
 
         // The limit is known by now, and any menu is the one of it.
@@ -2880,6 +3004,7 @@ mod tests {
                 evidence: None,
             }),
             no_other_account: false,
+            chosen: None,
         };
         let retire = |state: &mut super::OwnerState| {
             state.account_switches.insert(
@@ -2975,6 +3100,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 retired: Some(super::RetiredAccountPane {
                     source: gwt_agent::Session::new(
@@ -3251,6 +3377,7 @@ mod tests {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen: None,
             }),
             replay: replay.map(str::to_owned),
             ..Default::default()

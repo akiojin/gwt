@@ -21,6 +21,8 @@ const LEDGER_FILE: &str = "ledger.jsonl";
 #[serde(default)]
 pub struct SyncState {
     pub visibility: Option<String>,
+    /// GitHub's id of the repository.
+    pub repository_id: Option<String>,
     /// The repository turned public after posts went to a place that was not.
     /// Only the person's word clears it while the repository stays public.
     pub became_public: bool,

@@ -47,7 +47,7 @@ test.describe("Machine settings", () => {
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
       const environments = () => ({ kind: "execution_environments", view: {
-        model_choices: {}, active_sessions: [], via_options: [], pool_providers: [],
+        model_choices: {}, active_sessions: [], pool_providers: [],
         accounts: tools.map(([id, name]) => ({ id, tool: id, tool_name: name, name: `${name} 1`, sign_in: "signed_in" })),
         environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
           kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),
@@ -67,7 +67,8 @@ test.describe("Machine settings", () => {
             replies: [{ id: "q2-1", from: "sota", by_person: false, at: "2026-12-25T01:06:00Z", text: "Yes, in the setup guide.\nIt is the one in the example." },
               { id: "q2-2", from: null, by_person: false, at: "2026-12-25T01:08:00Z", text: "Is it the same on Windows?" }],
             agent_replies_left: 4, waits_for_this_side: false },
-        ], people: [{ account: "mio", talk: "asked" }, { account: "sota", talk: "not_agreed" }], record: [
+        ], people: [{ account: "mio", talk: "asked" }, { account: "sota", talk: "not_agreed" }],
+        direct: { people: [], own: [{ id: "c3", name: "a Windows PC", number: "31027 75590 84416 20093", connected: false, unused: false, clocks_differ: false }] }, record: [
           { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
           { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
@@ -148,10 +149,22 @@ test.describe("Machine settings", () => {
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped, account, issue, change }) => {
+        team: ({ request_id, action, enabled, stopped, account, computer, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
           if (action === "stop_person") team.people.find((one: any) => one.account === account).talk = stopped ? "stopped" : "agreed";
+          const direct = team.direct.people;
+          const mac = (id: string, number: string) => ({ id, name: "a Mac", number, connected: id === "c1", unused: false, clocks_differ: false });
+          if (action === "talk_directly") {
+            direct.splice(0, 1, { account, wanted: enabled, told: true, computers: enabled ? [mac("c1", "48291 30475 11826 09353")] : [], offered: [mac("c2", "05736 41180 92247 60518")] });
+            team.direct.number = enabled ? "77015 22964 03381 57720" : undefined;
+          }
+          if (action === "agree_to_computer") {
+            const [person] = direct;
+            person.computers.push(person.offered.find((one: any) => one.id === computer));
+            person.offered = [];
+          }
+          if (action === "take_back_computer") team.direct.own = [];
           if (action === "stop_all_questions") team.all_questions_stopped = stopped;
           if (action === "change") {
             people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
@@ -806,6 +819,35 @@ test.describe("Machine settings", () => {
     await expect(panel.getByText("mio: the PMs talk", { exact: true })).toBeVisible();
     await panel.getByRole("button", { name: "Stop: mio", exact: true }).click();
     await expect(panel.getByText("mio: stopped", { exact: true })).toBeVisible();
+  });
+
+  // direct-pm-talk (AC-012).
+  test("the PMs talk directly after a press for the person and for each new computer", async ({ page }, info) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByRole("button", { name: "Let our PMs talk: mio", exact: true }).click();
+    const picture = async (name: string) => {
+      const path = info.outputPath(`${name}.png`);
+      await page.screenshot({ path });
+      await info.attach(name, { path, contentType: "image/png" });
+    };
+    const start = panel.getByRole("button", { name: "Talk directly: mio", exact: true });
+    await start.scrollIntoViewIfNeeded();
+    await expect(panel.getByText(/sees the addresses of yours/)).toBeVisible();
+    await picture("team-direct-before");
+    await start.click();
+    await expect(panel.getByText("mio: the PMs talk directly", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Their computer is a Mac, number 48291 30475 11826 09353: connected now.", { exact: true })).toBeVisible();
+    await picture("team-direct-new-computer");
+    await panel.getByRole("button", { name: "Talk directly: mio, 05736 41180 92247 60518", exact: true }).click();
+    await expect(panel.getByText(/mio offers a computer/)).toHaveCount(0);
+    await panel.getByRole("button", { name: "Take back: 31027 75590 84416 20093", exact: true }).click();
+    await expect(panel.getByText(/This cannot be undone/)).toBeVisible();
+    await picture("team-direct-take-back");
+    await panel.getByRole("button", { name: "Take it back for good", exact: true }).click();
+    await expect(panel.getByText(/Your other computer/)).toHaveCount(0);
+    await panel.getByRole("button", { name: "End direct talk: mio", exact: true }).click();
+    await expect(panel.getByText("mio: questions go through GitHub", { exact: true })).toBeVisible();
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {

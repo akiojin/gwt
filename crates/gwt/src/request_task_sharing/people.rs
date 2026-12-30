@@ -83,11 +83,11 @@ fn change(root: &Path, change: impl FnOnce(&mut Saved) -> bool) -> io::Result<()
 }
 
 /// This person's account, as it was known last.
-pub(super) fn me(root: &Path) -> Option<String> {
+pub(crate) fn me(root: &Path) -> Option<String> {
     load(root).ok()?.me
 }
 
-pub(super) fn remember_me(root: &Path, me: &str) {
+pub(crate) fn remember_me(root: &Path, me: &str) {
     if self::me(root).as_deref() == Some(me) {
         return;
     }
@@ -144,7 +144,7 @@ fn agreed(card: &DecisionItem) -> bool {
 
 /// What cannot be read counts as stopped: it lets nobody in, and nothing goes
 /// out to somebody the person may have stopped.
-pub(super) fn talk(root: &Path, account: &str) -> Talk {
+pub(crate) fn talk(root: &Path, account: &str) -> Talk {
     let read = || -> io::Result<Talk> {
         let said = load(root)?
             .people
