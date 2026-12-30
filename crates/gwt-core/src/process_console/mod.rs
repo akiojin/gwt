@@ -41,7 +41,7 @@ pub use kind::{ParseProcessKindError, ProcessKind};
 pub use line::{
     ProcessConsoleScope, ProcessConsoleScopeGuard, ProcessLine, ProcessLinePart, ProcessStream,
 };
-pub use redact::{redact_line, REDACTED};
+pub use redact::{console_text, redact_line, REDACTED};
 pub use runner_probe_guard::{
     forbid_real_package_runner_probes_for_tests, real_package_runner_probe_denial,
     real_package_runner_probes_forbidden, ALLOW_REAL_RUNNER_PROBE_MARKER,

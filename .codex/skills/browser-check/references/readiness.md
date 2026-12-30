@@ -123,3 +123,24 @@
    bash scripts/run-visual-tests.sh terminal-grid-responsiveness-live.spec.ts \
      --grep 'Issue #8043' --workers=1 --headed
    ```
+
+4. To look at the screen yourself and act on it step by step, use the browser
+   tools of the pinned Playwright from the terminal. They need no plugin and no
+   MCP server. Each call prints the page or its elements with a `ref` to click.
+
+   ```bash
+   pw() { npx --yes "playwright@$(tr -d '[:space:]' < scripts/playwright-version.txt)" cli "$@"; }
+   pw open --browser=chromium "$(head -n 1 "$URL_FILE")"
+   pw snapshot                    # elements and their refs
+   pw click e42
+   pw set-color-scheme dark
+   pw screenshot --filename="$CHECK_HOME/settings-dark.png"
+   pw console error               # must be empty
+   pw close
+   ```
+
+   Open the picture and look at it; a snapshot does not show the layout. An open
+   page holds the browser session, so the keeper is not needed until `pw close`.
+   Install the browser once with `bash scripts/install-playwright-browsers.sh browsers`.
+   This is for looking. A check that has to hold later belongs in
+   `crates/gwt/playwright/tests/`.
