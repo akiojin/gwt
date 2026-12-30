@@ -465,8 +465,8 @@ test("a key gwt found is off until it is turned on, and says which key it is", (
   assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
   assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
   assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
-  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^gwt starts new work here only when nothing else has room/);
-  assert.equal(row({ accounts_only_new_work_takes: ["codex"] }).detail, "Used only when nothing else has room");
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Tasks start here only when nothing else has room/);
+  assert.equal(row({ accounts_only_new_work_takes: ["codex"] }).detail, "Tasks use it only when nothing else has room");
   assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
 });
 

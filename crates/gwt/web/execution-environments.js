@@ -358,8 +358,8 @@ const PLAN_PAGES = {
 
 // A key that was on before the update costs no more by the update alone, until
 // the person turns it off and on (tools-and-accounts FR-053).
-const LAST_RESORT = "gwt starts new work here only when nothing else has room, and moves no running work here. Turn it off and on to use it like the others";
-const LAST_RESORT_IN_THE_LIST = "Used only when nothing else has room";
+const LAST_RESORT = "Tasks start here only when nothing else has room, and running ones do not move here. Turn it off and on to use it like the others";
+const LAST_RESORT_IN_THE_LIST = "Tasks use it only when nothing else has room";
 // One that somebody signed in to outside gwt (tools-and-accounts FR-051).
 const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
 
