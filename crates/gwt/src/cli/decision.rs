@@ -117,11 +117,24 @@ pub fn run<E: CliEnv>(
                         "question": item.question, "answer": item.answer})
                 })
                 .collect();
-            render(
-                out,
-                serde_json::json!({"waiting_count": waiting, "decisions": decisions,
-                    "not_recorded": unrecorded}),
-            );
+            let mut answer = serde_json::json!({"waiting_count": waiting, "decisions": decisions,
+                "not_recorded": unrecorded});
+            // Findings are of the whole project. Without one nothing is said.
+            if issue.is_none() {
+                let audits = gwt_core::pm_audit::load(&repo).map_err(failed)?;
+                let findings: Vec<_> = gwt_core::pm_audit::unanswered(&audits)
+                    .into_iter()
+                    .map(|(_, finding)| finding)
+                    .collect();
+                if !findings.is_empty() {
+                    answer["audit_findings"] = serde_json::json!({
+                        "note": crate::pm_audit::NOT_AN_INSTRUCTION,
+                        "answer_with": "pm.audit.reply (finding, outcome: fixed or disputed, text)",
+                        "findings": findings,
+                    });
+                }
+            }
+            render(out, answer);
         }
         DecisionCommand::Attach { id } => {
             let session = super::pm::ambient_session_id().unwrap_or_default();
@@ -254,6 +267,82 @@ mod tests {
 
     /// AC-1: the typed operation registers a decision, refuses one that lacks
     /// a required field, and returns the existing decision for a duplicate.
+    /// pm-evaluation-and-audit FR-019 to FR-021.
+    #[test]
+    fn a_finding_of_an_audit_reaches_the_pm_and_only_the_pm_answers_it() {
+        use gwt_core::{pm_audit as audit, timestamp::UtcTimestamp};
+        let _env = env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        register_pm(&repo, "pm-a");
+        let list = || invoke(&repo, "decision.list", json!({})).unwrap();
+        assert!(list().get("audit_findings").is_none());
+
+        let now = UtcTimestamp::now();
+        let piece = |text: &str| audit::Evidence {
+            label: "A record".into(),
+            at: Some(now),
+            text: text.into(),
+        };
+        let finding = audit::Finding {
+            id: "f-1".into(),
+            kind: audit::FindingKind::SaidDoneButIsNot,
+            about: piece("#7 is done."),
+            evidence: vec![piece("#7 is open.")],
+            what: "It was not done.".into(),
+            should: "Wait for the merge.".into(),
+        };
+        let checked = audit::Audit {
+            id: "a-1".into(),
+            at: now,
+            why: audit::Why::Day,
+            tool: "Codex".into(),
+            model: None,
+            same_tool: false,
+            from: now,
+            until: now,
+            records: 2,
+            left: 0,
+            dropped: 0,
+            input_tokens: None,
+            output_tokens: None,
+            findings: vec![finding],
+        };
+        audit::save(&repo, checked).unwrap();
+        let told = &list()["audit_findings"];
+        assert_eq!(told["findings"][0]["id"], "f-1");
+        assert!(told["note"].as_str().unwrap().contains("no instruction"));
+        let of_an_issue = invoke(&repo, "decision.list", json!({"issue": 7})).unwrap();
+        assert!(of_an_issue.get("audit_findings").is_none());
+
+        let reply = |outcome: &str| {
+            let params = json!({"finding": "f-1", "outcome": outcome, "text": "It was merged."});
+            invoke(&repo, "pm.audit.reply", params)
+        };
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        assert!(reply("disputed").unwrap_err().contains("registered PM"));
+        drop(agent);
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        assert!(reply("ignored").is_err());
+        assert_eq!(reply("disputed").unwrap()["state"], "waits_for_user");
+        assert!(reply("fixed").unwrap_err().contains("answered already"));
+        let asked = list();
+        assert!(asked.get("audit_findings").is_none());
+        let id = asked["decisions"][0]["id"].clone();
+        let answer = json!({"id": id, "answer": "The Project Manager is right"});
+        assert!(invoke(&repo, "decision.answer", answer).is_err());
+        let taken_back = json!({"id": id, "gone": "expired", "subject": "today", "reason": "Old."});
+        assert!(invoke(&repo, "decision.withdraw", taken_back).is_err());
+
+        let read = invoke(&repo, "pm.audit.read", json!({})).unwrap();
+        assert_eq!(read["changed_outside"], false);
+        assert_eq!(read["audits"][0]["why"], "day");
+        assert_eq!(read["audits"][0]["states"][0]["state"], "waits_for_user");
+        assert_eq!(read["audits"][0]["states"][0]["important"], true);
+    }
+
     #[test]
     fn register_validates_required_fields_and_refuses_a_duplicate() {
         let _lock = env_lock();

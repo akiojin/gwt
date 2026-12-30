@@ -1,6 +1,3246 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.187.0] - 2026-12-29
+
+### Bug Fixes
+
+- **docker:** 複数 worktree 同時起動時のホストポート競合を回避する (#3032)
+- **pane:** Refuse stalled peer close after its requester disconnects
+- **owner:** Release PTY descriptors when an agent retirement fails
+- **work:** Keep compacted Work state when the owner bleed repair refolds (#8121)
+- **core:** Session-bound の更新で snapshot 後の current.json の変更を検知して拒否する (#8108)
+- **verify:** Pre-pr の CI 対応確認が仕様だけの変更の省略条件を受け付ける
+- **docker:** Compose のホストポート振り替えが明示設定と他の公開ポートを尊重する (#8355)
+- **gwt:** 拒否された close の間に届いた終了完了を再送する (#8355)
+- **git:** Persist negative cleanup readiness verdicts (#8121)
+- **runtime:** Share Active Work projection dependencies (#8121)
+- **runtime:** Persist Work event bucket scan snapshots (#8121)
+- **runtime:** Reuse Active Work projection dependency manifest (#8121)
+- **runtime:** Short-circuit unchanged Work event groups via sidecar group record (#8121)
+- **runtime:** Short-circuit Work event group scans by sidecar record (#8121)
+- **runtime:** Short-circuit flat Work event stores by group record (#8121)
+- **runtime:** Batch merge verdict stores and salvage merged readiness across base advances (#8121)
+- **web:** Defer xterm creation for terminal windows no pane shows (#8121)
+- **web:** Render live log bursts once per frame (#8121)
+- **runtime:** Keep transient launch shells out of restored workspaces (#8121)
+- **runtime:** Reduce repeated work during project startup (#8121)
+- **runtime:** Suppress unchanged issues inbox broadcasts (#8121)
+- **runtime:** Pace agent roster rebuilds triggered by session writes (#8121)
+- **issues:** Upgrade legacy generations during monitor refresh (#8121)
+- **verify:** 検証の E2E 証跡取得を既定で Headless にする（#8121）
+- **verify:** Count headless Chromium passes as local browser evidence (#8121)
+- **work:** Keep paused shell history stable across projection refreshes (#8121)
+- **work:** Verify live file identities before replaying cached events (#8121)
+- **transport:** Keep the agent pane on its scoped text stream (#8121)
+- **work:** Register shell work after accepted start-work launches (#8121)
+- **work:** Retain board links only for the paused work (#8121)
+- **work:** Republish a rebuild's loaded sources after a Works conflict (#8121)
+- **work:** Bind the close log fingerprint record to the log it described (#8121)
+- **runtime-gc:** Reclaim the bridge companions of a dead session sidecar (#8121)
+- **work:** Keep compacted Work state when the owner bleed repair refolds (#8121)
+- **work:** Open the retired source list readable so Windows can lock it (#8121)
+- **index:** Rebuild runner に呼び出しスレッドの HOME pin を渡す (#4072)
+- **process:** Windows resolver が呼び出しスレッドの env pin を解決に使う (#4072)
+- **process:** Tokio adapter の子へも呼び出しスレッドの env pin を渡す (#4072)
+- **test:** テスト process が起動元エージェント窓の marker を受け取らないようにする (#4072)
+- **test:** Owner fixture が hot path の制御期限を worker へ運ぶ (#4072)
+- **gui:** PM チャットで Send したら会話欄を一番下へ移動し、続く返答にも追従する (#8510)
+- **gui:** Agents 画面の PM 状態を pm_status から決まる 1 行にまとめ、停止中に巡回中と出さない (#8511)
+- **gui:** Agents 画面の重複表示（行の統計・Running 件数・設定の入口・Reload profile）を 1 か所にまとめる (#8512)
+- **gui:** Agents 画面の PM プロファイル表示と数値（capacity・未計測）を実際の値と意味に合わせる (#8513)
+- **gui:** Agents 画面の無効ボタンに理由を出し、唯一の PM の Delete を最初から無効にする (#8514)
+- **monitor:** Back off further when a launch preparation failure repeats (#8121)
+- **gui:** 状態行と Agents・Settings の時刻と ID を読める形で出す（ISO 時刻・全文ハッシュを出さない） (#8515)
+- **gui:** ステータス行を 1 行に収め、Agent errors と通知のエラーを区別する (#8516)
+- **pm:** PM 状態の読み取りでマシン共通ロックと fsync を取らない (#8551)
+- **agents:** 新しい gwt が書いた registry を読むと、更新を促して止まり上書きしない (#8551)
+- **agents:** PM の帰属が合わなくても Agents の一覧を出す (#8551)
+- **storage:** Clean up interrupted project state writes on startup
+- **pm:** Recover execution ledgers and work events after a move
+- **monitor:** Release settled claims and preserve blocks on fence replay
+- **monitor:** Retire matching claim identity on scan proposal replay
+- **agents:** 起動数の上限を Issues からの起動にだけ掛ける (#8551)
+- **agents:** Machine admission の Manual 上限の拒否を空き待ちとして再試行する (#8551)
+- **issues:** Machine admission の Manual 上限の拒否を試行に数えない (#8551)
+- **agent:** Isolate Claude histories and bind resume to the saved account
+- **agent:** Preserve explicit launch intent and bound lifecycle workers
+- **agent:** Revalidate lifecycle state before applying delayed results
+- **agent:** Resolve default Claude history from the enrolled home
+- **issues:** Claim 取得が阻まれたときは即時の再走査を要求しない (#8559)
+- **execution:** 作り直し後の Completed 世代が旧 Session 記録の有無によらず後継を作れるようにする (#8582)
+- **playwright:** Owner 終了待ちで /proc 読み取りの ESRCH を不在として扱う (#8581)
+- **agent:** Compare borrowed mirror fingerprints before rollback
+- **agent:** Fence converted projects and restore absent legacy files
+- **agent:** Preserve PM identity across roster commits and recovery
+- **agent:** Preserve initial Board launches with policy-only PM settings
+- **agent:** Verify restart ownership and preserve repair and delivery outcomes
+- **pm:** Borrow review evidence while hashing repair state
+- **pm:** 読めない PM レポート journal の取り込み失敗を入力が変わるまで繰り返さない (#8602)
+- **pm:** Digest が一致しない PM レポート journal の行を明示して読み飛ばす (#8602)
+- **search:** 索引側でも digest が一致しない PM レポート journal の行を明示して読み飛ばす (#8612)
+- **search:** PM 決定カードの選択肢を索引側でも4個まで受け付ける (#8619)
+- **ci:** 取得元を復元できない runner で apt の候補なし失敗を即時再試行しない (#8507)
+- **pm:** 再開できない PM の案内を現在の再起動操作に更新する (#8623)
+- **agent:** Claude 既定ホームでの再ログイン時に会話の所有者を照合する (#8574)
+- **agent:** Claude の再開直前に会話所有者を照合する
+- **pm:** 再開できない登録済み PM を自動で起動し直す (#8623)
+- **pm:** 会話のアカウントが記録されていない Claude の PM は新しい会話で起動し直す (#8623)
+- **monitor:** 無人着手をホストのキューに限定しマージを CI に委ねる
+- **monitor:** 記録のない Issue PR の判定を保留し再起動と停止時の解除を区別する
+- **monitor:** モード再有効化後も停止時に保存した解除要求を保持する
+- **issues:** SPEC を本文で識別しフェーズ用ラベルの制御を廃止する
+- **release:** SPEC ヘッダーと移行元の記録で自動クローズ対象から除外する
+- **pm:** PM の状態が届くまでの欄を読み込み中と表示し、最初の状態の遅れをログに出す (#8639)
+- **monitor:** 起動直前の照合で担当者を候補選択と同じ方法で解決する (#7859)
+- **agents:** レビュー枠の二重控除を防ぎ移行済み担当者を表示する
+- **agents:** Works と Agents の間で同じ PM の端末を往復できるようにする
+- **agents:** PM 専用画面と Works に戻る名前リンクを分ける
+- **agents:** PM 名のタッチ領域にモバイル共通の高さを適用する
+- **agents:** ホストやプロジェクト交代後の古いレビュー窓への移動を防ぐ
+- **agents:** 所属切替後に名簿の古いリンクから別の端末が開くのを防ぐ
+- **issue-monitor:** 候補照合を起動用の留保の内側に収め、時間切れでも起動段まで届かせる
+- **issue-monitor:** Reconcile probe を Unix テスト専用にゲートし Windows の dead code を解消する (#8658)
+- **issue-monitor:** 前回担当が作業中なら古い担当記録より名簿順を優先する
+- **verify:** MacOS の setuid 子孫でも認証プロセスの検出を続ける
+- **agents:** 直接起動で前回担当が作業中なら古い担当記録より名簿順を優先する
+- **issue-monitor:** 公開済みの証拠だけで候補を選び確定時に対象の版を照合する
+- **issue-monitor:** 未起動の予備候補を作業集合の先頭に残す
+- **issue-monitor:** 有効な担当予約の同期で過去の担当履歴を読み直さない
+- **issue-monitor:** 担当履歴を背景で解決し未確定の振替を保留する
+- **issue-monitor:** レビュー履歴と稼働を区別し起動枠の順序を保存時に再確認する
+- **playwright:** 中断後にテストが起動した Chromium だけを回収する
+- **pm:** 未登録の復元拒否後に常駐PMの自動起動を再判定する
+- **issue-monitor:** 終了済みの保留席を実行台帳とプロセス照合で回収する
+- **issue-monitor:** 前の担当の終了判定から起動中の後続窓を保護する
+- **issue-monitor:** 実行台帳で担当の作業場所が分かる場合は全件列挙を省く
+- **workspace:** 後継Workへの正規の再割当が過去の切り離しで消える問題を修正する
+- **playwright:** 個別の起動設定にも Chromium 回収用の識別子を引き継ぐ
+- **playwright:** ローカル実行の画面表示を明示指定時に限定する
+- **ui:** Keep Works and Agents still on equal usage pushes
+- **skills:** 共有のCodex設定で利用者の登録位置を保ちフックを末尾に追加する
+- **skills:** 旧形式のCodexフックを元の位置で更新して利用者の引用を保全する
+- **mobile:** 復元した端末の有効化に登録済みのリースを必須とする
+- **hooks:** 起動時の巡回を廃止し使用する作業ツリーだけを準備する
+- **gui:** 切断・劣化時の前回の観測時刻も相対時刻と現地時刻で表示する
+- **gui:** 作業と負荷の状態を平易な英語のカードで表示する
+- **gui:** 再照合時のフォーカスを維持する
+- **gui:** 同じ通知の発生回数を集約し履歴から原文と時刻を確認できるようにする
+- **gui:** ツール画面のサブナビを共通の6区分に揃える
+- **works:** HTTP 接続でもマージ済み PR の件数を取得する
+- **works:** マージ件数の受信と更新処理を共有状態モデルで分離する
+- **gui:** プロジェクトのレールと分割ペインの選択肢をプロジェクト内の画面に限定する
+- **gui:** 戻る操作を各ペインの見出しより前に配置する
+- **issue-monitor:** 未取得の担当履歴を要求し保存完了まで履歴の版を保護する
+- **gui:** 主要画面のエラーに影響と次の操作を示す
+- **startup:** 復元の許可判定中も対象Sessionを世代回収から保護する
+- **pm:** 生存窓がない起動時に別ストアのPM登録走査を省く
+- **pm:** 起動許可で不要なホストのプロジェクト一覧取得を省く
+- **gui:** 主要画面で内部キーや状態コードを伏せ未取得の指標を省く
+- **gui:** 通知で内部 ID を隠した後も担当エージェントの名前を表示する
+- **gui:** 判断待ちを共通の表示で区別しホームから一覧を開けるようにする
+- **gui:** 共通ヘッダーの右端と稼働状況を示すフッターを全画面で統一する
+- **gui:** プロジェクトの追加フォームが共通フッターに隠れないようにする
+- **agent:** 担当指定済みの起動予約で不要な前回担当の検索を省く
+- **mobile:** Gwtd のヘルプに停止操作の説明を登録する
+- **gui:** 画面IDを維持して上位の作業を示す表示を Theme に統一する
+- **gui:** 判断とタスクの未取得・確認済みゼロ・前回値を区別する
+- **pm:** Home の依頼保存応答が重複しても一覧の再取得結果を反映する
+- **gui:** Agents の現在作業にもセッションの開始日時を表示する (#4777)
+- **pm:** 別のテーマの保存応答で編集中の下書きが消えるのを防ぐ
+- **pm:** 新しい会話の開始時に保存済みの判断と未解決の依頼を引き継ぐ (#4777)
+- **transport:** 送信キューの混雑時に要求への終端応答を捨てない
+- **pm:** 保存成功時の版より古いテーマ詳細での再操作を防ぐ
+- **transport:** 送信キューの混雑時に Hook Center の応答を捨てない
+- **transport:** 送信キューの混雑時に Hub の orphan 操作への応答を捨てない
+- **pm:** 古いテーマ一覧による表示の巻き戻りを防ぐ
+- **transport:** 送信キューの混雑時に Close Project の完了通知を捨てない
+- **gui:** Release Notes の本文を React ホストから共有レンダラーに渡す
+- **gui:** 共有本文レンダラーを React ホストに置き隔離ビルドと描画計測を維持する
+- **pm:** テーマ詳細ボタンの読み上げ名にタイトルを含める
+- **scripts:** 構造計測が廃止済みの syncPmChat で全体集計に失敗する問題を直す
+- **mobile:** 再接続の開始時に保持中の端末ストアを保護する
+- **pm:** 取込履歴の親タスクが欠損または重複した保存状態を拒否する
+- **scripts:** 性能 A/B harness を現行 UI で動く v5 に更新する
+- **scripts:** 性能 A/B harness を before tree（046f94d660）でも動くようにする
+- **mobile:** PC 停止時に未保存の端末失効を保持し再登録を防ぐ
+- **pm:** 再評価後に旧世代の根拠だけでタスクが再完了するのを防ぐ
+- **git:** 作業イベントの参照先を親の Git 情報に遮られないようにする
+- **monitor:** 差分範囲から外れた古い先頭行を起動証拠の取得時に更新する
+- **gui:** 別 pane の出力を挟んだ owner Output を捨てずに連結する
+- **pm:** 監査記録に残る子タスクが欠損した状態での親の完了を防ぐ
+- **monitor:** 対象行の復元まで未送信の担当権取得を保留する
+- **pm:** 未分類の依頼の欠落と分類済み入力の誤復活を読取時に検出する
+- **pm:** 最新の変更記録と異なる完了状態を読み取り時に拒否する
+- **pm:** 保存済みの操作IDが重複したタスク記録からの再送応答を拒否する
+- **pm:** 受付時の記録と一致しない依頼原文の読込を拒否する
+- **transport:** 古い Work projection patch を新しい full projection の後に届けない
+- **transport:** 出力の洪水で window の状態通知を捨てない
+- **transport:** 出力の洪水で agent 保守の結果通知を捨てない
+- **ui:** Hub socket の受信溢れで状態を黙って捨てず接続を取り直す
+- **pm:** 再起動時に同一会話ターンの依頼重複を検出する
+- **skills:** 約束なしでも差分確定時の見直しを省かないようにする
+- **pm:** 再起動時に会話識別情報が空の依頼の再処理を防ぐ
+- **perf:** Soak の判定で標本の無い 1 時間を例外でなく FAIL にする
+- **core:** SKILL.md の検査で非 ASCII のパスと読み取りエラーを正しく扱う
+- **core:** SKILL.md の走査で検査できないディレクトリを黙って飛ばさない
+- **gui:** Home の PM 会話履歴に保持上限を設け、古いものから退避する
+- **gui:** Logs 操作部を React に統合し未読ボタンで警告を選択できるようにする
+- **gui:** Logs の初回描画と更新を同じ経路にまとめて受信時の直接描画を検出する
+- **gui:** Works 一覧の分割プレビュー見出しを React で集計更新に追随させる
+- **gui:** Works 一覧のプレビュー行を React で描画し Board の表示更新に追随させる
+- **perf:** Soak の取り直しは Project socket の切断と snapshot の再送を両方確かめる
+- **runtime:** 未 claim の Monitor 起動で確定した失敗をログと台帳に記録する (#8855)
+- **runtime:** Monitor 起動タイムアウトをログとエラー台帳に一度だけ記録する (#8855)
+- **mobile:** Rustls の ring 生成を共通化して非推奨警告の許可を1文に限定する
+- **hooks:** Pre-push の markdownlint を git 追跡下のファイルに限定する (#8687)
+- **test:** Target/ 配下の検証用 HOME に共有 runtime へのリンクを残さない (#8687)
+- **gui:** Project の連続切断時に再同期の連発と復旧の誤表示を防ぐ
+- **gui:** PM の発言と受け入れ基準の要約を共通の Markdown 描画に通す
+- **monitor:** Push した Issue を自動補充の入れ替えと自分の古い claim から守る
+- **pm:** 復元と再起動の前に PM のプロジェクト帰属を確認し拒否理由を表示する
+- **test:** PowerShell 検証スクリプトが target/ にリンクを残さないようにする (#8687)
+- **gui:** Projects 一覧の操作に枠を付けフッターを画面内に保つ
+- **gui:** 更新前から開いているページでも OS 通知を表示する (#8522)
+- **deps:** Notify 9 へ移行し監視の取りこぼし時に全体を読み直す
+- **gui:** 安定した Project 接続の置き換え後に再試行間隔を初回へ戻す
+- **issues:** 分けて行った認定と、マージ後に揃った認定でも Issue を close する (#8528)
+- **monitor:** 自律運転中の端末予約だけをビューなしで起動可能にする
+- **monitor:** GUI 切断中の使用量取得を防ぎ予約元を実行側と同じ基準で照合する
+- **hook:** 閉じた stderr への診断出力で hook が panic しないようにする (#8141)
+- **gui:** 修復 snapshot の取得中に流れた出力を保持し、往復ごとの再修復を止める
+- **monitor:** 稼働がゼロでもプロジェクトの停止確定を Hub に通知する
+- **gui:** AC のコード例に実項目の Markdown が割り当たるのを防ぐ
+- **usage:** 祖先へ戻るシンボリックリンクで rollout の走査が終わらない問題を直す (#8136)
+- **usage:** パスを解決できないディレクトリの rollout も走査する (#8136)
+- **usage:** ディレクトリを識別できない場所でも祖先を再訪しない (#8136)
+- **gui:** Markdown 解析時の行番号で AC の例と実項目を区別する
+- **monitor:** Daemon なしの停止待ちで残りの作業が変わったら Hub に通知する
+- **monitor:** Owner が直接解放した停止待ちを定期走査と一覧取得から Hub に反映する
+- **gui:** Agents の PM 待機誤表示を解消し名簿と起動設定の役割を明示
+- **issue-monitor:** 独立レビューに受け入れ条件の ID と文面を渡す
+- **gui:** 名簿の見出しと文書を Agent roster に揃えヘッダーの回帰試験を修正
+- **gui:** PM から名簿を開く操作と登録案内を Agent roster に統一
+- **pm:** 再起動時に保存済み依頼の会話ターンを受付記録と照合する
+- **pm:** 再起動時に過去の依頼原文を初回の取込記録と照合する
+- **pm:** 分解した親タスクの記録が消えた依頼の再送を拒否する
+- **gui:** Works を閉じたときに端末を現在の Kanban カードへ戻す
+- **pm:** 分解記録と一覧から子タスクが消えた依頼の再送を拒否する
+- **gui:** 900px 未満でもステータス行を横スクロールなしで収める (#8516)
+- **gui:** Load の title 先頭に CPU とメモリを含む表示全文を残す (#8516)
+- **pm:** 後から追加した子タスクが消えた操作の再送を拒否する
+- **gui:** 名簿編集とPM操作をヘッダーに集約しレールを担当履歴と予定に分離
+- **gui:** ステータスストリップと名簿でPM・監視・プロジェクトの表示判定を共有
+- **gui:** スマートフォンのレールで Agent history の折り返しを防ぎ残る8項目を検証
+- **pm:** 子タスク追加時に祖先の更新が欠けた記録を拒否する
+- **pm:** 祖先の再確認を伴う操作の保存結果を共通の処理で照合する
+- **pm:** 全操作の記録種別を照合し完了・進捗・再評価の差分欠損を拒否する
+- **gui:** PM登録修復と担当予定に無効理由を示し候補の時刻とIDを読みやすくする
+- **gui:** PM の起動準備と起動処理を名簿と状態行に反映する (#8511)
+- **pm:** 依頼タスクの作成記録と初期状態の不一致を拒否する
+- **pm:** 分解済みの依頼の再分解と非タスク分類を履歴読込時に拒否する
+- **deps:** Ammonia を 4.2.7 に更新して XSS advisory を解消する
+- **pm:** 受付済みの依頼と同じ ID の完了済み取込スキップを履歴読込時に拒否する
+- **pm:** 完了根拠のある依頼を取り込んだ履歴を読み込み時に拒否する
+- **lint:** Message リスナーを名前によらず受信処理として検査する
+- **ui:** 表示されない PM Reports の一覧を送らず保持もしない
+- **monitor:** 起動時に完全一致する未完了の旧窓を復元待ちとして保持する (#8938)
+- **monitor:** 復元後の再起動でも復元待ちを始め、起動中の表示では解除しない (#8938)
+- **monitor:** 復元したプロセスが席を保持していても復元待ちを解除する (#8938)
+- **pm:** 空白の取込元 ID を保存履歴の読込で拒否する
+- **monitor:** 起動指示の再送で席を増やさず指名した本人だけを起動する
+- **pm:** 依頼履歴の再送時に異なる取込元の記録を拒否する
+- **monitor:** 復元の準備中は席を保ち、復元しない席は待たせない (#8938)
+- **restore:** 同居する席を再起動後も同じ予約で復元する
+- **pm:** 再起動後も完了解除前の根拠だけによる再完了を拒否する
+- **pm:** 旧版の根拠再利用を該当タスクの再評価で回復する
+- **monitor:** 手動起動の後や続けての指名でも指示どおりに起動する
+- **pm:** 旧根拠の回復時に祖先も再評価し旧版で読める完了解除を残す
+- **gui:** Logs の欠落回復で未読を消さず読み込みも重ねない (#5016)
+- **pm:** 完了解除の記録を省いた旧版の再評価履歴を読み込む
+- **restore:** 終了時の保存が間に合わなくても次の起動で席を復元する
+- **gui:** Logs の読み直し中の再読込と範囲切り替えで未読を正しく数える (#5016)
+- **gui:** Logs の警告を live とファイルで 1 件と数え未読のずれを防ぐ (#5016)
+- **gui:** 所属タブを一時的に解決できない Logs の未読を保つ (#5016)
+- **gui:** Ultrafast の可否を起動に使うモデルだけで判定する (#4777)
+- **gui:** 読めない速度情報を Ultrafast の提供なしと断定しない (#4777)
+- **pm:** 常駐周期で未完の依頼照合を促す
+- **gui:** Codex の Fast mode を実際の起動引数に反映し担当の速度を引き継がない
+- **pm:** 起動と入力のたびに未完依頼と再評価待ちを照合する
+- **monitor:** Auto の起動でも担当の Permissions を優先する
+- **pm:** 未完依頼の読取待ちをフックの残り時間に収める
+- **pm:** 取消済みの依頼を再評価待ちの件数から除外する
+- **monitor:** 担当の Permissions が効く範囲の説明を直し、起動引数で固定する
+- **pm:** 依頼台帳の読取期限を入力の受領処理から独立させる
+- **monitor:** 権限確認を省けないツールの説明を直し、Fast mode を起動引数で固定する
+- **monitor:** 権限確認の説明を実際の条件に限定し、例外をテストで固定する
+- **monitor:** 配送済みの Issue の条件を明記し、merge 済みでも open なら拒否することを固定する
+- **gui:** エージェントの設定から Permissions 欄を外す
+- **monitor:** 窓が作られない起動の段階と待機理由を配信 ID 付きで記録する (#8971)
+- **gui:** 実行環境の保存済み設定が効く起動の範囲を正しく示す
+- **restore:** 引き継ぎで復元待ちの元の席を自動で空ける
+- **restore:** 次の復元の準備中も、前のセッションの記帳を拒否する
+- **core:** 保存済みの Docker lifecycle を Issues の起動に届ける
+- **gui:** 自動保存の応答が重なっても、入力中の欄を作り直さない
+- **gui:** 保存の応答で、追加した直後の変数の行を消さない
+- **gui:** 保存の応答が届いても、追加した空の変数の行を残す
+- **gui:** Docker の service と lifecycle の保存が先の変更を戻さないようにする
+- **issue-monitor:** 読めなかった受け入れ条件を、変わった条件とみなさない
+- **gui:** セットの名前を変えた応答が届いても、編集中の行を消さない
+- **skills:** 読めない Claude 設定を空とみなして上書きしない
+- **skills:** PM の実行用フォルダーでは、壊れた Claude 設定を作り直す
+- **search:** 全ての語を含む記録を、意味の近さの順位に関わらず見つける
+- **issue-monitor:** 起動の確認で、持ち主のいないプロジェクトの登録簿を読まない
+- **skills:** Gwt 自身のコマンドを他のプロジェクトへ配らない
+- **migration:** 退避・設定・シンボリックリンクを移行で失わない
+- **issue-monitor:** 起動の繰り返しでは、その Issue だけを止める
+- **feedback:** 報告を公開する前の伏せ字の対象を広げる
+- **gui:** 環境変数の名前を打つ途中で、別の変数を書き換えない
+- **issue-monitor:** 削除された Issue と、戻した Issue で進行を止めない
+- **release:** 正式リリースを、オーナーが Ready にするまで待たせる
+- **release:** 試験版の作成を、次のマージで取り消さない
+- **search:** 「仕様」の検索に、古い課題の本文ではなく今の仕様ファイルを出す
+- **feedback:** 報告を公開する前の伏せ字の対象を広げる
+- **gui:** 案内の「通知」と「仕様」を、合わせた画面の開き方にそろえる
+- **gui:** ホームから開いたセッションが、一覧のまま止まらないようにする
+- **gui:** 課題の中身が届く前は変えられないようにし、動いているプロジェクトを停止中と書かない
+- **gui:** 電話の幅の課題の行と端末の見出し、狭い下の帯の収まりを直す
+- **gui:** 開き直した直後から、残っている通知の数をベルに出す
+- **docker:** コンテナ用の gwt が無い時は、起動の前に取得する
+- **workspace:** 古い投影の片付けで、同じ場所の他の記録を消さない
+- **spec:** 仕様の一部だけを書き換えるとき、触れていない文を残す
+- **agent:** PATH を書き足すとき、シェルの起動ファイルを壊さない
+- **issue-monitor:** 1 件の拒否や保存の時間切れで制御を止め続けない
+- **issue-monitor:** Unix専用の補助関数を使うテストをUnixに限定する
+- **issue-monitor:** 確定しない片付け 1 件が、占有の取得を止め続けない
+- **core:** 壊れた記録が 1 件あっても、全体を止めない
+- **gui:** Issue 画面の「Clean Up」で、worktree を片付けられるようにする
+- **worktree:** リモートのブランチは、同じ名前で統合済みのものだけを消す
+- **worktree:** 調べたブランチそのものだけを消す
+- **usage:** 終わった制限と、続けられない席の切り替えで、席を止めない
+- **work:** 保存先の統合に失敗したとき、直前の更新も元へ戻す
+- **hooks:** 開始待ちの Goal で、別のセッションの作業を止めない
+- **github:** Fork でも、gh の操作の対象を自分のリポジトリにする
+- **startup:** 読めないファイル 1 つや使えない port で、gwt 全体を止めない
+- **tray:** MacOS のメニューバーのアイコンを単色のテンプレート画像にする
+- **issue-monitor:** 実装に入れない親の Issue を自動補充に入れず、未配送と決めつけない
+- **agent:** 強制停止と PM 入力待ちの競合を解消する
+- **hooks:** Make the OpenCode, OpenClaw and Hermes bridges match the tools
+- **hooks:** Give Hermes, OpenCode and OpenClaw their first prompt and turn end
+- **test:** 偽の Python を本物のホームに書かず、使えない版の Python を選ばない (#8954)
+- **monitor:** Codex の hook 信頼確認待ちを起動記録で識別する
+- **workspace:** 実行環境が食い違う Session に Work を割り当てない
+- **pm:** 前のPMが残した予約があっても、新しいPMを起動する
+- **agent:** 続けて途切れた担当を、2回目で自動再開しない
+- **settings:** 設定の保存で、同じファイルの自作エージェントと接続先の登録を消さない
+- **settings:** 変えていない設定を、保存のたびに並べ替えない
+- **settings:** 登録の変更も読むところからロックし、元の書き方を残す
+- **hooks:** 命令の確認を広げる
+- **skills:** Codex の個人設定は変えた行だけを書き換える
+- **skills:** Gwt が書いた形のフックだけを自分のものとして扱う
+- **hooks:** 作業の中で動く別の CLI を担当本人と区別する
+- **hooks:** 担当が終える時の確認を1回の返事にまとめる
+- **hooks:** 質問や報告を作業の依頼として数えない
+- **update:** 遅い回線でも更新でき、失敗したら元の gwt に戻る
+- **pm:** 操作の一覧の説明を足し、テストの時間待ちをなくす
+- **gui:** 画面が出る前に届いた動きでも、リンクの担当を開く
+- **gui:** 携帯の幅で課題の一覧に高さを残し、絞り込みの文字を折らない
+- **issue-monitor:** 担当の種類で割当を分けず、1 人でも進める
+- **update:** 別の場所の gwt の更新を、自分の成否として記録しない
+- **monitor:** 同じ課題に2人目の担当を付けても起動を断らない
+- **restore:** 人が始めた2人目の担当も再起動の後に戻す
+- **workspace:** Develop が無いリポジトリでは既定のブランチから始める
+- **workspace:** 取り込み済みかの確認で、起動の時の Git の回数を増やさない
+- **pm:** 記録から読む会話にも、書き手の欄を足す
+- **gui:** リンクで指定した担当を、動きの知らせが届いた時に開く
+- **gui:** 狭い幅では、課題の絞り込みを検索の下の1行に置く
+- **gui:** 待つ指定は、必要な時だけ移動の知らせに載せる
+- **monitor:** 束ねるだけの課題を断る理由を、1つの言い方にそろえる
+- **runtime:** 前の持ち主が最後に預けた控えを、次の持ち主へ必ず渡す
+- **deps:** Anyhow を、安全でない動きを直した版にする
+- **board:** 掲示板の共有の見回りを、常駐部分の見張りから分ける
+- **board:** 同期の順番の鍵を、終わった時に必ず外す
+- **board:** 利用者だけが行う手順の案内を、操作の名前と取り違えない文にする
+- **pm:** PM に任せるリポジトリの管理の変更を、決定した範囲に絞る
+- **monitor:** 担当待ちと再開の回数が、途中で抜け落ちないようにする
+- **gui:** プロジェクトの場所を控えず、索引の変更待ちの間は30秒ごとに確かめる
+- **pm:** すぐ終わる PM を、間を空けずに起動し直し続けない
+- **perf:** 待ってからのPMの再起動で会話を引き継ぎ、控えが古い値を返す場面をなくす
+- **monitor:** テーマを積んだときの断り方を1つにそろえる
+- **cli:** 型の公開範囲を、それを使う関数にそろえる
+- **board:** サインインしていない送り先だけに、注意の印を付ける
+- **monitor:** 完了の証拠の確かめ方と、履歴の片付けの抜けを直す
+- **worktree:** 起動の準備中の worktree と、調べた後のコミットを片付けで失わない
+- **registry:** 履歴を戻せないときに、成功と返さず断る
+- **setup:** 記録を読めない新しい端末で、始める前に PM を起動しない
+- **settlement:** 証拠を確かめる間に変わった PM の判定を、古い判定で上書きしない
+- **gui:** 検索・ログ・環境変数を開いている時に、その入口に印を付ける
+- **gui:** 節で管理している課題の本文は、画面の「Edit」で書き換えない
+- **gui:** ブランチの画面の要求を台帳に載せ、変える選択を利用者だけのものにする
+- **gui:** 移行の案内に、鍵のかかった作業フォルダと、それを解く命令を出す
+- **gui:** Branches画面からの開始を、名前で選んだブランチの起動画面につなぐ
+- **gui:** 電話の幅で、設定のプロジェクト側のタブも44pxで押せるようにする
+- 終わらない待ちと、1つの失敗で全体が止まる所を直す
+- **cli:** 操作の前の確かめをそろえる
+- 記録や設定が消える8つの不具合を直す
+- 作業の記録と応答待ちで止まる6つの不具合を直す
+- 担当の切り替えと席の後始末で止まる6つの不具合を直す
+- **gui:** 実行環境の編集画面から Model 欄を外す
+- タスクスケジューラーとPMの記録で止まる8つの不具合を直す
+- 記録の引き継ぎ・起動時の更新・添付の残りを直す
+- 終わった送信の見張りを、どの終わり方でも止める
+- **search:** 少ない記録の検索で、更新した後に抜けが出ないようにする
+- **gui:** 実行環境を足す画面で、欄の対応づけに使う読み込みを戻す
+- **gui:** 担当履歴のモデルをセッションの記録だけで示す
+- 作業の履歴と、起動や復元の食い違いを直す
+- Docker の起動と作業フォルダの片付けの不具合を直す
+- 担当の停止と失敗のあとの扱いを仕様に合わせる
+- **gui:** 検索・ログ・環境変数を開いている時に、その入口に印を付ける
+- **gui:** 通知の札、スマホのヘッダー、ログの絞り込み、細い一覧の重なりと切れを直す
+- GitHub、検索、更新の11件の不具合を直す
+- PMと設定の7件の不具合を直す
+- **accounts:** アカウントを削除したら保存したサインインも消す
+- 明示した取り直しで、失敗した検査の結果も読み直す
+- **monitor:** 止めて再開した課題を審査からやり直し、読めない操作は1件だけ止める
+- **gui:** スマホで、タブの無い画面はMoreに印を付け、ベルの絵を印で隠さない
+- **gui:** 環境変数の画面で、窓に入り切らない札を切らずに送れるようにする
+- **gui:** スマホで、タブの無い画面はMoreに印を付け、ベルの絵を印で隠さない
+- **gui:** スマホで全部の入口の一覧を開いている間は、通知の札を見せない
+- **gui:** 課題の一覧で、行のボタンが題名と札に重ならないようにする
+- **gui:** スマホの設定のスイッチを角まで押せるようにし、課題の札を縮めない
+- **monitor:** Develop と合わせた後の、テーマを始めない理由の言い方と検査の呼び方をそろえる
+- **gui:** 課題の詳細を閉じた時に、行の説明の吹き出しを一覧の上に開かない
+- **gui:** 他プロジェクトの担当リンクから該当の Session を開く
+- **gui:** 読んでいる説明の吹き出しを、画面の更新で動かさない
+- **gui:** 設定のスマホの接続の枠に、ほかの枠と同じ余白を付ける
+- **gui:** モニターの端末を並べた見出しとセッションの見出しで、ボタンを折らない
+- **gui:** 開いた端末の見出しで、前後への移動が2行に分かれないようにする
+- **gui:** 課題の詳細の「Subtask title」の欄とボタンを、ほかと同じ見た目にする
+- **pm:** 課題ごとの設定の書き換えを古い指示で上書きさせず、誤ったツールは先に断る
+- **gui:** 不具合の報告の名前を、gwt 自体の報告と分かる「Report a gwt bug」に改める
+- **update:** 正式チャンネルに変えた後のRCの候補と、終わらない更新の後始末を直す
+- **core:** 書き込みの失敗と途中の強制終了で、一時ファイルと読めない行を残さない
+- **mobile:** 失効した端末が登録の枠を使い続けないようにする
+- **discussion:** 日をまたいだ更新で前の記録を残さず、書きかけでも記録を失わない
+- **board:** 壊れた同期の記録で自動の同期が止まらないようにする
+- **build:** Docker のイメージと、埋め込むコミット番号の更新を直す
+- **terminal:** 席を閉じる時に、別のセッションで動くツールのコマンドも終わらせる
+- **terminal:** シェルの席を閉じる時に、履歴を保存する間を置く
+- **pm:** マウスの通過やフォーカスの知らせを、人の入力と数えない
+- **terminal:** 出力が多すぎる時に、gwtdのメモリーを増やし続けない
+- **logs:** 内部の誤りで落ちた理由を、ログのファイルに残す
+- **search:** 索引と検索の、1つの破損や重なりで止まる不具合を直す
+- **windows:** 途中で切れた会話の記録と、片付けの控えを Windows でも書けるようにする
+- **scripts:** 画面の確認用の接続を1つだけ開き、終わったら必ず閉じる
+- **scripts:** 読めない仕様が1件あっても、閉じた課題の点検を最後まで続ける
+- **monitor:** スケジューラーとPMに残っていた細かい不具合を直す
+- **workspace:** 一時的な読み取りの失敗で、保存した窓を手放さない
+- **update:** 新しい版が動くかを、置き換える前に確かめる
+- **hooks:** フックとスキルに残る不具合15件を直す
+- **cli:** 作業の順番を決める操作の決まりをそろえ、本文の上書きを防ぐ
+- **launch:** 起動、再開、設定の保存で理由や値が失われる14件を直す
+- **monitor:** 始める途中だった課題も、保存したラベルに合わなければ取り消す
+- **git:** 外れているディスクの作業フォルダを消えたと扱わず、Git 設定を正しく読む
+- **workspace:** 作業の履歴から完了や持ち主が落ちるのと、別の作業のPRが付くのを直す
+- **execution:** 作業フォルダを消した実行を放せるようにし、断る理由を正しく示す
+- **workspace:** 使われていない置き場の整理を、180日と選んだものだけにする
+- **gui:** モニターの長い題名を折り返し、行の中の横スクロールバーをなくす
+- **terminal:** 端末の写しと行編集を、画面と利用者の見え方に合わせる
+- **gui:** 始まったばかりのエージェントの出力を、課題の画面で開けるようにする
+- **pm:** 別のツールへ移る PM の引き継ぎを、OpenCode、OpenClaw、Hermes Agent の渡し方に合わせる
+- **monitor:** 保存済みの prefer_for を、担当の候補選びでも見ない
+- **agents:** 会話の無いPMの再起動で、続けられない理由をまた出す
+- **index:** 閉じた課題を索引と検索の結果から外す
+- **monitor:** 製品の判断は人だけが答え、達成条件は小見出しの下も読む
+- **core:** ログアウトの合図でも正常に終わり、終わった理由をログに残す
+- **terminal:** 見ていない端末の出力でつなぎ直さず、文字の幅を裏側の写しとそろえる
+- **pm:** Let a Project Manager leave its limit without waiting for a round
+- **perf:** 起動の計測の台本が、測る前に必ず止まる誤りを直す
+- **terminal:** 取り直しを頼んだ画面が届かない時は、つなぎ直す
+- **gui:** 調べた印と最近のプロジェクトを失わず、失敗の理由を正しく返す
+- **gui:** 開いた時の調べが済んだプロジェクトだけを調べ直す
+- **usage:** 使用量の数えすぎと読み落としを直す
+- **github:** GitHubの上限と、読めない節約の設定を知らせる
+- **pr:** PRの状態を最後のページまで読む
+- **release:** リリース前の確認で、閉じたIssueをマージの時刻まで全部読む
+- **cli:** 手元だけの失敗を、ネットワークの失敗として返さない
+- **issue:** 課題の操作で起きていた読み落としと二重書きを直す
+- **agents:** 手元のモデルでの会話を、ほかの始め方でも外へ移さない
+- **tray:** MacOS のメニューバーのアイコンを、枠を細い線で残した小さい形にする
+- **gui:** 狭い画面のIssuesの操作の行を、はみ出さず折り返す
+- **restore:** 終わったgwtの最後の画面で席を待ち行列に戻さず、続けられないPMは新しい会話で始める
+- **gui:** 担当履歴にプロジェクト名とリポジトリを示す
+- **gui:** 意味の検索が使えない時に「0件」と見せない
+- **agents:** 設定ファイルの接続先に負けず、選んだモデルのサーバーだけにつなぐ
+- **perf:** Developer Mode の記録が、実際と食い違う点を直す
+- **scheduler:** 前の名前の説明を、画面の呼び名の決まりに合わせる
+- **gui:** タスクの画面の進み具合が、ホームの古い見た目と重ならないようにする
+- **github:** App のダイアログを低い画面でも重ねず、1台だけ外せるようにする
+- **github:** いちばん狭い画面で、鍵の指紋を切らずに折り返す
+- **pm:** 読めない行があっても PM の伝言を使えるようにする
+- **github:** App の画面のレビューで残っていた指摘を直す
+- **gui:** 掲示板の窓を閉じる時に、外枠の React の根も片付ける
+- **gui:** 新しい枠で崩れた所と、前の枠のままだった試験を直す
+- **mobile:** ペアリングが終わる前に届いたつなぎ直しの合図にも答える
+- **gui:** タスク画面の、画面の試験で見つかった所を直す
+- **gui:** 課題の詳細で、Monitor に貸した端末の取り戻しと、長い読み込みの知らせを直す
+- **agents:** 最初の担当を画面から隠さない
+- ホームの送り直しと答えの不具合を直し、診断ログを30日残す
+- **gui:** 複製中に接続が切れても、複製の画面を閉じられるようにする
+- **gui:** 再起動の後も、開いたままのページから添付できるようにする
+- **gui:** 起動の画面に、前の依頼文と使えない選択肢を正しく出す
+- **gui:** 掲示板の自分宛ての知らせと、読み足し中の新着を直す
+- **gui:** 作業の要対応と件数を正しく出し、破棄の前に確かめる
+- **gui:** 設定の保存を断られたら、保存済みの値に戻す
+- **gui:** 定義の無い色の変数をなくし、試験で見張る
+- **gui:** 使えないモデルが、起動の画面に二重に並ばないようにする
+- **gui:** 起動の画面の依頼文は、画面が開く時の処理の中で消す
+- **logging:** ログの保持を、裁定どおり30日にする
+- **gui:** 添付のやり直しと、PMの停止中の判断への返事を直す
+- **gui:** 課題の登録に失敗したら、書いた題名を返す
+- **gui:** 狭い画面でも、添付の失敗の文を最後まで読めるようにする
+- **gui:** 課題の登録の失敗が遅れて届いても、開いている欄に題名を返す
+- **gui:** 無くなった設定の行数を、保存済みの値から外す
+- **gui:** 狭い画面のログで、記録が消えるまでの日数を画面の下に残す
+- **gui:** 並べて見る表示では、タスクの詳細を閉じたあとも横に残す
+- **settings:** 画面の部品の説明から仕様のファイルの場所を外す
+- **gui:** 別の知らせが届いても、起動の画面で選んだ値が一瞬も戻らないようにする
+- **gui:** 会話を読めなかった時、送れない理由を入力欄に出す
+- **gui:** HTTP で開いた画面から文を送れない不具合と、端末が上の行を覆う不具合を直す
+- **gui:** スマホの「Home」の印と、狭い左の並びの配色の切り替えの位置を直す
+- **gui:** 並べ替えの途中で行をつかんでも、置いた所に動くようにする
+- **gui:** 細い画面で、使用量の行が枠からはみ出さないようにする
+- **usage:** Follow up the review of the CPU load changes
+- **usage:** Count a shared conversation once in each project
+- 設定の「This project」に、プロジェクトの状態の行を戻す
+- **monitor:** プロジェクトが前に外した担当の枠も使い、使わなくなった担当の変更を消す
+- 新しい依頼を操作の台帳に書き、続けて届く知らせを1つにまとめる
+- 画面で押した選択肢を許可として読み、タスクの記録と問いを消さない
+- **gui:** 課題の写しやカードにいる担当の端末を、開いた画面へ移し、閉じたら元へ戻す
+- **gui:** 担当の窓の理由の文字を、止まった時だけにする
+- **gui:** 前にある窓の印を戻し、片付けの試験を画面全体で見る
+- **accounts:** 狭い幅でアカウントの名前が単語の途中で折れないようにする
+- **gui:** 開いた問いが分かるように、その枠に印を付ける
+- **mobile:** スマホ接続の動きを整える
+- **monitor:** Count shared agents once and look things up once per pass
+- **monitor:** Read one repository identity for all withheld claims
+- **settings:** Keep the files from before the number is counted again
+- **gui:** プロジェクトの設定への入口を、全部プロジェクトの設定の画面につなぐ
+- **gui:** PMのタブを開いた時に、見出しが隠れないようにする
+- **gui:** 読み直せたIssueに失敗の表示が残り、一覧へ戻る1回目が効かないのを直した
+- **gui:** 添えたファイルの場所が決まった後の送信を、受け取りの処理から分ける
+- **gui:** 狭い画面で、Issueの本文がほとんど見えないのを直した
+- **gui:** 狭い画面で、Issueの見出しの切り替えの後ろが透けないようにした
+- **gui:** 会話の入力欄で選んだファイルが、画面に出ず添えられないのを直した
+- **gui:** 「すべて」の会話でも、問いに自分の言葉で答えられるようにする
+- **gui:** Gwt が保存した場所のファイルだけを添付として見せる
+- **pm:** 設定の画面が使う、全体のPMの入と切の読み取りを戻す
+- 保存した Claude の会話を、画面から再開できるようにする
+- **mobile:** スマホ接続の画面の動きを整える
+- **search:** 閉じた課題の本文とコメントを手元の控えから外す
+- **usage:** 足した Claude アカウントの会話も、今日と今週の使った量に数える
+- **scheduler:** GitHub で差し戻された PR を、取り込みへ進めない
+- **scheduler:** 範囲の外の値を断る時の知らせを、返す形に合わせる
+- **gui:** 長く動いていなかった担当の理由の文を短くする
+- **cli:** Gwtd のヘルプに container の説明を足す
+- **core:** Keep every place a conversation was held in, and never read an unreadable runtime directory as ended
+- **update:** Mac の更新の許可の窓を、osascript ではなく gwt から出す
+- **update:** 管理者の許可が断られた時に、理由を残して今の版を保つ
+- **gui:** ホームを開いている時の印を、左の並びの「Home」だけに付ける
+- **gui:** タスクを足す窓が、返事を待った後も Escape で閉じるようにする
+- **gui:** 狭い幅で、長いプロジェクト名が Close Project の右端を切らないようにする
+- **themes:** タスクを足す時の順番への頼みを、新しい形に合わせる
+- **daemon:** Gwtd が始まる時、ほかの gwtd の短い処理を待つ
+- **gui:** Keep a project's notice when the page that asked is gone
+- **security:** 引き継ぐ環境と命令の確認を広げる
+- **security:** 外へ出す写しの伏せ方を広げる
+- **agent:** 終わったプロセスだけのグループを、動いていると数えない
+- **accounts:** プロジェクトで使わないアカウントの決まりを、残りの道でも守る
+- **security:** 前からある節目の写しは、利用者が許可した時だけ動かす
+- **pm:** 人が止めたプロジェクトを PM が ON に戻せないようにする
+- **migration:** 配置の変更が途中で止まっても、元に戻せるようにする
+- **tasks:** 足したタスクが、行列にもテーマにも正しく入る
+- **clone:** 取り込みの途中で gwt が終わっても、次の取り込みが断られないようにする
+- **cli:** セッションの身元が無い時、gwt の中で付け直す方法も出す
+- **cli:** 復旧の操作の断る文に、前からある決まり文句を残す
+- **scheduler:** 読んでいる途中のタスクを失敗として記録しない
+- **seats:** 終わる途中の持ち主は、席の手放しも断る
+- **mobile:** Keep a pairing open while the phone's page is stopped
+- **pm:** アカウントを変える昔の画面の操作も、人だけの操作とする
+- **pm:** 常駐側が見た課題の一覧と、順番待ちに入れていない課題も数える
+- **pm:** 順番待ちに無い新しい課題ができた時も PM を起こす
+- **hooks:** 命令の確認を広げる
+- **account:** 移った先のアカウントでも、会話を始めた時のモデルを使う
+- **pm:** ツールを入れた後に、PM が自分で始まるようにする
+- **terminal:** Say what to do when no terminal is left
+- **workspace:** Absorb a split store that an older gwt wrote again
+- **spec:** 題の付いた基準の番号を、変更の知らせと結び付けの検査が見落とさない
+- **scheduler:** Keep closed Issues closed, returned tasks queued and approved PRs moving
+- **updates:** Start nothing at 23:00 that the person switched or called off
+- **pane-health:** Leave the agent's own helpers out of the evidence for work
+- **ci:** 正式版の準備の本文を push の前に作り、問い合わせをまとめる
+- **seats:** Deliver a save request without a window, and give up one that cannot be typed
+- **skills:** PRの取り込みの決まりを1つにそろえる
+- **cli:** 検査の案内を今の動作に合わせ、計測の道具を本人の設定から分ける
+- **cli:** 検証の基準の枝、閉じた課題、検査の無いPR、閉じる時の文を直す
+- **cli:** WindowsでもCPUの診断にプロセスを載せ、測れない時は理由を出す
+- **usage:** Give up a silent endpoint, spare it on reconnect, say what is left out
+- **scheduler:** 1つの不調や待ちで、ほかのタスクを止めない
+- **scheduler:** 入れ終わった更新の印を、起動の前に片付ける動きを残す
+- **security:** 取り込む元と先の確認をそろえる
+- **scheduler:** 待たせるべきタスクを始めず、始める準備を捨てない
+- **scheduler:** 無人で始める条件とPRの最後の一歩を仕様にそろえる
+- **settings:** 組に無い欄を使わずに、最近のプロジェクトの名前を引く
+- **accounts:** 鍵の伏せ方を広げ、使わないアカウントの扱いをそろえる
+- **mobile:** 失効か許可を保存できない時、止まった理由を出し、有効にし直せるようにする
+- **gui:** 渡す枝の欄の名前を、束ねたファイルの検査に触れない言葉にする
+- **scheduler:** Hold a pull request a reviewer returned
+- **gui:** 始めている途中の段階と、続けられなかった理由を、タスクの画面まで届ける
+- **gui:** 初めて使う人の道で止まる所と、開くたびに増える窓を直す
+- **agent:** 遅いだけの時に Copilot を入っていないと出さない
+- **gui:** 足す入口を1つにそろえ、配置を変える窓に出口を付ける
+- **gui:** Say what a failed check of the tasks means in plain words
+- **gui:** 決定を待つ数で下の帯がはみ出さず、狭い画面のログの操作が2行に収まるようにする
+- **settings:** 共有を確かめる所を、狭い画面で読みやすくする
+- **gui:** 画像を画面の部品を使わずに描き、描けない画像は選び直せる文で知らせる
+- **gui:** レビューの指摘を17件直す
+- **scheduler:** タスクが始まらない時、何をすればよいかをふつうの言葉で出す
+- **gui:** タスクの画面に残る古い名前と、2 つある同じボタンを直す
+- **gui:** 「Run automatically」を初めて押した時に、起動の設定を聞かずに始める
+- **gui:** プロジェクトが無い間は、開けない画面のボタンに理由を付ける
+- **gui:** 最初の準備の後に、開いている画面をもう一度確かめて PM を始める
+- **gui:** 担当の始まりが来ない時の見出しを、束の検査に通る文にする
+- **gui:** 確かめるタスクだけがある時も、ホームから対応待ちへ行けるようにする
+- **gui:** 端末の続きを会話へ渡す操作の名前を、画面の決まりに合わせる
+- **gui:** 安全の知らせと知らない種類の変更を畳まず、試験を新しい画面に合わせる
+- **mobile:** Windowsで、接続を切った後にもう一度入れられない問題を直す
+- **phone:** Keep one scrollbar on the phone's PM talk
+- **app:** スマホの読み取りと、前の答えの検索を合わせる
+- **gwt:** 1回だけの知らせを捨てず、届いた共有の作業の記録を開いたまま取り込む
+- **pm:** 全体のPMが、自分の置き場所の形を変える確認を待って始まらない不具合を直す
+- **gwt:** 設定で守ると書いたブランチを片付けで消さず、完了の記録の仕様を今の動きに合わせる
+- **scheduler:** Ask why a row left the inbox before calling it a fault
+- **agents:** 上限いっぱいの時も確認が始まり、待っている会話が枠をふさがないようにする
+- **sessions:** 動かし直した会話が、答えと始めていない目標を失わないようにする
+- **records:** 読めない時や同時に書いた時に、記録が消える所を直す
+- **pm:** 使えるアカウントやツールがあるのに PM が始まらない所を直す
+- **gui:** Keep a seat a person opened on a stopped Issue, and tell a failed Resume
+- **scheduler:** 組み立ての間違いを直す
+- **scheduler:** 同じ操作のやり直しで、失敗した回の記録を付け直さない
+- **scheduler:** Say what a queue removal removed, and what an empty queue waits for
+- **terminal:** Tell a person that a window still starts, not to reopen it
+- **git:** Watch the real path of a repository behind a symbolic link
+- **cli:** 別のプロジェクトを指した操作は、そのプロジェクトの GitHub を使う
+- **scheduler:** 常駐側が見落としていた課題と、消していた停止を直す
+- **scheduler:** PRの番号が混ざっても、ほかのタスクの始まりを止めない
+- 試験で見つけた間違いを直す
+- **hooks:** Windows の Codex が、PowerShell から始める時の確認を通れるようにする
+- 試験で見つけた間違いを直す
+- 試験で見つけた間違いを直す
+- **pm:** Keep gwt's own decision notices out of the request intake
+- **mobile:** Keep a phone's words and answers to what it may still do
+- 試験で見つけた間違いを直す
+- **worktree:** 設定で守ったブランチを、残りの片付けでも消さない
+- **terminal:** End the host of a seat whose launch was given up
+- **settings:** 別の窓の設定を戻さず、済んだ知らせをベルに残さない
+- **conversation:** 会話から送る文と判断の答えの届け方、共有先の確認をそろえる
+- **update:** 前の版へ戻す更新と、手で確かめる更新が効かない所を直す
+- **docker:** 会話の続きで、1回だけの Restart と Recreate を繰り返さない
+- **pm:** マージを止めるために Draft へ戻した PR を、PM が Ready にしない
+- **mobile:** スマホの端末の一覧と打った文が、PC の今に付いていくようにする
+- **pm:** 確認の答えと、待っている知らせが PM に届かない所を直す
+- **sessions:** 仕事を残した席を止めず、片付けた作業も開けるようにする
+- **search:** 部品が入らない理由は、最後の1行だけを出す
+- 報告の行方を読む操作を、操作の記録にも載せる
+- **updates:** Offer the way back between release candidates
+- **gui:** Develop の無いリポジトリでも、変更がどれだけ先行しているかを出す
+- **gui:** 断られた理由と書いた内容を、画面に残す
+- **gui:** 手元の部品のフォルダーへの近道を、リポジトリから外す
+- Open the first project on a new computer and keep the PM's seat out of the tasks
+- **gui:** Say what the second walk through the screens found missing
+- **gui:** Call Search by its name, and keep a lone error mark off a phone tab's name
+- **setup:** 鍵を置く所が無い台でも、最初の設定を終えられるようにする
+- **gui:** 担当がまだ1人も動いていないパソコンでも、タスクのトークンの合計を出す
+- **gui:** Say plainly what the second walk left: PM start failures, notices, the PM's own branch, merged tasks
+- **gui:** Say why an agent did not come back after gwt opened, and name a window by its task
+- **gui:** Put every reason an agent was not started again in words, and never name a window by a record's id
+- **gui:** "Claude Code is running" is no name of a task either
+- **gui:** ブランチの画面の「issue」を、ほかの画面と同じ「Task」にする
+- **gui:** ログの処理の種類を、ふだんの名前で選べるようにする
+- **gui:** 画面の一部を出せなかった時の知らせを、ふつうの言葉にする
+- **gui:** 更新に失敗した時、今の版のまま担当も動いていることを書く
+- **gui:** ボタンを指の大きさにする幅を、ほかの物と同じ600px以下にする
+- **gui:** 検索の欄を大きくする幅を、Logs と同じ600px以下にする
+- **gui:** ファイルを会話のどこに落としても、書いている言葉に付くようにする
+- **gui:** 指で使う画面では Enter を改行にし、送るのはボタンにする
+- **gui:** つながっていない間は送る操作を止め、指で使う画面の入力欄を拡大しない大きさにする
+- **gui:** タスクの窓の中の会話に落としたファイルも、端末の仕組みに取られないようにする
+- **gui:** 会話の受け取りの道を、調べられる呼び出しだけに戻す
+- **gui:** タスクの Issue と端末の「⋯」から止める時も、止め方と止めた後を選んでから止める
+- **gui:** 順番を変えた結果と断られた理由を、押したタスクの画面に出す
+- **gui:** 答えを待つタスクのボタンを、開く先の名前「Answer in Needs you」にする
+- **gui:** タスクを読んでいる間は「0件」と書かず、読めなかった時はその場で読み直せるようにする
+- **gui:** Session details を開いた時の幅を、前と同じに保つ
+- **ci:** 画面の部品の点検を全部のファイルに戻し、抜けていた試験を並びに足す
+- **ci:** 画面の部品の点検を、名前を並べずに全部のファイルで行う
+- **restore:** Say why the clean-up failed when it is all that failed
+- **gwt:** 使っているアカウントの読み取りを、画面の側から呼べるようにする
+- **gwt:** 止めたまま開く選び方と、自分のリポジトリの一覧を組み立てられるように直す
+- **gui:** スマホの幅でボタンを押せる大きさに戻し、返信の札と下の帯のはみ出しを直す
+- **security:** 最初の記録と、選んだ元のブランチの確認を足す
+- **gui:** スマホの幅で、待っている順番の長い題が枠の外へ出ないようにする
+- **runtime:** 更新の間に担当の受付の番号を取られず、終わった担当を動いていると数えない
+- **gwt:** 窓の並びの旧ファイルを移行の後も残し、大事な受け入れ基準3つに試験を足す
+- **accounts:** 古いモデルの一覧で、移り先のアカウントを外さない
+- **windows:** 夜間の Windows の検査で落ちていた5件を直す
+- **scheduler:** まとめた課題のレビューが、全部の課題の受け入れ条件を判定する
+- **scheduler:** 同じ名前の公開を1つにする
+- **scheduler:** スリープから戻ったら、すぐ見回りを始める
+- **scheduler:** Gwt が課題とボードに書く文を、設定の言葉に合わせる
+- **gui:** 狭い窓では下の帯の番地を出さず、帯が横にはみ出さないようにする
+- **gui:** 状態がまだ分からないプロジェクトの札が下の帯に出て、狭い幅で帯がはみ出すのを直す
+- **pm:** 組み立ての間違いを直す
+- **pm:** 計画の進みを、PM の作業場所からでも同じ記録で読む
+- **pm:** 待ちの始まりを、PM の作業場所からでも同じ記録で読む
+- **pm:** 預かった伝言を失わず、受け持つ担当にだけ渡す
+- **mobile:** Use the whole width of a phone whose clock is on the right
+- **mobile:** Publish every file the phone's terminal needs
+- **mobile:** Show only terminals, move while connecting and answer Try again at once
+- **mobile:** Keep the terminal clear of the clock on a phone with a strip on the right
+- **core:** 同じ時計の刻みに増えた2つ目のリポジトリをすぐ見つける (#8121)
+- **perf:** 借用の誤りを直す
+- **pm:** 課題あての伝言を、別の課題や別のプロジェクトの担当へ渡さない
+- **app:** Windows で大きくなりすぎた起動の結果を小さくする
+- **agents:** 借用の誤りを直す
+- **agents:** 動いている担当を、途中で終わった担当と取り違えない (#8149)
+- **hooks:** 使用上限で止まった事を、Claude Code の合図ですぐ知る
+- **scheduler:** 人が止めたタスクを、返事待ちの「no reason given」と出さない
+- **cli:** 仕様が 1 つも無い時、issue.spec.list がそう答える
+- **pm:** 待っている課題の一覧で、目標と閉じた束の相手を抜かさない
+- **hooks:** 上限の合図を、知っている版の Claude Code にだけ起動時に渡す
+- **accounts:** 前の版の会話を続けられない理由を、記録が無いと言う
+- **agents:** 前の版へ戻した時に、担当の一覧が開かないのを直す
+- **scheduler:** 上限の時は空いているツールへ移り、読み取り中も操作に答える
+- **scheduler:** 人の答えで再開した担当が、担当の印を失わないようにする
+- **pm:** 承認の後に設定が変わっていたら、今の設定を見せて聞き直す
+- **scheduler:** 理由の分かる課題の減りを、故障として記録しない
+- **scheduler:** 不合格の後に直してマージされた版を、審査待ちとして扱う
+- **scheduler:** 始められずに待つ間、課題に印のコメントを足し続けない
+- **usage:** 今の Claude Code の上限とサインイン切れを読み、理由とすることを1つの知らせで出す
+- **scheduler:** 頼んだタスクが、戻した後、レビューの後、サインインの後で止まる所を直す
+- **scheduler:** 作ったばかりのタスクが最大1分待つ所と、終わっても「止まっている」に見える所を直す
+- **gui:** 開いたばかりのページでは、焦点を先に動かさない
+- **gui:** 知らせのカードが会話の入力欄を覆わず、ベルの2つの印が重ならないようにする
+- **gui:** Show a single quiet task by its name in the sidebar
+- **mobile:** Keep waiting messages and drafts where the person left them
+- **mobile:** 履歴の長い端末を開いても、画面を何度も取り直さない
+- **mobile:** 端末に書きかけの行が、接続が切れても消えず、ほかの端末へ移らない
+- **mobile:** 答えを日本語で書いている途中の変換が、画面の更新で壊れない
+- **mobile:** コードを貼り付ける途中でほかのアプリへ移っても、入力欄と書いた文字が残る
+- **gui:** 「Open a project」の検索中に続けて文字を打っても、結果が出る
+- **gui:** 「タスク」の画面を一度も開いていなくても、ホームや検索から選んだタスクが開く
+- **gui:** 接続し直している間に開いたタスクが「Loading detail」のままにならない
+- **gui:** 続けて閉じた2つのタスクの両方で担当が止まり、断られた理由も残る
+- **gui:** タスクの変更を送った直後に接続が切れても、その欄が押せないままにならない
+- **gui:** 直している間に変わったタスクの件名や本文を、気づかないまま上書きしない
+- **gui:** 別のタスクへ移っても、ファイルを付けて送った文が届き、書きかけの文が残る
+- **gui:** 答えを取り消した問いが、タスクの画面にもう一度出る
+- **gui:** つながり直した後も設定の節が読み終わり、書きかけの決まりが残る
+- **gui:** 答えを書いている間に問いが終わったら、文を PM へ送らず、そう知らせる
+- **gui:** つながりが切れた後、変更が届いたか分からないことを残し、押せないままのボタンを戻す
+- **gui:** つながり直した後、メッセージの共有のボタンがまた押せる
+- **gui:** GitHub への共有を入れたり切ったりすると、上の印もすぐ変わる
+- **gui:** 終わった PM の端末に打った文が、2文字目からも PM への入力欄に入る
+- **gui:** 会話を読めないツールの終わった担当にも、端末に打った文が入る入力欄が見える
+- **gui:** ほかの設定を変えても、別の画面で変えた言語が元に戻らない
+- **gui:** できた画面を通して見て見つけた、合わない所と動かない所を直す
+- **gui:** 担当の記録と設定で、ツールを製品の名前で出す。狭い幅で数の欄が割れないようにする
+- **gui:** 組9の検査で落ちた画面の決まりと試験を、今の画面に合わせる
+- **gwt:** 二重になった1行を外す
+- **app:** 止めたまま開く選び方を、開く所の全部に通す
+- **app:** PMの窓を見分ける所の置き場を正す
+- **gui:** スマホの幅で、待っている順番の長い題が枠の外へ出ないようにする
+- **gui:** 指で押す画面では、会話の答えと、アカウントの入れ方のボタンを44pxにする
+- **gui:** スマホの幅のボタンの高さと、PMに頼んだことの行の幅を直す
+- **gui:** 押せないボタンが二重に薄くならないようにする
+- **gwt:** Linux にトレイの部品が無くても、ふだんの起動で終わらない
+- **web:** 切れている時に押した操作を、後から送らずその場で断る
+- **gui:** 閉じた窓の後片付けの失敗を、窓の名前と一緒に1回だけ知らせる
+- **spec:** 仕様の書き換えに、元にした文を名乗らせる
+- **spec:** 欠けた仕様からは、Issueを作らない
+- **hook:** 設計の作業の間は、製品のソースを変えさせない
+- **gui:** 閉じた窓の後片付けの失敗を、窓の名前で知らせる
+- **gwt:** 何も待っていないPMに、「今はありません」の言い方を教える
+- **scheduler:** 止めたプロジェクトでも、起動の後に確認待ちのタスクを出す
+- **gwt:** 更新の途中で終わりかけの gwtd を待ち、手元のモデルの長い待ちで Codex を切らない
+- **release:** Linux の配布物にアプリの一覧の項目を入れ、Mac の最初の更新の窓を案内する
+- **scheduler:** する事が無いと終わった担当の課題を、自動で起動し直さず PM へ渡す
+- **search:** 元の課題を持たない仕様も、意味で探す時に言葉の重なりで見つける
+- **search:** 言葉で見つけた仕様に、関連するだけの課題を付けない
+- **gwt:** 止めた時にホームからの続きをその場で終え、保存に失敗した始まりをやり直す
+- **gwt:** ホームからの始まりごとに新しい印を使い、名前の無いプロジェクトを番号で呼ばない
+- **pm:** 聞き直す承認のカードに理由を書き、断る理由を PM に返す
+- **scheduler:** サインインが切れたら新しい起動を待たせ、入り直したら自分で続ける
+- **gwt:** 下の帯の「Needs attention」を欠けさせず、切り替えの答えを待つ間を見せる
+- **gwt:** 切り替えの待ちを1つにまとめ、断られた時も今の状態を返す
+- **cli:** 調べていない変更を「確認済み」にしない。PRを Ready にする前に指摘の残りを読む
+- **update:** 再起動の後に、取得済みでない更新を取得済みと言わない
+- **gui:** 追えない担当の文で、何を追えないかを言う
+- **scheduler:** 始められない時、上限の時、保存が間に合わない時に、作業が止まったままにならない
+- **pm:** 前から待っていた問いの取り下げも会話に出し、間の発言を消さない
+- **gui:** / のページのログを、上の帯と下の欄に重ねない
+- **gui:** / のページのログの、別の目の見直しで出た所を直す
+- **pm:** 画面を開いていないプロジェクトでも、選ばれたモデルのPMを始める
+- **pm:** 全体のPMを入にしたら、1分待たずに始める
+- **gui:** Gwtを起動し直した後も、済んだ「Sign in again」の知らせを終わりにする
+- **gui:** サインイン切れで2回続けて止まった担当も、止まった理由を持ち続ける
+- **app:** 起動し直した直後に戻したタスクの担当にも、サインインの続きを促す
+- **scheduler:** 起動し直した後も、始まりの記録を担当の新しい窓に付けておく
+- **hooks:** イベントの由来の判別を仕様に合わせる
+- **gwt:** Gwt が終わった時に作業の途中だった担当へ、続ける文を渡す
+- **gwt:** 起動の最初に、作業中だった担当を覚える
+- **gwt:** まだ何もコミットしていない担当を「取り込み済み」としない。人が止めた物には続ける文を渡さない
+- **scheduler:** 承認だけを待つ PR を、時間切れにせず承認されるまで待つ
+- **scheduler:** 上限を契約ごとに数え、使わないツールと名簿の時間切れで止まらないようにする
+- **pm:** 始まりかけのPMに書いた言葉を預かり、始まってから順に渡す
+- **gwt:** 初めて使う時に、始められない所と知らせの足りない所を直す
+- **gwt:** 全体のPMの置き場を、開くフォルダーの一覧に出さない
+- **gwt:** 請求元が変わった時は聞き直し、最後に失敗した始まりだけを見る
+- **home:** 全体のPMが自分で出した問いに、Home で答えられるようにする
+- **launch:** 「Launch now」を1枚の「Start by hand」で開き、手で選んだ動かす場所をその1回だけにする
+- **pm:** 担当が先へ進んだ後は、画面に残った前の失敗の文を読み直さない
+- **scheduler:** 起動し直してすぐ、もう一度起動し直しても、担当が課題から外れないようにする
+- **gui:** コマンドの出力の一覧で、別のコマンドの行が混ざる所と、終わらない行を直す
+- **gui:** 索引のコマンドの出力を一覧に出し、ほかの一覧の知らせを消さない
+- **launch:** 止めて戻した後に、間違った失敗の知らせを出さない
+- A stopped task stays stopped while it waits for an account, and nine more faults from the review
+- Leave an agent that still works past its limit where it is
+- **scheduler:** 見直しで見つかった、始まりと待ちの誤りを直す
+- Refuse two more presses on a lost connection, and correct shifted references
+- **scheduler:** 承認を待つ PR と、承認の後の取り込みの待ちを、次の走査で外さない
+- **accounts:** 契約の枠が尽きても、人が選んでいない従量のログインへ自動で移らない
+- **accounts:** 見直しで見つかった、従量のログインへ移る道と止まり過ぎる所を直す
+- **accounts:** 環境の値を、試験で差し替えられる読み方にそろえる
+- **scheduler:** 使うたびに支払うツールの「使ってよい」を待つ間、試行の回数を減らさない
+- **pm:** 頼んでいない物が変わっただけでは、承認を聞き直さない
+- **pm:** 組み立ての誤りを直す
+- **pm:** 見直しの指摘を直す（名前の前後の空白、ほかの設定の操作、分からない時の断り）
+- **gui:** 通して使って見つかった、件数と言葉と押せない所をそろえる
+- **core:** Windows の検査で落ちる、使わない読み込みを直す
+- **scheduler:** 始められないレビューを、間を空けて待たせる
+- Let the PM merge a passed pull request after it went to a person
+- Align the review items 3-1, B3, B6 and B8 with their rules
+- Hold an answer while its agent starts, and count only signed-in tools as free
+- **git:** Delete a merged branch only with the commit that was judged
+- Keep what the review found true and in time
+- **gui:** 控えに戻す文を直し、人だけの操作として台帳に書く
+- 見直しの指摘を直す（見せた控えだけに戻す、アカウントの名前と理由をそろえる、GitHub の待ち時間を守る）
+- **gui:** ただ1つのアカウントを選んだ理由の文を、どの場合でも正しくする
+- **specs:** Gwtd の案内に spec の操作の説明を足す
+- **runtime:** 担当が止まった時だけ、止まった理由をもとに次を決める
+- **runtime:** ほかのアカウントの読みで上限を消さず、終了で切れたターンは続けさせる
+- **scheduler:** 割り込まれた担当を、動きの無い担当として続けさせない
+- **accounts:** サインインが切れたアカウントで、新しい作業を始めない
+- **accounts:** 契約からサインアウトした時に、選んでいない従量のログインで始めない
+- **accounts:** 契約だったアカウントが従量に変わった時も待ち、見直しの指摘を直す
+- **accounts:** サインアウトした契約の横に従量のログインがある時、その直し方も書く
+- **home:** 始められない時に、どのプロジェクトで何をするかを書き、エラーを閉じられるようにする
+- **scheduler:** 走査だけの記録は、保存した物から読み戻さない
+- **mobile:** GitHub が待つよう言った時間を、QR の表示と失効の片付けでも守る
+- **runtime:** 上限と一時的なエラーで止まった担当の、移る先と表示を正しくする
+- **gui:** 「プロジェクトを開く」の見出しの重なりを無くし、スマホの判断待ちの入口を押しやすくする
+- **gui:** 下の帯でエラーなどの状態を隠さず、前の会話の依頼に合う理由を出す
+- **gui:** 狭い帯でも、自動で進めるのが切ってあることを残す
+- **gui:** プロジェクトの下の帯とタブの題名の数を左の案内にそろえ、スマホの下のタブの印を1つだけにする
+- **gui:** 隠れたタブの題名にも新しい問いをすぐ出し、PM の失敗をタブの印に残す
+- **gui:** 依頼を開き直す間の変更を確かめ、結び付いたタスクを普段の画面で開く
+- **first-run:** 最初に始まるのを、人の「はい」か Start だけにし、始まらない時は理由を出す
+- **scheduler:** 止めた後や「自動」を切った後に、待っているレビューを始めない
+- **gui:** 開いたログの行が、新しい記録が届くたびに少しずつずれないようにする
+- **gui:** 空きの数、順番待ちの数、終わった知らせ、「Launch now」の場所を正しく出す
+- **gui:** 「Issue」のタブの状態を一覧にそろえ、終わったタスクと自分のフォルダーを紛らわしく出さない
+- **gui:** 見直しの指摘を直す（知らせの終わり、順番待ちの数、空きの数え方、Launch now）
+- **gui:** 空きの数をプロジェクトの一覧へ渡し、止めたタスクの語を「Stopped」にそろえる
+- **gui:** 見直しの待ちと失敗の理由を、人の文で出す
+- **gui:** 終わったタスクのPRを、前に読んだ「OPEN」のまま出さない
+- **gui:** 始まる途中の見直しを、使っている枠に数えない
+- **gui:** 通し見で見つけた小さい物を直す
+- **gui:** 別の目の見直しで出た所を直す
+- **specs:** 前の仕事で決めたことを、同じ名前の次のブランチへ持ち越さない
+- **ci:** Keep the lint job in the shape verify.plan accepts
+- **test:** Windowsに無い補助を使う試験を、unixだけで組み立てる
+- **scheduler:** PR があるために始まらないタスクに、理由を出す
+- **scheduler:** 見直しをやり直すタスクには、PR の理由を出さない
+- **launch:** つなぐ先の無いプロジェクトでも端末を開き、すぐ終わった起動で始める画面を閉じる
+- **gui:** スマートフォンに合わせた端末を、PCの画面でも最後の行まで見せる
+- **mobile:** 見直しで見つかった、大きさの取り返しとつなぎ直しの穴をふさぐ
+- **gui:** スマートフォンの大きさの返事と印を、決まった場所から出す
+- **mobile:** 帯の幅を取るスクロールバーでも、キーボードの出入りで大きさを変えない
+- **agents:** Codexの更新の案内を出さず、始まる前に端末が尋ねている事を画面に出す
+- **agents:** 課題のタスクの信頼の問いは、これまで通り人に渡す
+- **agents:** 始まる前の問いが上限の決まりを止めず、休んでいるCodexの状態は画面に合わせて変える
+- **mobile:** つながった後に、前の試みの失敗を「つながらない」と出さない
+- **scheduler:** 人が置いたタスクを外す時も先に聞き、人が動かした時だけ印を付ける
+- **gui:** 開いている課題が GitHub で閉じられるか開き直されたら、読み直す
+- **settlement:** 終わった課題へのコメントを1つにまとめる
+- **monitor:** 約30秒以内にもう一度起動し直しても、担当を課題に残す
+- **git:** 本体が2つある置き場で、どちらかを勝手に選ばない
+- **first-run:** 「はい」の後に人が止めたら始めず、始まらない理由を答えた画面にも出す
+- **first-run:** 始まらない理由をホームとプロジェクトの両方に出し、自動を切った後は Start を待つ
+- **mobile:** つなぎ直しと端末の大きさの、後から見つかった細かい不具合を直す
+- **scheduler:** 人が置いた印を、タスクが本当に外れた時と gwt が戻した時に消す
+- **themes:** PM がテーマを止める時も、人が置いたタスクを外す前に聞く
+- **scheduler:** 障害の間は、走査が印を付けただけのタスクを始めない
+- **scheduler:** 2つの名前の列にあるタスクも、今の列から外す前に聞く
+- **launch:** 担当を始める前の「課題が開いているか」の確認を、20秒まで待つ
+- **git:** まだ送っていないブランチを、GitHubで消されたブランチと分ける
+- **skills:** 案内を新しくする間も、フォルダーごと消さずに1つずつ置き換える
+- **skills:** 中身が同じ案内は書かず、リンクはこれまでどおり断る
+- **runtime:** 別のブランチから手で始めた時に、要らないpushを求めない
+- **specs:** 合わせた仕様を本文の文章に書いたPRへ、答えが無いと知らせない
+- **launch:** 信頼の登録を、いま新しく作ったフォルダーだけにし、untrusted のプロジェクトは対象から外す
+- **launch:** 同じ名前の枝を他の人が先に送っていたら、信頼の登録をしない
+- **runtime:** 出力が続く gwtd にも 30 秒に 1 回は聞き、見直しで見つかった抜けを直す
+- **gui:** 画面の呼び名をそろえ、あきらめたタスクと上限と終わりの見え方を直す
+- **gui:** 取り込みで閉じたタスクの終わりも知らせ、今日終わった数をそろえる
+- **monitor:** 人が手で開いた会話や、印の読めないレビューがある時は、レビューを超えて始めない
+- **gui:** 取り込みの後も開いているタスクは、閉じた時に終わりを知らせる
+- **scheduler:** PRの一覧を読んだ後の取り込みを、失敗として知らせない
+- **scheduler:** 食い違った一覧は、100件を超えていても残した答えを使わずに読み直す
+- **runtime:** 片付けた作業フォルダーの下に作った物も見張り、多く調べた理由を記録に残す
+- **runtime:** 設定の名指しの循環で止まらず、変化とその範囲を一緒に伝え、記録の控えを使った順に忘れる
+- **runtime:** 逆斜線で終わる行の次の節と、別名で名指しされた設定の先も比べる
+- **mobile:** 一覧の記録を、別のタブや遅い記録に負けないようにする
+- **mobile:** Keep what the person is doing when a terminal's screen is sent again
+- **mobile:** Keep a terminal full while its next screen is on the way
+- **mobile:** 一覧の行の高さが変わった直後の押下も受け付けない
+- **runtime:** 動いている間の答えと、共有する設定の変化を、残した答えで見落とさない
+- **runtime:** 届かなかった「ターンが終わった」を、持ち主が記録から拾う
+- **runtime:** 拾った古い「動いている」で、許可待ちの印を消さない
+- **registry:** フォルダーを移したプロジェクトの記録を失わずに直す
+- **gui:** 選ぶフォルダーのボタンをそろえ、記録の確かめを断られた時だけにする
+- **gui:** 2つのフォルダーの違いと、選んだ後どうなるかを、画面の文で伝える
+- **registry:** 区切りの混ざった記録でも、フォルダーの引っ越しについて行く
+- **gui:** 組み替えの画面の場所は、受け取る時でなく描く時に ~/… で書く
+- **mobile:** GitHub に断られた段と理由を出し、待つべき返事で終わらない
+- **mobile:** 決まった理由の名前が無い時も、どう無いのかを出す
+- **daemon:** 起動してすぐのQuitでも、準備中のgwtdをすぐ終わらせる
+- **pm:** 混んだ機械でも、どの質問に答えるターンかを必ず記録する
+- **runtime:** 届かなかった「エラーで止まった」も、持ち主が記録から拾う
+- **runtime:** 時計が戻っても、新しい「エラーで止まった」を捨てない
+- **pm:** 答えが済んだ質問のために、PMをもう一度起こさない
+- **mobile:** 足す途中で止まった時の鍵も、GitHub が受け取るまで取り消しを送り直す
+- **mobile:** 鍵の取り消しを断られ続けたら終え、利用者に知らせる
+- **mobile:** 鍵の列の読み書きの間と、保存できない時の扱いを直す
+- **mobile:** Send to the phone first, so that two routers let both sides in
+- **pm:** PM のターンが終わったら、待っている物をすぐ渡す
+- **pm:** 返事への返事では、相手のPMを起こさない
+- **pm:** 起こした答えを、たまっている返事に隠さない
+- **mobile:** Ending one phone's access leaves the phones of the other computers alone
+- **mobile:** 1台の終わり方の見直し S1〜S8 を直す
+- **pane:** Look for an open choice on the screen after every read
+- **hooks:** 読むだけの仕事に、終わる時の検証を求めない
+- **hooks:** 読むだけと見るのは、仕事の全体をそう書いた時だけにする
+- **mobile:** Keep the rows of the computers still, and say where the last window is
+- **mobile:** GitHub の利用者名を変えても、同じ接続リポジトリと見分ける
+- **mobile:** 端末と確かめの窓の見直し P1〜P3 を直す
+- **mobile:** 書く欄を開いた後も、端末を替えない
+- Know the other wordings of Codex's folder question
+- **mobile:** Tell the phone when the PC ends the connection
+- Give a busy PM a turn for the messages that did not fit
+- Show a PM its messages even when the hook used up its time
+- **index:** Keep building when the list of copyable vectors cannot be written
+- **gui:** Say "this computer" on the first-run setup and in notifications
+- **mobile:** Say goodbye to the phone when a send fails too
+- **monitor:** 記録の取り合いで断られた開始を、空いた後に片付けて順番へ戻す
+- **monitor:** 断られ続ける開始の間を、いつもの決まりで延ばす
+- **windows:** 実機で見つかった、終わり方と画面の5つの不具合を直す
+- **work-history:** 作業フォルダーごとに同じ記録を開き直さず、長い取り込みを区切って続ける
+- **works:** Keep the status answers of each clone in a file of its own
+- **mobile:** Bound the goodbye to the phone, sending included
+- **gui:** Say how many agents this computer can run and how many run now
+- **mobile:** End the goodbye in time while datagrams keep coming
+- **search:** 索引の見張りが、.ignore で外れたフォルダーの中の変化で動かないようにする
+- **scheduler:** Start one review when the work of every project waits above the number
+- **scheduler:** Ask for no review above the limit while another one runs
+- **first-run:** Keep a project stopped when a switch off could not be saved
+- **first-run:** Count Stop on Home that could not be saved too
+- **mobile:** Pause before a phone connects again and again
+- **mobile:** Do not make a person who looks again wait out the pause
+- **git:** A broken loose ref hides the packed one, as it does for Git
+- **usage:** 休みや読めない間を、上限の見込みのペースに混ぜない
+- **release:** Keep a formal release's text within what GitHub takes
+- **release:** Keep the newest changes when a release's text is cut
+- **scheduler:** 上限で止まった課題の claim を解放し、別のツールがすぐ始められるようにする
+- **pr:** 「決めた事は無い」と理由つきで書いた節と、2つ目の節を正しく読む
+- **agents:** Ask for a place before making a review's folder
+- **gui:** Keep the list of Works also right after a session record was written
+- **gwt:** 答えを待つ仕事が別のアカウントやツールに移っても、答えを届け、記録を断らない
+- **scheduler:** 上限で止まった課題の claim を解放し、別のツールがすぐ始められるようにする
+- **gwt:** 上限で待つ間に gwt が終わっても、枠が戻ったら同じ会話で続ける
+- **gwt:** 開き直した席の最初の返事が上限で断られても、枠が戻ったら続ける
+- **gwt:** 開き直した席が、その前のセッションの続きである事を忘れない
+- **gwt:** 上限で断られた PM の開始の文は、ほかに伝える文が無い時だけもう一度送る
+- **usage:** 会話が別の Codex アカウントに移った時、前のアカウントの枠を移った先の物として出さない
+- **gwt:** 枠が戻るのを待つ担当の仕事を、起動の時の片付けで閉じない
+- **gwt:** 足したばかりの Claude Code のアカウントでも、初回の案内で止まらない
+- **gwt:** 上限を待つ席の担当の印を続け、開き直した会話の前の残りを出さない
+- **scheduler:** 上限で止まった課題の担当の印を、同じ担当が続く時まで残す
+- **scheduler:** 課題を戻した後は、戻した後に切れたサインインだけを受け取る
+- **agents:** 前の版へ戻した後も、PM が前の会話の続きから始まるようにする
+- **tools:** Do not let npm replace the Grok installer's Grok
+- **gui:** 混んだ端末で最初の開始が時間切れになった時、もう1回試し、押し直せばよいと伝える
+- **scheduler:** 残りが PM の分だけの間、レビューを失敗に数えずに待つ
+- Wait for room also where the other tool is signed out
+- **work-history:** 見張っていたフォルダーが別の物に替わったら、記録の置き場を確かめ直す
+- **work-history:** Windows でも、フォルダーの番号で別の物を見分ける
+- Keep a question until the next account's terminal has it
+- Give a question after the first turn of a new conversation
+- Give the question as soon as the first turn has begun
+- **handover:** 会話の始めの文を1万字に収め、最後のやり取りを必ず残す
+- **usage:** Claude の追加の利用の金額を、通貨の桁に直して出す
+- **handover:** 余る分は頭から切り、引き継ぎは終わりに置いたままにする
+- **tools:** Run the installers on Windows and find what they put there
+- **tools:** Let installers find PowerShell's own commands
+- **tools:** Find an installed tool again after gwt starts anew on Windows
+- Go on with another account while the tool's limit menu is open
+- Tell a crowded provider and another model's limit from the plan's
+- **handover:** 始めの文を切った後にも、記録の読み方の断り書きを残す
+- **accounts:** 始めの一言で上限になった担当の頼みを、次のアカウントの担当も読めるようにする
+- **scheduler:** 始まったばかりのレビューを、2人目の担当と数えない
+- A wake does not take the place of a question that a limit refused
+- **work-history:** まとめた答えが控えと違う時は、1 つずつ聞いて決める
+
+### Documentation
+
+- **specs:** 共通 PM の仕様へ #8152 の未反映 4 点の変更要求を起こす（#8149）
+- **specs:** Common-pm-per-terminal を原典と箇条単位で照合して直す（#8149）
+- **specs:** Board-remote-discussion-sync を原典と照合して直す（#8149）
+- **specs:** Pr-ci-throughput を原典と照合して直す（#8149）
+- **specs:** 機能要件が置き書きだけだった仕様 8 件に要件を付番する（#8149）
+- **specs:** Hermes-llm-endpoint-selection に設計方針の要件を足す（#8149）
+- **specs:** Agent-distribution-routes-and-setup を原典から転記し直す（#8149）
+- **specs:** Agent-interruption-lifecycle の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Agent-interruption-lifecycle を原典と箇条単位で照合して直す（#8149）
+- **specs:** Always-on-performance-measurement を原典と照合して直す（#8149）
+- **specs:** Auto-feedback-structured-reporting を原典と照合して直す（#8149）
+- **specs:** Launch_route の記録と判別を autonomous-execution-auto-merge へ束ねる（#8149）
+- **specs:** Autonomous-work-model の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Autonomous-work-model を原典と箇条単位で照合して直す（#8149）
+- **specs:** Backend-reliability を原典と照合して直す（#8149）
+- **specs:** Browser-check-preflight-hook-diagnostics を原典と照合して直す（#8149）
+- **specs:** Canonical-verification-throughput の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Canonical-verification-throughput を原典と箇条単位で照合して直す（#8149）
+- **specs:** Coordination-domain を原典と照合して直す（#8149）
+- **specs:** Developer Mode の仕様を新規に起こす（#8149）
+- **specs:** Developer-mode を原典と箇条単位で照合して直す（#8149）
+- **specs:** Execution-gate-removal の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Execution-gate-removal を原典と箇条単位で照合して直す（#8149）
+- **specs:** Frontend-shared-state-model に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Frontend-shared-state-model を原典と箇条単位で照合して直す（#8149）
+- **specs:** Frontend-shared-state-model を原典と箇条単位で照合して直す（#8149）
+- **specs:** Github-api-budget の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Github-api-budget を原典と箇条単位で照合して直す（#8149）
+- **specs:** Gwt-cli を原典と照合して直す（#8149）
+- **specs:** Heavy-verification-serialization を原典と照合して直す（#8149）
+- **specs:** Per-project-supervisor-isolation の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Per-project-supervisor-isolation を原典と箇条単位で照合して直す（#8149）
+- **specs:** Hook-forward-bridge を原典から転記し直す（#8149）
+- **specs:** 再判定の新規3件（エージェント管理・Work 継続・WebView E2E 基盤）を起草する
+- **specs:** 新規仕様 2 件の受け入れ基準からチェック欄を外す（#8149）
+- **specs:** Project store の移行契約を project-data-directory へ束ねる（#8149）
+- **specs:** Monolith-file-decomposition を原典から転記し直す（#8149）
+- **specs:** Pr-lifecycle-monitoring を原典から転記し直す（#8149）
+- **specs:** Performance-improvement-completion-contract を原典と照合して直す（#8149）
+- **specs:** Runtime-daemon の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Runtime-daemon を原典と箇条単位で照合して直す（#8149）
+- **specs:** Performance-improvement-program を原典から転記し直す（#8149）
+- **specs:** Performance-improvement-program を原典と箇条単位で照合して直す（#8149）
+- **specs:** Settings-and-profiles を原典と照合して直す（#8149）
+- **specs:** Project-per-browser-tab の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Project-per-browser-tab に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Project-per-browser-tab を原典と箇条単位で照合して直す（#8149）
+- **specs:** Opencode-agent-alignment を原典と照合して直す（#8149）
+- **specs:** Launch-flow-responsiveness を原典から転記し直す（#8149）
+- **specs:** Launch-flow-responsiveness の機能要件を原典の全文へ戻す（#8149）
+- **specs:** Launch-flow-responsiveness の欠落と切り詰めを原典から戻す（#8149）
+- **specs:** Launch-flow-responsiveness を原典と箇条単位で照合して直す（#8149）
+- **specs:** 後続の修正 Issue の契約を issue-spec-store へ束ねる（#8149）
+- **specs:** Issue-spec-store の欠落と切り詰めを原典から戻す（#8149）
+- **specs:** Issue-spec-store を原典と箇条単位で照合して直す（#8149）
+- **specs:** Intake-lane-removal を原典と照合して直す（#8149）
+- **specs:** Development-build-profiles を原典から転記し直す（#8149）
+- **specs:** Development-build-profiles を原典と箇条単位で照合して直す（#8149）
+- **specs:** Team-development-gex を原典と照合して直す（#8149）
+- **specs:** Test-hygiene-gates に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Terminal-execution-successor-path を原典から転記し直す（#8149）
+- **specs:** Terminal-execution-successor-path を原典と箇条単位で照合して直す（#8149）
+- **specs:** Account-add-wizard に #7007 項目86・87 の種別を補う（#8149）
+- **specs:** Usage-threshold-removal を原典と照合して直す（#8149）
+- **specs:** Tray-only-browser-front-door に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Tray-only-browser-front-door を原典と箇条単位で照合して直す（#8149）
+- **specs:** Github-issue-pr-browsing を原典と照合して直す（#8149）
+- **specs:** Pr-management を原典と照合して直す（#8149）
+- **specs:** Self-improvement-feedback-loop を原典から転記し直す（#8149）
+- **specs:** Self-improvement-feedback-loop を原典と箇条単位で照合して直す（#8149）
+- **specs:** Issue-pr-kind-identification を原典から転記し直す（#8149）
+- **specs:** 複数アカウント仕様に Codex のログアウト経路の実機検証を反映する（#7842）
+- **design:** GUI刷新モック v4 に UX レビュー（設計者4席）の指摘を反映する
+- **design:** V4 モックのレビュー指摘8件を修正
+- **design:** 対応表の追記で検証資料がリポジトリ外にあることを明記
+- **specs:** Agent-windows-tabs-split の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Agent-windows-tabs-split に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Agent-windows-tabs-split を原典と箇条単位で照合して直す（#8149）
+- **specs:** Agent-windows-tabs-split を原典と箇条単位で照合して直す（#8149）
+- **specs:** Issue-window-sole-work-surface を原典から転記し直す（#8149）
+- **specs:** Issue-window-sole-work-surface に #7007 項目136 の文を補う（#8149）
+- **specs:** Agent-color-coding を原典から転記し直す（#8149）
+- **specs:** Agent-color-coding を原典と箇条単位で照合して直す（#8149）
+- **specs:** Agent-color-coding を原典と箇条単位で照合して直す（#8149）
+- **specs:** Launch-wizard に原典の第 3 部のシナリオと要件を戻す（#8149）
+- **specs:** Issue-kanban-queue-surface の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Issue-kanban-queue-surface を原典と箇条単位で照合して直す（#8149）
+- **specs:** Notification-toast-center を原典と照合して直す（#8149）
+- **specs:** Operator-ui-refinement を原典と照合して直す（#8149）
+- **specs:** Pr-ci-throughput に仕様だけの変更で重い job を省く定めを追加する（#5170）
+- **specs:** エージェント台帳へモデル選択とプリセットの変更要求を起こす（#8149）
+- **specs:** Agent-registry に設計の最終収束形とオーナー裁定を折り込む（#8149）
+- **specs:** 実行環境から実行時指定を無くす決定を 3 仕様へ折り込む（#8149）
+- **specs:** プリセットと実行時指定の要件を DECISIONS.md の写しと照合して直す（#8149）
+- **specs:** エージェント台帳と実行環境モデルの要件間の食い違いを直す（#8149）
+- **specs:** Repository-browser-window を原典と照合して直す（#8149）
+- **specs:** Issue-auto-improve-monitor を原典から転記し直す（#8149）
+- **specs:** Issue-auto-improve-monitor に原典のシナリオ 129 件を足す（#8149）
+- **specs:** Issue-auto-improve-monitor を原典と箇条単位で照合して直す（#8149）
+- **specs:** Issue-auto-improve-monitor を原典と箇条単位で照合して直す（#8149）
+- **specs:** Settings-agent-management-surface を原典と照合して直す（#8149）
+- **specs:** Server-url-surface を原典と照合して直す（#8149）
+- **specs:** Design-phase-agent を原典から転記し直す（#8149）
+- **specs:** File-tree-console-surface-removal を原典と照合して直す（#8149）
+- **specs:** Agent-tier-auto-selection を原典と照合して直す（#8149）
+- **specs:** Launch-profile-candidate-pool を原典から転記し直す（#8149）
+- **specs:** Pm-self-completion-operations を原典と照合して直す（#8149）
+- **specs:** Pm-report-window を原典と照合して直す（#8149）
+- **specs:** Pm-launch-self-recovery の AC-002 を原典の全文へ戻す（#8149）
+- **specs:** Urgent-self-improvement-fast-lane を原典と照合して直す（#8149）
+- **specs:** Pm-request-detail-refinement を原典から転記し直す（#8149）
+- **specs:** Pm-request-detail-refinement を原典と箇条単位で照合して直す（#8149）
+- **specs:** Local-git-backend-domain を原典と照合して直す（#8149）
+- **specs:** Pm-agent の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** Pm-agent に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Pm-agent を原典と箇条単位で照合して直す（#8149）
+- **specs:** Pm-agent を原典と箇条単位で照合して直す（#8149）
+- **specs:** Test-wall-clock-dependency-elimination に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Test-wall-clock-dependency-elimination を原典と箇条単位で照合して直す（#8149）
+- **specs:** Mobile-remote-access を原典と照合して直す（#8149）
+- **specs:** Board-window の変更注記の未整理 2 点に答えの場所を追記する（#8149）
+- **specs:** Review-window-launch-failure-visibility を原典から転記し直す（#8149）
+- **specs:** Review-window-launch-failure-visibility を原典と箇条単位で照合して直す（#8149）
+- **specs:** Pm-window-chat-only を原典から転記し直す（#8149）
+- **specs:** Pm-window-chat-only を原典と箇条単位で照合して直す（#8149）
+- **specs:** Resident-pm-session-restore を原典と照合して直す（#8149）
+- **specs:** Resident-pm-project-config-isolation の切り詰められた行を原典の全文へ戻す（#8149）
+- **specs:** リリースフローへ RC リリース方式の変更要求を起こす（#8149）
+- **specs:** Release-flow を原典と箇条単位で照合して直す（#8149）
+- **specs:** Semantic-search-infrastructure に抜けていた要件 164 件を足す（#8149）
+- **specs:** Semantic-search-infrastructure を原典と箇条単位で照合して直す（#8149）
+- **specs:** Managed-hooks-v2 に原典のシナリオ 198 件を足す（#8149）
+- **specs:** Managed-hooks-v2 の機能要件を原典の全文へ戻す（#8149）
+- **specs:** Managed-hooks-v2 を原典と箇条単位で照合して直す（#8149）
+- **specs:** Skill-system-and-hooks に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Skill-system-and-hooks を原典と箇条単位で照合して直す（#8149）
+- **specs:** Skill-system-and-hooks を原典と箇条単位で照合して直す（#8149）
+- **specs:** Spec-registration-skill を原典と照合して直す（#8149）
+- **specs:** Pty-stale-cleanup-drain を原典と照合して直す（#8149）
+- **specs:** Terminal-input-freeze-fix を原典と照合して直す（#8149）
+- **specs:** All-provider-usage-readers を原典と照合して直す（#8149）
+- **specs:** Provider-rate-limit-reset を原典と照合して直す（#8149）
+- **specs:** Provider-usage-and-rate-limits を原典と照合して直す（#8149）
+- **specs:** Docker-devcontainer-ui を原典と照合して直す（#8149）
+- **specs:** File-tree-browser を原典と照合して直す（#8149）
+- **specs:** Workspace-purpose-first-summary を原典から転記し直す（#8149）
+- **specs:** Workspace-purpose-first-summary を原典と箇条単位で照合して直す（#8149）
+- **specs:** Issue-monitor-autonomous-mode を原典から転記し直す（#8149）
+- **specs:** Issue-monitor-autonomous-mode の機能要件を原典の全文へ戻す（#8149）
+- **specs:** Issue-monitor-autonomous-mode に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Issue-monitor-autonomous-mode を原典と箇条単位で照合して直す（#8149）
+- **specs:** Issue-monitor-autonomous-mode に #7007 項目165 の 2 文を補う（#8149）
+- **specs:** #8241 の 2 仕様を「移行元の記録」と明記する（#8149）
+- **specs:** Frontend-shared-state-model の段落の欠け 3 件を原典から補う（#8149）
+- **specs:** Agent-windows-tabs-split の段落の欠け 5 件を原典から補う（#8149）
+- **specs:** Github-api-budget の段落の欠け 11 件を原典から補う（#8149）
+- **specs:** Spec-management に 2026-12-10 のオーナー裁定を反映する（#8149）
+- **specs:** Gui-full-refresh に音声入力は OS に委ねる旨を明記する（#8149）
+- **specs:** #7007 で廃止した機能に関わる要件に「廃止済み」と明記する（第 1 回、18 仕様）（#8149）
+- **specs:** Agent-presets と launch-resolver を新設する（2026-12-10 のオーナー裁定）（#8149）
+- **specs:** Spec-progress-view を新設する（2026-12-10 のオーナー裁定）（#8149）
+- **specs:** Board-remote-discussion-sync に Board の元の一本化と同期の要件を反映する（#8149）
+- **specs:** 2026-12-10 の裁定と食い違う既存の行に「置き換え」と後継を明記する（6 仕様）（#8149）
+- **specs:** Agent-tier-auto-selection の梯子・prefer_for・上書きに「廃止済み」と明記する（#8149）
+- **specs:** Decision-queue に判断カードの取り下げを追加する（#8149）
+- **specs:** Terminal-emulation に原典にあって抜けていた定義を足す（#8149）
+- **specs:** Terminal-emulation を原典と箇条単位で照合して直す（#8149）
+- **specs:** Semantic-search-normalization を原典と照合して直す（#8149）
+- **specs:** Same-worktree-cohabitation を新設し execution-gate-removal に C07 の裁定を反映する（#8149）
+- **specs:** Issue-completion-settlement を新設する（2026-12-10 のオーナー裁定）（#8149）
+- **specs:** Agent-tool-configuration に #7007 項目77 の 1 文を補う（#8149）
+- **specs:** Gui-full-refresh の文言の言語前提を英語のみへ改める変更要求ドラフト
+- **specs:** Gui-full-refresh の前提を実行時指定の廃止に合わせる（#8149）
+- **specs:** Multi-agent-discussion-mode に実行時指定の廃止への参照を足す（#8149）
+- **specs:** 受け入れ基準の付番と、まとめ書きの書き出しを行う（#8149）
+- **specs:** Installer-and-update の欠落と切り詰めを原典から戻す（#8149）
+- **specs:** Operator-design-system を原典と箇条単位で照合して直す（#8149）
+- **specs:** Installer-and-update を原典と箇条単位で照合して直す（#8149）
+- **specs:** Release-notes-window を原典と箇条単位で照合して直す（#8149）
+- **specs:** Multi-account-pool-proxy の実行環境の単位から実行時指定を外す（#8149）
+- **specs:** Common-pm-per-terminal の担当を PM が決める形に直す（#8149）
+- **specs:** 自動更新へ RC チャンネル前提の変更要求を起こす（#8149）
+- **specs:** タスクスケジューラー仕様のドラフトを追加する (#8149)
+- **specs:** スケジューラー仕様のドラフトを core へ移し開始待ちと 4 分類を足す (#8149)
+- **specs:** スケジューラー仕様のドラフトを PM が積む前提で書き直す (#8149)
+- **specs:** スケジューラー行きの旧要件 157 件を新しい前提で読み直す (#8149)
+- **specs:** スケジューラー仕様の行き先の表を現行の旧仕様に合わせる (#8149)
+- **specs:** スケジューラー仕様の重複する要件を着地済みの正本への参照に変える (#8149)
+- **specs:** フックの登録方式と所有の仕様を起草 (#8149)
+- **specs:** フック登録の仕様の根拠に Codex での実測を追記 (#8149)
+- **specs:** フック登録の仕様の未決事項に調査結果を追記 (#8149)
+- **specs:** フック登録の仕様の未決 2 点に現状と選択肢を追記 (#8149)
+- **specs:** フック登録の仕様で入れ子の判別の文面を直す (#8149)
+- **specs:** フック登録の仕様に会話の切り替えの未決事項を追記 (#8149)
+- **specs:** フック登録の仕様ドラフトを決定の正本と突き合わせて直す（#8149）
+- **specs:** フック登録の仕様ドラフトに順序非依存の裁定を入れる (#8149)
+- **specs:** フック登録の仕様に順序非依存の裁定の要点を明記する (#8149)
+- **specs:** 取り下げの細目を decision-queue へ、PM 報告の 5 条を pm-agent へ移す (#8149)
+- **specs:** 2026-12-10 の裁定と向きが逆の旧 Monitor 要件に置き換えと後継を明記する (#8149)
+- **specs:** 欠け段落 10 件の補い・廃止済みの明記（第 2 回）・H02 と I04 と自律モード既定 ON の反映（#8149）
+- **specs:** 欠け段落 56 件の補い・PM まわりの裁定の反映・置き換えと廃止済みの明記の残り（#8149）
+- **specs:** Pr-ci-throughput に必ず走る job の中での省略を記録する（#5170）
+- CONTRIBUTING のブランチ命名を番号方式（work/・specs/・hotfix/）に合わせる（#8149）
+- **specs:** RC リリースと RC 前提の自動更新の定めを確定する (#8213)
+- **pm:** Name the private loader without an unresolved rustdoc link (#8121)
+- **config:** Module doc から非公開定数への intra-doc link を外す (#4072)
+- **design:** PM／エージェント層の書き直しの段 0 設計を追加する (#8536)
+- **specs:** 同居時の記帳の権威をセッション × 割当にする仕様を起こす (#8541)
+- Remove CLAUDE.md import shim so Claude Code reads AGENTS.md directly
+- Restructure AGENTS.md into a router within the agent instruction budget
+- **skills:** 仕様 PR の自動マージ条件をリポジトリごとに明記する
+- **skills:** 仕様 PR の自動マージ対象と対象外の報告手順を明記する
+- **specs:** 基準とコードの紐づけ第1段を仕様管理の仕様に加える (#8568)
+- **specs:** 紐づけの変更影響を警告で示す第2段を仕様管理の仕様に加える (#8568)
+- **specs:** 同期する RC ビルドの取り消しと公開条件 (#8213)
+- **agent:** Use the Issues name for project mirrors
+- **specs:** Require PM interviews for unresolved decisions
+- **specs:** 裁定43・44を実行環境の選択順とアカウント許可範囲に反映
+- **specs:** 裁定7に従い削除された gwt フックの自動再登録を明記
+- **specs:** 推論の丸めと下限例外の扱いを明記
+- **specs:** 裁定39に合わせて共通フッターを稼働指標の帯に変更
+- **specs:** キャンバス配置の廃止と再起動時の復元要件を明記
+- **monitor:** 裁定の引用と次の見出しの空行を整える
+- **pr:** 作成時の自動マージと停止目的の Draft の扱いを統一する
+- **specs:** Codex フック定義の gwt 専用ファイル分離と裁定55・56 をフック登録仕様に反映する (#8610)
+- **agents:** 個別休止の旧要件を廃止し自動復帰とドレイン停止を明記する
+- **agents:** 旧無効データの移行と個別停止の廃止を関連仕様に反映する
+- **perf:** フック整備の使用時化と起動前後の実測を記録する
+- **pm:** 過去の依頼の検索と取込結果の確認手順を日英で説明する
+- **pm:** Home で依頼を修正・完了する手順を日英で案内する
+- **pm:** 常設方針と依頼の再評価の扱いを明記する
+- **specs:** #5016 AC-018/AC-023 の比較条件（harness v5）を注記する
+- **pm:** 再評価後の完了に必要な根拠と回復手順を明記する
+- **review:** 実害と助言を分けてレビューの通過条件を明記する
+- **review:** 案Aと併用しても容量警告が出ないよう参照文を短くする
+- **agents:** 必須手順と停止条件を残し作業例を運用文書に移す
+- **pm:** 一時復旧後に元の依頼の進捗と待機理由を記録する手順を示す
+- **specs:** 比較条件の注記に計測 harness v6 の grid の扱いを追記する
+- **pm:** 継続方針と完了条件のある依頼の分類理由を記録する手順を示す
+- **spec:** 再割り当て先が同じツールの一般候補を使える条件を明記する
+- **specs:** 比較条件の注記に計測 harness v7 の待ち方を追記する
+- **specs:** 通常予約では担当本人の起動候補を使う条件を明記する
+- **specs:** AC-023 の検証方法を harness v8 の対称な比較条件に改訂する
+- **gui:** React 画面の追加と購読・ホスト・ビルドの手順をまとめる
+- **gui:** 描画契約テストの依存を準備する実行手順に直す
+- **specs:** AC-013 と AC-018 の検証方法の注記を原典のチェック済みにそろえる
+- Knowledge と ui-content の本文契約を型付き Markdown 節点木に合わせる
+- **specs:** 振る舞いを変えない変更の分岐を実行手順の仕様に追加する
+- **specs:** 振る舞いを変えない変更の分岐に監査の補足を反映する
+- **specs:** AC-019 の状態注記を T-HV5-4 の実測でチェック済みにそろえる
+- **spec:** AC-015 を結果基準に改め、#5016 の AC 状態注記を現状に合わせる
+- **spec:** #5016 AC-016 に soak の計測方法の裁定と 1 回目の結果を追記する
+- **spec:** 着手前の下調べと未確認点の記録を定める (#8840)
+- **spec:** 着手前の検索を活用し経路の追跡を不足箇所に絞る (#8840)
+- **spec:** 下調べの適用箇所と検索の任意性、差異の扱いを明確にする (#8840)
+- **skills:** 下調べの目的とメモファイルを増やさない方針を補う (#8840)
+- **spec:** AC-016 に RSS 判定方法の改訂と 2 回目 soak の結果を追記する
+- **spec:** Pre-push の走査範囲と共有 runtime リンクの後始末を定める (#8687)
+- **specs:** 通知の分類を出す側で決め、バッジで判断の件数とエラーを分ける (#8522)
+- **specs:** 監視の取りこぼし通知を受けたときの扱いを追記する
+- **spec:** AC-016 に 3 回目の soak の FAIL と修復の連発の修正を記録する
+- **specs:** 同居の分担開発の段0の結果を仕様6件へ追補する (#8144)
+- **spec:** AC-016 に 4 回目の 8 時間 soak の結果（PASS）を追記する
+- **specs:** 引き継ぎで復元待ちの元の席を自動で空ける (#8949)
+- **pm:** 依存影響の中間 Issue の説明を修正する
+- 画面の要求の対応台帳に Docker 設定の保存を追加する
+- **specs:** 完了したタスクの worktree を片付ける仕様を追加する
+- **specs:** Worktree を自動で消さないとする古い条文に正本の注記を付ける
+- **specs:** 作業履歴が統合先に無い worktree を残す条件を加える
+- **specs:** 自動の片付けの範囲と、base を指定した統合先を明記する
+- **worktree:** 公開の説明から非公開の項目へのリンクを外す
+- **specs:** 画面の枠と配色の決まりをモック v4 に合わせる
+- **specs:** Monitor の理由・停止・再開をモック v4 に合わせる
+- **spec:** 掲示板の仕様に、全体のモックの形（スレッド・種類・作業の一覧・未読・置き場）を足す
+- **spec:** ログの仕様に、全体のモックの形（1列の一覧・行の下に開く詳細・レベルのボタン）を足す
+- **specs:** 検索画面を全体のモックに合わせ、裏側が無いものを対象外にする
+- **specs:** #3214 の残り 3 段の扱いと、#1935 の残りの確認を仕様に移す
+- **feedback:** 非公開の項目へのリンクを文書のコメントから外す
+- **specs:** 通知の画面を全体のモックに合わせ、設定と履歴の保存を足す
+- **gui:** 仕様の画面と不具合の報告を、画面と操作の対応表に載せる
+- **specs:** 決まっていたのに仕様に無かった決定を入れる
+- **specs:** 議論モードの参加者の設定を、担当の新しい形に合わせる
+- **specs:** 担当に速さを残す決定に、議論モードの読み替えを合わせる
+- **specs:** 新しい決定と食い違う仕様の文を直す
+- **specs:** ラベルでの対象選びと自動補充、Task中心のPM画面を直す
+- **specs:** Hermes・OpenCode・OpenClaw の共通の要件と差分を 1 本にまとめる
+- **specs:** フロントエンド型ツールの起動時の指定とフックの例外を既存の決定に揃える
+- **specs:** PM を端末に 1 人へ切り替える形を定める
+- **specs:** PM を 2 段（全体を見る PM とプロジェクトごとの PM）に変える
+- **specs:** ホームを「すべて」「チャンネル」「セッション」の 3 つの場所にし、全体の PM とのチャットだけで済むようにする
+- **worktree:** 公開の説明から非公開の項目へのリンクを外す
+- **perf:** 画面の作り直しの前と後の速さを比べる手順を決める
+- **specs:** PM に頼める画面の操作の決まりを足す
+- **specs:** Muse Code を 11 番目の対応ツールとして定める
+- **agents:** 仕様への参照を、仕様だけの変更の判定に触れない書き方に直す
+- **monitor:** 始まらない理由の説明から仕様ファイルの場所を外す
+- **spec:** 初回の設定で使う AI の見せ方と PM のモデルを決定に合わせる
+- **spec:** 担当と PM の設定に速さを足す
+- **spec:** 最初の設定では、アカウントではなく実行環境を足す
+- **agents:** Qwen Code と ZCode の仕様への参照を同じ書き方に直す
+- **gui:** 最初の設定の確認の要求を対応表に足す
+- **specs:** 掲示板の正本を GitHub Discussions に置く設計と、疑問と食い違いの記録を定める
+- **board:** 仕様への参照をコードの書き方に合わせる
+- **specs:** GitHub の身元を担当ごとに分ける仕様を足す
+- **specs:** 身元の仕様を、全体の PM とプロジェクトの PM の 2 段に合わせる
+- **specs:** PM の承認の段を、実行して後で確かめるいまの動きに合わせる
+- **mobile:** Describe the direct phone connection and its limits
+- **specs:** Candidates 欄と Prefer for の廃止を仕様に反映する
+- **settings:** 担当は PM が決め、名簿の並び順は推奨候補の順だと書き直す
+- **specs:** 設定画面と環境変数の画面を全体のモックに合わせる
+- **setup:** コードの注記から仕様のフォルダー名を外す
+- **specs:** ブランチの画面を全体のモックに合わせて定める
+- **specs:** モニターと課題のセッションの画面を全体のモックに合わせて定める
+- **specs:** 使用量を取る時と、見ている範囲のURLの決定を反映する
+- **specs:** チーム開発の仕様を、gwt側の要件だけに整理する
+- **design:** モックの仕様の抜粋を、今の仕様の文に合わせる
+- **specs:** 掲示板の昔の記録は移さず、今の場所に残すと定める
+- **specs:** 担当ごとの GitHub App の用意をほぼ自動にし、削除とつなぐ
+- **specs:** チーム開発の仕様に番号付きの要件を足す
+- **pm:** 熟練度は低い所から始め、差し戻されたら PM が 1 つ上げる
+- **specs:** 投入待ちへ戻す回復と、入れた所の値を FR-018 に書く
+- **specs:** 急ぎの上限の廃止した要件を残し、後継を FR-014 にする
+- **specs:** 熟練度と推論を Issue ごとの値にする
+- **specs:** 実行環境の選び方とPMの動きを、決まった形に直す
+- **specs:** 担当がツールとモデルを持たない形に、関係する仕様をそろえる
+- **specs:** 担当の仕様への参照先を直す
+- **specs:** つなぎ先の保存、試し方、起動への渡し方を定める
+- **specs:** PMの早めの移動と、会話をコピーか引き継ぎで続ける決まりを入れる
+- **specs:** 後の決定と食い違ったまま残っていた仕様の文を直す
+- **specs:** エージェントの登録をなくし、実行環境だけを登録する形にする
+- **specs:** 「ツール」と「アカウント」の2つに戻し、最初の設定を1画面にする
+- **specs:** アカウントの並べ方と足し方は、モックで決まるまで定めない
+- **specs:** 手元のモデルに、任意のAPIキーとモデルの一覧を足す
+- **specs:** 作業フォルダが消えた実行を放す経路を、後継経路の仕様に書く
+- **workspace:** コードの注記から仕様のフォルダー名を外す
+- **specs:** 鍵を端末ごとに分け、2台目でAppを見つける決まりを足す
+- **specs:** 2台目の端末がAppを自動で見つける決まりを足す
+- **specs:** コミットの書式は手元で確かめ、CI では落とさないと定める
+- **specs:** Claudeの使った量を読む設定を、アカウントの詳細だけに置く
+- **specs:** 画面の仕様は、モックで決まるまで変えない
+- **spec:** 左でプロジェクトとタスクを選ぶ並びと、プロジェクトの4つのタブを決める
+- **specs:** Terminal-emulation の変更履歴を develop と合わせる
+- **specs:** Monitor の項目のうち後の決定で変わったものを明記する
+- **gui:** APIキーのアカウントを、操作の対応表に足す
+- **specs:** セッションの会話を、言葉と 1 行に畳んだ作業に分けて渡すと定める
+- 仕様の行をそろえる
+- **specs:** 版の番号は develop へ直接入れると定める
+- **accounts:** プロジェクトで使うアカウントの説明を README に合わせる
+- **spec:** 名前とアイコンを出さない決まりを、知らせ・課題の詳細・端末の仕様に書く
+- **specs:** スケジューラーの画面を外した形に、仕様を合わせる
+- **gui:** React の根が1つになったことを手引きに書く
+- **specs:** コードの中の名前もスケジューラーにそろえると定める
+- **gui:** 操作の一覧表に、PMの様子とずっと続ける指示を足す
+- **spec:** タスクの会話の要件の番号を、#9319 と重ならない番号にする
+- **spec:** 会話の返事と添付の番号を、先に使われた番号と分ける
+- **gui:** 会話の部品の注記を、新しい仕様の番号に合わせる
+- **specs:** どの画面でも同じキーの組み合わせと、更新を待たせているタスクの行を定める
+- **specs:** 更新の記録、前の版へ戻す操作、更新する時間を定める
+- **scheduler:** 説明の文から、仕様のファイルの場所を外す
+- **specs:** コンテナの操作の決まりを足す
+- **specs:** Mac の許可の窓の決まりを、今の作り方に合わせる
+- **specs:** テーマの終わり方と、タスクを足す画面を定める
+- **specs:** 仕様の古い所に、今の決定と後継を明記する
+- **specs:** 設計の試行の数え方と、対象の目安の扱いを決着させる
+- **specs:** PM の仕様の古い所に、今の状態と後継を明記する
+- **spec:** Multi-account-pool-proxy の版を 13 にする
+- **spec:** 議論に呼ぶ要件の番号を、結論の記録の形と重ならないようにする
+- **spec:** 議論に呼ぶ要件の番号を、使っていない席の要件と重ならないようにする
+- **spec:** 閉じた課題を積む指示を受け付けないことを明記する
+- **specs:** 設定、タスク、スマホの画面の仕様を先に入れる
+- **specs:** スマホ接続の番号を、並行の変更と重ならないようにする
+- **spec:** 始められなかった担当の理由の出し方を、タスクの会話の仕様に書く
+- **specs:** 重なった番号を振り直す
+- **readme:** 自動で進める操作の名前を、画面の名前に合わせる
+- **readme:** 利用者向けの説明を今の画面に合わせる
+- **readme:** PMの承認の説明を今の動きに合わせる
+- **specs:** PRを作る時に自動の取り込みを付けない決まりへそろえる
+- **spec:** 節目の写しの終わりを新しい版として書く
+- **pm:** Say what refuses a stop, and who can turn the scheduler on
+- **specs:** 番号を、先に書いた決まりと重ならないようにする
+- **spec:** 中断の要件の番号を、裏側のPRに合わせる
+- **spec:** 合わせた後の版の番号をそろえる
+- **specs:** 会話の画面の使い勝手（落とす、Enter、渡した後の取り消しなど）を定める
+- **gui:** Record that a task's tokens are only read
+- **spec:** 全部止める操作と、前の決定の関係を書く
+- **gwt:** 画面の操作の表に、足した3つの操作を書く
+- **gui:** 操作の対応表から二重の行を外し、フォルダーの一覧を足す
+- **specs:** 重なった変更履歴の行を1つにする
+- **specs:** 伝言を受け取れないツールへの答え方を定める
+- **specs:** 版の番号を続きにする
+- **specs:** 重なった変更履歴の行を1つにする
+- **specs:** 重なった変更履歴の行を1つにする
+- **specs:** 重なった変更履歴の行を1つにする
+- **specs:** Describe the fixed UDP port and the page that renews itself
+- **specs:** 古くなった受け入れ基準に、今の決まりへの置き換えの印を付ける
+- **gui:** 合わせた後に重なった仕様の番号を振り直す
+- **specs:** タスクの画面に、失敗した回、検査の結果、一緒に進めるタスク、違うモデルを足す
+- **gui:** プロジェクトの隣のフォルダーを探す命令を、画面と命令の台帳に足す
+- **gui:** 本文、控えめな文字、入力欄の決まりを仕様に足し、確かめを加える
+- **gui:** 二重になっていた台帳の行を1つにする
+- **gui:** 台帳に、コマンドの出力の読み取りを足す
+- **skills:** Gwt を直す時、作業の記録はインストール済みの gwtd で書く
+- **perf:** 担当が動いている時の負荷と、画面が使えるまでの時間を記録する
+- **perf:** 全部の直しを入れた版で、前後の値を測り直す
+- **specs:** Give the two rule changes the next version numbers
+- **spec:** Describe phone presence, the record's copy, the account's reason and the rest of the themes
+- **specs:** 版の番号を開発版に合わせる
+- **specs:** 仕様の版を最新の develop に合わせる
+- **specs:** 障害の間に、止めた課題を戻すと待つことを明記する
+- **perf:** 担当が働いている時の、直す前と後の計測を残す
+- **perf:** 休んでいる時と起動の時の、直す前と後の値を書く
+- **gui:** 記録のフォルダーを選ぶ操作は人だけの物と、画面の操作の台帳に書く
+
+### Features
+
+- **update:** 自動更新を RC チャンネル前提にする（候補の検出と起動時適用の対象判定） (#8213)
+- **codex:** Add GPT-6.3 Astra to the model catalog
+- **agents:** 各プロジェクトの Agent の状態を自分の record に移す (#8551)
+- **agent:** Detect Claude account confirmation on the current screen
+- **agent:** Resume PM conversations and recover unattended seats
+- **mobile:** キューから取り出した端末イベントをモバイル送信候補にする
+- **mobile:** キューの端末イベントを DataChannel へ順に送るポンプを追加する
+- **mobile:** 受信したコマンドを認可付きの Host 入力要求に変換する
+- **mobile:** 認証済みの接続を受信入力とキュー送信の async ループで駆動する
+- **mobile:** 確立したセッションの入力を Host transport へ届ける起動器を追加する
+- **mobile:** 再接続した端末の signaling から認証済みセッションを確立する
+- **mobile:** 再接続イベントを確立処理へ振り分けセッション起動器へ渡す
+- **agents:** 実装担当を除いて独立レビューを割り当てる
+- **issue-monitor:** Issue の作業集合を gwtd の背景の読み手で差分だけ読み続ける
+- **mobile:** PC側の登録と再接続を同じ認可と停止通知で駆動する
+- **pm:** Task詳細から根拠付きで完了する
+- **pm:** Add request tasks to Home
+- **issue-monitor:** 作業集合の先頭と起動中の行に関連 PR の証拠を版つきで揃える
+- **issue-monitor:** 起動判断の証拠を版とキュー順に結び付けて背景で公開する
+- **pm:** 未検証の履歴から未完了の依頼を重複なく取り込む
+- **mobile:** 照合済みのPC設定から再接続用の端末認可を復元する
+- **pm:** 過去の依頼取込を照合手順に接続する
+- **mobile:** PC の再接続起動時に設定から復元した端末認可を共有する
+- **works:** 当日のマージ済み PR 数を表示する
+- **mobile:** PC 専用の制御経路でモバイル接続を無効化する
+- **monitor:** 独立レビューの条件外指摘を実装席に返し修正回数に上限を設ける
+- **gui:** Works の PM 行に次の動きとユーザーへの依頼を表示する (#4777)
+- **mobile:** PC の gwtd からモバイル接続を無効化する
+- **mobile:** PC Host の端末失効を排他中の保存先に永続化する
+- **mobile:** PC の認証済み制御経路から指定端末を失効する
+- **mobile:** PC の gwtd から指定端末の失効を要求する
+- **gui:** 送信キューで欠落した Logs 追記を検出して Logs slice を再取得する
+- **mobile:** PC の Host で失効状態を含む端末一覧を取得する
+- **mobile:** PC の認証済み制御から端末一覧を取得する
+- **mobile:** PC の gwtd からペアリング端末一覧を取得する
+- **mobile:** PC の端末ストアをリモート操作が無効な状態で復元する
+- **mobile:** PC から端末ストアを接続無効のまま復元する
+- **mobile:** PC からモバイルアクセスの有効状態を確認する
+- **gui:** Works から引き継ぎ前の投稿も読める Board を開く
+- **monitor:** 起動 ID で初動の各段階と保存失敗を追跡する
+- **skills:** Gwt-execute に振る舞いを変えない変更の分岐を追加する
+- **skills:** SKILL.md の name と description を検査する関数を追加する
+- **core:** Name と description を欠く SKILL.md でビルドを止める
+- **skills:** 着手前の調査を検索で補い未確認の区間に追跡を絞る (#8840)
+- **gui:** 通知の 3 分類を出す側で決め、ヘッダーで判断の件数とエラーを分ける (#8522)
+- **issues:** Issue の完了を PM の認定で精算し Monitor の直接 close をなくす (#8528)
+- **gui:** 実行環境と起動画面で Claude の系列と Codex の版別候補を共有する (#8925)
+- **agent:** 同居する実装担当の範囲と共有物の担当を割当の記録に載せる
+- **gui:** Codex が提供する場合だけ Ultrafast を選択肢に出す (#4777)
+- **gui:** 権限スキップと Fast mode を担当側の設定に移す
+- **pm:** 依存循環と依存待ちの Issue を個別に表示する
+- **pm:** 観測した最長依存経路と依存待ちの影響先を示す
+- **gui:** 実行環境で実行先と Windows shell を設定できるようにする
+- **pm:** マイルストーン別の遅延影響を示す
+- **gui:** Docker の service と lifecycle をプロジェクトの実行環境ごとに設定できるようにする
+- **pm:** Goal 別の遅延影響を表示する
+- **worktree:** 完了したタスクの worktree を自動で片付ける
+- **gui:** 画面の枠と見た目をモック v4 に合わせる
+- **gui:** Monitor で止まっている理由を出し、停止・再開・開始をできるようにする
+- **gui:** ホームに、すべて・チャンネル・セッションの3つの場所を足す
+- **gui:** 課題を状態ごとの1本の一覧にし、詳細からホームとテーマへ移れるようにする
+- **gui:** 課題の詳細から、件名の変更・コメント・閉じる操作をできるようにする
+- **gui:** 課題の詳細にプルリクエストの検査とレビューの状態を出し、手元に無い課題も開けるようにする
+- **gui:** 全ページに左の案内を置き、スマホは下の5つのタブと More にする
+- **gui:** 課題の状態の名前を、一覧と詳細で同じ6つにそろえる
+- **gui:** プロジェクトの一覧の行に会話と件数を出し、閉じ方を選んでから閉じるようにする
+- **gui:** キューの課題が始まらない理由と、接続が切れたことを画面に出す
+- **gui:** 掲示板を、返信がまとまるスレッドと作業ごとの一覧の画面に作り直す
+- **gui:** ログを、行の下に詳細が開く1列の一覧に作り直す
+- **search:** 画面の検索に、当たった所の文と、探せなかった範囲と、作り直しの範囲を返す
+- **gui:** 検索の画面を全体のモックに合わせて作り直す
+- **gui:** 更新の窓を gwt updates 画面に替え、次に開いた時の更新と失敗の中身を出す
+- **gui:** 左の案内に gwt updates の入口を置く
+- **gui:** 左の案内の「Index」を「Search」に改める
+- **gui:** スマホの上の帯から、下のタブと同じ「Needs you」を外す
+- **gui:** プロジェクトの一覧に最後の会話の時刻を出し、閉じたものを場所でも探せるようにする
+- **gui:** スマホの上の帯から、下のタブと同じ「Needs you」を外す
+- **gui:** プロジェクトの一覧に最後の会話の時刻を出し、閉じたものを場所でも探せるようにする
+- **gui:** 不具合の報告の紙を作り、公開される中身を全部見せてから送る
+- **gui:** 仕様の画面を足し、基準ごとの担当の課題と証拠を見られるようにする
+- **core:** 番号の重なりと担当の無い基準を、課題の登録と完了の認定で止める
+- **notifications:** 通知の種類と静かな時間を裏側で判定し、macOSの許可を押した時だけ求める
+- **gui:** 通知を1つの画面にし、履歴を再起動の後も残して失敗の札を消さない
+- 作業履歴を増えた分だけ取り込む
+- **perf:** 目標の無かった6つの経路に、時間と消費量の上限を決める (#8104)
+- **agent:** 終わった担当の会話と出力を読み、書いて続けられるようにする
+- **launch:** 始めてから動き出すまでの段階と、始められなかった理由を渡す
+- **pm:** 画面だけの操作を PM に頼めるようにする
+- **pm:** OpenCode、OpenClaw、Hermes AgentもPMになれるようにする
+- **agents:** Muse Code を 11 番目の対応ツールに加える
+- **issue-monitor:** 担当と順番を PM が決め、スケジューラーは実行だけにする
+- **monitor:** 積んだIssueが始まらない理由を課題ごとに出す
+- **settlement:** 見た目と製品の意図の基準はオーナー本人の承認で認める
+- **themes:** PM が登録した課題を、テーマの配下に付ける
+- **pm:** Add the overall PM behind a switch that is off
+- **home:** Show stopped and next Issues, themes and passed on messages
+- **pm:** PMが枠の戻りを待つ間、戻る時刻を出し、発言を預かる
+- **pm:** 要らなくなった問いを、理由と時刻を残して取り下げられるようにする
+- **agents:** Qwen Code と ZCode を組み込みツールに加える
+- **agents:** Alibaba の Coding Plan が自動の利用を禁じていることを画面に出す
+- **monitor:** メモリが無くなりかけたら、新しく始めた作業から1件ずつ止める
+- **scheduler:** 急ぎのラベルで順番を変えず、PMが決める材料にする
+- **settlement:** 通常の基準は、必須CIと独立レビューが揃うまで完了にしない
+- **monitor:** 終わった課題の履歴を、毎回の保存から分ける
+- **monitor:** 関係する課題をまとめて1人の担当に任せる
+- **setup:** 使うものがそろっているかを確かめ、GitHub にサインインできるようにする
+- **runtime:** エージェントの端末を持つ席ホストを、既定オフで加える
+- **runtime:** Gwtdが入れ替わっても、席ホストの担当を引き継いで続ける
+- **board:** 掲示板の正本を GitHub Discussions に置けるようにする
+- **gui:** 更新の前の確認に、続くエージェントの数を出す
+- **monitor:** 新しいプロジェクトは最初の順番に答えるまで課題を始めない
+- **mobile:** Connect a phone through the person's own GitHub
+- **mobile:** Add the phone's page and the settings to pair it
+- **settings:** Issues の設定から Candidates 欄と Prefer for をなくす
+- **gui:** 設定を横並びのタブと1項目1行の形にし、端末のシェルと計測を選べるようにする
+- **gui:** 設定の一般に使っている道具の状態を出し、更新の確認とテーマを同じ画面で扱う
+- **project:** プロジェクトを開く前に、中を確かめられるようにする
+- **setup:** はじめの準備、プロジェクトを開く画面、担当と実行環境の画面を作る
+- **projects:** 担当と実行環境を、プロジェクトごとに変えられるようにする
+- **worktree:** ブランチの画面の裏側と、片付ける前に残るものを調べる口を作る
+- **gui:** ブランチ、worktree、ファイルを1つの画面で見て、確かめてから片付けられるようにする
+- **gui:** 検索の結果から、探した作業ツリーのファイルを開けるようにする
+- **gui:** 検索の「仕様」の結果から、仕様の画面を開く
+- **projects:** 使う実行環境を、プロジェクトを開く時に選べるようにする
+- **environments:** ツールの設定ファイルの誤りを、場所と行で示す
+- **gui:** 課題の本文を画面で直し、似た課題があれば登録の前に知らせる
+- **gui:** モニターと課題のセッションの画面を全体のモックに合わせる
+- **gui:** 掲示板の置き場から、SlackとTeamsの選択肢を外す
+- **monitor:** 今あるプロジェクトの「開始」で、1回知らせてから自動の作業をオンにする
+- **hooks:** リポジトリが決めた直接操作の抑止を gwt のフックで行う
+- **cli:** コマンドをgwtctlの名前でも呼べるようにする
+- **core:** マシン間で共有する記録の持ち主、順序、引き継ぎの土台を足す
+- **pm:** 頼みごとを自分の複数のマシンで見て、変えられるようにする
+- **usage:** 使用量を端末に1つのgwtdが集める形を、既定オフで足す
+- **github-apps:** 担当ごとの GitHub App の用意と片付けを作る
+- **github-apps:** 担当ごとの GitHub App で書き込む形を既定オフで足す
+- **mobile:** Use gwt's registered GitHub App and its page
+- **agents:** 担当の熟練度で、起動するモデルを決める
+- **issue-monitor:** Issue ごとの種類・Level・推論を保存する
+- **pm:** PM が Issue ごとに種類・熟練度・推論を決めて割当と一緒に渡す
+- **pm:** PM が必要な時だけツールを指定でき、担当の速さを見て急ぎの Issue を回せる
+- **gui:** 課題の一覧から、引きずって動かす操作を外す
+- **gui:** 閉じた課題を一覧に出すボタンを外す
+- **gui:** 課題の一覧の行から、端末の出力のその場の表示を外す
+- **gui:** 課題の画面の上の、状態と数字の帯を外す
+- **gui:** 起動の時の始まりの画面を外し、いつもの画面をすぐに出す
+- **gui:** Monitorの行に出す端末の行数の設定を外し、3行に決める
+- **gui:** 画面の2分割（Split view）を外し、面をいつも1つにする
+- **board:** 掲示板の元から Slack と Teams を外す
+- **specs:** 仕様の版が上がったら、担当の Issue に知らせる
+- **ci:** Rust の部品のライセンスを、必須の検査で確かめる
+- **monitor:** ラベルで自動の対象を決める所を外す
+- **core:** プロジェクトがほかを止めない区画の部品を足す
+- **pm:** 作業の進み具合と引き継ぎを、自分のパソコンどうしで共有する
+- **gwt-lanes:** 外の用を時間の上限と同時の数つきで動かす (#9051)
+- **gwt-records:** 途中で落ちても壊れない記録の土台を足す (#9051)
+- **gwt-decisions:** 失敗の扱いと起動の順を決める部品を足す (#9051)
+- **gwt-compare:** 新旧の結果を比べる道具を足す (#9051)
+- **monitor:** 席を止める前に、作業を保存させる
+- **pm:** GitHubだけで、だれがどの課題をどこまで進めているかを読めるようにする
+- **pm:** 計画の記録を消せるようにし、変更の控えを別の記録へ分ける (#9154)
+- **pm:** PM の伝言に返事と期限、一覧、取り消しを付ける (#9152)
+- **pm:** 人の発言を、PM が何もしなくても受付待ちに入れる (#9172)
+- **pm:** PM への案内から、gwt の開発だけの決まりを分ける (#9171)
+- **issue-monitor:** Levelと推論をIssueの値で決めて起動する
+- **monitor:** 結果を種類、Level、モデルごとに記録する
+- **agents:** 始める瞬間の枠の余裕で、使うAIツールを選ぶ
+- **agents:** 上限で別のツールへ引き継ぎ、有料の速さは許可まで使わない
+- **gui:** 新しい作業を始める画面から、モデルと推論の選択を無くす
+- **agents:** ChatGPT の契約で動く Hermes Agent と OpenCode に、課題の熟練度のモデルを渡す
+- **agents:** 同じ契約を使うツールは、上限も1つとして扱う
+- **pm:** 全体の PM が別のツールへ移る時は、全体の PM が持つ記録を読ませる
+- **agents:** PMを早めに余裕のある場所へ移し、会話をコピーか引き継ぎで続ける
+- **pm:** 止めた作業を、相手を決めてGitHubだけで渡せるようにする
+- **github:** 書いた PM とセッションを、名前の無いエージェントでも本文に残す
+- **release:** リリースに、仕様の一覧と部品の一覧を付け、作った実行ファイルの版を確かめる
+- **perf:** Developer Modeの裏側を作り、詳しい診断の記録を採れるようにする
+- **agents:** 1回の起動を、ほかのサービスや手元のモデルへつなぐ部品を足す
+- **environments:** 手元のモデルにつなぎ、一覧と使えるツールを返す裏側を足す
+- **pm:** Name work by its Issue, not by the agent that does it
+- **setup:** 最初の設定で、対応している全部のツールを出し、入れる前に中身を示す
+- **setup:** アカウントを、メールアドレスか利用者の付けた名前で返す
+- **settings:** 設定の計測の画面から Developer Mode を使えるようにする
+- **hooks:** PM の書き込みと質問の線引きを仕組みにし、操作の一覧に区分を付ける
+- **github:** 上限に達したことと再開の時刻を、全部のページへ知らせる
+- **core:** 左の案内に出すプロジェクトとタスクの一覧を、変わった分だけ送る
+- **gui:** 左でプロジェクトとタスクを選び、右をプロジェクトの4つのタブで切り替える
+- **gui:** 動いているタスクの印だけを、どの画面でも同じ向きでゆっくり回す
+- **gui:** 課題・テーマ・スケジューラーを「タスク」の1画面にまとめる
+- **pm:** 別の人のPMに、GitHubだけで相談できるようにする
+- **agents:** 手元のモデルで作業を始め、続きも同じ所で動かす
+- **agents:** アカウントを使う順を、ツールで分けない1列で持つ
+- **agents:** アカウントを、端末の全体で使わないようにできる
+- **scheduler:** 担当を選ばず、並んだ課題を空いた枠で始める
+- **scheduler:** 操作の名前を scheduler.* にし、前の名前も受け付ける
+- **gui:** 「対応待ち」を、1問ずつその場で答える画面にする
+- **gui:** 担当どうしの連絡を、プロジェクトのログで読めるようにする
+- **gui:** つながりが切れた時とGitHubの上限の知らせを、会話の中の1行にする
+- **github:** Gwt の GitHub App 1つで全エージェントが書けるようにし、画面を付ける
+- **github:** リポジトリを開く前にgwtのAppを作り、2台目では同じAppの鍵だけを足す
+- **agents:** 登録に無い担当の記録でも、履歴、復元、使用量を動かす
+- **accounts:** APIキーだけでも gwt を使い始められるようにする
+- **core:** 左の案内に出すプロジェクトとタスクの一覧を、変わった分だけ送る
+- **session:** セッションの会話に、言葉の間の作業を畳んで渡す
+- **gui:** 「タスク」の画面に、終わったタスクの一覧と結果の表を足す
+- **monitor:** 同時に動かす作業の数を端末に 1 つだけ持つ
+- **settings:** プロジェクトの設定に「Team」を足し、相談を止められるようにする
+- **settings:** 自分のマシンどうしの共有を設定の画面から始め、止められるようにする
+- **gui:** はじめの準備を1画面にし、プロジェクトを置く場所を選べるようにする
+- **gui:** タスクの会話の画面の部品を作る
+- **gui:** 1つのタスクの担当と、始められなかった理由を1か所で決める
+- **gui:** タスクの会話の画面から担当を止められるようにする
+- **gui:** タスクの会話に、決まったこと、引き継ぎ、確かめ中を1行ずつ挟む
+- **gui:** 左の並びのタスクを押すと、会話から始まるセッションの画面を開く
+- **gui:** タスクの端末に、コピー、ファイルの受け渡し、スマホのキーを足す
+- **gui:** アカウントを使う順の1列にし、ツールの画面と手元のモデルを足す
+- **gui:** 同時に進める数を、端末の設定の1つの数と切り替えにする
+- **gui:** エージェントの登録をなくし、速さを端末に1つの設定にする
+- **gui:** フックを自分で直し、直せない時だけツールの行に理由を出す
+- **gui:** 課題を手で始める時に、担当ではなくツールを選ぶ
+- タスクの会話に、残した記録と、答えを待つ問いを出す
+- **accounts:** プロジェクトで使うアカウントを選べるようにする
+- **accounts:** 選んだアカウントで始められない時に、PMの会話へ理由を出す部品を足す
+- **accounts:** 選んだアカウントで始められない理由を、プロジェクトのPMの会話に出す
+- **gui:** 担当の名前とアイコンの代わりに、タスクと使ったツールで見分ける
+- **gui:** スケジューラー（Monitor）の古い画面を外し、端末の操作をタスクの画面へ移す
+- **gui:** 代わりに動いたモデルと頼んだモデルを、タスクの画面に並べて出す
+- **gui:** 指で触る画面で、担当の窓の端末の下にキーを出す
+- **gui:** 手で始めた作業と開いている端末を、タスクの一覧の最後に並べる
+- **gui:** 担当が止まった理由を、担当の窓に文字で出す
+- **pm:** 答えの取り消しと、取り下げた問いを自分で決め直す操作を足す
+- **gui:** 1つのタスクの止め方と止めた後を選び、誰がいつなぜ止めたかを残す
+- **gui:** ホームを1本のチャットにし、横に全プロジェクトの対応待ちを並べる
+- **gui:** 終わったタスクに書いた文から、続きの新しいタスクを作る
+- **themes:** 終わりの条件と、止める・再開・終わりの裏側を入れる
+- **gui:** Gwt全体の設定とプロジェクトの設定を別の画面にし、場所をコピーできるようにする
+- **gui:** 終わったタスクのフォルダーの片付けを、gwt全体の設定で選べるようにする
+- **gui:** 設定のPMに、全体のPMと全プロジェクトのPMの様子を出し、ずっと続ける指示を足す・取り下げる
+- **gui:** プロジェクトの記憶を画面で見て、直して、忘れさせられるようにする
+- **gui:** タスクの会話の中で答え、前の担当の会話まで続けて読めるようにした
+- **gui:** タスクの行を1回押すと、始まったタスクの会話が開くようにした
+- **gui:** Issueの内容、始まっていないタスク、単発のタスクも、タスクと同じ画面で開くようにした
+- **gui:** タスクの止め方を選び、答えを取り消せるようにした
+- **gui:** 終わったタスクに書いた文から、続きのタスクを作れるようにした
+- **gui:** 自動を止めた後、止まりきる前なら1回で続けられるようにする
+- **gui:** 担当どうしの連絡への返事と、会話に添えるファイルの受け口を足す
+- **gui:** 取り込んだ後の確認待ちを読み、自分で確かめた結果をPMに伝える受け口を足す
+- **gui:** タスクの会話で、担当の連絡に返事をし、ファイルを添え、取り込んだ後の確認に答えられるようにする
+- **gui:** 試しを使い切ったタスクを順番へ戻せ、始まらない理由が全部出るようにした
+- **gui:** タスクの画面に、担当の進み具合と、担当どうしの行き詰まりを出す
+- **gui:** PMとの会話の問いに、選ぶとどうなるかと、渡した先で待っている理由を出す
+- **gui:** PMが答えられない時に、理由と答える時刻と直す操作を会話に出す
+- **gui:** ホームのベルから、全部のプロジェクトの知らせを読めるようにする
+- **gui:** どの画面でも同じキーで動き、更新を待たせているタスクを押して開けるようにした
+- **update:** 更新の記録を残して前の版に戻せるようにし、自動の更新を夜だけにもできるようにした
+- **gui:** Gwt を開いた時の画面を選べ、プロジェクトの印が重ならず自分でも選べるようにした
+- **pm:** プロジェクトの印と開いた時の画面を、PMが確認を取って変えられるようにする
+- **pm:** 更新する時間帯を、PMが確認を取って変えられるようにする
+- **gui:** GitHubにだけあるブランチを一覧に出し、そこから始められるようにする
+- **pm:** 上限の時に無料で戻せるかをPMが案内し、受け渡しの申し出に気づく
+- **team:** 受け渡しの申し出が、この人あてかを返す
+- **agents:** 同じ場所のほかの担当のファイルが混ざったコミットを止める
+- **scheduler:** 「Stuck」が何を待っているかを6種類で伝える
+- **tray:** 答え待ちの判断の件数を、アイコンとメニューに出す
+- **pm:** 環境変数の組と、止まった担当の開き直しを、PM に頼めるようにする
+- **scheduler:** 取り込みを待つ時間と、自動で直す回数の上限を変えられるようにする
+- **scheduler:** ほかのパソコンの順番に入っているタスクを、二重に積まない
+- **scheduler:** 積まなかったタスクは、どのパソコンが持つかの文を付けて別に返す
+- **verify:** 検査の順番を待つ理由と時間、最後の結果を、担当の活動に足す
+- **gui:** 開き直した時に続けられなかった担当の理由を、画面へ渡す
+- 同じ障害が3回続いたら、GitHubの返事待ちで担当の終わりを止めない
+- 手で開いた会話でも、途中の議論や計画のまま終わらせない
+- 長くなった会話を、区切りのいい所で新しい会話に替える
+- **design:** プロジェクトの設計の決まりを担当に渡し、取り込む前に点検する
+- **search:** Python が無い時に要る版と入れ方を案内する
+- **terminal-gwtd:** プロジェクトごとの区画を、読むだけで端末の gwtd に置く
+- **hooks:** Gwt が書いたフックを台帳に記録し、診断で数える
+- **gui:** プロジェクトの一覧に今日の数と次のタスクを出し、左の並びに更新とPMの状態を付ける
+- **gui:** プロジェクトのページのベルも gwt の本体の一覧を使う
+- **tasks:** 画面から足すタスクに、内容とテーマを書けるようにする裏側を入れる
+- **tasks:** 足したタスクの内容を「Purpose」の見出しの下に置く
+- **gui:** 答えの取り消しと、取り下げた問いを自分で決める操作を「対応待ち」に置く
+- **pm:** 待っている問いの課題が閉じたら、すぐ PM に知らせる
+- **core:** 1つの区画の誤りで全体を終わらせない準備をする
+- **settle:** 測定で決まる基準は、測った人を書かないと達成にできない
+- **agent:** 作業の途中で変わった基準と、取り下げた頼みを、担当に正しく伝える
+- **seats:** 仕事の無い席は、30分でプロセスだけを手放す
+- **core:** 区画が課題の一覧と順番を記録から組み立て、今の答えと比べる
+- **design:** 設計が理由の停止と、同じ種類の不具合の再発を数える（書きかけ）
+- **design:** 設計が理由の停止と、同じ種類の不具合の再発を数える
+- **pm:** 用がある時と予定の日にだけ PM を起こす
+- **agent:** 実装中の担当を議論に呼び、答えたら元の作業へ戻す
+- **pm:** プロジェクトのコンテナの設定を、PM に頼めるようにする
+- **agent:** 「いったん止めて」と範囲の変更を見分け、迷う言葉は聞き返す
+- **pm:** PMの発言への返信と、新しい会話で始まった印と、端末を開くボタンを足す
+- **gui:** プロジェクトを開く画面に、gwtの不具合の報告が確認なしで公開されることを出す
+- **agents:** ほかの会社のAPIキーを足し、始める時に使うアカウントを選べるようにする
+- **board:** 担当の連絡をGitHubで共有するかを、設定の画面で選べるようにする
+- **gui:** 環境変数の組に、使っているプロジェクトの名前を出す
+- **gui:** Gwt が触らずに残すフックを、ツールの詳細に出す
+- **settings:** 自分のほかのパソコンの頼みごとの題名と中身を設定で読めるようにする
+- **gui:** スマホの幅のログで、記録を先に見せる
+- **board:** 共有の宛先と公開範囲が変わった時の動きを決める
+- **gui:** プロジェクトの設定でコンテナを始める・止める・作り直せるようにする
+- **gui:** 開いているプロジェクトも置き場所で探せ、1日のトークンの目安を決められるようにする
+- **gui:** 一覧のプロジェクトを開けない時に、理由と次にすることをそのページに出す
+- **gui:** Grok Build のタスクも、会話と作業を読めるようにする
+- **gui:** Issue の中の読み取り専用の端末を外し、端末を「Terminal」の1か所にする
+- **logs:** ログの画面で、開いているほかのプロジェクトを選び、診断をファイルに書き出す
+- **tasks:** PMの決定を待つタスクの数と、待っている時間を出す
+- **tasks:** まだGitHubに送れていない連絡に、会話の中で印を付ける
+- **pm:** 判断に、反対の材料と分かっていないことを並べる
+- **pm:** 上限の時に無料で戻せるかをPMが案内し、受け渡しの申し出に気づく
+- **team:** 受け渡しと相談の記録と、ほかの人の問いに使った量を残して見せる
+- **gui:** フォルダーが動いた・消えたプロジェクトで、理由と次にすることを出す
+- **gui:** 環境変数の組に、使っているプロジェクトの名前を出す
+- **gui:** Gwt が触らずに残すフックを、ツールの詳細に出す
+- **gui:** スマホの幅のログで、記録を先に見せる
+- **tasks:** 「Stuck」のタスクに、何を待っているかを出す
+- **gui:** Codex の上限で長く待つ時に、無料で戻せることがあると知らせる
+- **gui:** 人に仕事を渡す、取り下げる、断るを、Team のタブからできるようにする
+- **gui:** 待つ時間と直す回数を設定で変え、ほかのパソコンの順番にあるタスクも選べば積めるようにする
+- **gui:** Windows の再起動の案内と、共有中の印と、差し戻しの待ちを出す
+- **gui:** タスクの画面に、検査を待つ理由と、開き直した時に続けられなかった理由を出す
+- **gui:** プロジェクトの印に、リポジトリのアイコンか選んだ画像を使えるようにした
+- **gui:** 検索に要る Python を、最初の設定と設定の General に出す
+- **gui:** 途中で止まった配置の変更を、続けるか戻すかを選べるようにする
+- **gui:** 担当の始まりが伝わらない時の理由と、答えるまでの「…」を出す
+- **gui:** 終わった担当の端末に打った文を、会話の入力欄で続けられるようにする
+- **gui:** 取り込んだ後に利用者が確かめるタスクを、対応待ちに出す
+- **pm:** Say what the PM is on in its project's chat
+- **decisions:** Say where an answer is written down, and find earlier ones
+- **scheduler:** Find the queue a renamed computer left behind
+- **mobile:** Let the phone talk to the PM, answer questions and see tasks
+- **mobile:** Windowsでもスマホ接続を有効にできるようにする
+- **account:** Windows でも GitHub Copilot の2つ目のアカウントを足せるようにする
+- **account:** 手元のモデルが止まっている時は、始める前に理由を示す
+- **scheduler:** タスクの待ち時間とかかった時間を、数字で返す
+- **gwt:** 失敗した回ごとの理由と、落ちた検査の結果の番地を記録する
+- **scheduler:** 変わった受け入れ条件を、担当が読んだかどうかを出す
+- **work-history:** 回復で移した出来事を、作業の履歴に取り込む
+- **workspace:** PR を通らずに閉じたタスクの作業を、完了にする
+- **worktree:** 片付けの前に取っておいた変更を、一覧で見て戻せるようにする
+- **gui:** 検索の部品を入れている間を知らせ、閉じたプロジェクトを200件まで残す
+- **gui:** ブラウザーの「戻る」「進む」で、画面の間を行き来できるようにする
+- **gui:** 送った不具合の報告がどうなったか、どの版に入ったかを履歴に出す
+- **gui:** ほかの人のPMとの相談を、全部のプロジェクトで1回に止められるようにする
+- 担当どうしの結論が、確かめ合った合意か、1人の言い切りかを見分けられるようにする
+- 担当どうしの結論の見分け方を、PMへの案内と画面の仕様にも書く
+- **gui:** Show what is left, what runs and take a note for the agent
+- **launch:** 手で始める画面の「似た作業」から、その物を開けるようにする
+- **gui:** 使い方の窓に、PMへの頼み方や上限の時の答えを足した
+- **gui:** 議論に答えるために中断している担当を、タスクの会話に出す
+- **gui:** 作業を始める元のブランチを、開く前とプロジェクトの設定で選べるようにする
+- **gui:** Git に入っていないフォルダーでも、置き場所を選んで始められるようにする
+- **gui:** 1つのタスクに使ったトークンの合計を、全部の担当と会話で出す
+- **gui:** タスクの古い設定の画面を「How it runs」に替え、確認を gwt の画面で聞く
+- **gui:** 残っていた古い窓と引き出しを、今の画面へまとめる
+- **gui:** 開いていないプロジェクトの画面と片付けの結果を、今の見た目に合わせる
+- **gui:** 手で始める画面を1枚にまとめ、タスクの画面から開けるようにする
+- **gui:** GitHub のサインインし直しと、App を入れる案内を会話の中に出す
+- **gui:** 設定の画面で、その場で選べる所を増やし、言葉をやさしくする
+- **gui:** GitHub の App で書けない時に、理由と次に試す時刻を会話に出し、すぐ試せるようにする
+- **gui:** 下の帯をモックと同じ1行にし、URL のコピーと数字の行き先を付ける
+- **gui:** プロジェクトの一覧の行に印とエラーを出し、開くボタンを一覧の上へ移す
+- **gui:** 無いプロジェクトのページから、一覧、開く、ホームへ行けるようにする
+- **gui:** ブランチの画面で、選んだ行を片付けるボタンを画面の下に留める
+- **gui:** キーボードの組み合わせの一覧に、閉じるボタンを付ける
+- **gui:** 長く切れている時に、いつからかと、次にすることを出す
+- **gui:** 左の「Tasks」に、今開いているタスクの印を付ける
+- **gui:** 渡した後の言葉も取り消せるようにし、起きることを先に出す
+- **gui:** PM との会話の添付を、ファイルごとの進み具合とやり直しで出し、ファイルだけでも送れるようにする
+- **gui:** 答えた問いを、問いのあった所に答えつきで残し、先に変えたことと後回しを見分けられるようにする
+- **gui:** PM の言葉の課題の番号からタスクを開き、閉じたプロジェクトをその場から開けるようにする
+- **gui:** PM との会話の吹き出しと入力欄を、モックの形にする
+- **gui:** 送った絵を押すと大きく見られるようにする
+- **gui:** まだ始まっていないタスクの画面に、待っている問いと記録を出し、その場で答えられるようにする
+- **gui:** 開き直した後に続けられなかったタスクを、理由と操作を付けて一覧の一番上に出す
+- **gui:** 始まらない理由ごとに、直す操作か直す画面へのボタンを出す
+- **gui:** タスクの内容から、その Issue を GitHub で開けるようにする
+- **gui:** 足したタスクをそのまま開き、似たタスクに今の状態を添える
+- **gui:** テーマの進み具合に、残りの数を書く
+- **gui:** 端末の上に問いを出し、会話を読めないツールではそこで答える
+- **gui:** 端末の上に Paste と文字の選び方の案内を置く
+- **gui:** タスクの中の問いから PM に相談できるようにする
+- **gui:** 担当の返事を待つ印を、動く点にする
+- **gui:** タスクの右上の印を、最後の担当ではなくタスクの状態にする
+- **gui:** また順番を待つタスクに、何番目かと操作と、理由ごとの直し方を出す
+- **gui:** 始められなかったタスクから gwt の不具合を報告できるようにする
+- **gui:** タスクの会話と入力欄を、PM との会話と同じ1つの列にする
+- **decisions:** PM の操作の問いに、何がどう変わるかを言葉で持たせる
+- **gui:** PM が変えたことと許可の中身を、前と後の値で見せる
+- **gwt:** 全体のPMを始められない理由と始め直す操作、更新のログを画面に出す
+- **gwt:** プロジェクトが無くても、gwt の設定、更新、不具合の報告を開けるようにする
+- **gwt:** ログの未読を1件ずつ開き、伏せた所と作業中の担当に印を付ける
+- **gwt:** ホームなどのページでも、問いと終わった仕事の知らせを右下に出す
+- **gwt:** 自分のリポジトリの一覧、始める前の切り替え、全部止める操作、置き場所の注意を足す
+- **gwt:** 並べて見る端末を選べるようにし、課題は開いた時だけ横に出す
+- **gwt:** タスクの会話に、答えた問い、追えない担当、始める段階、作業の数を出す
+- **gwt:** 閉じたプロジェクトに最後に開いた時とフォルダーの有無を出し、仕様をそろえる
+- **gwt:** アカウントごとの使っているタスクと移り先、スクリプトの入り切りを出す
+- **gui:** プロジェクトを開く画面に、フォルダーの一覧と今の段を出す
+- **scheduler:** 端末で止めたタスクは、レビューも取り込みも始め直しも止める
+- **pm:** 動いていない担当あての伝言を預かり、次の担当に1回だけ渡す
+- **pm:** 伝言を受け取れないツールの担当には、理由と代わりの手を返す
+- **pm:** 計画の目標・節目にテーマを結び、認定済みと残りの数を出す
+- **pm:** 待っている課題の理由と待ち時間を、計画の見通しに出す
+- **mobile:** Use one UDP port when asked, and say why a phone could not connect
+- **perf:** 短い処理の繰り返しを、種別ごとの回数と時間で1分に1行残す
+- **agents:** 作業の途中で正常終了した担当を、途中で止まったと出して続けられるようにする
+- **pm:** 画面でしかできない操作の残りを、PM に頼めるかどうかで分け終える
+- **scheduler:** 障害の時に新しい開始を止める記録の形を書く（途中、まだつないでいない）
+- **scheduler:** 障害の間は新しい開始を止め、終わりの条件と後の課題を残す
+- **gui:** プロジェクトの一覧に、今日のトークンを1時間ごとの棒で出す
+- **gui:** 全画面を、キーボードだけ、読み上げ、狭い幅、大きい文字で使えるようにする
+- **gui:** 失敗した回の一覧、落ちた検査の結果、一緒に進めるタスクをタスクの画面に出す
+- **decisions:** 端末で返事を待つ担当を、あなたの番に数える
+- **gui:** PMに頼んだことの記録を「タスク」の画面へ移し、ホームの古い「Themes」を外す
+- **gui:** タスクを動かす場所をプロジェクトの設定で選べるようにする
+- **scheduler:** 人のいない取り込みが、何を根拠にしたかを残す
+- **pm:** 同時に動かす数と速さを、承認つきで PM に頼めるようにする
+- **gwt:** ホームだけを開いていても、前に開いていたプロジェクトの続きを始める
+- **gwt:** ホームの知らせに、どこでオンにするかを書く
+- **update:** 更新の前に止まる担当の数を、更新中にいまの段を出す
+- **gui:** 使ったトークンと GitHub の枠、消える鍵を画面に出す
+- **gui:** 自動で始まらない理由、GitHub に書けないこと、待つタスクの数を、見る場所に出す
+- **pm:** PM が取り下げた問いを、理由と一緒に会話に残す
+- **gui:** プロジェクトを開いていなくても、更新の失敗のログを読めるようにする
+- **gui:** Gwt が動かしたコマンドの出力を、ログの画面で読めるようにする
+- **pm:** 人が並べたタスクの順を、PM が勝手に変えずに人に聞く
+- **scheduler:** 終わった課題に書く3つのコメントを1つにまとめる
+- **gwt:** 全体のPMで何が変わるかを、前から使っている人に1回だけ知らせる
+- **pm:** PMがフォルダーとブランチを片付ける前に、承認のカードを出す
+- **specs:** 仕様とコードの結び付けを注釈から引き、仕様の更新もれと似た仕様をPRで知らせる
+- **gui:** 片付けの前に取っておいた変更を、ブランチの画面で見て戻せるようにする
+- **mobile:** Show which phone is connected and let the person ask GitHub again
+- **gui:** Let the person go back to a copy of an unreadable project record
+- **gui:** Say why an account was chosen, and show what a theme completed today
+- **specs:** 仕様を決めてからコードを変えるよう、担当に伝える
+- **gui:** 見出しと検索と下の帯を整え、頼みごとから元の発言とタスクへ移れるようにする
+- **first-run:** 最初の順番に「この順番で始める」と答えたら、Start を押さなくても始まる
+- **mobile:** 端末の大きさを最後に使った画面に合わせ、つなぎ直しの間も前の画面を残す
+- **launch:** 手で始めた仕事のブランチを、最初のpushまでGitHubに作らない
+- **agents:** 手で始めた担当でも、gwtが作った作業フォルダーだけはCodexの信頼に登録する
+- **monitor:** 台数が自動の時も、全員がレビュー待ちで止まったら、レビューを1つだけ超えて始める
+- **mobile:** スマートフォンで複数の PC とプロジェクトを覚え、一覧から切り替える
+- **mobile:** スマートフォンのページを、別の PC のブラウザでも使えるようにする
+- **mobile:** 全部の PC の「あなた待ち」を、一覧の先頭でまとめて答えられるようにする
+- **gui:** 場所を ~/… の書き方で開け、画面にもそう出す
+- **search:** プロジェクトの .ignore に書いた物を、索引と担当の検索から外す
+- **usage:** 上限が来そうな時期の見込みを、リセットの日付のそばに出す
+- **tasks:** 担当が人に聞かずに決めたことを、終わったタスクとPRに出す
+- **accounts:** 足した Claude Code のアカウントで、本人が信頼したリポジトリをもう一度聞かない
+- **usage:** Claude の残りを、Claude Code が公式に渡す数字から読む
+
+### Miscellaneous Tasks
+
+- **work:** #4740 SERVER-POLL-STATE スライスの Work イベントを記録する
+- **work:** Record skill exit CLI slice settlement events
+- **work:** SPEC #3760 T-109E の Work event を記録する
+- **work:** SPEC #3760 T-109E の検証再開の Work event を記録する
+- **work:** 前スライス精算時の Work イベントを記録する
+- **work:** #4740 INDEX-BOOTSTRAP-EVENT の Work イベントを記録する
+- **work:** #4740 INDEX-BOOTSTRAP-EVENT の検証前の Work イベントを記録する
+- **work:** Record CI push queue slice work events (#5170)
+- **ci:** Dependabot で対になるクレートを同じ PR で更新させる (#8355)
+- **work:** #4740 OPEN-CLI-CLOCK の Work イベントを記録する
+- **work:** #4740 OPEN-CLI-CLOCK の検証前の Work イベントを記録する
+- **work:** プロジェクト別タブの受け入れ照合を記録する
+- **work:** Native実機検証の環境引継ぎを記録する
+- **work:** Native実機受け入れの再開条件を記録する
+- **work:** Native実機検証の環境条件を引き継ぐ
+- **work:** Native実機確認を受け入れ基準へ写した経緯を記録する
+- **work:** #4740 TERMINAL-PTY-EVENT の Work イベントを記録する
+- **work:** #4072 の handoff・設定 fixture 移行の作業イベントを記録する
+- **work:** #4072 の scan・claim fixture 移行の作業イベントを記録する
+- **work:** #4072 の app_runtime fixture 移行の作業イベントを記録する
+- **work:** #4072 の再開時の作業イベントを記録する
+- **work:** Issue #8355 の Work event を記録する
+- **work:** #4072 の再開時の作業イベントを記録する
+- **work:** #4072 の fixture 移行スライスの作業イベントを記録する
+- **work:** #4072 の再開時の作業イベントを記録する
+- **work:** #4740 TERMINAL-PTY-EVENT 配信後の Work イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 START-GATE-PRODUCER-EXIT 配信後の Work イベントを記録する
+- **work:** #4740 ISSUE-REFRESH-EVENT の検証前の Work イベントを記録する
+- **work:** #4740 ISSUE-REFRESH-EVENT 配信後と INDEX-COORD-UNIT-EVENT 検証前の Work イベントを記録する
+- **work:** #4072 の daemon server スライスの作業イベントを記録する
+- **work:** #4072 のレビュー対応の作業イベントを記録する
+- **work:** #4072 の daemon server スライス配送後の作業イベントを記録する
+- **work:** Record the condition that demanded a full Work event rebuild (#8121)
+- **work:** Record whether an applied Work scan result changed (#8121)
+- **work:** Record why an ingest rebuilds and when close recovery refolds (#8121)
+- **work:** Log each finished Active Work projection run (#8121)
+- **work:** Record why close recovery refolds and what a proof inherits (#8121)
+- **work:** Record the proven closes a publication leaves behind (#8121)
+- **work:** #8360 の統合の検証前の Work イベントを記録する
+- **work:** #4740 INDEX-COORD-UNIT-EVENT 配信後の Work イベントを記録する
+- **work:** #4740 CORE-HANG-GUARD-DECL 配信後の Work イベントを記録する
+- **work:** #4072 の verification record スライスの作業イベントを記録する
+- **work:** #4740 TERM-GH-HANG-GUARD 配信後の Work イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4072 の Hook 統合テストスライスの作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4072 の index 統合テストスライスの作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 INDEX-COORD-INTEG-WAIT 配信後の Work イベントを記録する
+- **work:** #4740 AGENT-PROBE-CLOCK 着手時点の Work イベントを記録する
+- **work:** #4072 の実行記録・使用量収集スライスの作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 AGENT-PROBE-CLOCK 配信後の Work イベントを記録する
+- **work:** #4072 の index 検索・worker スライスの作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4072 の PM 会話・起動時 prune・cleanup スライスの作業イベントを記録する
+- **work:** #4072 の embedded_server スライスの作業イベントを記録する
+- **work:** #4072 の embedded_server スライスの着地と精算の作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4072 の verification lease スライスの作業イベントを記録する
+- **work:** #4740 WORK-EVENTS-SETTLE 配信後の Work イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 GITHUB-LAST-ROWS 配信後の Work イベントを記録する
+- **work:** #4740 GITHUB-LAST-ROWS の終端 Work イベントを記録する
+- **work:** #4072 の knowledge / PM window スライスの作業イベントを記録する
+- **work:** #4072 の CLI / launch fixture スライスの作業イベントを記録する
+- **work:** #4740 TRANSPORT-KB-EVENT の Work イベントを記録する
+- **work:** #4740 SMALL-FILES-EVENT 着手時の Work イベントを記録する
+- **work:** #4072 の CLI / launch fixture スライスの配信後イベントを記録する
+- **work:** #4740 SMALL-FILES-EVENT 配信時の Work イベントを記録する
+- **work:** #4072 の index / build / fleet fixture スライスの作業イベントを記録する
+- **work:** #4740 SMALL-FILES-EVENT 配信後の Work イベントを記録する
+- **work:** #4740 SINGLE-ROW-EVENT 着手時の Work イベントを記録する
+- **work:** #4740 SINGLE-ROW-EVENT 配信後の Work イベントを記録する
+- **work:** #4740 PERSIST-CAPACITY-EVENT 着手時の Work イベントを記録する
+- **work:** #4072 の偽 gh / git fixture スライスの作業イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 PERSIST-CAPACITY-EVENT 配信後の Work イベントを記録する
+- **work:** #4740 CLI-CHANNEL-EVENT 着手時の Work イベントを記録する
+- **work:** #4072 のエージェント検出 fixture スライスの作業イベントを記録する
+- **work:** #4740 CLI-CHANNEL-EVENT 配信後の Work イベントを記録する
+- **work:** #4740 CLI-CHANNEL-EVENT の終端 Work イベントを記録する
+- **work:** #4072 の app_runtime fixture スライスの作業イベントを記録する
+- **work:** #8213 の RC 下書き修正スライスの Work イベントを記録する
+- **work:** #8213 の精算の Work イベントを記録する
+- **work:** #8213 の実行精算の Work イベントを記録する
+- **work:** #8213 の develop 実装確認を記録する
+- **work:** #8213 の配信スライスの Work イベントを記録する
+- **work:** #8213 の PR 作成後の Work イベントを記録する
+- **work:** #8213 の実行精算の Work イベントを記録する
+- **work:** #8213 の実装確認と実行精算を記録する
+- **work:** #4072 の fake gh helper スライスの作業イベントを記録する
+- **work:** #4072 の index harness スライスの作業イベントを記録する
+- **work:** #4740 DAEMON-CLIENT-EVENT の Work イベントを記録する
+- **work:** #4740 DAEMON-CLIENT-EVENT 精算後の Work イベントを記録する
+- **work:** #4740 DAEMON-SUBSCRIBER-EVENT の Work イベントを記録する
+- **work:** #4740 PERF-RATIO-FLAKE の Work イベントを記録する
+- **work:** #4072 の Windows 専用スライスの作業イベントを記録する
+- **work:** #4740 PERF-RATIO-FLAKE 着地後の Work イベントを記録する
+- **work:** #4740 PERF-RATIO-FLAKE 精算の Work イベントを記録する
+- **work:** #4740 SMALL-POLL-EVENT の Work イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4740 SMALL-POLL-EVENT 精算の Work イベントを記録する
+- **work:** #4740 LAUNCH-LOCK-BOARD-DECL の Work イベントを記録する
+- **work:** #5170 の Work event を記録する
+- **work:** #4072 の AC-9 スライスの作業イベントを記録する
+- **work:** #4072 の AC-9 スライスの作業イベントを記録する
+- **work:** #4740 LAUNCH-LOCK-BOARD-DECL 精算の Work イベントを記録する
+- **work:** #4740 BOUND-DISCRIMINATOR の Work イベントを記録する
+- **work:** #4740 OWNER-CONTROL-BUDGET の Work イベントを記録する
+- **work:** #4740 OWNER-CONTROL-BUDGET 精算の Work イベントを記録する
+- **work:** #4740 RECORDED-EVENT-HANG-GUARD の Work イベントを記録する
+- **work:** #4740 RECORDED-EVENT-HANG-GUARD 精算の Work イベントを記録する
+- **work:** #4740 LIVE-DAEMON-STOP-SIGNAL の Work イベントを記録する
+- **work:** #4072 の AC-9 スライスの配信完了までの作業イベントを記録する
+- **work:** #4072 の AC-9 の残り 2 件の調査の作業イベントを記録する
+- **work:** #8213 の develop 実装確認と実行精算の Work イベントを記録する
+- **work:** Issue #8623 の Work イベントを記録する
+- **work:** Issue #8574 の配信再開を記録する
+- **work:** T-003m1k の Work イベントを記録する
+- **work:** T-003m1k-1 の PR 本文に Slice 行を追加し再レビューを依頼する
+- **work:** T-003m1l の Work イベントを記録する
+- **work:** T-003m1m の Work イベントを記録する
+- **work:** T-003m1o の Work イベントを記録する
+- **work:** T-003m1p の Work イベントを記録する
+- **work:** T-003m1q 開始時の Work イベントを記録する
+- **work:** T-003m1r の開始と作業記録を保存する
+- **work:** #4777 の担当履歴修正と配信の記録を保存する
+- **work:** Record HSF delivery work events
+- **work:** Record WUSG work events
+- **work:** PR #7107 の配信状態を記録
+- **work:** 接続断表示移行の作業記録を精算する
+- **work:** 再接続修正の配送記録を精算する
+- **work:** 配送精算の再開イベントを記録する
+- **work:** #6476 の再接続起動の配信履歴を記録
+- **work:** マージ件数表示の配送記録を精算する
+- **work:** Issue #6476 の PC 専用停止の配信履歴を記録
+- **work:** #6476 の端末失効の作業記録を保存する
+- **work:** Home の保存応答修正と PR #8729 の復旧記録を保存する
+- **work:** プロジェクト終了確認の移行記録を保存する
+- **work:** PM 行の表示と PR #8723 の配送記録を精算する
+- **work:** Works の当日費用に必要な計測範囲を記録する
+- **work:** テーマ切り替えの React 移行記録を保存する
+- **work:** テーマ切り替えの配信確認を記録する
+- **work:** Record WUSG delivery work events
+- **work:** Record WUSG settlement work events
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** #5016 再起動世代の no_action 精算イベントを記録する
+- **work:** リポジトリ移行画面の配信記録を保存する
+- **work:** #5016 AC-14 LGAP 着地後の Work イベントを記録する
+- **work:** #5016 T-LGAP 受入条件の明記と再レビュー準備の Work イベントを記録する
+- **work:** ブランチ整理ダイアログの配信記録を保存する
+- **work:** #5016 T-TRES 着手の Work イベントを記録する
+- **work:** #3431 のテーマ詳細の再読込検証を記録する
+- **work:** #5016 T-HDOC 着手の Work イベントを記録する
+- **work:** #6476 の端末一覧の配信照合を記録する
+- **work:** #3431 の一覧再同期の検証を記録する
+- **work:** #5016 T-ORPH / T-PCLS の Work イベントを記録する
+- **work:** #5016 送信キュー slice 決着の Work イベントを記録する
+- **work:** #3431 の一覧再同期の配信結果と後続の引き継ぎを記録する
+- **work:** テーマ詳細のキーボード操作の検証を記録する
+- **work:** Issue #6476 の端末一覧 CLI の配信記録を保存する
+- **work:** #5016 T-MSTR 着手の Work イベントを記録する
+- **work:** Issue #6476 の無効状態での端末復元の配信記録を保存する
+- **work:** #6943 の移行作業と配信の記録を同期する
+- **work:** #3431 の履歴再取込テストと PR #8760 の対応を記録する
+- **work:** #5016 T-HV5 の Work イベントを記録する
+- **work:** #5016 T-HV5 の Work イベントを記録する
+- **work:** #5016 T-HV5 の Work イベントを記録する
+- **work:** Issue #6476 の再接続時の端末ストア保護の配信記録を保存する
+- **work:** #3431 の履歴整合性検査と PR #8765 の完了を記録する
+- **work:** #3431 の実行精算に伴う再開と完了を記録する
+- **work:** #4777 の PM 引き継ぎガイドの配信記録を精算する
+- **work:** #3431 の前回の配送と精算を記録する
+- **claude:** 直接指定の誤操作を防ぐ拒否規則と CI 照合を追加する
+- **work:** Issue #6476 の停止時の端末失効保護の配信記録を保存する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** #4777 の再開拒否時の依頼保持の検証記録を精算する
+- **work:** #4777 の再開と再割り当ての検証経過を記録する
+- **work:** #6943 のフォーカス制御の配信と後続準備を記録する
+- **work:** #4777 の旧プロファイル復元の検証経過を記録する
+- **work:** #6943 の Hook Center 配信と環境変数エディターの準備を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **codex:** 裁定76の限定規則と直接操作の抑止フックをgwt内に追加する
+- **work:** #4777 の再割り当ての検証と仕様改訂の作業記録を精算する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** #6943 の環境変数エディターの配信と実行精算を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **evidence:** #5016 v8 3 run の renderer メモリ時系列と AC-023 判定を保存する
+- **work:** #6943 の React 開発ガイドの配信を記録する
+- **evidence:** #5016 T-9i の構造計測を保存し仕様の状態注記を更新する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** #4777 の通常予約の仕様改訂と検証記録を保存する
+- **work:** #4777 の引き継ぎ後の検証と完了記録を保存する
+- **work:** #4777 の添付先変更と応答不明時の回帰検証を記録する
+- **work:** #4777 の共通名簿と担当履歴の検証結果を記録する
+- **work:** #4777 の専用 PM の引き継ぎと失敗回復の検証を記録する
+- **work:** #4777 の Issues 設定とキュー操作の検証を記録する
+- **work:** #4777 の Works 行情報と端末操作の検証を記録する
+- **work:** #4777 の共通デザインと狭幅操作の検証を記録する
+- **work:** #4777 の Board 導線と履歴の検証を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **ui:** 派生状態の変更に合わせて React bundle を再生成する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** #6943 の React 移行に伴う Work イベントを記録する
+- **work:** #6943 の Board 操作部移行に伴う Work イベントを記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** #6943 の PR #8852 作成イベントを記録する
+- **work:** Works 全画面ヘッダー移行の実行履歴を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Agents 一覧の担当ボタン移行の作業記録を保存する
+- **work:** Agents 詳細の端末ボタン移行の作業記録を保存する
+- **work:** Agents 詳細のメンバー情報移行の実行記録を残す
+- **work:** Issue #8687 の Work 記録を追加する
+- **work:** Issue #8531 の作業イベントを記録する
+- **work:** Issue #8687 の完了記録を追加する
+- **work:** Issue #8687 追修正の Work 記録を追加する
+- **work:** Issue #8522 の作業記録を保存する
+- **work:** Issue #8522 の検証開始を記録する
+- **work:** Issue #8522 の PR 作成を記録する
+- **work:** Issue #8358 の Work 記録を追加する
+- **work:** Issue #8358 の検証と PR 作成の Work 記録を追加する
+- **work:** Issue #8528 の Work 記録を追加する
+- **work:** Issue #8528 の Work 記録を更新する
+- **work:** Issue #3287 の再試行間隔修正の Work 記録を追加する
+- **work:** Issue #8147 の Work 記録を追加する
+- **work:** Runtime が書いた Work event を記録する
+- **work:** Issue #8136 の Work 記録を追加する
+- **work:** Issue #8129 の Work 記録を追加する
+- **work:** Record Issue #7697 AC-5/AC-6 delivery work events
+- **work:** Record Issue #7697 AC-7 launch work events
+- **gui:** #8921 の React バンドルを再生成
+- **work:** #5016 の最終の Work event を記録する
+- **work:** Issue #8939 の Work 記録を追加する
+- **work:** #5016 T-RCVL の Work event を記録する
+- **work:** #5016 検証待ちの Work event を記録する
+- **work:** #5016 T-RLED の Work event を記録する
+- **work:** #5016 T-051 修正の Work event を記録する
+- **work:** Issue #8938 の Work 記録を追加する
+- **work:** #8938 の作業記録を追加する
+- **work:** #8938 の作業記録を追加する
+- **work:** 依頼履歴の誤取込防止の配信記録を保存する
+- **work:** SPEC 3431 の未配信の作業記録を保存する
+- **work:** 取込元 ID 検証の作業記録を保存する
+- **work:** 依頼履歴の取込元照合に関する作業記録を保存する
+- **work:** #8938 の作業記録を追加する
+- **work:** 依頼履歴の再送修正の配信記録を保存する
+- **work:** 依頼タスクの再評価履歴の検証記録を保存する
+- **work:** #5016 の完了記録を保存する
+- **work:** #5016 の起動時 Work event を記録する
+- **work:** #5016 の Work event を記録する
+- **work:** 依頼タスクの再評価履歴修正の配信を記録する
+- **work:** 旧版依頼台帳の回復判断と検証を記録する
+- **work:** 親タスクの再評価と旧版互換の検証を記録する
+- **work:** #5016 の完了記録を保存する
+- **work:** #5016 T-LGFX の Work event を記録する
+- **work:** #5016 T-LGFX の検証開始を記録する
+- **work:** #5016 PR 作成後の Work event を記録する
+- **work:** #4777 の作業記録を追加する
+- **work:** #4777 の検証開始の記録を追加する
+- **work:** 旧版台帳の回復と親の再評価の配信を記録する
+- **work:** #5016 PR #8965 着地前後の Work event を記録する
+- **work:** #5016 Logs 修正の Work event を記録する
+- **work:** #5016 Logs 追加修正の Work event を記録する
+- **work:** #5016 検証待ちの Work event を記録する
+- **work:** #4777 の着地後の作業記録を追加する
+- **work:** #4777 の follow-up PR の作業記録を追加する
+- **work:** 旧版の再評価履歴を復元する後続 PR を記録する
+- **work:** #4777 AC-046 の Work event を記録する
+- **work:** #3431 の後継実行と照合試験の記録を保存する
+- **work:** #4777 FR-042 slice の Work event を記録する
+- **work:** #3431 のレビュー対応と検証の記録を保存する
+- **work:** #4777 FR-042 修正の Work event を記録する
+- **work:** #3431 のレビュー対応と検証の記録を保存する
+- **work:** Work の自動記録を追加する
+- **work:** 権限確認の説明を直す作業の記録を追加する
+- **work:** #3431 の PR #8981 の配送記録を保存する
+- **work:** 新しい窓の起動の作業記録を追加する
+- **work:** Permissions 欄を外す作業の記録を追加する
+- **work:** 保存済み設定の文言修正の作業記録を追加する
+- **work:** 実行先と Windows shell の移動の作業記録を追加する
+- **work:** #3431 の PR #8988 の配送記録を保存する
+- **work:** Issue 3431 の配送記録を保存する
+- **work:** Docker 設定の移動の作業記録を追加する
+- **work:** Docker 設定の移動の作業記録を追加する
+- **work:** Docker 設定の移動の着地と引き継ぎの作業記録を追加する
+- **work:** 依存影響の説明修正の作業記録を精算する
+- **work:** Docker 設定の保存の修正の作業記録を追加する
+- **work:** Candidates 欄の廃止の作業記録を追加する
+- **work:** Candidates 欄の廃止の作業記録を追加する
+- **work:** 作業記録を追加する
+- **work:** 作業記録を追加する
+- **work:** Candidates 欄の廃止の着地の作業記録を追加する
+- **work:** 実行環境の Model 欄の廃止の着地の作業記録を追加する
+- **work:** 担当履歴のモデル表示の修正の作業記録を追加する
+- **work:** 共通名簿の実画面テストの修正の作業記録を追加する
+- **work:** 共通名簿の実画面テストの検証の作業記録を追加する
+- **work:** 担当リンクの作業記録を追加する
+- **work:** Works と Agents の対応確認の作業記録を追加する
+- **work:** 担当履歴のプロジェクト表示の作業記録を追加する
+- **work:** PR 作成の作業記録を追加する
+- **work:** PR 作成の作業記録を追加する
+- **work:** AC-056 の照合の作業記録を追加する
+- **work:** AC-056 の検証前の作業記録を追加する
+- **work:** Goal 別の遅延影響の配送確認を記録する
+- **work:** PM の伝言の修正の作業記録を残す
+- **work:** AC-85 の確認の作業記録を追加する
+- **work:** Tasks の突き合わせの作業記録を追加する
+- ホームの2件とログの日数を、別のPRへ移す
+- **gui:** スマホの幅のログは別の枝で出す
+- **gui:** 手元の部品置き場へのリンクをリポジトリから外す
+- 手元の部品の置き場を指すリンクを外す
+- **ci:** なくした窓のファイルを、画面の点検の一覧から外す
+- **scheduler:** 試験だけで使う型に印を付ける
+- **specs:** 仕様の版をそろえる
+- **specs:** 仕様の版をそろえる
+- **codex:** 作業フォルダーごとに承認を求める、リポジトリ独自のフックを外す
+- **threads:** 裏で動くスレッドに名前を付ける
+
+### Performance
+
+- **gwt:** Workspace.update の再検証で works.json を読み直さない (#8108)
+- **runtime:** Use hardware sha256 on Apple silicon (#8121)
+- **runtime:** Reuse verified agent and generation state (#8121)
+- **workspace:** Reuse validated launch receipts and close proofs (#8121)
+- **workspace:** Validate identical event shards once per intake (#8121)
+- **workspace:** Reuse verified close ledger candidates (#8121)
+- **runtime:** Keep contiguous terminal output in one queue slot (#8121)
+- **verify:** Observe the owned process tree on macOS (#8121)
+- **issues:** Preserve identical snapshots during monitor refresh (#8121)
+- **workspace:** Share monitor stop state within an active projection (#8121)
+- **workspace:** Skip session conflict scans for unbound events (#8121)
+- **work:** Index projection directories and agent groups (#8121)
+- **issues:** Skip comparisons for unconditional index refreshes (#8121)
+- **owner:** Schedule durable activation checks per pending launch (#8121)
+- **monitor:** Reconcile credentials without replaying usage transcripts (#8121)
+- **work:** Reuse validated worktree payloads on healthy source replacement (#8121)
+- **owner:** Send terminal viewport changes on the private event stream (#8121)
+- **work:** Retain source snapshots verified during the final fold (#8121)
+- **work:** Resolve fallback branches once per merged group (#8121)
+- **issues:** Resolve scheduled spec owners without loading comments (#8121)
+- **work:** Retain validated source payloads after a publication conflict (#8121)
+- **work:** Share missing project layout diagnosis within a projection (#8121)
+- **branches:** List remote start-work rows without cleanup hydration (#8121)
+- **work:** Coalesce watcher snapshots before copying active membership (#8121)
+- **issues:** Read indexed artifact comments for spec readiness (#8121)
+- **owner:** Reuse exact durable launch markers on window replay (#8121)
+- **work:** Reuse validated Works bytes on membership notifications (#8121)
+- **events:** Reuse first-pass source proofs during intake rebuild (#8121)
+- **index:** Skip repeated realpath probes for denied ordinary files (#8121)
+- **issues:** Skip reclassifying settled measurement waits (#8121)
+- **transport:** Send sparse projection changes to capable clients (#8121)
+- **transport:** Negotiate independent roster deltas (#8121)
+- **usage:** Index session transcripts once per poll (#8121)
+- **work:** Skip verified group descriptors until rebuild capture (#8121)
+- **work:** Stream ordered ref proofs during a full rebuild (#8121)
+- **work:** Abandon superseded intake before replaying the ledger (#8121)
+- **gui:** Reuse pane status lookups during aggregate refresh (#8121)
+- **work:** Reuse work positions during ordered event replay (#8121)
+- **terminal:** Preserve snapshots across matching pane resizes (#8121)
+- **monitor:** Read migrated project preferences once per scan (#8121)
+- **workspace:** Reuse stable Work event diagnostics per projection (#8121)
+- **work:** Reuse the authenticated Work in recovery probes (#8121)
+- **work:** Reuse verified close ledger blocks across sessions (#8121)
+- **transport:** Rebuild spliced projection frames in the browser (#8121)
+- **work:** Skip durable group rewrites for identical intake bytes (#8121)
+- **work:** Group local event shards by their inventory entry (#8121)
+- **pm:** Keep the held report list on deltas that omit it (#8121)
+- **work:** Replay untouched worktree groups in a group-triggered rebuild (#8121)
+- **work:** Resolve each worktree path once per projection build (#8121)
+- **issue-monitor:** Status投影のprefs cloneとrepo identity解決を投影1回につき1度にする（#8121）
+- **gwtd:** Skip redundant issue-monitor scan work (S2) (#8121)
+- **work:** Record only the Board refs a paused Work does not hold yet (#8121)
+- **work:** Reuse the close log fingerprint while its length and mtime hold (#8121)
+- **work:** Read a worktree's record once per projection diagnosis (#8121)
+- **work:** Stamp an absent worktree root once in the projection fingerprint (#8121)
+- **gwtd:** Memoize previous_spec_members resolution in issue monitor scan (#8121)
+- **work:** Read only snapshot hashes when checking the close proof (#8121)
+- **gwtd:** Reuse candidate body hashes within one issue monitor scan (#8121)
+- **gwtd:** Reuse batch observation across issue monitor scans (#8121)
+- **work:** Hash only the appended tail of a recorded close log (#8121)
+- **work:** Judge validated close log rows before their full decode (#8121)
+- **work:** Rebuild Active Work on a PM notification only for a new status write (#8121)
+- **work:** Build Active Work from the census requested with it (#8121)
+- **gwtd:** Census precheck to skip duplicate runtime monitoring (#8121)
+- **issue-cache:** Leave unchanged snapshot files in place on a refresh (#8121)
+- **gwtd:** Observe the runtime once when accepting a full scan (#8121)
+- **daemon:** Skip resending an unchanged issue-monitor inbox (#8121)
+- **index:** Reuse listed refresh records whose file is unchanged (#8121)
+- **git:** Do not re-read an unchanged gitdir file for the worktree stamp (#8121)
+- **session:** Take one process snapshot per observation (#8121)
+- **roster:** Judge dead assignments against one process snapshot (#8121)
+- **monitor:** Memoize the spec owner of an unchanged cached issue (#8121)
+- **execution:** Avoid duplicate projection ledger validation (#8121)
+- **registry:** Reuse the decoded project registry while its bytes are unchanged (#8121)
+- **pm:** Reuse the decoded report stores while their files are unchanged (#8121)
+- **pm:** Refresh the PR inventory cache without measuring conflicts (#8121)
+- **work:** Keep the ingest incremental when a vanished ref is redundant (#8121)
+- **gui:** Read owner pane replies straight into their types (#8121)
+- **pm:** Pass the card's PR cache freshness to the refresh deadline (#8121)
+- **pm:** Ignore session lock holder churn when stamping PM card inputs (#8121)
+- **session:** Read the process table for session observation directly on macOS (#8121)
+- **work:** Stop an Active Work projection run a newer request overtook (#8121)
+- **hooks:** Skip rewriting Codex hooks whose content is unchanged (#8121)
+- **capacity:** Refresh only started and exited processes when sampling on macOS (#8121)
+- **work:** Keep the ingest incremental when recovery retires a worktree shard (#8121)
+- **roster:** Reuse the board history while its file is unchanged (#8121)
+- **pm:** Skip the decision bridge rebuild while inputs are unchanged (#8121)
+- **pm:** Memoize the latest status history per file stamp (#8121)
+- **knowledge:** Answer a fresh issue cache refresh from the marker (#8121)
+- **work:** Reuse the decoded close proof while its file is unchanged (#8121)
+- **work:** Keep a landed branch's sources until two refs hold them (#8121)
+- **issues:** Issue 走査のキャッシュ同期で変化のない Issue の本文読み込みを省く (#8121)
+- **pm:** 配達記録の検索は該当する操作の行だけを解釈する (#8121)
+- **pm:** 配達記録の検索結果を記録が変わるまで使い回す (#8121)
+- **pm:** PM が受け取れない通知の再試行間隔を 1・2・4・8 秒に広げる (#8121)
+- **work:** Work の更新を works.json の全体書き換えから追記に変える (#8121)
+- **gui:** Share one project aggregate refresh per event burst (#8121)
+- **work:** Decode only candidate close-log rows when publishing a close (#8121)
+- **work:** Carry completed Works' execution diagnoses between Active Work builds (#8121)
+- **issue-cache:** Keep a loaded Issue entry while its files stand (#8121)
+- **issue-monitor:** Reuse scanned dependency facts when a candidate is recorded again (#8121)
+- **index:** Filter ordinary kept paths without resolving each one (#8121)
+- **repo-hash:** Keep a resolved repository identity while its inputs stand (#8121)
+- **agent:** Keep a dead host's recovery sidecars for seven days (#8121)
+- **pm:** Build the Current card from the status the poll already read (#8121)
+- **git:** 作業ツリー一覧のキャッシュがない初回の重複走査を省く
+- **runtime:** プロジェクト候補の探索で存在しない親の配下を調べる処理を省く
+- **runtime:** 大規模なホスト候補の属性確認が遅い場合に限り最大4並列で読み取る
+- **knowledge:** 同じ世代のIssue一覧の同時走査と関連Sessionの全件複製を省く
+- **workspace:** 新しい席一覧要求に追い越された依存ファイルの走査を打ち切る
+- **workspace:** 席一覧の同一パスは参照先の同一性を確認して解決結果を再利用する
+- **usage:** 利用量更新中に変更がない台帳の列挙結果を共用する
+- **workspace:** 追い越された作業一覧のディレクトリ列挙と最終照合を打ち切る
+- **roster:** 読み取り開始前に待っていた席一覧の要求で台帳の列挙を共用する
+- **work:** 作業イベントの診断で属性の再探索と不要な再走査を減らす
+- **work:** 変更のない作業イベントのグループ要約を再利用する
+- **session:** 台帳の共有キャッシュを走査ごとに一度だけ検索する
+- **work:** 調査の結果が変わらないときは進行中 Work を作り直さない
+- **work:** Worktree が消えても、同じ記録が残っていれば履歴を作り直さない
+- **issue-monitor:** 設定が変わらない間は、走査のたびに Codex を起動して確かめない
+- **github:** 変わっていない一覧の読み直しで、GitHubの枠を使わない (#4093)
+- **gui:** 変わっていない実行台帳の再検証と、更新待ちが無いときの確認を省く
+- **gui:** 変わっていない実行台帳を、読み解いた形で共有する
+- **gui:** 変わっていないプロジェクトの場所、索引の対象、席の記録を調べ直さない
+- **gui:** 席の容量の測定結果を、1回の確認につき1度だけ読む
+- **capacity:** 大きなビルド出力を休みなく数え続けない
+- **runtime:** 開いているプロジェクトごとに確かめた設定を保持し、変わらない状態の再送を短くする
+- **sessions:** 変わっていない席の記録を、1 件ずつ調べ直さない
+- **usage:** 過去の席の使用量を、そのプロジェクトの画面にだけ送る
+- **gui:** 見張りのスレッドを、出来事が 1 つあるたびに起こさない
+- **monitor:** 保存のたびに、終わった課題を1件ずつ一覧と突き合わせない
+- **gui:** 担当の一覧の作り直しで、変わった記録だけを読む
+- **gui:** 画面を開いていないプロジェクトの担当の一覧を作り直さない
+- **gui:** Git status を、変わった作業フォルダだけで実行する
+- **agent:** 席の記録を全部確かめる間隔を5分にする
+- **core:** 件数に比例する読み直しを、変わった分だけにする
+- **gwt:** Walk the Session listing in order and compare fewer launch folders
+- **gwt:** Add up past Sessions once instead of on every poll
+- **gwt:** Refresh a costly agent roster less often
+- **usage:** Look at the transcript of an ended conversation every five minutes
+- **usage:** Read past Sessions every five minutes, open ones on every poll
+- **scheduler:** Look at the project once for all waiting claims
+- **agent:** Read each Session record once when sweeps overlap
+- **core:** 1つのプロジェクトの待ちで、ほかのプロジェクトを止めない
+- **gui:** 作業を始めるたびに、終わった作業を全部調べ直さない
+- **gui:** 担当が働く間に、変わっていない物を見直さない
+- **gui:** まとめのフォルダーを開いた時も、作業フォルダーの前の一覧を使う
+- Look at all index sources on the long interval only (#8121)
+- Read records again only when they changed (#8121)
+- **core:** ログをまとめて書き、続く同じ警告を数にする
+- **pr:** PR を 1 回見るたびの GitHub への問い合わせを 7 回から 2 回にする
+- **search:** 検索を続けて打った時は、最後の1つだけを次に送る
+- **startup:** 起動のたびに、変わっていない記録の全部を読み直さない
+- **hook:** フックの起動で画面の部品を読まず、使い終わったメモリーを返す
+- **hook:** 操作の前の確かめで、要らない Git を起動しない
+- **startup:** 変わっていない物を起動のたびに git へ聞き直さない
+- **workspace:** 作業の履歴は、変わった時だけ読み直す
+- **git:** 印の無いリポジトリでは、Gitを余分に起動しない
+- **git:** 印の無いブランチでは、Gitを余分に起動しない
+- **runtime:** 担当が働いている時と休んでいる時の gwt と gwtd の CPU を下げる
+- **runtime:** 休んでいる時の読み直しを減らし、終わった作業を全部調べ直さない
+- **runtime:** 作業フォルダーの前の答えを残し、起動の時も変わった物だけを調べる
+- **pane:** Report a counting status line half as often, and send only its change
+- **index:** Copy the vector when only an Issue's labels or state changed
+- **git:** Keep one merge verdict per base, and go on from the closest
+- **work-history:** Start an agent without asking the disk what gwt knows
+- **work-history:** Spare a new worktree the same questions on the next passes too
+- **work-history:** 何も起きていない作業フォルダーの記録の置き場に、変わったかを聞かない
+- **work-history:** MacOS では、記録の置き場のフォルダーの状態をまとめて聞く
+
+### Refactor
+
+- **work:** Name the awaited vanished ref map type (#8121)
+- **work:** Borrow the expected close event in the recovery filter test (#8121)
+- **pm:** ~/.gwt の PM・エージェント状態を新しい正本の形式へ変換する処理を足す (#8550)
+- **agent:** Cut over roster and project state with schema 5 recovery
+- **gui:** Manage the dedicated PM and project conversations in Agents
+- **issue-monitor:** 関連 PR の一括読み取りの型を共有する
+- **gui:** 描画失敗バナーを React に移行する
+- **gui:** 接続切断時のオーバーレイを React に移行する
+- **gui:** プロジェクト終了確認を React に移行する
+- **gui:** テーマ切り替えを React で描画する
+- **gui:** リポジトリ移行ダイアログを React で描画する
+- **gui:** ブランチ整理ダイアログを React で描画する
+- **gui:** セッション再開ダイアログを React で描画する
+- **gui:** Clone Project ダイアログを React で描画し進捗更新時の入力欄を保持する
+- **gui:** Release Notes を React に移行し選択時のフォーカスを保持する
+- **gui:** Index の状態表を React に移し更新時の操作対象を保持する
+- **gui:** ダイアログのフォーカス制御を React フックに集約する
+- **cli:** モバイル操作の分岐を専用モジュールに集約する
+- **gui:** Hook Center を React に移し監査結果の再描画時に入力欄を保持する
+- **gui:** Custom Agent の環境変数エディターを React に移行する
+- **gui:** PM 登録修復欄を React に移行する
+- **ui:** Reports の report を host で HTML にせず durable な Markdown のまま送る
+- **ui:** PM 会話の assistant 発言を host で HTML にせず text のまま送る
+- **ui:** Release notes を型付き Markdown 節点木で送り React で描画する
+- **ui:** Knowledge の section 本文を型付き Markdown 節点木で送り要素で描画する
+- **ui:** Board の本文を型付き Markdown 節点木で送り要素で描画する
+- **ui:** 操作者向けの件数と理由を 1 つの派生状態から読む
+- **gui:** トースト通知と通知履歴の行を React で描画する
+- **core:** SKILL.md の frontmatter 検査を gwt-skills と共有する
+- **gui:** 更新通知ボタンと自動適用のカウントダウンを React で描画する
+- **gui:** 手動更新チェックの結果と再試行操作を React で描画する
+- **gui:** 更新モーダルを React に移し描画の許可リストから外す
+- **gui:** PM 設定を React に移し直接描画の検査を維持する
+- **gui:** 通知ドロワーと履歴を同じ React ツリーで描画する
+- **gui:** アカウントの利用量カードと設定リンクを React に移す
+- **gui:** PM チャットとテーマ、レポートを React で描画する
+- **gui:** Board のタイムラインを React で描画する
+- **gui:** Board の投稿フォームを React で描画する
+- **gui:** Board ウィンドウ破棄時に投稿欄の React ルートを解放する
+- **gui:** Logs の一覧と詳細を React で描画する
+- **gui:** Board の見出しと絞り込み・更新操作を React に移す
+- **gui:** Works の状態別件数を React で描画する
+- **gui:** Works 行の統計と PM 報告を React で描画する
+- **gui:** Works 行の状態と経過時間、モデル、警告数を React で描画する
+- **gui:** Works 行の識別情報と操作ボタンを React で描画する
+- **gui:** Works の全画面端末ヘッダーを React で描画する
+- **gui:** Works の空状態とブロック理由を React で描画する
+- **gui:** Works 分割プレビューの端末見出しを React で描画する
+- **gui:** Works 行とプレビューのミニグラフを React で描画する
+- **gui:** Works 分割プレビューの一覧と空表示を React で描画する
+- **gui:** Works 分割プレビューの案内と端末表示枠を React で保持する
+- **gui:** Works 本体とプレビューの行を React で共通描画する
+- **gui:** Agents のレビュー行を既存の React ルートで描画する
+- **gui:** Agents の登録人数と稼働状況を既存の React ルートで描画する
+- **gui:** Agents の過去の貢献者一覧と集計を React で描画する
+- **gui:** Agents のメンバー別担当履歴を既存の React ルートで描画する
+- **gui:** Agents の現在の作業を既存の React ルートで描画する
+- **gui:** Agents 詳細の4指標を既存の React ルートで描画する
+- **gui:** Agents 一覧のプロジェクト別担当ボタンを React で描画する
+- **gui:** Agents 詳細の端末ボタンを React で描画する
+- **gui:** Agents 詳細の稼働情報を取得できないときの通知を React で描画する
+- **gui:** Agents 詳細の名前・登録日・短縮 ID を React で描画する
+- **gui:** Agents 詳細の PM 起動時の推論設定を React で描画する
+- **gui:** Agents の PM 名と入力待ち表示・端末操作を React に移す
+- **gui:** Agents の予定一覧と作業切り替え操作を React に移す
+- **gui:** Agent Kanban のレーンとカードを React で描画する
+- **gui:** Agents のメンバー別実行環境の優先順位欄を React で描画する
+- **gui:** 降格許可の保存中もチェック状態を React で管理する
+- **gui:** Agents のメンバー削除確認欄を React で描画する
+- **gui:** Agents の担当者行内の描画を React に移す (#6943)
+- **cli:** Cli.rs の行数の上限を守るため、課題番号の読み取りを元の場所から使う
+- **monitor:** 自動補充のスイッチと急ぎの上限を外す
+- **search:** 環境変数の読み方を clippy に合わせる
+- **gui:** どこにも出ない、昔のPMの窓の部品を消す
+- **gui:** どこからも開けない昔のブランチ一覧を消し、片付けの確認をReactだけで描く
+- **gui:** 環境変数の画面をReactで描き、下書きと返事を1つの不変のモデルにまとめる
+- **agents:** 一体型でないツールのための分を外す
+- **settings:** Developer Mode の画面を React の島にする
+- **cli:** 失敗の種類を決める所を cli.rs から分ける
+- **monitor:** 廃止した段の自動選択を外す
+- **gui:** 端末の右クリックメニュー・文字の控え・添付の進み具合をReactで描く
+- **gui:** 配色・タブの題名と印・掲示板と記録に残るDOMの直書きをなくす
+- **gui:** 端末の置き場所を React が1回だけ作る形にする
+- **gui:** 見つからないプロジェクトの画面と、実行の状態の1行を React で描く
+- **gui:** 課題の画面の詳細を React で描く
+- **gui:** どこからも開けない SPEC の板と引き出しを消す
+- **gui:** 使う画面が無くなった共通の操作の帯を外す
+- **gui:** Issue の付かない作業の一覧と詳細を React で描く
+- **gui:** 手で始める画面を React で描き、描き直しを待たせる仕組みをなくす
+- **gui:** プロジェクトのページの、開く画面と確認を React で描く
+- **gui:** 閉じる確認が開いているかを、画面の持ち主に聞く
+- **gui:** ホームのプロジェクトの一覧と知らせを React で描く
+- **gui:** 下の帯、キーの一覧、窓の見出し、説明の吹き出しを React に移す
+- **gui:** タスクの画面の残り（端末を並べる表示、新しい課題の小窓、課題の見出し）を React に移す
+- **gui:** 設定の画面の部品を React で書く（途中）
+- **gui:** 掲示板の画面を外し、担当どうしの連絡をログで読むようにする
+- **gui:** エージェントの履歴の画面と、画面を並べる枠を React で描く
+- **gui:** 窓の見出しと中身を、1つの React の部品で描く
+- **gui:** App.js に残っていた描画を React とホストへ移す
+- **gui:** 画面の島を、ページに1つの React の根へまとめる
+- 使われなくなった依頼を、送り直す一覧から外す
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- **tasks:** 題だけでタスクを足す古い受け口を外す
+- **cli:** 身元が無い時の文を、断る文の置き場にまとめる
+- **cli:** 指示の判定を、それを使う action_obligation の下へ移す
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- コードの中の名前をスケジューラーにそろえる
+- **mobile:** Keep the phone's requests small
+- **agents:** Drop the level table no screen reads any more
+- **board:** 前からある節目の写しを外し、終わったことを1回だけ知らせる
+- **mobile:** Pass what the owner said as one value
+- **gui:** GitHub のサインインの知らせを、ほかの知らせと同じく状態を通して渡す
+- **gui:** 始まらない理由の直し方を、一覧と会話で1つの表から出す
+- **pm:** 使わない取り込みを外す
+- **hooks:** 追跡の名前の一覧は、組9 が直しているので触らない
+- **app:** PMが預かる発言の、返す相手をまとめて渡す
+- **cli:** 何も変えないリリースの例外を無くす
+- **gui:** Keep the account reason inside its module
+- **accounts:** 支払い方の名前を短くする
+- **skills:** 重なっていた引数を1つにまとめる
+
+### Styling
+
+- **workspace:** Compare the JSONL terminator byte directly (#8121)
+- **gui:** 起動の画面の部品の空行をそろえる
+- 書き方をrustfmtに合わせる
+- 書き方をrustfmtに合わせる
+- **launch:** 整形をそろえる
+- 書き方をrustfmtに合わせる
+- **gwt:** 未整形で取り込まれていた Rust のファイルを整形する
+- **gwt:** 足した Rust のコードを整形する
+- **gwt:** 足した Rust のコードを整形する
+- **gwt:** Format the summary loader
+- Format a test in decision_queue
+- 触っていないファイルの整形を戻す
+- **skills:** 試験の書式をそろえる
+- Decision_queue.rs を develop の形に戻す
+- 整形
+- モジュールの並びを整える
+- 書式をそろえる
+- 関係のないファイルの書式を元に戻す
+- Rustfmt
+- Cargo fmt の形にそろえる
+- 整え方をそろえる
+- Rustfmt
+- **gwt:** 試験の書式をそろえる
+- **gui:** 本文、左の案内、カード、浮く物の地の色を、モックと同じ順に分ける
+- **gui:** 確認の窓を、モックと同じ1つのシートの形にそろえる
+- **gui:** ボタンの大きさと文字を、どの画面でも1つの決まりにそろえる
+- **gui:** 節の見出しを、どの画面でも同じ大きさと濃さにする
+- **gui:** 取り消せない確認の、最後のボタンを赤で塗る
+- **gui:** 更新の確認の主なボタンを、ほかと同じ青にする
+- **gui:** 右下の知らせの色を、左の縁だけにする
+- **gui:** 文字だけのボタンを、押せる物と分かる見た目にする
+- **gui:** 札の角を、どの画面でも4pxにそろえる
+- **gui:** 入り切りのスイッチを、どの画面でも同じ形にする
+- **gui:** 設定の行を、ほかの一覧と同じ高さに詰める
+- **gui:** 件数の丸を、18pxにして読みやすくする
+- **gui:** 検索の欄を、どの画面でも同じ形にする
+- **gui:** Logs の時刻と出どころの列を詰め、文の列を広げる
+- **gwt:** 置き場所の注意の書き方を、点検に合わせる
+- **gwt:** 本文の字と行の間を、モックに合わせる
+- **gwt:** 画面ごとの本文の字を、共通の本文の大きさにそろえる
+- **gwt:** 入力欄の下地と、控えめな文字の色を、モックに合わせて足す
+- **gwt:** 札と小さなボタンの形を、モックに合わせる
+- **gwt:** 上の帯と左の列の細かな所を、モックに合わせる
+- **gwt:** ホームとPMのチャットの間隔と形を、モックに合わせる
+- **gwt:** 「Needs you」のカードを、モックに合わせる
+- **gwt:** タスクの会話の見出し、切り替え、行の間を、モックに合わせる
+- **gwt:** 設定、ログ、通知、プロジェクトの一覧、タスクの行の間隔を、モックに合わせる
+- **gwt:** 形を決めていない見出し、リンク、code、smallに、共通の見た目を足す
+- **gwt:** テーマの画面を、モックに合わせる
+- **gwt:** ツールとアカウントの画面を、モックに合わせる
+- **gwt:** 最初の設定の画面を、モックに合わせる
+- **gwt:** シートの幅、題、行の間を、1つの形にそろえる
+- **gwt:** 仕様、ブランチ、更新、ログの細かな所を、モックに合わせる
+- **gwt:** 設定とログの切り替えの太さと高さを、モックに合わせる
+- Develop に入った2か所の整形をそろえる
+- **gui:** 引数の数の指摘を、ほかの所と同じ書き方で許す
+- **core:** 範囲の外の並べ直しを戻す
+- Format
+- **gui:** Draw the new choices like their neighbours
+- **gui:** スマホの画面の名前を中身の左端にそろえる
+- **gui:** 狭い帯の「Off」と待つ数の間を空ける
+- **gui:** 狭い帯の「Off」と待つ数の間を空ける（順番を直す）
+- Develop の合流でずれた字下げと、題名の試験の言葉を合わせる
+- **scheduler:** 書式をそろえる
+- **first-run:** 使わない読み込みを外す
+
+### Testing
+
+- **verify:** Admission CLI テストの状態ポーリング待ちを読み分ける (#4740)
+- **cli:** Isolate execution state and PR fixture environment
+- **verify:** Verification_record テストの状態ポーリング待ちを読み分ける (#4740)
+- **cli:** Build・JSON envelope・Issue・daemon の fixture を thread-local の env に移す (#4072)
+- **index:** Project_index_bootstrap テストの通知待ちを事象待ちへ移す (#4740)
+- **owner:** Add failure-path descriptor-release regression tests
+- Fix failure-path test issues found in CI
+- Keep the reap deadline assert in the single-line hygiene form
+- Hold the fd-test lock with a tokio mutex
+- **owner:** Descriptor 数を数えるテストを単独プロセスで実行し検査を厳密にする (#8128)
+- **open:** Open_cli_integration テストの起動待ちと launch 待ちを事象待ちへ移す (#4740)
+- **open:** Tray lock の書き換え途中でもサーバーの終了を観測する (#4740)
+- **terminal:** Gwt-terminal の PTY テストの待ちを事象待ちへ移す (#4740)
+- **monitor:** Handoff・設定の fixture を thread-local の env に移す (#4072)
+- **monitor:** 偽 gh を使う scan・claim の fixture を thread-local の env に移す (#4072)
+- **runtime:** App_runtime の残り fixture を thread-local の env に移す (#4072)
+- **monitor:** Operator CLI のスレッドへ fixture の env を運ぶ (#4072)
+- **env:** 偽 gh・Session・HOME の fixture 135 件を thread-local の env に移す (#4072)
+- **server:** Unix 限定の override を full path にして Windows の unused import を解消する (#4072)
+- **terminal:** Start gate の待ちが子の終了を見て落ちるようにする (#4740)
+- **index:** Issue_refresh テストの detached worker 待ちを事象待ちへ移す (#4740)
+- **index:** Index_coordinator の単体テストの待ちを事象待ちへ移す (#4740)
+- **daemon:** Daemon server の fixture 環境をスレッドごとに隔離する (#4072)
+- **daemon:** Admission の blocking work にも呼び出し元の env override を運ぶ (#4072)
+- **transport:** Bound frontend dispatch at the socket fixture (#8121)
+- **git:** Read the verdict cache after the scan-end flush (#8121)
+- **web:** Hand rebuilt projection splices to the live test bridge (#8121)
+- **work:** Align the candidate tests with develop's gates and other platforms (#8121)
+- **verify:** Verification record の fixture 環境をスレッドごとに隔離する (#4072)
+- **verify:** Node 判定の NODE_OPTIONS を env override 経由で読む (#4072)
+- **core:** Gwt-core の統合テスト 3 本の待ちを事象待ちへ移す (#4740)
+- **core:** ハング検出でしかない上限を宣言へ移し、env_lock の検出上限を揃える (#4740)
+- **hook:** Hook・launch authority・Monitor IPC の統合テスト環境をスレッドごとに隔離する (#4072)
+- **terminal:** 必ず起きる事象の実時間上限を HANG_GUARD の宣言へ移す (#4740)
+- **index:** Index・Board・mock gh の統合テスト環境をスレッドごとに隔離する (#4072)
+- **core:** Index_coordinator 統合テストの待ちの上限を HANG_GUARD の宣言へ移す (#4740)
+- **execution:** 実行記録と使用量収集のテスト環境をスレッドごとに隔離する (#4072)
+- **agent:** Probe テストの所要時間判定を結果と宣言つきの見分けへ移す (#4740)
+- **index:** 検索と index worker のテスト環境をスレッドごとに隔離する (#4072)
+- **core:** Gwt-core に残る壁時計台帳 6 行を判定の移行と宣言で外す (#4740)
+- **gwt:** PM 会話・起動時 prune・ブランチ cleanup のテスト環境をスレッドごとに隔離する (#4072)
+- **gwt:** ブランチ cleanup テストの子 git をグローバル git 設定から隔離する (#4072)
+- **ci:** Windows でも集約の判定行を検査して未使用変数を無くす (#5170)
+- **server:** Embedded_server の実行 binding テスト 4 件の環境をスレッドごとに隔離する (#4072)
+- **runtime:** Work イベントの変更テストを所要時間に依存しない置き換えへ直す (#4740)
+- **verify:** Verification lease・admission・driver のテスト環境をスレッドごとに隔離する (#4072)
+- **runtime:** 非同期 knowledge refresh と PM window 投影の fixture を thread-local の env に移す (#4072)
+- **github:** Gwt-github の期限テストを応答との競争から切り離す (#4740)
+- **runtime:** Bare repo の fixture がホストの Git 設定を読まないようにする (#4072)
+- **gwt:** Knowledge_bridge と project_transport の事象待ちを実時間の上限から切り離す (#4740)
+- **cli:** 同じスレッドで読む CLI / launch fixture の env を thread-local に固定する (#4072)
+- **gwt:** 小さい本体ファイル 6 本の事象待ちを実時間の上限から切り離す (#4740)
+- **cli:** Index / build / fleet fixture の env を thread-local に固定する (#4072)
+- **gwt:** Pid を書けなかった fixture の子プロセスを終了させる (#4740)
+- **cli:** 偽 gh / git fixture と検証起動先の宣言を thread-local に固定する (#4072)
+- **gwt:** 1 ファイル 1 行の事象待ち 10 行を実時間の上限から切り離す (#4740)
+- **knowledge:** Fixture の Git をホストの Git 設定から切り離す (#4072)
+- **gwt:** Capacity 走査と persist dispatcher の待ち 11 行を実時間から切り離す (#4740)
+- **agent:** エージェント検出と worker thread の fixture を thread-local override に移す (#4072)
+- **gwt:** CLI と Issues のテストの channel 待ち 12 行を実時間から切り離す (#4740)
+- **runtime:** App_runtime の fixture を thread-local override に移す (#4072)
+- **gwt:** Daemon client テストのフレーム受信 3 か所を実時間の上限から切り離す (#4740)
+- **cli:** Fake gh helper を thread-local override に移す (#4072)
+- **gwt:** Daemon subscriber テストの状態待ち 4 か所を実時間の上限から切り離す (#4740)
+- **gwt:** Summarize の線形性の判定を実時間比から allocation バイト数へ移す (#4740)
+- **gwt:** Fake daemon・control open・検索テストのポーリング 7 行を実時間の上限から切り離す (#4740)
+- **gwt:** Launch の lock 待ちの実時間上限を外し Board 読み取り期限 2 行に理由を宣言する (#4740)
+- **gwt:** 期限・予算の境界テスト 6 行を所要時間の競争から切り離す (#4740)
+- **gwt:** Owner fixture が hot path の Monitor 制御期限を自分の thread へ運ぶ (#4740)
+- **gwt:** 記録される event の待ちを所要時間ではなく共有の hang guard で打ち切る (#4740)
+- **gui:** Agents の行は名前をクリックして選ぶ (#8512)
+- **gwt:** 偽 daemon の受付を起動からの 1 秒ではなく停止の合図で終える (#4740)
+- **gui:** ステータス行のラベル契約を Agent errors に合わせる (#8516)
+- **gui:** Time-format の単体テストを CI のフロントエンドテストに登録する (#8515)
+- **gwt:** Quota hold の偽 daemon の受付を起動からの 2 秒ではなく停止の合図で終える (#4740)
+- **nextest:** 2 万ディレクトリを作る capacity テストの上限を 300 秒にする (#4072)
+- **pm:** PM 状態の読み取りテストの待ち上限をテスト衛生ゲートに宣言する (#8551)
+- **monitor:** Place launch acknowledgement before the idle snapshot
+- **agents:** 共有枠の E2E が schema 5 の project record から割当を読む (#8551)
+- **agent:** Align launch and wake fixtures with account and PM settings
+- **web:** Check PM waiting details on a standard browser page
+- **agent:** Exercise exact PM resume without bypassing account selection
+- **agent:** Check default account history independently of ambient overrides
+- **pm:** Isolate profile corruption from the shared roster
+- **agent:** Claude PM の再起動試験に本人情報を用意する
+- **monitor:** キュー着手と旧版の要求回復に Linux 統合テストを合わせる
+- **monitor:** PR 読み戻しの対象件数に起動待ちの Issue を含める
+- **issues:** SPEC 一覧とキュー更新のテストに本文ヘッダーを設定する
+- **issue-monitor:** 明示指定と前回担当と名簿順が競合する場合の割り当てを検証する
+- **pm:** Await project start control
+- **pm:** Include home tasks in frontend CI
+- **issue-monitor:** 履歴照合テストの Git 起動を共通処理に揃える
+- **playwright:** ブラウザ回収の回帰テストを CI の実行一覧に追加する
+- **playwright:** 既定のヘッドレス実行と明示表示時の画面外配置を別々に検証する
+- **works:** マージ件数の読み取り契約と未観測時の表示を既存の検査に反映する
+- **gui:** プロジェクトを開けないときの共通案内を E2E で検証する
+- **gui:** 生成物の鮮度検査にプロジェクト表示名の依存を含める
+- **pm:** テーマの初回取得要求を待ってから応答を返す
+- **gui:** Logs の欠落通知による slice 再取得を embedded E2E で確かめる
+- **pm:** 一覧の再読込ボタンを警告文と区別する
+- **pm:** 履歴の再取込で完了解除と再評価状態が保たれることを検証する
+- **workspace:** 席一覧のパス照合テストごとに gwt ホームを隔離する
+- **pm:** 会話の再開を拒否された後も未処理の依頼が残ることを検証する
+- **gui:** 計測 harness v6 で PTY grid を xterm の背後で強制変更しない
+- **pm:** 終了処理待ちと登録済み会話への復帰時に未処理依頼の保持を検証する
+- **issue-monitor:** 再割り当て後も推論レベルと Docker 設定が残ることを検証する
+- **gui:** Hook Center の修復検査で管理対象の旧式 Stop を使う
+- **pm:** 配達記録の検索試験を並行実行時のキャッシュ干渉から隔離する
+- **issue-monitor:** 旧プロファイルから再割り当て先の起動候補を復元できることを検証する
+- **monitor:** ワーカー中断試験の模擬走査で担当権の対象行を復元する
+- **gui:** 計測 harness v7 で Works 面のある tree は Works 端末だけを待つ
+- **mobile:** PC からの端末失効で保存失敗と再試行の応答を検証する
+- **pm:** 会話の原本が読めない交代後の PM が未分類の依頼だけを復旧できることを確認する
+- **pm:** 同文の入力が会話履歴に届く前の未認証候補を PM 交代後も保持する
+- **pm:** Home で完了解除後に旧証拠で再完了できないことを確認する
+- **gui:** 計測 harness v8 で両 tree の可視端末を 1 つに揃える
+- **ui:** Release notes の描画契約テストを MarkdownTree に合わせる
+- **ui:** 同じ入力で操作者向けの面が食い違うと落ちる回帰テストを追加する
+- **transport:** Copy 型の状態に不要な clone を外す
+- **perf:** 8 時間のメモリ実測に使う soak モードを計測 harness に追加する
+- **perf:** Soak plateau の契約テストで標本を stdin 経由で渡す
+- **gui:** PM 設定の連続通知でテキストノードの更新も数える
+- **gui:** 配信された PM チャットで送信失敗後の下書きと画面切替を検証する
+- **gui:** Board の本文型と履歴取得後の表示を検証する
+- **gui:** Board のエージェント色を React と実ブラウザで検証する
+- **perf:** Soak で端末の取り直しを強制し、取り直しの高水位を基準に含める
+- **runtime:** 後継ペインの出力通知を受信してから比較基準を取得する
+- **gui:** Works の目的更新でテキストノードの変更も検出する
+- **skills:** 着手前の下調べと差分確定時の根拠再利用を検査する (#8840)
+- **skills:** 検索の任意性と下調べでの差異の扱いを検査する (#8840)
+- **skills:** 下調べの契約テストで条件と適用箇所の欠落を検出する (#8840)
+- **gui:** Agents の破棄後に人数の更新が再描画を予約しないことを確認する
+- **gui:** Past の行保持と破棄後の購読解除を Chromium で確認する
+- **runtime:** Monitor 起動失敗の再監視で重複記録を検出する (#8855)
+- **gui:** 担当の増減時のフォーカスと遷移先と破棄を実ブラウザで確認する
+- **perf:** Soak の RSS 判定を絶対上限と高水位の飽和に改める
+- **gui:** 端末入れ替え時の旧ボタン無効化と破棄を Chromium で確認する
+- **issues:** 起動時の指示文の期待値を PM への認定依頼に合わせる (#8528)
+- **monitor:** 履歴保存の排他試験を実運用の保存期限から分離する
+- **monitor:** 裁定83の停止優先・使用量取得・予約限定を検証する
+- **verify:** 追記途中の Git trace 行を読み飛ばす
+- **perf:** Soak の結果に強制していない snapshot 再送を負荷条件として記録する
+- **owner:** Close 失敗で保持した Runtime の descriptor 数を固定する (#8129)
+- **pm:** 受付記録と一致した状態で再起動時の会話重複を検証する
+- **gui:** Works のウィンドウ削除試験に Kanban の破棄処理を渡す
+- **ui:** 一覧を持たない PM Reports に live テストを合わせる
+- **monitor:** 復元待ちテストの不要な借用を外す (#8938)
+- **pm:** 廃止した PM タブを待つ live テストを現行 UI に合わせる (#5016)
+- **gui:** Logs の件数上限テストを隔離した home で実行する (#5016)
+- **monitor:** 起動枠の返却テストで 2 つ目の Issue を保留にし枠の取り合いをなくす (#7608)
+- **monitor:** 起動枠の返却テストで両プロジェクトのログとデーモンの記録を残す (#8971)
+- **gui:** 名前の変更が確かめられたら、断られた編集を新しい名前で保存し直すことを確かめる
+- **gui:** 稼働の内訳の期待値に、待ちと停止の件数を足す
+- **gui:** 止まった理由を渡すようにした画面の更新に、組み込みの検査を合わせる
+- **skills:** 配らなくなったコマンドを、書き込み先の確認からも外す
+- **verify:** 並行検証のテストを、整形の検査が無い検証の並びに合わせる
+- **verify:** 使わない可変の指定を外す
+- **gui:** ホームの場所のテストを、検査で必ず走る一覧に載せる
+- **gui:** テストの一覧に残った合わせ跡を消す
+- **gui:** 画面を動かす検査を、新しい並びと文言に合わせる
+- **core:** 仕様の画面と通知の設定のテストを、公開前の決まりに合わせる
+- **gui:** 掲示板・通知・仕様・更新の画面の検査を、実際の並びに合わせる
+- **issue-monitor:** 走査の確定のテストを、保存の速さに左右されないようにする
+- **usage:** 制限の見本のリセットを、テストを流す時刻より先に置く
+- **perf:** 目標の一覧の件数に、新しい経路を含める
+- **hooks:** 命令の読み取りのテストを経過時間に頼らない形にする
+- **gui:** 共通の枠の新しい並びに、画面の検査を合わせる
+- **skills:** 停滞の一覧に割当待ちが入ることを確かめる
+- **gui:** 実行までのテストで、待っている課題に担当を割り当てる
+- **app:** 戻した課題を始める Windows の試験で、先に担当を割り当てる
+- **restore:** 同じ作業場所の2人目も戻る形に、画面側のテストを合わせる
+- **restore:** 戻さなかった担当は、次の起動では閉じた画面として扱う
+- **pm:** 時刻の読み取りに頼らず、枠の知らせを確かめる
+- **gui:** 説明の確認では、キーで移る前にマウスを外へ出す
+- **runtime:** 落ちた持ち主の後の、新しい gwtd の準備を待ってから尋ねる
+- **monitor:** 保存の時間切れで落ちるテスト 3 件の時間の枠を固定する
+- **cli:** 大きさと更新時刻が同じ書き換えでも、台帳を読み直すことを確かめる
+- **cli:** 短い待ちに、衛生の検査が求める理由を書く
+- **pm:** 不要な mut を外す
+- **gui:** 起動しなかったときのタスクスケジューラーの状態を、テストの出力に残す
+- **gui:** 見張り役を起こすかどうかの判断を、実際の時間を使わずに確かめる
+- **gui:** 見張り役のテストで、短い時間の定数を使わない
+- **agent:** 2500件の読み直しのテストを、時間に頼らない形にする
+- **gui:** 通知・仕様・更新の画面の検査を、決まった形に合わせる
+- **mobile:** Write the candidate lines as a browser sends them
+- **mobile:** Run the end-to-end link test on macOS and Linux only
+- **mobile:** Fill the new launch list in the link test's workspace
+- **gui:** Count the phone tab in the settings touch tests
+- **mobile:** Say why the link tests may wait
+- **settings:** 起動候補の実 backend テストで登録の返事の取り違えをなくす
+- **monitor:** 起動する担当の選び方のテストを、今の引数に合わせる
+- **gui:** 新しい設定と実行環境の画面に、画面の試験を合わせる
+- コメントの控えの新しい項目に合わせる
+- 短い待ちの理由を書く
+- 短い待ちの理由を書く
+- 担当が別々の2人になるようにする
+- **gui:** 触る画面のキーの段は、入力中だけ場所を取ると確かめる
+- 止めた時計で待ちの長さを確かめる
+- 止めた時計を使うと書く
+- 壊れた状態の記録を、書き終わった行で作る
+- **gui:** 担当履歴の画面テストのタイムゾーンを固定する
+- **gui:** 札とベルの印の検査を、スマホの2枚までの表示と既読の扱いに合わせる
+- **monitor:** 起動失敗の再処理のテストを、確認の返事の遅れで落とさない
+- **gwt:** 起動やPTYの終了を待つテスト34か所を、短い時間切れから切り離す (#4740)
+- **monitor:** 保存の時間切れに頼っていた3件のテストを、共通の hang guard に固定する (#4740)
+- 夜の検査の一覧と待ちの上限を、いまの形に合わせる
+- **works:** 再起動の試験の席に、自分のコミットを持たせる
+- **monitor:** 保留の試験で、席を終えた課題を待ち行列から外す
+- **works:** 再起動の試験は元の形に戻す
+- **gui:** 札の位置を、札が入れ替わっても測れるように1回で読む
+- **monitor:** 前の版の設定を残すテストの書き方を整える
+- **gui:** 共通名簿を 2 プロジェクトで使う実画面テストを今の画面に合わせる
+- **gui:** 共通名簿のテストで専用 PM を人数に含めない
+- **gui:** 課題の一覧の写真に、行の説明の吹き出しが写らないようにする
+- **gui:** 熟練度のモデル表示の試験を、新しい画面の案内から開くようにする
+- **gui:** 選択の速さの試験で、立ち上げの分を測らないようにする
+- **gui:** 詳細を閉じて戻った行の説明の試験を、新しい動きに合わせる
+- **gui:** ブランチの画面の写真を、描き終わってから撮る
+- **gui:** 端末が見出しの高さに合わせて縮む試験を、待っている理由の行で確かめる
+- **gui:** 開く画面を隠すのは頼んだ時だけ、という検査を、今の書き方に合わせる
+- **gui:** 画面のキーボードの検査を、縮んだ画面が出るまで待って見る
+- **gui:** Works と Agents の行の往復を実機で確かめ、古い実機テストを直す
+- 先行版を止めていたWindowsの検査を直し、失敗を1回で全部出す
+- ソースの決まりの検査を、1回の読み取りにまとめる
+- **ci:** 仕様の版の知らせを、確かめ済みの一覧に加える
+- **gui:** 端末が元の画面を描き終えてから写真を撮る
+- **terminal:** 履歴の試験を、入力の試験の隣へ移す
+- **terminal:** 知らせと人の入力の見分けを、窓の側でも確かめ、仕様に書く
+- **gwt-lanes:** 仕様の置き場をコードの文から外す (#9051)
+- 作りかけのworktreeをgitの裏の掃除に消されないようにする (#9051)
+- **search:** 作り直しを切り離したプロセスに渡すことを確かめる
+- **work-history:** いちばん長い作業履歴のテストを4本に分ける
+- 時間切れで判定していた230か所を、起きた事で判定する形に移す
+- **hygiene:** 台帳が空でも、時間の依存の検査が違反を報告できることを確かめる
+- **windows:** 夜間の Windows の検査で落ちる7本を環境に左右されない形にする
+- **monitor:** 試験だけの時間の上限に、理由を書く
+- **monitor:** 前の版の順番とラベルを、保存した設定から作る
+- 作業の記録の試験を、一覧の控えが書かれる時刻に左右されないようにする
+- **gui:** 消したPMの窓を、描画の計測の道具で「無くなった範囲」として数える
+- 毎晩の検査の順番と、スマホの申し出を断る試験の待ち方を合わせる
+- **pm:** 開発版の決まりの検査に合わせる (#9152, #9172)
+- **agents:** 家のフォルダーの差し替えを、その試験の中だけにする
+- **monitor:** Develop と合わせた後の、担当の候補の呼び方をそろえる
+- **index:** 仕様のフォルダーを名指ししない注釈にする
+- **perf:** 間引きの試験を、実際の待ち時間ではなく渡した時刻で確かめる
+- **setup:** 足したアカウントの欄を、既存の試験にも入れる
+- **setup:** 入れる前の説明とアカウントを、画面の試験と写真に入れる
+- **terminal:** 見ていない端末の試験で、作業の画面を開く順番の揺れをなくす
+- **gui:** 足した試験に自分の gwt の置き場を持たせる
+- **usage:** 一覧を比べる試験を、写しを作らない形にする
+- **terminal:** 見ていない端末の試験で、作業の画面を開く順番の揺れをなくす
+- **monitor:** 廃止した段の設定のテストを、保存の形に合わせる
+- **monitor:** 段の番号を見ていた確かめを、起動の配送のテストから外す
+- **gui:** 本物のブラウザの試験を、左の並びとプロジェクトのタブに合わせる
+- **core:** 一覧の控えの欄を、試験の組み立てに足す
+- **core:** 一覧とホームの会話の試験を、状態の変わり方と lint に合わせる
+- **gui:** 本物の画面の試験を「タスク」の1画面に合わせる
+- **gui:** 返事の順番を確かめる試験で、1回だけの速さを測らないようにする
+- **scheduler:** 並べた課題がそのまま始まる形に試験を合わせる
+- **scheduler:** 差し戻しの後の再登録を、今の時刻で確かめる
+- **gui:** 端末の控えを、置き場所ではなく名前で探す
+- **gui:** なくした端末の覆いを見る試験を外し、スクロールの試験を回数でそろえる
+- **gui:** エージェントの履歴の試験を、「More」から開く形に合わせる
+- **gui:** タスクの画面の試験を、進み具合の新しい名前に合わせる
+- **gui:** 埋め込みの試験を、4つのタブの形に合わせる
+- **gui:** 埋め込みの試験を、「タスク」の1画面に合わせる
+- **github:** 写真の試験で、開いた画面だけを見る
+- **github:** このパソコンで開いた時の形で、App の画面を試す
+- **gui:** 端末の選択を保つ試験で、選んだ文字のコピーが終わるのを待つ
+- **core:** 一覧の控えの欄を、試験の組み立てに足す
+- **core:** 一覧とホームの会話の試験を、状態の変わり方と lint に合わせる
+- **gui:** 画面の入口の試験で、app.js の行き先を見る
+- **gui:** 「More」の並びから、「タスク」にまとめたテーマを外す
+- **gui:** 会話の中の知らせを、本物のブラウザの試験で確かめる
+- **gui:** Works と Agents の画面テストのタイムゾーンを固定する
+- **perf:** 目標を超えた操作の、1回ごとの時間を実行の記録に残す
+- **gui:** テーマの部品の試験を、1つのテーマだけを出す形に合わせる
+- **gui:** 書きかけのコメントが、課題の更新で消えないことを画面で確かめる
+- **gwt:** Judge a resting owner ledger by a given instant instead of the clock
+- **gui:** 設定の試験で、画面が出てから項目を選ぶ
+- **agents:** 中の枠は一覧に出ない
+- **gui:** 変わった画面の写真を、画面の試験で撮る
+- **gui:** ログの画面に「30 days」が見えることを、画面の試験で確かめる
+- **gui:** 直した画面の写真を、画面の試験で撮る
+- **gui:** 失敗の知らせが画面に届いてから、戻った題名を確かめる
+- **gui:** 開いている時だけ、登録の窓を閉じてから開き直す
+- **hooks:** 全体のPMへの答えの試験を、動かす機械の混み具合に左右されないようにする
+- **settings:** 返事を待って出る欄が揃ってから、大きさを測る
+- **gui:** 作業の知らせが届いても、行、フォーカス、選択、見ている所が残ることを確かめる
+- **gui:** セッションの画面の写真と、端末の中身を確かめる
+- **gui:** Gwtがモデルを選ぶことを示す文を、写真に残す
+- **agent:** Windows でもテストが組み立てられるようにする
+- **e2e:** 二重に宣言した変数の名前を直す
+- **gui:** 使わなくなった入口を消し、直書きを見つける試験を合わせる
+- **gui:** 画面の枠を移した後の形に、試験を合わせる
+- **gui:** 窓の見出しを読む裏側の試験を、新しい形に合わせる
+- **e2e:** 時計の計測を、束ねた後の関数でも見つける
+- **gui:** プロジェクトを開く画面の試験を、自動検査の一覧に載せる
+- **usage:** Pin the provider homes to the test's thread
+- 同時に進める数の置き場所を、起動の画面側の検査にも合わせる
+- **gui:** タスクの画面の試験を、React で描く形に合わせる
+- **gui:** 端末を並べる表示の写真を残す
+- **gui:** 画面の知らせの置き場を数える試験から、キーの一覧の置き場を除く
+- 無くなった編集の受け口の検査を外し、知らせの検査をCIの一覧に足す
+- 無くなった台帳とPM専用の順の試験を、アカウントの画面への入口の試験に替える
+- **gui:** 無くなった部品の読み込みを、設定の試験から外す
+- **gui:** 設定の画面の試験を、開いて押す形にそろえる
+- **gui:** 設定の試験の待ち方をそろえる
+- **accounts:** 画面の試験を、答えが返ってから変わる選び方に合わせる
+- **gui:** 画面の試験を、掲示板の画面が無い形に合わせる
+- **gui:** 掲示板のウィンドウを前提にしたテストをログに替える
+- **e2e:** 端末を開く試験を、タスクの画面と担当の窓から開く形に直す
+- **gui:** 端末の大きさを合わせる条件の検査を、今の形に直す
+- **e2e:** 左のタブを、画面の枠と取り違えずに押す
+- #9308 と合わせる
+- **e2e:** 担当の端末と呼び名の試験を、スケジューラーの画面が無い形に合わせる
+- **gui:** 合わせた形に試験をそろえる
+- 版の表示を調べる試験を、下の帯の部品に合わせる
+- 埋め込んだ画面の試験を、React で描く窓に合わせる
+- 片付けた後に、画面の中身が残らないことを確かめる
+- **gui:** 見本のサーバーが、送った後に変わった窓を古い中身で上書きしないようにする
+- **scheduler:** A partly measured computer still limits the work
+- **gui:** タスクの会話の試験の問いを、新しい形に合わせた
+- **issue:** 確認待ちの一覧の試験の準備を、検査の決まりに合わせる
+- **gui:** ホームの対応待ちの試験で、同じ時刻の問いの並びが揺れないようにする
+- **gui:** 会話に添えるファイルの試験を、GitHubの検査に加える
+- **terminal:** 端末を閉じる試験が、たまに履歴の保存を待てずに落ちるのを直した
+- **mobile:** 待つ時間を試しの決まりにそろえる
+- **gui:** 知らせの行を、1つに決まる言葉で選ぶ
+- **gui:** Tasks のタブの説明のキーを ⌘3 に合わせる
+- **update:** 自動の更新が始まる知らせの名前を合わせる
+- **windows:** 起動の試験を、無くなった掲示板からタスクの再開へ移す
+- **windows:** 再起動の試験から、無くなった担当の名前を外す
+- **mobile:** スマホ接続の画面を4つの幅で確かめる
+- **ci:** 添付の試験を Windows の検査でも動かす
+- **ci:** 夜間の Windows の試験を最後まで動かす形に、確かめる試験も合わせる
+- **ci:** Issue_cache の試験の文に出る specs/ を確認済みの一覧に足す
+- **scheduler:** 文にタスクの番号が入る形に合わせる
+- **scheduler:** 状態の出力に、取り込みを待つ時間と直す回数が増えたのに合わせる
+- **gui:** The roster pace is measured in whole shares
+- **skills:** 担当に配るスキルの一覧に gwt-techniques を足す
+- **tray:** Windows の起動の試験を、答え待ちの件数が増えたメニューに合わせる
+- **gui:** 一覧の試験を、返事の行とベルの新しい出どころに合わせる
+- **tasks:** タスクを足した後の動きを確かめる
+- **themes:** 足したタスクを並べる頼みの名前を、スケジューラーに合わせる
+- **daemon:** 待つ試験の短い時間を、待ち時間なしに替える
+- **docker:** コンテナの試験の道具を、使う環境でだけ組み立てる
+- **docker:** 試験のファイルの中で環境を選び、試験の決まりに合わせる
+- **gui:** 使わない一時フォルダーを試験から外す
+- **core:** 自分自身を起動する試験で、名前を探さない起動を使う
+- **process:** 残ったプロセスが、すぐ終わらずに動いている形にする
+- **agent:** 残したプロセスが先に終わって落ちる試験を直す
+- **runtime:** 引き継いだ席が見えない時、gwtd の記録を理由として出す
+- End the launcher's child with it
+- **ci:** The real model step's own failure is part of the optional signal
+- **verify:** Pin NODE_OPTIONS for the test's own thread
+- **runtime:** 終わった持ち主のポートが空くまで待ってから取る
+- **gui:** PMの会話から端末を開く流れを、画面の試験と写真に足す
+- **mobile:** 許可を保存できない2つの場合を分けて確かめる
+- **mobile:** 許可を保存できない場合を、窓の答えの後の画面で確かめる
+- **mobile:** 保存先を使えない間の返事を、試験で決めつけない
+- **gui:** テストの家を分け、チャットを開く操作の名前を古い部品と分ける
+- **pm:** メニューバーの件数の試験の問いにも、反対の材料と分かっていないことを書く
+- **update:** 再起動の案内も、起動の時の知らせとして確かめる
+- **home:** 判断を上げる試験に、反対の材料と分かっていないことを足す
+- **gui:** 束の鮮度の検査に、時刻の書式の依存を含める
+- **agent:** 遅い返事の試験を、決まった起動の道で行う
+- **logs:** 書き出しの返事を、短い待ちの繰り返しではなく、届いたことで待つ
+- **gui:** 使った量の送り先の数に、1日の目安の知らせを含める
+- **gui:** 担当を始めるボタンの新しい名前に合わせる
+- **settings:** 前の保存の答えを待ってから、次の答えを送る
+- **gui:** 使えるアカウントが無い時の「Run automatically」の試験を合わせる
+- **gui:** 下の帯の新しい名前に合わせる
+- **gui:** 画面の新しい名前と、束の組み立てに要るファイルに合わせる
+- **app:** 途中で止まった移行の印を、試験の組み立てに足す
+- **gui:** 画像の印の試験をCIで動かす
+- 確かめるタスクの試験の型と並びを直す
+- **gui:** Leave the counts of answers out of the snapshot in a test
+- **decisions:** Name the spec without its path
+- **process:** 残ったプロセスが、すぐ終わらずに動いている形にする
+- **gui:** 終わった担当の端末、待ちの数、足す入口の試験を、新しい動きに合わせる
+- **gui:** 開き直しの見本に、移行の途中かどうかを足す
+- **mobile:** Windowsの試験で使う命令を、clippyの決まりに合わせる
+- **mobile:** Photograph the phone's project page and the stopped link
+- **ci:** List the phone connection's Windows steps
+- **mobile:** Find the phone's page from the runner's copy
+- **phone:** A question that lets gwt act is answered at the computer
+- **usage:** 1日の目安の試験を、途中までの集計の印に合わせる
+- **pm:** 計画の履歴の試験を、ある種類の記録で書く
+- **gwt:** 担当を始める試験が GitHub への接続を待たないようにする
+- **mobile:** Refuse the phone storage the same way on every system
+- Give the roster folder test its own gwt home
+- 試験の材料を、本物の記録と同じ形にする
+- **pm:** 返事の読み方を正しくする
+- 記録の材料を短くする
+- 短い時間に頼る書き方をやめる
+- 試験の材料を、本物の記録と同じ形にする
+- 試験の材料を、本物の記録と同じ形にする
+- **pm:** Give the asked questions what every question needs now
+- **release:** インストーラーの中身と、Mac の署名の欠けに気付く検査を足す
+- **runtime:** 取り込みの失敗と空きの試験の道具を揃える
+- **gui:** 索引の状態を受け取る関数の新しい形に合わせる
+- **gui:** 担当の履歴の見出しの新しい言葉に合わせる
+- **gui:** テーマの画面の試験を、タスクの状態を出す形に合わせる
+- **gui:** 「Work without a task」の見出しを、中の記録の見出しと取り違えないようにする
+- **gui:** 作業を選んでから続けるボタンを確かめ、環境変数の束は保存の返事の後に替わることを確かめる
+- **gui:** A refused start answers with its own event
+- **gui:** The scheduler's refused start answers with its own event too
+- **setup:** App を使えない台の最初の設定の見た目を足す
+- **gui:** 画面の文字を見る試験を、今の画面に合わせる
+- **gui:** 手で始める画面を、一覧とタスクの内容から開く試験を足す
+- **gui:** 起動の入り口を見る試験を、1枚の「手で始める」に合わせる
+- **usage:** 数えきれたかの印を足した使用量の形に、1日の目安の試験を合わせる
+- **gui:** なくした古い窓と、ブラウザーの確認の窓を使う試験を、今の画面に合わせる
+- **gui:** 設定の新しい言葉に、画面の試験を合わせる
+- **gui:** The PM's own branch, merged tasks and the project's state in words
+- **usage:** The day's tokens are read whole in this sample
+- **gui:** 確認のシートの形と画面を、1440と390で確かめる
+- **gui:** 上の帯は本文の地、カードとボタンは面の地、として確かめる
+- **gui:** 下の帯とシートの Rust の試験を、新しい形に合わせる
+- **gui:** タスクの一覧と Issue の新しい画面の写真を足し、長い時は画面全体が流れるようにする
+- **gui:** 落とせない所の知らせを、窓ではなく右下の知らせで確かめる
+- 合わせた後の画面と、フォルダーを作るようになった取り込みに、試験と一覧を合わせる
+- **restore:** A refused restart tells its reason in words, never as a code
+- **gwt:** 無くなった窓の確認を外し、右下の知らせの試験を今の形に合わせる
+- **gwt:** トークンの試験の値を、今の形に合わせる
+- **gwt:** スクリプトの試験を、入り切りと新しい文に合わせる
+- 画面の新しい言葉と、2つになった記録の欄に試験を合わせる
+- **gwt:** 二重になったトークンの値を外す
+- **gui:** タスクを読んでいる間と、読めなかった時の、今の言葉を確かめる
+- **gui:** 並べて見る画面と下の帯の試験を、本物の形で確かめる
+- **git:** 取り込みのアドレスの試験を、親のフォルダーを作る動きに合わせる
+- **hooks:** 利用者のスクリプトを待つ期限の理由を、試験の決まりどおり書く
+- **scheduler:** 記録の形に、まとめた課題の分を足す
+- **scheduler:** まとめた課題と、止めたタスクの試験の材料を直す
+- **gwt:** 引き継ぎの文の試験を、設定の言葉に合わせる
+- **gwt:** 大事な受け入れ基準のうち、試験の無かった約20個に試験を足す
+- **gwt:** レビューの試験に、まとめたタスクの欄を足す
+- **gwt:** レビューの試験に、まとめたタスクの欄を足す
+- 増えた欄を、試験の材料に足す
+- 試験の材料を、本物の記録と同じ形にする
+- **pm:** 伝言の宛先の新しい書き方に合わせる
+- **mobile:** Pace the stranger's datagrams within the test hygiene rules
+- **perf:** 型を書く
+- **perf:** 短い処理の時間を、上限からの割合で書く
+- **gui:** 前の返事が画面に出てから、続けて届く名前の試験を始める
+- **agents:** 型の別名を直す
+- **gui:** 起動しなかった時の状態を、切らずに検査の記録へ出す
+- **gui:** 設定のタブを開く手助けが、窓が出る前に画面を切り替えないようにする
+- **hook:** 期限切れの伝言を PM に知らせる試験を、作業機の混み具合で落ちないようにする
+- **scheduler:** 起動の試験を製品の計画の道に通す
+- **terminal:** 諦めた席の終わりを、席ホストの答えから確かめる
+- 増えた欄を、試験の材料に足す
+- 増えた欄を、残りの試験の材料にも足す
+- **scheduler:** 頼んでから完了の報告までを、本物の gwt で通す試験を2本足す
+- **gui:** 確認の窓の試験を、右上の×に合わせる
+- **gui:** 窓の中身の決まりを、裏側の試験にも写す
+- **gui:** 失敗した回の一覧、検査の結果、一緒に進めるタスクの試験を足す
+- **gui:** 一緒に進めるタスクと、違うモデルの画面をブラウザーの試験に足す
+- **mobile:** スマートフォンのページの新しい試験を、CI の一覧に足す
+- **gui:** 画面の束の検査に、名前の表のファイルを足す
+- **gui:** 右下の知らせの置き場と、なくした複製の窓に、試験と検査を合わせる
+- **app:** PMが動いている時の数え方の試験に、担当の合図を足す
+- **gui:** 本文の字と入力欄の線の、新しい値を確かめる
+- **gui:** アカウントの詳細の試験を、場所をプロジェクトで選ぶ形に合わせる
+- **gui:** アカウントの詳細の試験で、シェルの選び直しを確かめる
+- **gui:** 閉じる後片付けの呼び方を合わせる
+- **gui:** 要らない mut を外す
+- **spec:** 読んだ文の値を、書き換えの前に取っておく
+- 仕様の書き換えの試験で、読んだ文の値を渡す
+- Windows で組み立てられない試験を直す
+- **scheduler:** 止めたプロジェクトの本当の起動で、確認待ちのタスクが出ることを確かめる
+- Windows の再開の試験で、下の帯の動いている数に PM を入れずに待つ
+- **gwt:** Expect the plain sentence when a folder is missing
+- **gui:** 考える深さの新しい名前に、画面の試験を合わせる
+- **gwt:** 席ホストを入にした通しの下書き（まだ通していない）
+- **gwt:** 更新する版の番号を作る所を直し、更新する通しはふだんの起動で動かす
+- **gwt:** 通しで、更新した gwt の終わりを、次の gwt が使う出力の口で待たない
+- **gwt:** 更新の前の確認で、続くと数えるのは動いている agent だけ
+- **e2e:** 全体のPMと2つのプロジェクトのPMを、頼みごとから結果まで通して試す
+- **ci:** 通しの試験が4本あることを確かめる
+- **app:** 入り直しの試験で、2回目に止まった窓の理由も入れる
+- **app:** 起動し直した直後の場面を、別の窓で確かめる
+- 受け入れ基準のうち試験の無かった8件を足し、案内と仕様の文の誤りを直す
+- **docker:** Docker の試験で、実行環境の答えを試験から渡す
+- **gwt:** 人が止めた応答の試験を、ほかの条件の後に置く
+- **gwt:** 知らせの試験で、プロジェクトの置き場を本物の決まりから取る
+- **gui:** 全体のPMの知らせを、画面の試験でも確かめる
+- 遅い機械で落ちる試験を直し、出力の一覧の残りの指摘に応える
+- **scheduler:** 使ってよいと言うまで待つ試験を足す
+- **gui:** 上限の時刻の文を新しい書き方に合わせる
+- **accounts:** 時刻の足し方を直す
+- **accounts:** PM の新しい始まりも、断られたサインインを避けることを確かめる
+- **accounts:** 上限の試験で、契約のアカウントを一度サインインした物にする
+- **accounts:** 支払いを待つ試験でも、契約のアカウントを一度サインインした物にする
+- **gui:** 更新の版が出ている時の下の帯を確かめ、取り込んだ所の書式を整える
+- **gui:** 下の帯の数の呼び名を、左の案内と同じ言葉に合わせる
+- **first-run:** 答えてから始まるまでに gwt を閉じた時も確かめる
+- **logs:** HOME を、そのスレッドの中だけで置き換える
+- **runtime:** Keep a unix-only test helper out of the Windows build
+- **scheduler:** 組み立ての誤りを直す
+- **accounts:** Unixだけで動く試験の道具を使う2件を、Windowsでは組み立てない
+- **mobile:** 端末の大きさとつなぎ直しを、画面と通しの試験で確かめる
+- **gui:** スマートフォンに合わせた端末を、PCの画面のブラウザ試験で固定する
+- **mobile:** 閉じた端末の番号を引き継いだ端末が、前の大きさを受け継がないことを固定する
+- **mobile:** 合図の期限ちょうどまで時計を進めていた試験が、時々落ちるのを直す
+- **hooks:** 担当の割り当ての試験を、試験を動かす枝の状態から切り離す
+- **mobile:** 端末の大きさの知らせを、試験の用意で落とさない
+- **rehearsal:** 質問した直後に止められた担当役が、同じ質問を2回しないようにする
+- **rehearsal:** 質問が1回だけという確かめを外す
+- **runtime:** 手で始めた担当の信頼の試験に、自分の home を持たせる
+- **gui:** テーマの画面の試験も「Finished」に合わせる
+- **gui:** テーマの条件の文も「finished」に合わせる
+- **hooks:** 記録を読めない時も、リポジトリが決めた操作の抑止が残ることを確かめる
+- **runtime:** 見張りの試験で、要らない写しを作らない
+- **daemon:** GitHub の残りは、状態を聞いた時の答えで確かめる
+- **mobile:** Do not write to the window's own `closed` in the browser test
+- **mobile:** Press the terminal where it takes presses
+- **gui:** 場所の書き方の試験を、CIで流す一覧に入れる
+- **hooks:** 担当の文や読んだ文では、検証の求めが外れない事を確かめる
+- **hooks:** 例の文から、見直した一覧に無い仕様の場所の名前を外す
+- **mobile:** 書く欄を開いた後も端末が替わらないことを試す
+- Walk four Codex agents started by hand at once
+- Ask in an untrusted project as Codex does
+- Read the page's clock right shortly before midnight
+- **mobile:** Prove the end of a phone session without a clock
+- **daemon:** 上限で止まった課題の claim を1つだけ解放する事を確かめる
+- **scheduler:** 起動の一覧を作るテストを、保存の速さに左右されないようにする
+- **release:** Run the signing steps with the script they now use
+- **rehearsal:** 2つのアカウントと Codex への切り替えの通しを足す
+- **rehearsal:** PM が Codex に移った時と、機械が落ちた後の答えを確かめる
+- **rehearsal:** PM の答えを、人が読む会話で確かめる
+- **gwt:** 移った後の通しと、枠の読み取りの試験を確かなものにする
+- **gwt:** 上限の後も課題の担当の印が残ることを、模擬の通しで見る
+- **gwt:** Codex の質問が出ている間に送れなかった時は、模擬の人が聞き直す
+- **gwt:** 模擬の担当も、断られた時は gwt の言うとおり workspace.ensure をしてから続ける
+- **ci:** 通しの数の見張りを、足した分に合わせる
+- **mobile:** 鍵を消し終えた状態が保存されるまで待ってから確かめる
+- **tools:** Install real tools on a real machine of each system
+- **handover:** 引き継ぎの無い始まりでも、断り書きが残る事を見る
+- **accounts:** 頼みのファイルの試験から、時計で待つ所をなくす
+- Ask again while the PM is between two accounts
+- **work-history:** まとめて聞いた答えと、1 つずつ聞いた答えを比べる
+
+### Build
+
+- **gui:** 合わせた画面で束を作り直し、試験の呼び方を今の形に合わせる
+- **release:** 配る版の仕上げを複数のコアで進め、Mac の組み立てを約 24 分にする
+- **release:** 正式版は元の仕上げで組み立て、軽い仕上げは先行版だけにする
+- **gui:** 別々の画面を変えた枝が、islands.js でぶつからないようにする
+- **gui:** そろえた名前で islands.js を作り直す
+- **gui:** 新しい develop で islands.js を作り直す
+
+### Ci
+
+- Develop pushのCI runをworkflowごとに実行中1本と待ち1本へ集約する (#5170)
+- 置き換えられた develop push の変更ファイルを分類に含める (#5170)
+- 仕様だけの変更で仕様ファイルを読まない job を省く
+- 仕様だけの PR で Clippy & Rustfmt の Rust 用 step を省く (#5170)
+- **release:** Develop への push で RC リリースを出し、正式リリースを RC の昇格にする (#8213)
+- 仕様だけの develop push で仕様を読まない job を省く (#5170)
+- 実ブラウザ検査を Rust workspace shard 1 から専用 job へ移す (#5170)
+- Headed WebView E2E をテーマごとに別の画面で並行実行する (#5170)
+- Windows の共有スロット検査を 2 テーマ並行で実行する (#5170)
+- Windows の実ブラウザ検査を agent launch job から専用 job へ移す (#5170)
+- Apt の source が無い runner で Ubuntu の source を書き戻す (#5170)
+- **release:** DMG の job は build-gwt が作ったバイナリを使い、release build を繰り返さない (#5170)
+- **cache:** MacOS の warm で check 用の依存成果物を作り、cache 一致時は build を省く (#5170)
+- **release:** GitHub Release の下書きは全ビルド成功後に作る (#8213)
+- **coverage:** Coverage の shard を 6 本から 2 本に減らす (#5170)
+- **release:** 公証の結果待ちだけを 5 回までやり直す (#5170)
+- **release:** 実行中のリリースを新しい push で取り消し、リリースは全アセット準備後の最終ステップで作る (#8213)
+- **specs:** 紐づけの検査・registry 生成・逆引きを必須検査に加える (#8568)
+- **specs:** 変更が触れる仕様と基準を警告で示す impact を加える (#8568)
+- **specs:** 変更影響の警告ステップから実行条件を外す (#8568)
+- Develop 向け PR の検査を絞り、残りを先行版の公開の条件にする
+- Coverageを1つのjobにまとめ、影響の及ばない検査をdevelop向けPRから省く
+- 整形・rustdoc・Markdownの書式の検査をやめる
+- Develop向けの仕様のPRで、使わない分類のjobを動かさない
+- **nightly:** Gwt-coreのテストを、普段どおりの並列で毎晩3回続けて回す
+- 先行版の検査で、合格数の決め打ちをやめて下限にする
+- **nightly:** 時間の上限で毎晩落ちる計測を外し、gwt-core の結果を分けて出す
+- **release:** 先行版の組み立てで、同じことを2回しない
+- **release:** 先行版の検査が一度に使う台数を減らす
+- 写真の判定が後から付いても、画面の試験を回し直さないようにする
+- リリースごとにデバッグ用のシンボルを残す
+- 公証の控えがまだ取れない時に、取り直す
+- 残したシンボルが何個の関数の名前を持つかを、記録に出す
+- Mac の許可の窓を一時的に試す
+- Mac の試しの利用者を足す
+- 残ったマウントを見る
+- 一時の検査を外す
+- スマホ接続をWindowsで試す一時の検査
+- 命令の中の「:: 」を引用符で囲む
+- 一時の検査を外す
+- Windows のスマホ接続を一時的に試す
+- 一時の検査を外す
+- **lint:** Windows だけで使うコードの誤りを、取り込む前の PR で見つける
+- **test:** 途中で止まった通しの試験の記録を残す
+- **release:** 候補版の札を付ける段を15分で打ち切る
+- **release:** Stop waiting for Apple's answer on a candidate after 30 minutes
+- **release:** Tell a candidate by its tag, as the other steps do
+- **release:** Ask Apple again when it gives no time for a signature
+- **release:** Send a candidate to Apple only after its checks passed
+- **tools:** Cache the Linux packages and key the runs by pull request
+
+### Revert
+
+- Owner fixture が hot path の制御期限を worker へ運ぶ (#4072)
+
+### Wip
+
+- **docker:** コンテナの操作の裏側（未完、送らない）
+- **docker:** 試験で見つけた所を直す
+- **gui:** テーマの終わり方の画面
+- **gui:** タスクを足す画面に、内容とテーマを足す
+- **gui:** 断られた理由と、消えていた変更を画面に残す
+
 ## [9.186.0] - 2026-12-09
 
 ### Bug Fixes

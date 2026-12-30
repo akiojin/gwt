@@ -375,6 +375,49 @@ fn a_pass_that_stopped_halfway_is_repeated() {
 /// FR-017: without a ledger the sources are read again, and what only the
 /// corpus or only the projection holds is not dropped.
 #[test]
+fn a_number_means_the_same_event_for_as_long_as_the_numbering_stands() {
+    let mut store = Store::new();
+    let first = event("e1", WorkEventKind::Start, "w1", 1);
+    let second = event("e2", WorkEventKind::Start, "w2", 2);
+    store.origin("work/1", &[&first]);
+    let numbering = |store: &Store| {
+        let history = store.discover();
+        let numbering = history.numbering();
+        history.publish(Some(&store.closes), RULES).unwrap();
+        numbering
+    };
+    let published = numbering(&store);
+    assert_eq!(numbering(&store), published);
+    store.origin("work/2", &[&second]);
+    assert_eq!(numbering(&store), published);
+    assert_eq!(numbering(&store), published);
+
+    // Another event took the name of one: the name alone no longer tells.
+    store.origin("work/3", &[&event("e2", WorkEventKind::Start, "w3", 2)]);
+    let two_of_a_name = numbering(&store);
+    assert_ne!(two_of_a_name, published);
+    assert_eq!(numbering(&store), two_of_a_name);
+    let published = two_of_a_name;
+
+    // Whoever comes after a pass that was not published begins anew.
+    drop(store.discover());
+    let after = numbering(&store);
+    assert_ne!(after, published);
+    assert_eq!(numbering(&store), after);
+
+    // Somebody else took events in, or the ledger is gone.
+    let ledger = store.works.with_file_name(DIR).join(LEDGER_FILE);
+    fs::remove_file(&ledger).unwrap();
+    let anew = numbering(&store);
+    assert_ne!(anew, after);
+    let mine = numberings().remove(&store.works.with_file_name(DIR));
+    store.origin("work/4", &[&event("e3", WorkEventKind::Start, "w3", 3)]);
+    numbering(&store);
+    numberings().insert(store.works.with_file_name(DIR), mine.unwrap());
+    assert_ne!(numbering(&store), anew);
+}
+
+#[test]
 fn a_lost_ledger_or_corpus_drops_no_history() {
     let mut store = Store::new();
     let kept = event("a1", WorkEventKind::Start, "work-a", 1);

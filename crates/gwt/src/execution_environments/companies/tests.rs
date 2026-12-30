@@ -76,9 +76,9 @@ fn a_key_counts_as_a_tool_of_its_own_once_it_may_take_work() {
 fn the_model_decides_that_work_goes_to_another_company() {
     let home = tempfile::tempdir().unwrap();
     let _home = computer_with(&home, &["claude"], &[KEY]);
-    // The table does not know the other model of the key.
+    // The newer of the two models of the key that the table has.
     let level_1 = model_for(OtherCompany::ZAi, Proficiency::Level1);
-    assert_eq!(level_1.as_deref(), Some("glm-5.3"));
+    assert_eq!(level_1.as_deref(), Some("glm-5.4"));
     assert_eq!(model_for(OtherCompany::ZAi, Proficiency::Level2), None);
     assert_eq!(model_for(OtherCompany::DeepSeek, Proficiency::Level1), None);
 
@@ -95,6 +95,21 @@ fn the_model_decides_that_work_goes_to_another_company() {
     assert_eq!(tool_of_session(&on_key), "company-zai");
     let on_a_local_model = session_on(Some("model-server-desk"));
     assert_eq!(tool_of_session(&on_a_local_model), "claude");
+}
+
+#[test]
+fn work_done_with_a_key_stays_the_work_of_its_company() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = computer_with(&home, &["claude"], &[("model-server-key", "zai", false)]);
+    let worked = |agent, model| tool_that_worked(agent, Some(model));
+    for _ in ["the key is off", "the key is deleted"] {
+        assert_eq!(tool_of("claude", Some("glm-5.3")), "claude");
+        assert_eq!(worked("claude", "glm-5.3"), "company-zai");
+        assert_eq!(worked("codex", "kimi-k3.1-pro"), "company-moonshot");
+        assert_eq!(worked("claude", "opus"), "claude");
+        assert_eq!(worked("grok", "grok-4.7"), "grok");
+        let _ = std::fs::remove_file(model_servers::path());
+    }
 }
 
 #[test]

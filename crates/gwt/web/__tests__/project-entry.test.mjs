@@ -35,6 +35,18 @@ test("without a project, the page offers the recent ones and the screen that ope
   page.close();
 });
 
+test("a page that waits for its project does not call it closed", () => {
+  const page = entry({ opening: true });
+  assert.equal(page.find(".project-picker-title").textContent, "Opening this project…");
+  assert.equal(page.find("#recent-project-list"), null);
+  assert.equal(page.find("#picker-open-project"), null);
+  page.set({ opening: false, error: "No such folder" });
+  assert.equal(page.find(".project-picker-title").textContent, "This project is not open");
+  assert.equal(page.find("#project-picker-error").textContent, "No such folder");
+  assert.ok(page.find("#picker-open-project"));
+  page.close();
+});
+
 test("an error is announced as text", () => {
   const page = entry(), alert = page.find("#project-picker-error");
   assert.deepEqual([alert.getAttribute("role"), alert.hidden], ["alert", true]);

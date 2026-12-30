@@ -107,7 +107,10 @@ fn claude_settings_file_suffix(fast_mode: bool, ultracode: bool) -> &'static str
 /// PowerShell wrappers mangle embedded quotes for `.cmd` targets, breaking
 /// `--settings {"fastMode":true}` into invalid JSON. The filename is keyed
 /// by the toggle combination so concurrent launches with the same toggles
-/// write identical bytes and the directory never accumulates stale files.
+/// write identical bytes and the directory never accumulates stale files. It
+/// is replaced in one go, so another launch never reads it half written, and
+/// only when it says something else: Windows can refuse to replace a file that
+/// another tool has open.
 fn materialize_claude_settings_file(
     dir: &Path,
     fast_mode: bool,
@@ -119,7 +122,12 @@ fn materialize_claude_settings_file(
         "claude-settings-{}.json",
         claude_settings_file_suffix(fast_mode, ultracode)
     ));
-    std::fs::write(&path, json)?;
+    if std::fs::read(&path).is_ok_and(|saved| saved == json.as_bytes()) {
+        return Ok(path);
+    }
+    gwt_core::atomic_file::retry_on_sharing_violation(|| {
+        gwt_core::atomic_file::write_atomic(&path, json.as_bytes())
+    })?;
     Ok(path)
 }
 
@@ -658,8 +666,11 @@ fn initial_prompt_transport(
             Vec::new(),
             Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
         ),
-        // A bare positional prompt makes Qwen Code answer once and exit.
-        AgentId::QwenCode => (vec!["--prompt-interactive".to_string(), prompt], None),
+        // A bare positional prompt makes Qwen Code answer once and exit, and
+        // Antigravity CLI takes none.
+        AgentId::QwenCode | AgentId::Antigravity => {
+            (vec!["--prompt-interactive".to_string(), prompt], None)
+        }
         _ => (vec![prompt], None),
     }
 }
@@ -1645,6 +1656,9 @@ impl AgentLaunchBuilder {
     }
 
     fn build_antigravity_args(&self, args: &mut Vec<String>) {
+        // The server that sessions share would run gwt's hooks without the
+        // environment that names this one.
+        args.push("--no-server".to_string());
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
             SessionMode::Resume => {
@@ -1658,7 +1672,7 @@ impl AgentLaunchBuilder {
 
         if let Some(ref model) = self.model {
             args.push("--model".to_string());
-            args.push(crate::antigravity_models::antigravity_model_arg(
+            args.push(crate::antigravity::antigravity_model_arg(
                 model,
                 self.reasoning_level.as_deref(),
             ));
@@ -2260,6 +2274,19 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_another_launch_may_read_is_never_emptied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |json| materialize_claude_settings_file(dir.path(), true, false, json).unwrap();
+        // The link stands for a reader: writing in place would change it too.
+        let reader = dir.path().join("reader.json");
+        std::fs::hard_link(write(r#"{"fastMode":true}"#), &reader).unwrap();
+        let path = write(r#"{"fastMode":true,"more":1}"#);
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&reader), r#"{"fastMode":true}"#);
+        assert_eq!(read(&path), r#"{"fastMode":true,"more":1}"#);
+    }
+
+    #[test]
     fn materialize_claude_settings_file_writes_content_keyed_file() {
         let temp = tempfile::tempdir().expect("tempdir");
         let json = r#"{"fastMode":true,"ultracode":true}"#;
@@ -2276,6 +2303,26 @@ mod tests {
         let again = materialize_claude_settings_file(temp.path(), true, true, json)
             .expect("settings file rewrites");
         assert_eq!(again, path);
+
+        // What is right already stays as it is, whoever has it open.
+        let same_file = temp.path().join("same-file");
+        std::fs::hard_link(&path, &same_file).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let saved = std::fs::File::options().write(true).open(&path).unwrap();
+        saved.set_modified(long_ago).unwrap();
+        drop(saved);
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        let written_at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(written_at, long_ago);
+
+        // What an outage or a person left there is replaced in one go: who has
+        // the old file open never sees it empty.
+        std::fs::write(&path, "{\"fastM").unwrap();
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        assert_eq!(std::fs::read_to_string(&same_file).unwrap(), "{\"fastM");
+        let files = std::fs::read_dir(temp.path()).unwrap().count();
+        assert_eq!(files, 2, "nothing else stays behind");
     }
 
     #[test]
@@ -2790,19 +2837,25 @@ mod tests {
     fn build_antigravity_maps_model_skip_permissions_and_resume_id() {
         let agent_id = crate::types::resolve_agent_id("agy").expect("Antigravity must resolve");
         let config = AgentLaunchBuilder::new(agent_id)
-            .model("Gemini 3.1 Pro")
-            .reasoning_level("low")
+            .model("gemini-4-neon-low")
+            .initial_prompt("start here")
             .skip_permissions(true)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-123")
             .build();
 
         assert_eq!(config.command, "agy");
-        // Issue #7778: agy takes the `agy models` label, reasoning included.
+        // `--model` takes the name `agy models` lists first on a line.
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "--model" && pair[1] == "Gemini 3.1 Pro (Low)"));
+            .any(|pair| pair[0] == "--model" && pair[1] == "gemini-4-neon-low"));
+        assert!(config
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--prompt-interactive" && pair[1] == "start here"));
+        // The hooks have to run under this process, which names the session.
+        assert!(config.args.contains(&"--no-server".to_string()));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));

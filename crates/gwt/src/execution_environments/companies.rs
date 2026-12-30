@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use gwt_agent::{model_connection::OtherCompany, Session};
+use gwt_agent::{model_connection::OtherCompany, AgentId, Session};
 use gwt_core::timestamp::UtcTimestamp;
 
 use super::{
@@ -101,14 +101,40 @@ pub fn tool_of(agent_id: &str, model: Option<&str>) -> String {
         .map_or_else(|| agent_id.to_owned(), |company| company.tool().to_owned())
 }
 
+/// The same for work of the past, whatever became of its key. It asks no file,
+/// so whole histories can be read through it.
+pub(crate) fn tool_that_worked(agent_id: &str, model: Option<&str>) -> String {
+    by_name(agent_id, model)
+        .map_or_else(|| agent_id.to_owned(), |company| company.tool().to_owned())
+}
+
+/// The company whose models are named like `model`, where Claude Code or Codex
+/// ran with it: their own makers have none of these.
+fn by_name(agent_id: &str, model: Option<&str>) -> Option<OtherCompany> {
+    let agent = gwt_agent::resolve_agent_id(agent_id)?;
+    if !matches!(agent, AgentId::ClaudeCode | AgentId::Codex) {
+        return None;
+    }
+    let model = model?.trim().to_ascii_lowercase();
+    OtherCompany::ALL.into_iter().find(|company| {
+        let series: &[&str] = match company {
+            OtherCompany::ZAi => &["glm-"],
+            OtherCompany::DeepSeek => &["deepseek-"],
+            OtherCompany::Moonshot => &["kimi-", "moonshot-"],
+        };
+        series.iter().any(|name| model.starts_with(name))
+    })
+}
+
 /// The company whose key a launch of `agent_id` with `model` needs.
 pub(crate) fn company_of(agent_id: &str, model: Option<&str>) -> Option<OtherCompany> {
     company_among(&in_use(), agent_id, model)
 }
 
-/// The same, also where no key of the company is in use.
+/// The same, also where no key of the company is in use, or none is left.
 pub(crate) fn registered_for(agent_id: &str, model: Option<&str>) -> Option<OtherCompany> {
-    company_among(&model_servers::list().ok()?, agent_id, model)
+    let servers = model_servers::list().unwrap_or_default();
+    company_among(&servers, agent_id, model).or_else(|| by_name(agent_id, model))
 }
 
 fn company_among(

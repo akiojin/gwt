@@ -71,7 +71,7 @@ impl<'p> UsageSource<PollContext<'p>> for CodexUsageSource {
     }
 
     fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
-        Box::pin(async move { ctx.poller.codex_account(ctx.config, ctx.now) })
+        Box::pin(async move { ctx.poller.codex_account(ctx.config, ctx.now, ctx.force) })
     }
 }
 
@@ -85,6 +85,19 @@ impl<'p> UsageSource<PollContext<'p>> for ClaudeUsageSource {
 
     fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
         Box::pin(async move { ctx.poller.claude_account(ctx.config, ctx.now, ctx.force) })
+    }
+}
+
+/// What is left of the Google plan, from Antigravity CLI's own command.
+struct GoogleUsageSource(UsageSourceDescriptor);
+
+impl<'p> UsageSource<PollContext<'p>> for GoogleUsageSource {
+    fn descriptor(&self) -> &UsageSourceDescriptor {
+        &self.0
+    }
+
+    fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
+        Box::pin(async move { ctx.poller.google_account(ctx.now, ctx.force) })
     }
 }
 
@@ -111,6 +124,9 @@ pub(super) fn default_account_sources<'p>() -> UsageSourceRegistry<PollContext<'
             }
             UsageProvider::ClaudeCode => {
                 Box::new(ClaudeUsageSource(descriptor(UsageAcquisition::CliOutput)))
+            }
+            UsageProvider::Antigravity => {
+                Box::new(GoogleUsageSource(descriptor(UsageAcquisition::CliOutput)))
             }
             _ => Box::new(UnknownUsageSource::new(provider, agent.display_name, label)),
         };
@@ -179,12 +195,15 @@ mod tests {
             UsageAcquisition::CliOutput
         );
         assert_eq!(
+            acquisition(UsageProvider::Antigravity),
+            UsageAcquisition::CliOutput
+        );
+        assert_eq!(
             acquisition(UsageProvider::ClaudeCode),
             UsageAcquisition::CliOutput
         );
         for provider in [
             UsageProvider::GrokBuild,
-            UsageProvider::Antigravity,
             UsageProvider::OpenCode,
             UsageProvider::OpenClaw,
             UsageProvider::Hermes,
@@ -235,7 +254,7 @@ mod tests {
         let mut direct = Poller::default();
         let expected = vec![
             direct.claude_account(&config, now(), false),
-            direct.codex_account(&config, now()),
+            direct.codex_account(&config, now(), false),
         ];
 
         let rows = through_registry(&mut Poller::default(), &config).await;
@@ -289,7 +308,7 @@ mod tests {
             ..Default::default()
         };
 
-        let expected = observed().codex_account(&config, now());
+        let expected = observed().codex_account(&config, now(), false);
         let rows = through_registry(&mut observed(), &config).await;
 
         assert_eq!(expected.windows.len(), 2, "{expected:?}");

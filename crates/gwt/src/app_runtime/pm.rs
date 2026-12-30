@@ -405,6 +405,15 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
             waiting.insert("concerns could not be read".into());
         }
     }
+    // What an audit found waits for its answer, too.
+    match gwt_core::pm_audit::load(project_root) {
+        Ok(audits) => waiting.extend(
+            gwt_core::pm_audit::unanswered(&audits)
+                .into_iter()
+                .map(|(_, finding)| finding.id.clone()),
+        ),
+        Err(error) => tracing::warn!(%error, "the audits could not be read for the PM's tick"),
+    }
     waiting
 }
 
@@ -3877,7 +3886,7 @@ impl AppRuntime {
         ) {
             Ok(config) => config,
             Err(error) => {
-                if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     Self::record_pm_start_block(
                         project_root,
                         pm_registry::PmStartBlockKind::LaunchFailed,
@@ -4101,7 +4110,7 @@ impl AppRuntime {
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "error".to_string(),
-                message: if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                message: if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     format!("The Project Manager waits. {error}")
                 } else {
                     format!(

@@ -60,10 +60,11 @@ function Form({ view, actions }) {
           <select className="settings-select" data-start-field="tool" aria-label="Tool" value={form.tool} onChange={event => actions.setTool(event.target.value)}>
             <option value="">gwt picks</option>
             {choices.tools.filter(tool => tool.tool).map(tool => (
-              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name}</option>))}
+              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{!tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? tool.unavailable : `${tool.name} · ${tool.unavailable}`}</option>))}
           </select>
         </Field>
       ) : null}
+      {view.reasons.length ? <ul className="start-reasons" aria-label="Why no tool can start this work">{view.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul> : null}
       <Field label="Branch">
         <select className="settings-select" data-start-field="branch" aria-label="Branch" value={form.branch} onChange={event => actions.setBranch(event.target.value)}>
           <option value="">Make a new one</option>

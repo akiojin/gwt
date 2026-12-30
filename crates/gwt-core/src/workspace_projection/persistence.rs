@@ -12317,11 +12317,19 @@ fn workspace_work_event_from_journal_entry_for_root(
         entry.agent_session_id.as_deref(),
         work_event_root,
     );
+    // The projection is shared per repository. What it says fills in for its own
+    // Work, never for the one another agent reports on.
+    let own = (work_item_id == projection.id).then_some(projection);
+    let status = entry.status_category.unwrap_or_else(|| match own {
+        Some(own) => own.status_category,
+        None => (entry.agent_session_id.as_deref())
+            .and_then(|session| projection.latest_agent_for_session(session))
+            .map_or(WorkspaceStatusCategory::Active, |agent| {
+                agent.status_category
+            }),
+    });
     let mut event = WorkEvent::new(
-        workspace_work_event_kind_from_status(
-            entry.status_category.unwrap_or(projection.status_category),
-            1,
-        ),
+        workspace_work_event_kind_from_status(status, 1),
         work_item_id,
         entry.updated_at,
     );
@@ -12329,19 +12337,19 @@ fn workspace_work_event_from_journal_entry_for_root(
         .title
         .clone()
         .or_else(|| entry.agent_title_summary.clone())
-        .or_else(|| Some(projection.title.clone()));
+        .or_else(|| own.map(|own| own.title.clone()));
     event.intent = entry
         .agent_current_focus
         .clone()
         .or_else(|| entry.summary.clone())
-        .or_else(|| projection.summary.clone());
+        .or_else(|| own?.summary.clone());
     event.summary = entry.summary.clone().or_else(|| entry.status_text.clone());
     event.progress_summary = entry
         .progress_summary
         .clone()
-        .or_else(|| projection.progress_summary.clone());
-    event.status_category = Some(entry.status_category.unwrap_or(projection.status_category));
-    event.owner = entry.owner.clone().or_else(|| projection.owner.clone());
+        .or_else(|| own?.progress_summary.clone());
+    event.status_category = Some(status);
+    event.owner = entry.owner.clone().or_else(|| own?.owner.clone());
     event.next_action = entry.next_action.clone();
     event.agent_session_id = entry.agent_session_id.clone();
     if let Some(session_id) = entry.agent_session_id.as_deref() {

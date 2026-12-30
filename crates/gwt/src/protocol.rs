@@ -859,6 +859,12 @@ pub enum FrontendEvent {
     LoadPmOverview {
         request_id: u64,
     },
+    /// How each PM did and what another tool found, for Settings > PM.
+    PmReview {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::pm_review::ReviewRequest,
+    },
     /// Start the overall PM again, from Home or from Settings > PM.
     StartOverallPm {
         request_id: u64,
@@ -934,12 +940,14 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::repository_screen::RepositoryRequest,
     },
-    /// SPEC specs-screen: read this project's spec files, or one of them in
-    /// full when `spec` names it.
+    /// SPEC specs-screen: read this project's spec files, one of them in full
+    /// when `spec` names it, or only what the Issue `issue` takes care of.
     LoadSpecs {
         request_id: u64,
         #[serde(default)]
         spec: Option<String>,
+        #[serde(default)]
+        issue: Option<u64>,
     },
     /// docker-devcontainer-ui FR-030: read the containers of this project.
     LoadContainers {
@@ -3790,6 +3798,10 @@ pub struct PoolAccountProviderView {
     pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The tool keeps one account and it is signed in, so a new sign-in takes
+    /// its place (tools-and-accounts FR-048).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_account_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -4104,9 +4116,15 @@ pub struct ExecutionEnvironmentsView {
     pub pm_tools: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
-    /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
-    /// One that waits for the user's yes to that is also among `accounts_off`.
-    pub accounts_paid_by_use: std::collections::BTreeSet<String>,
+    /// The sign-ins gwt found on a key instead of a plan (tools-and-accounts
+    /// FR-008), with the end of the key or nothing. One the user did not turn
+    /// on yet is also among `accounts_off`.
+    pub accounts_found_on_a_key: std::collections::BTreeMap<String, String>,
+    /// The ones that new work uses and running work does not move to.
+    pub accounts_only_new_work_takes: std::collections::BTreeSet<String>,
+    /// The sign-ins that gwt only found (tools-and-accounts FR-051), which
+    /// wait for that yes too.
+    pub accounts_found: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.
@@ -4398,6 +4416,18 @@ pub enum BackendEvent {
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
     },
+    /// Reply to [`FrontendEvent::PmReview`]. A check that was started answers
+    /// twice: when it starts and when it ends.
+    PmReview {
+        request_id: u64,
+        enabled: bool,
+        projects: Vec<crate::pm_review::ReviewRow>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shown: Option<Box<crate::pm_review::ShownReview>>,
+        /// Why what was asked for did not happen.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Reply to [`FrontendEvent::StartOverallPm`].
     OverallPmStart {
         request_id: u64,
@@ -4681,7 +4711,8 @@ pub enum BackendEvent {
         reply: Box<crate::containers::ContainersReply>,
     },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
-    /// The list, one spec in full, or why it could not be read.
+    /// The list, one spec in full, the rules of one Issue, or why it could not
+    /// be read.
     Specs {
         request_id: u64,
         view: Box<crate::project_specs::SpecsView>,
@@ -4689,6 +4720,10 @@ pub enum BackendEvent {
     SpecDetail {
         request_id: u64,
         view: Box<crate::project_specs::SpecDetailView>,
+    },
+    TaskSpecs {
+        request_id: u64,
+        specs: Vec<crate::project_specs::ClaimedSpec>,
     },
     SpecsError {
         request_id: u64,
@@ -5851,6 +5886,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_review",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "projects_folder_look",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6753,6 +6793,7 @@ impl BackendEvent {
             BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::PmReview { .. } => "pm_review",
             BackendEvent::OverallPmStart { .. } => "overall_pm_start",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
@@ -6783,6 +6824,7 @@ impl BackendEvent {
             BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::TaskSpecs { .. } => "task_specs",
             BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",

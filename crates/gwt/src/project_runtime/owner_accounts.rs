@@ -64,6 +64,10 @@ pub(super) struct AccountSwitchState {
     attempts: PoolSwitchAttempt,
     request: Option<SwitchRequest>,
     retired: Option<RetiredAccountPane>,
+    /// The long tasks that the agents before this one were started with. The
+    /// next one is told only the name of the file, so it stays until that agent
+    /// has ended.
+    task_files: Vec<std::sync::Arc<tempfile::TempPath>>,
     replay: Option<String>,
     replay_incarnation: Option<u64>,
     /// The replay on its way to the terminal, until the write has ended.
@@ -84,6 +88,10 @@ pub(super) struct AccountSwitchState {
 }
 
 impl AccountSwitchState {
+    pub(super) fn drop_task_files(&mut self) {
+        self.task_files.clear();
+    }
+
     fn record_input(&mut self, incarnation: u64, bytes: &[u8], by: InputBy, started: Instant) {
         if self
             .turn_completed_at
@@ -104,6 +112,11 @@ impl AccountSwitchState {
             if let Ok(text) = std::str::from_utf8(bytes) {
                 let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
                 submits = submit.is_some() && !body.trim().is_empty();
+                // A turn that is refused may hold a question and, right after
+                // it, a wake: the question is what has to be asked again.
+                if by == InputBy::Wake && !self.input.by_gwt && self.input.submitted.is_some() {
+                    submits = false;
+                }
                 if submits {
                     self.input.submitted = Some(body.into());
                 }
@@ -1082,6 +1095,9 @@ impl OwnerState {
         let Some(agent) = runtime.agent.as_ref() else {
             return;
         };
+        state
+            .task_files
+            .extend(runtime._initial_prompt_file.clone());
         // Before the scheduler acknowledged the launch there is nothing to carry.
         state.scheduled = super::monitor_launch_for_agent(id, runtime.incarnation, agent)
             .filter(|launch| launch.source.is_some());
@@ -1248,6 +1264,7 @@ impl OwnerState {
         };
         let state = AccountSwitchState {
             attempts: old.attempts,
+            task_files: old.task_files,
             replay: old.replay,
             ..Default::default()
         };
@@ -1373,7 +1390,8 @@ fn pm_start_that_was_refused(source: &gwt_agent::Session, account_id: &str) -> O
 }
 
 /// The signed-in accounts a switch may choose from. A quota refusal switches
-/// unasked, so it never leaves a plan for an account billed per request.
+/// unasked, so it leaves a plan only for an account the person added or turned
+/// on since that is so (tools-and-accounts FR-053).
 fn accounts_to_go_on_with(
     store: &crate::execution_environments::Store,
     tool: &str,
@@ -1384,8 +1402,9 @@ fn accounts_to_go_on_with(
     // Never where each use is billed before the person said so
     // (tools-and-accounts FR-008), also when the account it ran on is deleted.
     let waiting = store.accounts_that_wait_for_a_yes();
+    let accounts: Vec<Account> = store.accounts_in_order(tool).into_iter().cloned().collect();
     switch_candidates(
-        &store.accounts,
+        &accounts,
         tool,
         current,
         reason,
@@ -1394,7 +1413,7 @@ fn accounts_to_go_on_with(
                 && !without_model.contains(&account.id)
                 && crate::account_homes::pool_sign_in(account).is_some()
         },
-        crate::account_homes::is_billed_by_api_key,
+        |account| store.running_work_stays_away(account),
     )
 }
 
@@ -1404,16 +1423,16 @@ fn switch_candidates(
     current: &str,
     reason: AccountSwitchReason,
     signed_in: impl Fn(&Account) -> bool,
-    billed_by_key: impl Fn(&Account) -> bool,
+    stays_away: impl Fn(&Account) -> bool,
 ) -> Vec<String> {
-    let may_bill = reason != AccountSwitchReason::RateLimit
+    let may_take_all = reason != AccountSwitchReason::RateLimit
         || accounts
             .iter()
-            .any(|account| account.id == current && billed_by_key(account));
+            .any(|account| account.id == current && stays_away(account));
     accounts
         .iter()
         .filter(|account| {
-            account.tool == tool && (may_bill || !billed_by_key(account)) && signed_in(account)
+            account.tool == tool && (may_take_all || !stays_away(account)) && signed_in(account)
         })
         .map(|account| account.id.clone())
         .collect()
@@ -1586,7 +1605,7 @@ mod tests {
     use super::{InputCapture, OwnerState};
 
     #[test]
-    fn a_quota_refusal_never_moves_from_a_plan_to_an_api_key() {
+    fn a_quota_refusal_moves_to_no_key_that_stays_away_from_running_work() {
         use gwt_agent::AccountSwitchReason::{Manual, RateLimit};
         let accounts = ["plan-1", "key", "plan-2"].map(|id| super::Account {
             id: id.into(),
@@ -1660,6 +1679,42 @@ mod tests {
         assert_eq!(next(&store, &plans[1], Manual), [""; 0]);
         store.set_account_used("codex", true, &[]).unwrap();
         assert_eq!(next(&store, &plans[1], Manual), ["codex"]);
+    }
+
+    /// tools-and-accounts FR-053: an update moves no running work to a key that
+    /// was on before. Turned off and on, it is like any other account.
+    #[test]
+    fn running_work_goes_on_with_a_key_only_once_the_person_turned_it_on() {
+        use gwt_agent::AccountSwitchReason::RateLimit;
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = crate::execution_environments::Store::default();
+        let mut ids = Vec::new();
+        for auth in [
+            r#"{"tokens":{"refresh_token":"fixture"}}"#,
+            r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#,
+        ] {
+            let account = store.add_pool_account("codex").unwrap();
+            let home = std::path::PathBuf::from(account.credential_home.unwrap());
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+            ids.push(account.id);
+        }
+        // Added as a key before this was kept.
+        store.accounts[1].api_key_end = Some("ture".into());
+        let saved = serde_json::to_value(&store).unwrap();
+        assert!(saved.get("running_work_may_take").is_none());
+        let next =
+            |store: &_| super::accounts_to_go_on_with(store, "codex", &ids[0], RateLimit, &[]);
+        assert_eq!(next(&store), ids[..1]);
+        assert_eq!(
+            store.accounts_only_new_work_takes(),
+            [ids[1].clone()].into()
+        );
+        store.set_account_used(&ids[1], false, &[]).unwrap();
+        assert!(store.accounts_only_new_work_takes().is_empty(), "it is off");
+        store.set_account_used(&ids[1], true, &[]).unwrap();
+        assert_eq!(next(&store), ids);
+        assert!(store.accounts_only_new_work_takes().is_empty());
     }
 
     #[test]
@@ -2180,6 +2235,51 @@ mod tests {
         assert_eq!(said, Some((super::WindowProcessStatus::Stopped, notice)));
     }
 
+    /// launch-resolver FR-024: a limit can refuse the very first words, and those
+    /// only name the file with the task.
+    #[cfg(unix)]
+    #[test]
+    fn the_file_with_the_task_stays_until_the_agent_that_took_it_over_ends() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut runtime = state.runtimes.remove("pane").unwrap();
+        runtime.agent = Some(scheduled_agent(&state, root.path(), &snapshot, current));
+        let task = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        let task = std::sync::Arc::new(task.into_temp_path());
+        let file = task.to_path_buf();
+        runtime._initial_prompt_file = Some(task);
+        state.account_switches.insert(
+            "pane".into(),
+            AccountSwitchState {
+                request: Some(super::SwitchRequest {
+                    incarnation: 1,
+                    account_id: "used".into(),
+                    reason: gwt_agent::AccountSwitchReason::RateLimit,
+                    account_deleted: false,
+                    selected: None,
+                    probing: false,
+                    read_failed: false,
+                    refusal: None,
+                    no_other_account: false,
+                }),
+                ..Default::default()
+            },
+        );
+        state.account_switch_retired("pane", &runtime);
+        // The first pane lets go of it.
+        runtime._initial_prompt_file = None;
+        assert!(file.exists(), "the next agent reads it");
+        state.discard_account_switch("pane");
+        assert!(!file.exists(), "nothing stays behind");
+    }
+
     /// launch-resolver FR-024: a sign-in that waits for the person's yes is no
     /// account to wait for.
     #[cfg(unix)]
@@ -2659,6 +2759,33 @@ mod tests {
             after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
             Some(super::GO_ON)
         );
+    }
+
+    /// The terminal takes both before the refusal of the turn is heard.
+    #[test]
+    fn a_wake_does_not_take_the_place_of_a_question_whose_turn_is_not_over() {
+        let after = |inputs: &[(&[u8], InputBy)]| {
+            let mut state = AccountSwitchState::default();
+            for (bytes, by) in inputs {
+                state.record_input(1, bytes, *by, Instant::now());
+            }
+            state
+        };
+        let (question, wake) = (
+            (b"a question\r".as_slice(), InputBy::Text),
+            (b"wake\r".as_slice(), InputBy::Wake),
+        );
+        for inputs in [[question, wake], [wake, question]] {
+            let mut state = after(&inputs);
+            assert_eq!(state.input.submitted.as_deref(), Some("a question"));
+            assert!(!state.input.by_gwt);
+            // Once it is answered, the next wake counts as before.
+            state.mark_turn_completed(Instant::now());
+            state.record_input(1, wake.0, wake.1, Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("wake"));
+        }
+        let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);
+        assert_eq!(typed.input.submitted.as_deref(), Some("by hand"));
     }
 
     #[test]

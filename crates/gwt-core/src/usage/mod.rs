@@ -9,6 +9,7 @@
 //! and converts [`UsageSnapshot`] into frontend protocol views.
 
 pub mod account_limits;
+pub mod antigravity;
 pub mod api_error;
 pub mod cache;
 pub mod claude;

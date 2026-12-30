@@ -23,7 +23,7 @@
 //!   launch tools. That excluded a signed-in Grok absent from both inventories.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_agent::{resolve_agent_id, AgentId};
+use gwt_agent::{antigravity_account, resolve_agent_id, AgentId};
 use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
@@ -45,9 +45,12 @@ pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
 /// the provider's own credentials and is also used by the enrollment slice.
 pub const COPILOT_KEYCHAIN_SERVICE: &str = "gwt.accounts.copilot";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Claude Code asks its maker before it answers `/usage`. Every row of the
-/// usage waits for this one, and so does the notice that a limit is over.
-const USAGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// A tool asks its maker before it says what is left of its plan. Every row of
+/// the usage waits for this one, and so does the notice that a limit is over.
+const USAGE_WAIT: Duration = Duration::from_secs(15);
+/// How long that tool may go on once nobody waits for it. It can be renewing
+/// its sign-in, and one stopped in the middle would have to be signed in again.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(90);
 const COPILOT_ADOPTION_OVERRIDES: &[&str] = &[
     COPILOT_TOKEN_ENV,
     "COPILOT_GH_HOST",
@@ -99,7 +102,9 @@ pub struct AccountLogin {
 
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
-        Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
+        Some(
+            AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild | AgentId::Antigravity,
+        ) => None,
         Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
         Some(AgentId::Copilot) => Some(
             "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
@@ -132,6 +137,9 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
             &["login", "--device-auth"],
             &["GROK_API_KEY", "XAI_API_KEY", "XAI_BASE_URL"],
         ),
+        // It asks for a code from the browser, so that the browser can be on
+        // another device than gwt.
+        AgentId::Antigravity => (&["login", "--no-browser"], &[]),
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -140,7 +148,6 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         }
         _ => unreachable!("supported pool tool"),
     };
-    let home_key = home_env_key(&account.tool).expect("supported pool tool");
     let user_home = user_home()?;
     let user_home = user_home.to_str().ok_or_else(|| {
         io::Error::new(
@@ -165,9 +172,10 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
                 "The managed account's credential path is unavailable.",
             ));
         }
+        let home_key = home_env_key(&account.tool).expect("a tool with account homes");
         env.insert(home_key.into(), home.clone());
     } else {
-        remove_env.push(home_key.into());
+        remove_env.extend(home_env_key(&account.tool).map(str::to_owned));
     }
     Ok(AccountLogin {
         program: agent.command().into(),
@@ -299,9 +307,13 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
         });
     }
 
-    // Antigravity has a single native keyring profile and no documented
-    // non-interactive identity probe. Opening it to test sign-in can trigger
-    // browser login, so it continues to use the existing launch path.
+    if agent == AgentId::Antigravity {
+        // It keeps one sign-in, in the credential store of the computer, and
+        // says itself whether there is one.
+        return antigravity_account()
+            .filter(|account| account.signed_in && home.is_none())
+            .map(|_| SignIn { identity: None });
+    }
     let default_home = user_home.join(local_home_name(&agent)?);
     let effective_home = home.unwrap_or(&default_home);
     if home.is_some() && !isolated_credentials(&agent, effective_home) {
@@ -316,6 +328,9 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
 /// sign-in, so ask [`sign_in_state`] whether there is one.
 pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
     let agent = resolve_agent_id(tool)?;
+    if agent == AgentId::Antigravity {
+        return antigravity_account()?.email.clone();
+    }
     let home = match home {
         Some(home) => home.to_owned(),
         None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),
@@ -429,6 +444,32 @@ pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Acco
         }),
         _ => false,
     }
+}
+
+/// The last characters of the key a tool signs in with, as the tool keeps it:
+/// they tell the person which key it is.
+pub(crate) fn found_key_end(account: &crate::execution_environments::Account) -> Option<String> {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let used = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))?;
+    let key = match resolve_agent_id(&account.tool)? {
+        AgentId::Codex => read_json(&used.join("auth.json"))?["OPENAI_API_KEY"].take(),
+        AgentId::ClaudeCode => {
+            let set = read_json(&used.join("settings.json"))
+                .map(|mut settings| settings["env"]["ANTHROPIC_API_KEY"].take());
+            let state = match home {
+                Some(home) => home.join(".claude.json"),
+                None => used.with_file_name(".claude.json"),
+            };
+            set.filter(has_secret)
+                .or_else(|| Some(read_json(&state)?["primaryApiKey"].take()))?
+        }
+        _ => return None,
+    };
+    let key: Vec<char> = key.as_str()?.trim().chars().collect();
+    // As much of a short one would be most of it.
+    (key.len() > 12).then(|| key[key.len() - 4..].iter().collect())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -669,9 +710,55 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     })
 }
 
+/// The accounts a tool is being asked about, by its command and their home.
+static BEING_ASKED: Mutex<BTreeSet<Asked>> = Mutex::new(BTreeSet::new());
+type Asked = (&'static str, Option<PathBuf>);
+
+/// Says when the tool has ended, however it does.
+struct BeingAsked(Asked);
+
+impl BeingAsked {
+    /// `None` while the tool is still busy with the question before.
+    fn begin(asked: Asked) -> Option<Self> {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.insert(asked.clone()).then(|| Self(asked))
+    }
+}
+
+impl Drop for BeingAsked {
+    fn drop(&mut self) {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.remove(&self.0);
+    }
+}
+
+/// What `ask` says within `wait`. It goes on to its own end when it does not,
+/// and the same question is not asked beside it.
+fn said_within<T: Send + 'static>(
+    wait: Duration,
+    asked: Asked,
+    ask: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let being_asked = BeingAsked::begin(asked)?;
+    let (said, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = ask();
+        drop(being_asked);
+        said.send(answer)
+    });
+    hear.recv_timeout(wait).ok()?
+}
+
 /// What Claude Code answers when it is asked how much of its plan is left. It
 /// signs in by itself, as in a session; gwt only reads the answer.
 pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
+    let home = home.map(Path::to_path_buf);
+    said_within(USAGE_WAIT, ("claude", home.clone()), move || {
+        claude_usage(home.as_deref())
+    })
+}
+
+fn claude_usage(home: Option<&Path>) -> Option<String> {
     // A folder without a project, so that there is none for it to look into.
     let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
     fs::create_dir_all(&nowhere).ok()?;
@@ -687,6 +774,33 @@ pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
     )
     .filter(process_console::SpawnOutput::success)
     .map(|output| output.stdout)
+}
+
+/// What Codex says is left of the plan `home` is signed in to. It signs in by
+/// itself, as in a session; gwt only reads the answer.
+pub(crate) fn ask_codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
+    let home = home.to_path_buf();
+    said_within(USAGE_WAIT, ("codex", Some(home.clone())), move || {
+        codex_limits(&home)
+    })
+}
+
+fn codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
+    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
+        return None;
+    }
+    let nowhere = gwt_core::paths::gwt_home().join("tmp").join("codex-limits");
+    fs::create_dir_all(&nowhere).ok()?;
+    let answer = crate::provider_reset::codex::CodexResetClient::limits(
+        Path::new(AgentId::Codex.command()),
+        &nowhere,
+        &user_home().ok()?,
+        home,
+        USAGE_TIMEOUT,
+    )
+    .inspect_err(|error| tracing::debug!(%error, "Codex did not say what is left of its plan"))
+    .ok()?;
+    gwt_core::usage::codex::parse_answered_limits(&answer)
 }
 
 /// The name of the plan Claude Code is signed in to, like `max`.
@@ -1607,6 +1721,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn who_asks_does_not_wait_for_a_tool_that_takes_too_long_nor_stops_it() {
+        let one = || ("a tool of this test", Some(PathBuf::from("/one")));
+        let other = ("a tool of this test", Some(PathBuf::from("/other")));
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(7)), Some(7));
+        assert_eq!(said_within(USAGE_WAIT, one(), || None::<u8>), None);
+        let (go_on, waits) = std::sync::mpsc::channel::<()>();
+        let (ended, ends) = std::sync::mpsc::channel();
+        let said = said_within(Duration::ZERO, one(), move || {
+            waits.recv().unwrap();
+            ended.send(()).unwrap();
+            Some(7)
+        });
+        assert_eq!(said, None);
+        // The same account is not asked beside it; another one is.
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(8)), None);
+        assert_eq!(said_within(USAGE_WAIT, other, || Some(8)), Some(8));
+        go_on.send(()).unwrap();
+        ends.recv().unwrap();
+    }
+
+    #[test]
     fn an_added_account_skips_only_the_welcome_the_person_saw() {
         let user = tempfile::tempdir().unwrap();
         let home = user.path().join("added");
@@ -1816,6 +1951,37 @@ mod tests {
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
         }
+    }
+
+    #[test]
+    fn a_key_a_tool_signs_in_with_is_known_by_its_end() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| fs::write(home.path().join(name), text).unwrap();
+        let end = |tool: &str| {
+            let mut store = crate::execution_environments::Store::default();
+            store.register_account(tool);
+            let mut account = store.accounts[0].clone();
+            account.credential_home = Some(home.path().display().to_string());
+            found_key_end(&account)
+        };
+        assert_eq!(
+            [end("codex"), end("claude"), end("grok")],
+            [None, None, None]
+        );
+        file("auth.json", r#"{"OPENAI_API_KEY":"fixture-key-000009f3e"}"#);
+        assert_eq!(end("codex").as_deref(), Some("9f3e"));
+        file(
+            ".claude.json",
+            r#"{"primaryApiKey":"fixture-key-000004f2a"}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("4f2a"));
+        file(
+            "settings.json",
+            r#"{"env":{"ANTHROPIC_API_KEY":"fixture-key-000001c1d"}}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("1c1d"));
+        file("auth.json", r#"{"OPENAI_API_KEY":"short"}"#);
+        assert_eq!(end("codex"), None);
     }
 
     #[test]

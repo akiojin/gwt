@@ -194,7 +194,7 @@ fn account_for_launch(
             if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -257,7 +257,7 @@ fn account_for_launch(
             if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -334,7 +334,7 @@ fn account_for_launch(
     if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
-            execution_environments::paid_use_reason(tool)
+            execution_environments::waits_for_a_yes_reason(tool)
         ));
     }
     let left_out_paid = ones_of_tool(&store) < had;
@@ -440,7 +440,7 @@ fn account_for_launch(
     })
     .map_err(|error| match left_out_paid {
         // Signing in again is one way on, and allowing the other is one.
-        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
+        true => format!("{error} {}.", execution_environments::waits_for_a_yes_reason(tool)),
         false => error,
     })?;
     let Some((account, credentials)) = selected else {
@@ -504,7 +504,7 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
     }
     Err(format!(
         "{}.",
-        execution_environments::paid_use_reason(tool)
+        execution_environments::waits_for_a_yes_reason(tool)
     ))
 }
 
@@ -550,9 +550,11 @@ fn model_server_for_launch(
         )
     });
     let by_model = by_model.flatten();
-    // Its key was turned off between the choice and the start. An account of
-    // the tool's own maker has no such model.
-    if decided_by_model && by_model.is_none() {
+    // Its key was turned off or deleted between the choice and the start. An
+    // account of the tool's own maker has no such model; a service that the
+    // person set up by hand can have it.
+    if decided_by_model && by_model.is_none() && !config.env_vars.contains_key("ANTHROPIC_BASE_URL")
+    {
         if let Some(company) = execution_environments::companies::registered_for(
             config.agent_id.command(),
             config.model.as_deref(),
@@ -1182,7 +1184,7 @@ mod tests {
             choose(&[&key]).unwrap();
             assert!(by_hand(Some(&root)).unwrap().is_none());
 
-            // A plan added later comes first.
+            // A plan added later comes first until the person orders them.
             let (_, plan) =
                 execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
             let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
@@ -1315,6 +1317,9 @@ mod tests {
         };
         let refused = by_itself("glm-5.4").err().unwrap();
         assert!(refused.contains("belongs to Z.ai GLM"), "{refused}");
+        // Nor once the key is deleted. No key of Kimi was ever here.
+        let refused = by_itself("kimi-k3.1-pro").err().unwrap();
+        assert!(refused.contains("no key of Moonshot AI"), "{refused}");
         assert!(by_itself("opus").unwrap().is_none());
         let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
         assert!(start(&mut going_on, Some(&earlier)).is_err());

@@ -13,7 +13,7 @@ use crate::agent_names::Proficiency;
 use gwt_agent::{model_connection::OtherCompany, AgentId};
 
 /// Names the table in Session records. Change it with any row.
-pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-25";
+pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-29";
 
 const LEVELS: [Proficiency; 3] = [
     Proficiency::Level1,
@@ -25,12 +25,16 @@ const LEVELS: [Proficiency; 3] = [
 const CLAUDE: [&str; 3] = ["sonnet", "opus", "fable"];
 const OPENAI: [&str; 3] = ["terra", "sol", "astra"];
 
-const OTHER_MODELS: [(&str, Proficiency); 8] = [
+/// The order counts: of two models of one maker in the same level, a tool that
+/// offers both starts the upper one. Keep the newer version above the older.
+const OTHER_MODELS: [(&str, Proficiency); 10] = [
     ("gemini-4-neon", Proficiency::Level3),
     ("gemini-4-carbon", Proficiency::Level3),
+    ("gemini-helium", Proficiency::Level2),
     ("gemini-4-hydrogen", Proficiency::Level2),
     ("gemini-4-argon", Proficiency::Level1),
     ("grok-4.7", Proficiency::Level1),
+    ("glm-5.4", Proficiency::Level1),
     ("glm-5.3", Proficiency::Level1),
     ("kimi-k3.1-pro", Proficiency::Level1),
     ("deepseek-v4.1-flash", Proficiency::Level1),
@@ -84,8 +88,32 @@ fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
             .map_or(RankedModel::Unavailable { series: None }, |(model, _)| {
                 RankedModel::Model((*model).to_string())
             }),
+        AgentId::Antigravity => google_models()
+            .into_iter()
+            .find(|model| google_level(&model.id) == Some(level))
+            .map_or(RankedModel::Unavailable { series: None }, |model| {
+                RankedModel::Model(model.id)
+            }),
         _ => RankedModel::ToolChooses,
     }
+}
+
+/// The models of the signed-in Google account in the order of the table: the
+/// strongest first, and of one level the one to use first. The order the tool
+/// lists them in says nothing.
+pub(super) fn google_models() -> Vec<gwt_agent::AntigravityModel> {
+    let mut models = gwt_agent::antigravity_models();
+    models.sort_by_key(|model| {
+        let place = OTHER_MODELS.iter().position(|(name, _)| *name == model.id);
+        place.unwrap_or(OTHER_MODELS.len())
+    });
+    models
+}
+
+/// The models of other makers in Antigravity draw on a small limit of their
+/// own, so gwt picks none of them.
+fn google_level(model: &str) -> Option<Proficiency> {
+    level_of_model(model).filter(|_| model.starts_with("gemini-"))
 }
 
 /// The newest model of the level Codex offers. It lists them in its own
@@ -207,9 +235,36 @@ mod tests {
             models("grok"),
             vec![RankedModel::Model("grok-4.7".into()), none.clone(), none]
         );
-        for tool in ["agy", "opencode", "my-codex-wrapper", ""] {
+        for tool in ["opencode", "my-codex-wrapper", ""] {
             assert_eq!(models(tool), vec![RankedModel::ToolChooses; 3], "{tool}");
         }
+    }
+
+    /// tools-and-accounts FR-049: the plan of the account decides what there is.
+    #[test]
+    fn antigravity_starts_what_its_account_lists() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let none = RankedModel::Unavailable { series: None };
+        assert_eq!(models("agy"), vec![none.clone(); 3], "signed out");
+        let model = |id: &str| RankedModel::Model(id.into());
+        let lists = crate::antigravity_cli::tests::signed_in_with;
+        lists(&[
+            "gemini-9-new-high",
+            "gemini-4-hydrogen-high",
+            "claude-fable-5-2",
+        ]);
+        let hydrogen = model("gemini-4-hydrogen");
+        assert_eq!(models("agy"), vec![none.clone(), hydrogen.clone(), none]);
+        // The table says which one of a level comes first, not the tool.
+        lists(&[
+            "gemini-4-argon-low",
+            "gemini-4-carbon-high",
+            "gemini-4-hydrogen-high",
+            "gemini-4-neon-high",
+        ]);
+        let all = vec![model("gemini-4-argon"), hydrogen, model("gemini-4-neon")];
+        assert_eq!(models("agy"), all);
     }
 
     #[test]
@@ -240,7 +295,10 @@ mod tests {
             ("gpt-6.1-sol", 2),
             ("gpt-6.1-terra", 1),
             ("zai/glm-5.3", 1),
+            ("glm-5.4", 1),
             ("gemini-4-neon", 3),
+            ("gemini-helium", 2),
+            ("gemini-4-hydrogen", 2),
             (" grok-4.7 ", 1),
         ] {
             assert_eq!(level(model), Some(expected), "{model}");
@@ -257,6 +315,34 @@ mod tests {
             "local/sol",
         ] {
             assert_eq!(level(model), None, "{model}");
+        }
+    }
+
+    /// AC-015: Levels 3 and 2 have four seats each, one for a series, so that
+    /// a new model takes a seat from another instead of adding one.
+    #[test]
+    fn levels_with_seats_stay_within_them() {
+        // Two versions of a series share its seat: `glm-5.4` and `glm-5.3`.
+        let series = |model: &str| {
+            // Google's successor to Gemini 4 Hydrogen, under a name of its own.
+            let model = match model {
+                "gemini-helium" => "gemini-4-hydrogen",
+                model => model,
+            };
+            let words = model.split('-');
+            words
+                .filter(|word| !word.contains(|c: char| c.is_ascii_digit()))
+                .collect::<Vec<_>>()
+                .join("-")
+        };
+        for level in [Proficiency::Level2, Proficiency::Level3] {
+            let index = level as usize;
+            let others = OTHER_MODELS.iter().filter(|(_, offered)| *offered == level);
+            let seated: std::collections::BTreeSet<_> = others
+                .map(|(model, _)| series(model))
+                .chain([CLAUDE[index].to_string(), OPENAI[index].to_string()])
+                .collect();
+            assert!(seated.len() <= 4, "Level {}: {seated:?}", index + 1);
         }
     }
 

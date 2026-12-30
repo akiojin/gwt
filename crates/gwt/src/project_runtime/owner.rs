@@ -4988,6 +4988,13 @@ impl OwnerState {
                     return;
                 }
             }
+            // The page lays a pane out anew as it stops. A pane that is going, or
+            // gone, has no size left to change, and nobody is to be told so.
+            OwnerCommand::Resize { id, .. }
+                if !self.runtimes.contains_key(&id) || self.closing.contains_key(&id) =>
+            {
+                Ok(json!({"ok":true}))
+            }
             OwnerCommand::Resize {
                 id,
                 incarnation,
@@ -13153,9 +13160,6 @@ impl OwnerState {
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
-        if exit_confirmed {
-            runtime._initial_prompt_file = None;
-        }
         runtime.detail = outcome.detail.clone();
         runtime.ordinary_error_detail = outcome.ordinary_error_detail;
         if exit_confirmed
@@ -13170,6 +13174,14 @@ impl OwnerState {
             return;
         }
         let runtime = self.runtimes.get_mut(&id).expect("exact owner status");
+        // Nobody reads the task any more. A pane that goes on with another
+        // account keeps it: a limit can come before the agent has read it.
+        if exit_confirmed {
+            runtime._initial_prompt_file = None;
+            if let Some(switch) = self.account_switches.get_mut(&id) {
+                switch.drop_task_files();
+            }
+        }
         let pm_generic_crash = pm_generic_crash && outcome.quota_hold.is_none();
         let retire = pm_generic_crash
             || outcome.auto_close
@@ -17915,6 +17927,43 @@ mod tests {
             matches!(result, Ok(Err(error)) if error.code == crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch),
             "an unbound readiness request must receive an explicit owner refusal"
         );
+    }
+
+    #[test]
+    fn a_pane_that_is_stopping_or_gone_takes_a_resize_without_a_complaint() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _receiver, _handle) = owner_fixture(root.path());
+        state.closing.insert(
+            "stopping".into(),
+            ClosingRuntime {
+                incarnation: 3,
+                pm_worktree: false,
+                held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
+            },
+        );
+        let mut answer = |command| {
+            let (reply, mut answer) = oneshot::channel();
+            state.request(request(command), reply);
+            answer.try_recv().expect("answered at once")
+        };
+        for id in ["stopping", "gone"] {
+            let resize = OwnerCommand::Resize {
+                id: id.into(),
+                incarnation: 3,
+                cols: 90,
+                rows: 30,
+            };
+            assert!(answer(resize).is_ok(), "{id}");
+        }
+        // What a person typed is never dropped in silence.
+        let typed = OwnerCommand::Input {
+            id: "gone".into(),
+            incarnation: 3,
+            data: b"x".to_vec(),
+        };
+        assert!(answer(typed).is_err());
     }
 
     #[test]

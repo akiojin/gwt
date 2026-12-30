@@ -65,11 +65,11 @@ test("AC-1: a theme shows its issues, one opens that issue, and Back leaves the 
   const page = mount({ selected: 7 });
   const root = page.document.querySelector(".project-themes");
   assert.equal(root.getAttribute("data-themes-view"), "theme");
-  assert.match(root.querySelector("h1").textContent, /Full refresh \(#7\)/);
-  assert.match(root.textContent, /This theme is a GitHub Issue: #7/);
-  assert.equal(root.querySelector("a[href='https://github.com/o/r/issues/7']").textContent, "Open on GitHub");
+  assert.equal(root.querySelector("h1").textContent, "Full refresh");
+  assert.equal(root.querySelector("header .theme-kind").textContent, "Theme");
+  assert.equal(root.querySelector("a[href='https://github.com/o/r/issues/7']").textContent, "On GitHub: Issue #7");
   assert.match(root.textContent, /Rebuild every screen\./);
-  assert.match(root.textContent, /3 tasks under it · 1 finished · 2 left/);
+  assert.match(root.textContent, /1 of 3 tasks finished · 2 left/);
   assert.match(root.textContent, /In progress/);
   assert.equal(root.querySelector("[role=progressbar]").getAttribute("aria-valuenow"), "1");
   const issues = [...root.querySelectorAll("[data-theme-issues] [data-theme-issue]")];
@@ -152,7 +152,7 @@ test("a recorded theme shows where it came from and opens that message", () => {
   const source = { sessionId: "pm-session", messageId: "native-turn", recordedAt: "2026-11-23T10:00:00Z" };
   const page = mount({ selected: 7, themes: rows.map(row => row.number === 7 ? { ...row, recordedFrom: source } : row) });
   const origin = page.document.querySelector("[data-theme-origin]");
-  assert.match(origin.textContent, /Recorded automatically from the conversation on Home/);
+  assert.match(origin.textContent, /The PM made this theme from your conversation on /);
   page.click(page.document.querySelector("[data-theme-conversation]"));
   assert.deepEqual(page.calls, [["openConversation", source]]);
   page.unmount();
@@ -160,4 +160,8 @@ test("a recorded theme shows where it came from and opens that message", () => {
   assert.equal(other.document.querySelector("[data-theme-conversation]"), null);
   assert.equal(other.document.querySelector("[data-theme-origin]"), null);
   other.unmount();
+  const planned = mount({ selected: 30, themes: [{ ...rows[1], number: 30, total: 0, completed: 0, percent: 0, issues: [] }] });
+  assert.match(planned.document.querySelector("[data-theme-progress]").textContent, /No tasks yet/);
+  assert.equal(planned.document.querySelector("[role=progressbar]"), null, "nothing is counted yet");
+  planned.unmount();
 });
