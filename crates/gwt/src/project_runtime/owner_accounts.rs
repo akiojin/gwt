@@ -2741,7 +2741,7 @@ mod tests {
                 1,
                 wake.0,
                 wake.1,
-                answered + std::time::Duration::from_millis(1),
+                answered + std::time::Duration::from_secs(1),
             );
             assert_eq!(state.input.submitted.as_deref(), Some("wake"));
         }
