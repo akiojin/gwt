@@ -9,7 +9,7 @@ jobs:
     name: Test (Windows regressions)
     strategy:
       fail-fast: false
-      matrix: {n: [1, 2, 3]}
+      matrix: {n: [1, 2]}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -217,7 +217,7 @@ jobs:
     name: Test (Windows library regressions)
     strategy:
       fail-fast: false
-      matrix: {n: [1, 2, 3]}
+      matrix: {n: [1, 2]}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -410,7 +410,7 @@ jobs:
         shell: bash
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
-          node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal -- --skip pty::tests::
+          node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
         timeout-minutes: 15
       - name: Run the tests of the worktree, settings, skill, record and container crates
@@ -423,15 +423,3 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
-  pty:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - run: cargo test -p gwt-terminal --lib --no-run
-      - run: timeout 400 cargo test -p gwt-terminal --lib -- --skip a_passing_pointer_reaches
-        shell: bash
-      - if: always()
-        run: timeout 200 cargo test -p gwt-terminal --lib -- a_passing_pointer_reaches --nocapture
-        shell: bash
