@@ -485,7 +485,7 @@ fn a_git_identity_is_checked_before_it_is_saved() {
 fn a_missing_tool_comes_with_the_command_that_installs_it() {
     assert_eq!(
         install_command("codex", "linux").as_deref(),
-        Some("npm install -g @openai/codex@latest")
+        Some("curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh")
     );
     assert_eq!(
         install_command("github", "macos").as_deref(),
@@ -506,14 +506,18 @@ fn a_missing_tool_comes_with_the_command_that_installs_it() {
 // setup-prerequisites-discoverability AC-002.
 #[test]
 fn a_tool_npm_installs_names_node_while_it_is_missing() {
-    let codex = |npm: Answer| {
-        with(&[
-            ("codex --version", Err(io::ErrorKind::NotFound)),
-            ("claude --version", Err(io::ErrorKind::NotFound)),
-            ("npm --version", npm),
-        ])
+    let copilot = |npm: Answer| {
+        run(
+            &["claude", "gh"],
+            machine(&[
+                ("copilot --version", Err(io::ErrorKind::NotFound)),
+                ("claude --version", Err(io::ErrorKind::NotFound)),
+                ("npm --version", npm),
+            ]),
+            Arc::new(Saved::default()),
+        )
     };
-    let checks = codex(Err(io::ErrorKind::NotFound));
+    let checks = copilot(Err(io::ErrorKind::NotFound));
     assert_eq!(checks[1].needs_first.as_deref(), Some("node"));
     assert_eq!(
         checks[1].install_command.as_deref(),
@@ -522,14 +526,14 @@ fn a_tool_npm_installs_names_node_while_it_is_missing() {
     // Claude Code has its own installer.
     assert_eq!(checks[0].needs_first, None);
     for present in [Ok((0, "11.0.0")), Err(io::ErrorKind::TimedOut)] {
-        let checks = codex(present);
+        let checks = copilot(present);
         assert_eq!(checks[1].needs_first, None);
         assert!(checks[1].install_command.is_some());
     }
 }
 
 // tools-and-accounts AC-004: on an empty machine every supported tool is
-// there, with a way to install it or the page that explains why not.
+// there, with a way to install it.
 #[test]
 fn an_empty_machine_lists_every_supported_tool() {
     let nothing: Arc<Probe> =
@@ -546,11 +550,7 @@ fn an_empty_machine_lists_every_supported_tool() {
         );
         let tool = check.tool.as_ref().unwrap();
         assert!(!tool.name.is_empty());
-        assert!(
-            tool.install.is_some() != tool.install_page.is_some(),
-            "{}",
-            check.id
-        );
+        assert!(tool.install.is_some(), "{}", check.id);
         // What npm installs waits for Node.js.
         let npm = tool
             .install
@@ -569,7 +569,6 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
     use CheckState::*;
     let one = |tool: &'static str, answers: &[(&str, Answer)], signed_in: bool| {
         let known = Saved {
-            installed: vec!["zcode"],
             signed_in: if signed_in { vec![tool] } else { vec![] },
             ..Saved::default()
         };
@@ -587,40 +586,16 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
         let answers = [("agy --version", version), (status, Ok((code, "")))];
         assert_eq!(one("agy", &answers, false), expected, "agy exits {code}");
     }
-    for (code, expected) in [
-        (0, (Ready, None)),
-        (1, (Missing, Some(NotSignedIn))),
-        // About to expire still works.
-        (2, (Ready, None)),
-    ] {
-        let answers = [
-            ("openclaw --version", version),
-            ("openclaw models status --check", Ok((code, ""))),
-        ];
-        assert_eq!(one("openclaw", &answers, false), expected, "{code}");
-    }
-    for (tool, line) in [
-        ("grok", "grok --version"),
-        ("hermes", "hermes --version"),
-        ("opencode", "opencode --version"),
-    ] {
-        assert_eq!(one(tool, &[(line, version)], true), (Ready, None));
-        assert_eq!(
-            one(tool, &[(line, version)], false),
-            (Missing, Some(NotSignedIn))
-        );
-    }
+    let grok = [("grok --version", version)];
+    assert_eq!(one("grok", &grok, true), (Ready, None));
+    assert_eq!(one("grok", &grok, false), (Missing, Some(NotSignedIn)));
     let copilot = [("copilot --version", version)];
     assert_eq!(one("gh", &copilot, true), (Ready, None));
     assert_eq!(one("gh", &copilot, false), (Unknown, Some(CheckFailed)));
-    for (tool, line) in [("muse", "muse --version"), ("qwen", "qwen --version")] {
-        assert_eq!(
-            one(tool, &[(line, version)], false),
-            (Unknown, Some(NoAnswer))
-        );
-    }
-    // Its command can be the desktop app's, so nothing runs at all.
-    assert_eq!(one("zcode", &[], false), (Unknown, Some(NoAnswer)));
+    assert_eq!(
+        one("muse", &[("muse --version", version)], false),
+        (Unknown, Some(NoAnswer))
+    );
 }
 
 #[test]
@@ -639,7 +614,7 @@ fn every_tool_with_a_sign_in_from_gwt_has_its_command() {
     for tool in setup_tools() {
         let way = SetupTool::read(tool, true).unwrap().sign_in;
         let command = tool_sign_in(tool);
-        assert_eq!(command.is_ok(), way != SignInWay::Elsewhere, "{tool}");
+        assert!(command.is_ok(), "{tool}");
         if way == SignInWay::InTool {
             assert!(command.unwrap().args.is_empty(), "{tool}");
         }

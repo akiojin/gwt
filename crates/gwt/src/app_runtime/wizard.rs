@@ -8624,7 +8624,9 @@ pub(super) fn issue_plan_tools(
             })
     };
     let own = profile(None);
-    let offered = prefs.tools_for_issue(issue_number);
+    let mut offered = prefs.tools_for_issue(issue_number);
+    // One gwt no longer works with is no choice (tools-and-accounts FR-055).
+    offered.retain(|(tool, _)| !gwt::execution_environments::is_retired(tool));
     let mut tools = vec![gwt::LaunchWizardToolCandidate {
         tool: None,
         unavailable_reason: full.clone().or_else(|| {

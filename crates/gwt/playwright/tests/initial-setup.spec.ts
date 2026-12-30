@@ -17,9 +17,9 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       { id: "claude", state: "ready", account: "dev@example.com",
         tool: tool("Claude Code", { accounts: ["dev@example.com", "team@example.com"], add_account: "new" }) },
       { id: "codex", state: "missing", reason: "not_signed_in", tool: tool("Codex", { api_key: { service: "OpenAI" } }) },
-      { id: "hermes", state: "missing", reason: "not_installed", tool: tool("Hermes Agent", { install: {
-        command: "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive",
-        source: "hermesagent.com", also_installs: "Python and Node.js", may_edit_shell_startup: true } }) },
+      { id: "muse", state: "missing", reason: "not_installed", tool: tool("Muse Code", { install: {
+        command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+        source: "dev.meta.ai", may_edit_shell_startup: true } }) },
       { id: "github", state: "ready", account: "example-dev" },
       { id: "git", state: "ready", account: "Example", email: "dev@example.com" },
     ];
@@ -92,8 +92,6 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       supported("agy", "Antigravity CLI", { install: plan("curl -fsSL https://antigravity.google/cli/install.sh | bash", "antigravity.google") }),
       supported("gh", "GitHub Copilot", { installed: true, installed_version: "1.0.4", update_check_error: "The npm registry did not answer." }),
       supported("muse", "Muse Code", { install: plan("curl -fsSL https://dev.meta.ai/install.sh | bash", "dev.meta.ai") }),
-      supported("qwen", "Qwen Code", { install: plan("npm install -g @qwen-code/qwen-code", "npm"), needs_node: true }),
-      supported("zcode", "ZCode", { install_page: "https://zcode.z.ai/en/docs/install" }),
     ] };
     const quota = (kind: string, used_percent: number) => ({ kind, used_percent, resets_at: "2030-01-02T03:00:00Z" });
     const usage = { kind: "provider_usage", sessions: [], providers: [
@@ -217,9 +215,9 @@ test.describe("The first setup", () => {
     await setup.getByRole("button", { name: "Add account: Codex" }).click();
     await expect(setup.getByText(/OpenAI bills you for what gwt uses with it/)).toBeVisible();
     // tools-and-accounts FR-012: what installing does comes before it starts.
-    await setup.getByRole("button", { name: "Install: Hermes Agent" }).click();
-    await expect(setup.getByText(/It also installs Python and Node\.js/)).toBeVisible();
-    await expect(setup.getByRole("button", { name: "Install now: Hermes Agent" })).toBeVisible();
+    await setup.getByRole("button", { name: "Install: Muse Code" }).click();
+    await expect(setup.getByText(/from dev\.meta\.ai/)).toBeVisible();
+    await expect(setup.getByRole("button", { name: "Install now: Muse Code" })).toBeVisible();
     await picture(page, info, "setup-tools");
     await setup.getByRole("group", { name: "How do you use Codex?" }).getByRole("button", { name: /API key/ }).click();
     await expect(setup.getByLabel("OpenAI API key")).toHaveAttribute("type", "password");
@@ -455,15 +453,13 @@ test.describe("Agents and accounts of this computer", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     const list = page.getByRole("list", { name: "Tools", exact: true });
     const row = (id: string) => list.locator(`[data-setup-check="${id}"]`);
-    await expect(list.locator("[data-setup-check]")).toHaveCount(8);
+    await expect(list.locator("[data-setup-check]")).toHaveCount(6);
     await list.getByRole("button", { name: "4 accounts: Claude Code" }).click();
     await expect(row("claude").getByRole("button", { name: "dev@example.com" })).toBeVisible();
     await picture(page, info, "tools-list");
 
     // What installing does comes first; a failure stays on its own row.
     const started = () => page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "maintain_supported_agent"));
-    await list.getByRole("button", { name: "Install: Qwen Code" }).click();
-    await expect(row("qwen")).toContainText("It needs Node.js");
     await list.getByRole("button", { name: "Install: Grok Build" }).click();
     await expect(row("grok")).toContainText("npm install -g @xai-official/grok");
     expect(await started()).toEqual([]);

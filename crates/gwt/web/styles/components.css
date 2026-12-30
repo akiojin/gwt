@@ -5474,11 +5474,6 @@ button.workspace-board-ref:focus-visible {
   min-height: 0;
 }
 
-:root[data-theme] .settings-tabs .settings-label {
-  margin-top: var(--space-3);
-  overflow-wrap: anywhere;
-}
-
 :root[data-theme] .settings-tab {
   appearance: none;
   display: inline-flex;
@@ -5640,11 +5635,6 @@ button.workspace-board-ref:focus-visible {
     border-bottom: 1px solid var(--color-border);
   }
 
-  :root[data-theme] .settings-tabs .settings-label {
-    flex-basis: 100%;
-    margin-top: 0;
-  }
-
   :root[data-theme] .settings-tab {
     height: auto;
     min-height: 30px;
@@ -5680,7 +5670,7 @@ button.workspace-board-ref:focus-visible {
     min-height: 44px;
   }
 
-  /* The 24px-wide icon buttons (custom agent edit/delete, env row remove). */
+  /* The 24px-wide icon buttons. */
   :root[data-theme] .settings-root .icon-button {
     min-width: 44px;
   }
@@ -6443,6 +6433,16 @@ button.workspace-board-ref:focus-visible {
   :is(.project-themes .project-themes__row, .exec-env .gwt-account__makers button) { min-height: 44px; }
 }
 .exec-env button:hover { background: var(--color-surface-elevated); }
+.agent-tools { display: flex; flex-direction: column; gap: var(--space-4); }
+.agent-tools > .exec-env__actions, .agent-tools > p { margin: 0; }
+.agent-tools__row { display: flex; align-items: center; gap: var(--space-2); }
+.agent-tools__row > span { flex: 1; min-width: 0; color: var(--color-text-muted); font-size: var(--type-xs); }
+.agent-tools .icon-button { flex: none; padding: 0; }
+@media (max-width: 600px) {
+  .agent-tools :is(button, input), .gwt-tools__keep :is(button, select), .gwt-tools__copies :is(button, summary) { min-height: 44px; }
+  .agent-tools .icon-button { min-width: 44px; }
+  :root[data-theme] .agent-tools .custom-agent-env-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 44px; }
+}
 .exec-env__header h1 { margin: 0; font: var(--font-section-heading); }
 .exec-env__header h1:focus { outline: none; }
 .exec-env__eyebrow { margin: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); letter-spacing: var(--tracking-wide); }
@@ -6512,6 +6512,11 @@ button.workspace-board-ref:focus-visible {
 .exec-env__facts > div { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .exec-env__facts dt { min-width: 6rem; color: var(--color-text-muted); }
 .exec-env__facts dd { margin: 0; }
+.gwt-tools__updates { margin-top: var(--space-2); }
+.gwt-tools__updates dt { min-width: 9rem; }
+.gwt-tools__keep > p, .gwt-tools__copies > :is(p, ul, details) { margin: 0 0 var(--space-2); }
+.gwt-tools__versions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+.gwt-tools__versions select { flex: 0 1 18rem; min-width: 0; }
 .exec-env__places { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding-left: var(--space-4); }
 .exec-env__places li { overflow-wrap: anywhere; }
 .modal-shell.exec-env__login-dialog { width: min(48rem, calc(100vw - var(--space-6))); }
