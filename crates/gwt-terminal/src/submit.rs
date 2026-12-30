@@ -8,6 +8,9 @@
 /// What a tool marks its input line with, and the row of a menu it is on.
 pub(crate) const POINTERS: [char; 4] = ['❯', '›', '▸', '▶'];
 
+/// The same, with the `!` of a shell line in Claude Code.
+const INPUT_MARKS: [char; 5] = ['❯', '›', '▸', '▶', '!'];
+
 /// How much of a text and of the screen are held against each other.
 const ENOUGH: usize = 60;
 const TAIL: usize = 16;
@@ -41,6 +44,8 @@ pub(crate) struct TypedText {
     in_full: bool,
     /// The input line holds any words.
     has_words: bool,
+    /// Other words stand before this text in its input line.
+    behind_words: bool,
 }
 
 /// What a text that gwt could not submit means for the next one.
@@ -56,7 +61,7 @@ pub(crate) enum LeftBehind {
 }
 
 /// Why gwt types nothing behind words that wait in the input line.
-pub(crate) const WORDS_WAIT: &str = "Words that were not sent are in the agent's input line, so gwt sent nothing and waits. Send or clear them in the terminal.";
+pub(crate) const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
 
 impl TypedText {
     pub(crate) fn new(text: &[u8]) -> Self {
@@ -162,6 +167,16 @@ impl TypedText {
             .iter()
             .enumerate()
             .position(|(nth, at)| holds(*at) && (nth == 0 || is_input(&rows, *at)));
+        self.behind_words = self.at == Some(0) && {
+            let at = pointers[0];
+            let end = end_of_input(&rows, at).unwrap_or(rows.len());
+            let inside = self.as_typed(&rows[at..end].concat());
+            let mark = body(at).find("[Pasted ");
+            mark.map_or(
+                inside != self.text && inside.ends_with(&self.text),
+                |mark| !body(at)[..mark].trim().is_empty(),
+            )
+        };
         // Codex draws its pointer alone, and keeps its input line at the bottom.
         self.closed = self.at.is_some_and(|nth| {
             let at = pointers[nth];
@@ -171,6 +186,13 @@ impl TypedText {
             && pointers
                 .first()
                 .is_some_and(|at| !body(*at).trim().is_empty());
+        // What stands in a shell line runs as a command.
+        let runs = |at: &usize| is_shell_line(&rows, *at);
+        if !self.is_command
+            && (pointers.first().map_or(0, |at| at + 1)..rows.len()).any(|at| runs(&at))
+        {
+            (self.at, self.elsewhere) = (None, true);
+        }
         // A tool that marks its input line and its menus differently.
         let dotted = rows
             .iter()
@@ -269,28 +291,71 @@ impl TypedText {
         }
     }
 
+    /// Whether Enter would submit other words together with the text.
+    pub(crate) fn is_behind_words(&self) -> bool {
+        self.behind_words
+    }
+
     pub(crate) fn enter(&mut self) {
         self.entered = true;
         self.entered_at = self.at;
     }
 }
 
-/// Whether the input line of a tool, if one is there, shows words that are not
-/// its own hint. A hint is dim, but for the letter under the cursor.
-pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> Option<bool> {
-    let at = screen.lowest_marked_row(&POINTERS)?;
-    let (height, width) = screen.size();
-    let rows: Vec<String> = (at..height)
-        .map(|row| screen.row_contents(row).unwrap_or_default())
-        .collect();
-    let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
-    let end = end_of_input(&rows, 0)?;
-    let is_word = |cell: &vt100::Cell| {
-        let drawn = cell.contents();
-        !cell.dim() && !cell.inverse() && !unboxed(drawn).is_empty() && !drawn.starts_with(POINTERS)
+/// Dim, or a gray that hardly stands out: Grok Build draws its hint so.
+fn is_faint(cell: &vt100::Cell) -> bool {
+    use vt100::Color::{Default, Idx, Rgb};
+    let light = |r: u8, g: u8, b: u8| {
+        let part = |value: u8| (f64::from(value) / 255.0).powf(2.2);
+        0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
     };
-    let mut rows = (at..height).take(end);
-    Some(rows.any(|row| (0..width).any(|col| screen.cell(row, col).is_some_and(is_word))))
+    cell.dim()
+        || match (cell.fgcolor(), cell.bgcolor()) {
+            (Rgb(r, g, b), Rgb(x, y, z)) => {
+                let (one, other) = (light(r, g, b) + 0.05, light(x, y, z) + 0.05);
+                one.max(other) / one.min(other) < 4.5
+            }
+            (Idx(8 | 240..=246), Default) => true,
+            _ => false,
+        }
+}
+
+/// The words in the input line of a tool, without its faint hint and the letter
+/// under the cursor. Nothing where the screen shows no input line.
+pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> Option<String> {
+    let lowest = screen.lowest_marked_row(&INPUT_MARKS)?;
+    // A status line of the person can have a pointer below the input line. Only
+    // then the rows above are read too.
+    words_from(screen, lowest.saturating_sub(1)).or_else(|| words_from(screen, 0))
+}
+
+fn words_from(screen: &vt100::Screen, top: u16) -> Option<String> {
+    let (height, width) = screen.size();
+    let read = |row| screen.row_contents(row).unwrap_or_default();
+    let rows: Vec<String> = (top..height).map(read).collect();
+    let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
+    let (at, end) = (0..rows.len()).rev().find_map(|at| {
+        let opens = rows[at].starts_with(POINTERS) || is_shell_line(&rows, at);
+        let end = opens.then(|| end_of_input(&rows, at)).flatten()?;
+        Some((at, end))
+    })?;
+    let is_word = |cell: &&vt100::Cell| {
+        let drawn = cell.contents();
+        !is_faint(cell)
+            && !cell.inverse()
+            && !unboxed(drawn).is_empty()
+            && !drawn.starts_with(POINTERS)
+    };
+    let cells = (top..height).skip(at).take(end - at);
+    let cells = cells.flat_map(|row| (0..width).filter_map(move |col| screen.cell(row, col)));
+    let words: String = cells.filter(is_word).map(vt100::Cell::contents).collect();
+    let is_shell = rows[at].starts_with('!');
+    Some(
+        words
+            .strip_prefix('!')
+            .filter(|_| is_shell)
+            .map_or(words.clone(), Into::into),
+    )
 }
 
 /// Whether the lowest pointer of the screen is on a numbered row.
@@ -342,6 +407,14 @@ fn end_of_input(rows: &[&str], at: usize) -> Option<usize> {
 fn input_from(rows: &[&str], at: usize, end: usize) -> String {
     let first = rows[at].trim_start_matches(POINTERS);
     drawn(&(first.to_string() + &rows[at + 1..end].concat()))
+}
+
+/// Claude Code shows `!` in place of its pointer where it runs a command.
+fn is_shell_line(rows: &[&str], at: usize) -> bool {
+    rows[at].starts_with('!')
+        && at > 0
+        && ends_the_input(rows[at - 1])
+        && end_of_input(rows, at).is_some()
 }
 
 fn ends_the_input(row: &str) -> bool {

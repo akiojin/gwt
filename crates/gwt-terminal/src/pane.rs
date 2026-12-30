@@ -349,6 +349,12 @@ pub struct Pane {
     choice_open: bool,
     /// Whether a numbered menu of any tool takes the keys.
     menu_open: bool,
+    /// What the tool itself showed last in its input line, not dim, and when that
+    /// was read.
+    own_hint: String,
+    hint_read: Option<std::time::Instant>,
+    /// A person pressed a key that can bring words back, before the last output.
+    may_have_recalled: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Parsed output that was not reported yet, oldest first. Each part ends at
@@ -515,6 +521,9 @@ impl Pane {
             incomplete_output_tail: Vec::new(),
             choice_open: false,
             menu_open: false,
+            own_hint: String::new(),
+            hint_read: None,
+            may_have_recalled: false,
             query_prefix: Vec::new(),
             held_output: Vec::new(),
             position_read: AtomicBool::new(false),
@@ -596,6 +605,7 @@ impl Pane {
     /// without bound on output that never reached a `\n`).
     pub fn process_bytes(&mut self, data: &[u8]) {
         self.snapshot_cache.take();
+        self.note_recall();
         self.parser.process(data);
         self.parser.callbacks_mut().reply.take();
         self.record_parsed_output(data);
@@ -607,6 +617,7 @@ impl Pane {
     /// The caller writes the typed replies after releasing the pane mutex.
     pub fn process_owner_output(&mut self, data: &[u8]) -> PaneOutput {
         self.snapshot_cache.take();
+        self.note_recall();
         let mut output = PaneOutput {
             data: Vec::with_capacity(data.len() + self.query_prefix.len()),
             replies: Vec::new(),
@@ -680,6 +691,26 @@ impl Pane {
         output
     }
 
+    /// The screen before the next output is the one that a key was pressed on.
+    fn note_recall(&mut self) {
+        let before = std::mem::replace(&mut self.may_have_recalled, self.pty.may_have_recalled());
+        if self.may_have_recalled && !before {
+            self.read_hint();
+        }
+    }
+
+    /// Some tools draw their hint like any words. It stands there before a key
+    /// brings anything back.
+    fn read_hint(&mut self) {
+        self.hint_read = Some(std::time::Instant::now());
+        if self.menu_open || self.pty.points_at_a_choice() || self.pty.awaits_typed_text() {
+            return;
+        }
+        if let Some(words) = crate::submit::words_in_input_line(self.parser.screen()) {
+            self.own_hint = words;
+        }
+    }
+
     fn record_parsed_output(&mut self, data: &[u8]) {
         // Issue #4909: publish the child's bracketed-paste mode on the shared
         // PTY handle, where prompt injection reads it without the pane lock.
@@ -737,18 +768,30 @@ impl Pane {
                 crate::submit::points_at_a_choice(&below)
             });
         self.pty.set_points_at_a_choice(pointed);
-        // Only while gwt has text on its way, or a person brought words back, as
-        // the whole screen is read.
-        let (may_have_recalled, may_have_deleted) =
-            (self.pty.may_have_recalled(), self.pty.may_have_deleted());
-        let words = (may_have_recalled || may_have_deleted)
+        let may_have_deleted = self.pty.may_have_deleted();
+        let words = (self.may_have_recalled || may_have_deleted)
             .then(|| crate::submit::words_in_input_line(self.parser.screen()))
             .flatten();
+        let is_empty = words.as_ref().is_some_and(String::is_empty);
         if may_have_deleted {
-            self.pty.set_input_line_is_empty(words == Some(false));
+            self.pty.set_input_line_is_empty(is_empty);
         }
-        let recalled = may_have_recalled && words == Some(true);
+        let recalled = if self.may_have_recalled {
+            if is_empty {
+                self.own_hint.clear();
+            }
+            words.is_some_and(|words| !words.is_empty() && words != self.own_hint)
+        } else {
+            // Every output of every agent comes here, and a hint stays.
+            const OFTEN_ENOUGH: std::time::Duration = std::time::Duration::from_millis(200);
+            if self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH) {
+                self.read_hint();
+            }
+            false
+        };
         self.pty.set_recalled_words(recalled);
+        // Only while gwt has text on its way, or a person brought words back, as
+        // the whole screen is read.
         if recalled || self.pty.awaits_typed_text() {
             let screen = self.parser.screen();
             self.pty
@@ -1783,6 +1826,8 @@ mod tests {
             line(""),
             draw(&input_line("\x1b[7mT\x1b[27;2mry \"fix the tests\"\x1b[m")),
             draw("\x1b[1m›\x1b[m \x1b[2mExplain this codebase\x1b[m\n\n  gpt-6 · 82% left"),
+            // Grok Build 1.0.122, whose Esc leaves the input line.
+            draw("╭────╮\n│ ❯ \x1b[38;2;78;78;78;48;2;20;20;20mType a message…\x1b[m │\n╰──── Grok 4.6 (high) ─╯"),
         ] {
             pty.write_input(b"\x1b").unwrap();
             pane.process_bytes(hint.as_bytes());
@@ -1790,6 +1835,83 @@ mod tests {
             pty.write_input(b"\r").unwrap();
         }
         let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085: the words can come back while gwt
+    /// types, and the input line can look otherwise.
+    #[test]
+    fn stopped_words_go_out_in_no_order() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let border = "─".repeat(80);
+        let under = |end: &'static str, mark: &'static str| {
+            let border = border.clone();
+            move |words: &str| draw(&format!("{border}\n{mark} {words}\n{border}\n{end}"))
+        };
+        type Screen<'a> = Box<dyn Fn(&str) -> String + 'a>;
+        let screens: [(&str, Screen, &[u8]); 3] = [
+            ("Claude Code", Box::new(line), b"\x1b"),
+            ("a status line", Box::new(under("❯ main ✓", "❯")), b"\x1b"),
+            (
+                "a shell line",
+                Box::new(under("  ! for shell mode", "!")),
+                b"\x1b[A",
+            ),
+        ];
+        for (name, screen, key) in &screens {
+            // gwt types before the words are back, or after.
+            for typed_first in [true, false] {
+                let mut pane = test_pane("test-words-any-order", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(key).unwrap();
+                if !typed_first {
+                    pane.process_bytes(screen("delete it all").as_bytes());
+                }
+                let reservation = pty.reserve_input_transaction().unwrap();
+                let body = reservation.write_input(b"next");
+                assert_eq!(body.is_ok(), typed_first, "{name}");
+                if typed_first {
+                    pane.process_bytes(screen("delete it allnext").as_bytes());
+                    assert!(reservation.write_input(b"\r").is_err(), "{name}");
+                }
+                drop(reservation);
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-085: some tools do not draw their hint
+    /// dim. gwt must not wait until a person clears what is no text.
+    #[test]
+    fn a_hint_of_the_tool_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| {
+            let border = "─".repeat(40);
+            draw(&format!("╭{border}╮\n│ ❯ {words} │\n╰{border}╯\n  status"))
+        };
+        let menu = draw("Run it?\n\n❯ 1. Yes\n  2. No\n\nEnter to confirm");
+        for hint in ["Type a message", "\x1b[90mType @ to mention files\x1b[m"] {
+            for key in [&b"\x1b"[..], b"\r"] {
+                let mut pane = test_pane("test-hint", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line(hint).as_bytes());
+                if key == b"\r" {
+                    pane.process_bytes(menu.as_bytes());
+                }
+                pty.write_input(key).unwrap();
+                pane.process_bytes(line(hint).as_bytes());
+                let send = |text: &[u8]| pty.reserve_input_transaction().unwrap().write_input(text);
+                send(b"next").unwrap();
+                pane.process_bytes(line("next").as_bytes());
+                send(b"\r").unwrap();
+                pane.process_bytes(line(hint).as_bytes());
+                pty.write_input(b"\x1b").unwrap();
+                pane.process_bytes(line("delete it all").as_bytes());
+                assert!(send(b"next").is_err(), "{hint}");
+                let _ = pane.kill();
+            }
+        }
     }
 
     /// Claude Code takes the number of a row at once, with no Enter after it. Read

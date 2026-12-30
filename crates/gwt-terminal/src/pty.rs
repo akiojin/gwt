@@ -1430,6 +1430,10 @@ impl PtyHandle {
         self.recalled_words.store(shown, Ordering::Release);
     }
 
+    pub(crate) fn points_at_a_choice(&self) -> bool {
+        self.points_at_a_choice.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
         self.points_at_a_choice.store(choice, Ordering::Release);
     }
@@ -1458,6 +1462,10 @@ impl PtyHandle {
             .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
         let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
             != GrokPromptReadiness::Unknown as u8;
+        // A tool can put them back after gwt found the input line empty.
+        if self.may_have_recalled() && typed.is_behind_words() {
+            return Err(refused(WORDS_WAIT));
+        }
         let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
         if typed.takes_enter(choice_is_open, rests) {
             Ok(())
