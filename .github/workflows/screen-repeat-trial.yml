@@ -1,0 +1,37 @@
+name: One screen test many times (never merged)
+on:
+  push:
+    branches: ["ci/live-checks/one-way-in"]
+permissions:
+  contents: read
+concurrency:
+  group: one-way-in
+  cancel-in-progress: true
+jobs:
+  repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [as-it-is, no-press-while-moving, no-movement]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Change the copy
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          if [ "$KIND" = no-press-while-moving ]; then echo '[data-moving] { pointer-events: none; }' >> crates/gwt/web/styles/components.css; fi
+          if [ "$KIND" = no-movement ]; then sed -i 's/^export const mayMove = view => /&false \&\& /; s/mayMove = (view) => /&false \&\& /' crates/gwt/web/react/islands.js; grep -c 'false && ' crates/gwt/web/react/islands.js; grep -n 'prefers-reduced-motion' crates/gwt/web/react/islands.js | cut -c1-200; fi
+      - name: Press the row many times
+        run: |
+          image="mcr.microsoft.com/playwright:v$(tr -d '[:space:]' < scripts/playwright-version.txt)-noble"
+          docker pull --quiet "$image"
+          pids=()
+          for theme in dark light; do
+            (docker run --rm --init --ipc=host --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" --workdir /workspace --env CI=true "$image" \
+              xvfb-run -a bash scripts/run-visual-tests.sh --project="chromium-$theme" --workers=1 --retries=0 --headed --repeat-each=60 -g "one way in" \
+              --output="/tmp/out-$theme" --reporter=line 2>&1 | sed -u "s/^/[$theme] /") &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid" || true; done

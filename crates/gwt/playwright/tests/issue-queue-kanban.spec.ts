@@ -1517,7 +1517,18 @@ for (const width of [1440, 390]) {
       fixture.__queueConfirm([1, 2], {});
     });
     const detail = page.locator(".knowledge-detail-pane");
-    await openTaskIssue(page.locator(".surface-knowledge"), 3);
+    // TRIAL: what the press reached.
+    await page.evaluate(() => {
+      const seen: unknown[] = ((window as any).__seen = []);
+      const say = (event: Event) => { const at = event as MouseEvent, node = event.target as Element, row = node?.closest?.(".knowledge-row") as HTMLElement;
+        seen.push([Math.round(performance.now()), event.type, row?.dataset.issueNumber ?? (node?.className || node?.localName), document.querySelectorAll("[data-moving]").length, at.clientY,
+          [...document.querySelectorAll(".knowledge-row")].map(each => `${(each as HTMLElement).dataset.issueNumber}@${Math.round(each.getBoundingClientRect().top)}`).join(" ")]); };
+      for (const kind of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) window.addEventListener(kind, say, true);
+      new MutationObserver(list => { for (const { target } of list) seen.push([Math.round(performance.now()), "moving", (target as HTMLElement).dataset.issueNumber, (target as HTMLElement).dataset.moving ?? "over"]); })
+        .observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-moving"] });
+    });
+    try { await openTaskIssue(page.locator(".surface-knowledge"), 3); }
+    catch (error) { console.log("TRIAL lost", info.repeatEachIndex, JSON.stringify(await page.evaluate(() => (window as any).__seen))); throw error; }
     await expect(detail.locator('[data-action="queue-push"]')).toHaveCount(1);
     await expect(detail.getByRole("button", { name: "Add to queue task #3", exact: true })).toBeVisible();
     await expect(detail.locator('[data-operation="priority"]')).toContainText("Not in the launch queue");
