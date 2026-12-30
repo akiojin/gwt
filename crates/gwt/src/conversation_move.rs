@@ -224,7 +224,8 @@ pub fn may_end(session_id: &str, now: UtcTimestamp) -> bool {
 
 /// How a conversation writes down what the next one has to know.
 const HOW_TO_WRITE_NOTES: &str = "run `handover.save` once with `params.decisions` (what \
-     was decided and why), `params.disputes` (what was disputed and how it was settled), \
+     was decided and why; say of each whether the user said it or you chose it, and never make a \
+     rule of what the user said once), `params.disputes` (what was disputed and how it was settled), \
      `params.state` (where things stand) and `params.unfinished` (what is open and what comes \
      next). Write for someone who has not seen this conversation, name Issues, branches and \
      files, and leave out credentials. gwt adds the waiting decisions, the unanswered messages \
@@ -337,6 +338,24 @@ pub fn read_page(
         detail: page.latest.detail,
         session: source.id,
     })
+}
+
+/// What the conversation of `session` and those it goes on from told the next
+/// one, and when. The newest first.
+pub(crate) fn notes_handed_on(session: Session) -> Vec<(UtcTimestamp, Notes)> {
+    let mut seen = std::collections::HashSet::new();
+    std::iter::successors(Some(session), |after| {
+        let id = after.took_over_from.as_deref()?;
+        // A record that is gone ends the chain, as it does for the reader.
+        seen.insert(id.to_owned())
+            .then(|| load_session(id).ok())
+            .flatten()
+    })
+    .filter_map(|session| {
+        let record = read_record(&session.id).ok().flatten()?;
+        Some((record.written_at?, record.notes))
+    })
+    .collect()
 }
 
 fn written_notes(session_id: &str) -> Option<Notes> {
@@ -971,9 +990,9 @@ mod tests {
         isolated!(_root);
         assert!(ask_for_notes("pm", at(0)).is_none());
         assert!(!may_end("pm", at(0)), "it is asked first");
-        assert!(ask_for_notes("pm", at(1))
-            .unwrap()
-            .contains("`handover.save`"));
+        let asked = ask_for_notes("pm", at(1)).unwrap();
+        assert!(asked.contains("`handover.save`"));
+        assert!(asked.contains("whether the user said it or you chose it"));
         assert!(!may_end("pm", at(9)));
         assert!(may_end("pm", at(10)), "it had the time");
         assert!(ask_for_notes("pm", at(10)).is_none());

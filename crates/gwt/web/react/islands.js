@@ -393,7 +393,7 @@ function AgentQuestion({ asking, actions }) {
       actions.sendAnswers(sessionId);
     }, children: [
       questions.map((question, at) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { asking, at, actions }, at)),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send-answers", disabled: !ready, children: questions.length > 1 ? "Send the answers" : "Send the answer" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send-answers", disabled: !ready, "aria-busy": busy || void 0, children: `${busy ? "Sending" : "Send"} the answer${questions.length > 1 ? "s" : ""}${busy ? "…" : ""}` })
     ] }),
     busy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", role: "status", children: "Sending your answer…" }) : null,
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__error", role: "alert", children: [
@@ -928,14 +928,14 @@ const WHO = {
 const TOLD = { works: "You said it works. The PM certifies it next.", fails: "You said it does not work. The PM adds a task for the fix." };
 function Check({ check, onReport }) {
   const [note, setNote] = (0, import_react.useState)(null);
-  const [busy, setBusy] = (0, import_react.useState)(false);
+  const [busy, setBusy] = (0, import_react.useState)("");
   const [error, setError] = (0, import_react.useState)("");
   const mine = check.by === "user" && !check.done;
   const report = async (works, text) => {
-    setBusy(true);
+    setBusy(works ? "works" : "fails");
     setError("");
     const failed = await onReport(check, works, text);
-    setBusy(false);
+    setBusy("");
     setError(failed);
     if (!failed) setNote(null);
   };
@@ -952,8 +952,8 @@ function Check({ check, onReport }) {
       check.evidence && !check.done ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: `Last result: ${check.evidence}` }) : null
     ] }),
     mine && !check.told && note === null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-checks__answers", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "check-works", disabled: busy, onClick: () => report(true, ""), children: "It works" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "check-fails", disabled: busy, onClick: () => setNote(""), children: "It does not" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "check-works", disabled: Boolean(busy), "aria-busy": busy === "works" || void 0, onClick: () => report(true, ""), children: busy ? "Telling the PM it works…" : "It works" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "check-fails", disabled: Boolean(busy), onClick: () => setNote(""), children: "It does not" })
     ] }) : null,
     note === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "task-talk__answer", onSubmit: fails, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -964,7 +964,7 @@ function Check({ check, onReport }) {
           "aria-label": "What does not work?",
           placeholder: "What does not work?",
           value: note,
-          readOnly: busy,
+          readOnly: Boolean(busy),
           onChange: (event) => setNote(event.target.value),
           onKeyDown: (event) => {
             if (event.key === "Escape") setNote(null);
@@ -972,8 +972,8 @@ function Check({ check, onReport }) {
           }
         }
       ),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "check-send", disabled: busy || !note.trim(), children: busy ? "Sending…" : "Tell the PM" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "check-cancel", disabled: busy, onClick: () => setNote(null), children: "Cancel" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "check-send", disabled: Boolean(busy) || !note.trim(), "aria-busy": busy === "fails" || void 0, children: busy ? "Telling the PM…" : "Tell the PM" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "check-cancel", disabled: Boolean(busy), onClick: () => setNote(null), children: "Cancel" })
     ] }),
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: error }) : null
   ] });
@@ -19706,7 +19706,7 @@ function Failure({ failure, actions }) {
       ] }, item.number)) })
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__failure-acts", children: [
-      failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "retry", disabled: failure.retrying, onClick: actions.retry, children: failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again" }) : null,
+      failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "retry", disabled: failure.retrying, "aria-busy": failure.retrying || void 0, onClick: actions.retry, children: failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again" }) : null,
       failure.inDocker && actions.startOnHost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "start-on-host", title: "Only this start. The project's setting stays as it is", disabled: failure.retrying, onClick: actions.startOnHost, children: "Start without Docker" }) : null,
       actions.reportFailure && (failure.canRetry || !failure.held) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "report-bug", title: "For a problem of gwt itself, not of this project", onClick: () => actions.reportFailure(failure), children: "Report a gwt bug" }) : null
     ] }),
@@ -19849,7 +19849,7 @@ function StopState({ stop, actions }) {
       act("stop-keep", "Keep it running", { how: "keep" }),
       act("stop-now", "Stop now", { how: "now" })
     ] }) : null,
-    stop.state === "stopped" ? act("put-back", "Put it back in the queue") : null,
+    stop.state === "stopped" ? act("put-back", stop.busy ? "Putting it back…" : "Put it back in the queue") : null,
     stop.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: stop.error }) : null
   ] });
 }
@@ -19963,7 +19963,7 @@ function FollowUp({ followUp, actions }) {
         }
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "add-follow-up", disabled: busy || !draft.trim(), children: "Add task" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "add-follow-up", disabled: busy || !draft.trim(), "aria-busy": busy || void 0, children: busy ? "Adding…" : "Add task" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: error ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.") })
   ] });
 }
@@ -20141,6 +20141,11 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   const drop = (0, import_useFileDrop.useFileDrop)(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
+  const openTab = (tab) => {
+    const side = root.current?.querySelector(".task-talk__facts");
+    if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
+    actions.openTab(tab);
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head", children: [
       onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: "‹ Tasks" }) : null,
@@ -20153,7 +20158,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
       ] }),
       view.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: view.status }) : view.sessions.length < 2 && selected?.stateLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: selected }) : null,
       view.tabs.length || view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-segment task-talk__tabs", role: "group", "aria-label": "View", ref: tabs, children: [
-        view.tabs.map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-view": tab, "aria-pressed": view.tab === tab, onClick: () => actions.openTab(tab), children: TABS[tab] }, tab)),
+        view.tabs.map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-view": tab, "aria-pressed": view.tab === tab, onClick: () => openTab(tab), children: TABS[tab] }, tab)),
         view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-action": "open-issue", "aria-pressed": false, title: `Description, progress and comments of #${view.number}`, onClick: actions.openIssue, children: "Details" }) : null
       ] }) : null,
       selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "facts", "aria-expanded": facts, onClick: () => setFacts(!facts), children: "Session" }) : null,
