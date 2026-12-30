@@ -137,6 +137,16 @@ test("a question in the conversation says what speaks against it and what is unk
   assert.doesNotMatch(older.textContent, /Speaks against it|Still unknown/);
 });
 
+// SPEC decision-queue FR-031 (AC-024).
+test("a question without a recommendation says what the answer means before its options", () => {
+  const { load, topics } = fixture();
+  load([alpha], [project(alpha, [{ ...dNew, recommendation: null, reason: "That uses your plan." }])]);
+  const text = topics()[0].textContent;
+  assert.doesNotMatch(text, /I recommend/);
+  assert.ok(text.includes("That uses your plan."), text);
+  assert.ok(text.indexOf("That uses your plan.") < text.indexOf(dNew.options[1]), text);
+});
+
 test("AC-1: Home is the conversation with the PM and carries no project status or count", () => {
   const { document, home, load, topics } = fixture();
   load([alpha, beta], twoProjects);

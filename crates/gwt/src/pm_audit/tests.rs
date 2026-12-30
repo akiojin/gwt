@@ -130,6 +130,31 @@ fn the_material_holds_the_rules_the_records_and_what_gwt_knows() {
 }
 
 /// AC-008: a finding rests on numbers that gwt gave out.
+/// SPEC team-work-on-github FR-038.
+#[test]
+fn the_material_names_a_question_of_another_person_without_its_text() {
+    let fixture = fixture();
+    queue::register_start_question(
+        &fixture.repo,
+        &queue::StartQuestion {
+            scope: &gwt_core::pm_authorization::OperationScope {
+                operation: "pm.team_question.person".into(),
+                params_sha256: "0".into(),
+            },
+            issue: None,
+            target: "Questions from mio's PM",
+            question: "Let your two PMs talk?",
+            materials: "Which walrus?",
+            options: &["Yes", "No"],
+            reason: "-",
+        },
+    )
+    .unwrap();
+    let records = serde_json::to_string(&all_so_far(&fixture.repo).records).unwrap();
+    assert!(records.contains("Let your two PMs talk?"), "{records}");
+    assert!(!records.contains("walrus"), "{records}");
+}
+
 #[test]
 fn a_finding_without_a_record_behind_it_is_dropped_and_counted() {
     let Fixture { repo, .. } = &fixture();

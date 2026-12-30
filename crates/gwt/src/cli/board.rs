@@ -151,6 +151,10 @@ pub(super) fn run<E: CliEnv>(
                     if report.changed {
                         publish_board_change(env.repo_path(), report.received);
                     }
+                    crate::request_task_sharing::questions::ask_about_new_people(
+                        env.repo_path(),
+                        || crate::request_task_sharing::questions::person(env.client()),
+                    );
                     serde_json::to_string_pretty(&report)
                 }
                 None => serde_json::to_string_pretty(&serde_json::json!({
@@ -254,6 +258,10 @@ pub(super) fn run<E: CliEnv>(
             snapshot.board.oldest_entry_id = snapshot.board.entries.first().map(|e| e.id.clone());
             snapshot.board.newest_entry_id = snapshot.board.entries.last().map(|e| e.id.clone());
             let returned_entries = snapshot.board.entries.len();
+            let hidden = crate::request_task_sharing::questions::hide_held(
+                env.repo_path(),
+                &mut snapshot.board.entries,
+            );
             if json {
                 let mut board = serde_json::to_value(&snapshot.board)
                     .map_err(|err| io_as_spec_ops_error(io::Error::other(err.to_string())))?;
@@ -275,6 +283,9 @@ pub(super) fn run<E: CliEnv>(
                     "Board snapshot: {returned_entries}/{total_entries} entries\n"
                 ));
                 render_snapshot(out, &snapshot);
+            }
+            for (index, entry) in hidden {
+                snapshot.board.entries[index] = entry;
             }
             if let Some(session_id) = crate::board_read_receipts::caller_session_from_env() {
                 let recorded = match complete_read {

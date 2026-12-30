@@ -1883,8 +1883,10 @@ cover a bounded window (`window_only:true`), not the complete history. A turn th
 is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
-Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > Phone & system > My computers**.
+Press **Connect my computers** on every machine in **gwt settings > Phone & system > My computers**.
+The first press creates the private repository `gwt-my-computers` in your GitHub
+account, and the others find it. You can enter the address of an empty private
+repository of your own instead (any git remote only you can read works).
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -1942,9 +1944,32 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+`pm.team_work` also says where the work of somebody else meets yours: the same
+Issue, or the same files on both branches. Your PM then asks theirs who does
+which part.
+
+Before the first question to somebody goes out, gwt shows you its text in "Needs
+you" and sends it only when you press **Ask**. In a public repository it does so
+for every post.
+
+When the PM of somebody new asks, gwt first asks you in "Needs you" whether the
+two PMs may talk. Your PM sees nothing of the question until you agree, once for
+each person. Then it answers by itself when a question arrives, which uses your
+plan, and leaves to you what only you can decide. Three questions to one person
+can be open, and ten can leave a computer in 24 hours.
+
+The PMs of your own computers can ask each other too, once the computers are
+connected in Settings > System under My computers. The questions travel through
+your private repository, so nobody else reads them, and you need not agree
+first. Keep gwt at the same version on all of them: an older one cannot read
+these questions, and My computers names the one to update. `pm.team_question`
+names the computers, and
+`{"action":{"kind":"ask_computer","computer":"<name>","text":"..."}}` asks one.
+
 Settings > Project settings > Team shows all of this in one place: who works on
 what, offered work and open questions. There you also switch `share_progress`,
-and stop the questions of a project. Only you can let them go on again.
+and stop the questions of one person or of a project. Only you can let them go
+on again.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     configured_remote, confirm_private, is_private_on_github,
     issue_work::{WorkState, WorkView},
-    root, sync_now, view, GitMailbox, MachineView, State, TaskView,
+    own_repository, root, sync_now, view, GitMailbox, MachineView, State, TaskView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,9 @@ pub enum Request {
     Connect {
         address: String,
     },
+    /// Use the person's own private repository on GitHub. This press is the
+    /// person's word to create it where there is none.
+    ConnectMine,
     TurnOff,
 }
 
@@ -32,6 +35,7 @@ impl Request {
             Self::Status => "status",
             Self::Sync => "sync",
             Self::Connect { .. } => "connect",
+            Self::ConnectMine => "connect_mine",
             Self::TurnOff => "turn_off",
         }
     }
@@ -41,6 +45,8 @@ impl Request {
 pub struct Computer {
     pub name: String,
     pub changed_at: UtcTimestamp,
+    /// Its gwt has to be updated before the PMs can talk with each other.
+    pub older_gwt: bool,
     /// What goes on first, what ended last.
     pub requests: Vec<SharedRequest>,
     pub work: Vec<Work>,
@@ -110,12 +116,13 @@ fn place(status: TaskStatus) -> u8 {
     }
 }
 
-fn computer(machine: &MachineView, work: &[WorkView]) -> Computer {
+fn computer(machine: &MachineView, work: &[WorkView], older: bool) -> Computer {
     let mut requests: Vec<SharedRequest> = machine.tasks.iter().map(SharedRequest::from).collect();
     requests.sort_by_key(|request| place(request.status));
     Computer {
         name: machine.name.clone(),
         changed_at: machine.changed_at,
+        older_gwt: older,
         requests,
         work: work
             .iter()
@@ -155,7 +162,7 @@ pub fn answer(root: &Path, request: &Request) -> Reply {
 fn answer_with(
     project_root: &Path,
     request: &Request,
-    is_private: impl FnOnce(&str) -> Result<bool, String>,
+    is_private: impl Fn(&str) -> Result<bool, String> + Copy,
 ) -> Reply {
     let done = match request {
         Request::Status => Ok(()),
@@ -165,6 +172,9 @@ fn answer_with(
             Ok(())
         }
         Request::Connect { address } => connect(project_root, address.trim(), is_private),
+        Request::ConnectMine => connect_mine(project_root, &own_repository::api, |address| {
+            connect(project_root, address, is_private)
+        }),
         Request::TurnOff => write_remote(""),
     };
     let mut reply = describe(project_root);
@@ -192,6 +202,23 @@ fn connect(
     write_remote(address)?;
     let _ = sync_now(project_root);
     Ok(())
+}
+
+fn connect_mine(
+    project_root: &Path,
+    api: own_repository::Api,
+    connect: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    // A screen that was open before still shows the button.
+    if configured_remote().is_some() {
+        return Err("This computer is already connected, so nothing was changed. Turn it off first to use another repository.".into());
+    }
+    let repository = own_repository::find_or_create(api)?;
+    let origin = gwt_core::repo_hash::repository_local_origin(project_root);
+    let [first, second] = own_repository::addresses(&repository, origin.as_deref());
+    connect(&first).or_else(|reason| {
+        connect(&second).map_err(|_| format!("{repository} is there on GitHub. {reason}"))
+    })
 }
 
 fn check_address(project_root: &Path, address: &str) -> Result<(), String> {
@@ -272,10 +299,14 @@ fn describe(project_root: &Path) -> Reply {
             return reply;
         }
     };
+    let older = super::older_machines(&remote).unwrap_or_else(|error| {
+        tracing::warn!(%error, "which computers need an update could not be read");
+        Default::default()
+    });
     reply.computers = view
         .machines
         .iter()
-        .map(|machine| computer(machine, &view.work))
+        .map(|machine| computer(machine, &view.work, older.contains(&machine.machine)))
         .collect();
     reply.unreadable = view
         .unreadable

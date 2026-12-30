@@ -257,10 +257,12 @@ fn unread_entries(
     let receipt = load_receipt(repo, session)?;
     let entries = observation_entries(repo, &receipt, since)?;
     let mut unread = Vec::new();
+    let holds = crate::request_task_sharing::questions::holds(repo);
     for entry in entries {
         gwt_core::operation_deadline::ensure_remaining("Board unread observation")?;
         if gwt_core::coordination::board_entry_visible_for_scope(&entry, scope)
             && entry.origin_session_id.as_deref() != Some(session)
+            && !holds(&entry)
         {
             let already_read = match receipt.entries.get(&entry.id) {
                 Some(fingerprint) => fingerprint == &entry_fingerprint(&entry)?,
@@ -372,8 +374,10 @@ pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Resul
             .map_err(io::Error::other)?;
     // The explicit read returns all entries in this page, as with board.show
     // all:true. This makes its cursor independent of workspace scope changes.
+    let mut shown = page.entries.clone();
+    crate::request_task_sharing::questions::hide_held(repo, &mut shown);
     let rendered = serde_json::to_string(&serde_json::json!({
-        "entries": page.entries,
+        "entries": shown,
         "has_more": page.has_more,
     }))
     .map_err(io::Error::other)?;
@@ -397,9 +401,11 @@ fn bounded_pm_unread(repo: &Path, session: &str) -> io::Result<(Vec<BoardEntry>,
     let page =
         gwt_core::coordination::load_board_read_page(repo, cursor, 20).map_err(io::Error::other)?;
     let mut entries = latest_entries(page.entries);
+    let holds = crate::request_task_sharing::questions::holds(repo);
     entries.retain(|entry| {
         gwt_core::coordination::board_entry_visible_for_scope(entry, &scope)
             && entry.origin_session_id.as_deref() != Some(session)
+            && !holds(entry)
     });
     Ok((entries, page.has_more))
 }

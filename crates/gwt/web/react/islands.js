@@ -11868,7 +11868,7 @@ var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_TeamSettings = require("src/surfaces/TeamSettings.jsx");
 const selectState = (state) => state;
-const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches and PR numbers. Code, terminals and what you wrote to the PM stay on the computer.";
+const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches, PR numbers and what your PMs ask each other. Code, terminals and what you wrote to the PM stay on the computer.";
 function Connect({ pending, actions }) {
   const [address, setAddress] = (0, import_react.useState)("");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "own-computers-connect", onSubmit: (event) => {
@@ -11952,22 +11952,29 @@ function Connected({ view, pending, actions }) {
       {
         title: computer.name,
         help: computerText(computer),
-        details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Contents, { ...computer })
+        details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          computer.older_gwt ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TeamSettings.Attention, { children: `Update gwt on ${computer.name}. Its older gwt cannot read what the PMs of your computers say to each other. Once they do, it shows nothing new from the computers that spoke.` }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Contents, { ...computer })
+        ] })
       },
       computer.name + computer.changed_at
     )),
     unreadable.map(({ machine, reason }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "A computer that cannot be read", help: reason }, machine)),
-    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
+    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. Both addresses must name the same GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
   ] });
 }
 function View({ view, pending, actions }) {
   return view.address ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connected, { view, pending, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     import_SettingsRow.SettingsRow,
     {
-      stacked: true,
       title: "Share between my computers",
-      help: `${WHAT} Use an empty git repository that only you can read, and the same one on every computer.`,
-      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connect, { pending, actions })
+      help: `${WHAT} Press this on each of your computers. The first time, gwt creates the private repository gwt-my-computers in your GitHub account; the other computers find it there.`,
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "own-computers-contents", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Use another git repository" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Take an empty one that only you can read, and the same one on every computer." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connect, { pending, actions })
+      ] }),
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TeamSettings.Press, { disabled: !!pending, onClick: actions.connectMine, children: pending === "connect_mine" ? "Connecting…" : "Connect my computers" })
     }
   );
 }
@@ -19826,6 +19833,7 @@ __export(TeamSettings_exports, {
   Press: () => Press,
   TeamSettings: () => TeamSettings,
   handOverText: () => handOverText,
+  overlapText: () => overlapText,
   plural: () => plural,
   questionText: () => questionText,
   recordText: () => recordText,
@@ -19890,11 +19898,35 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
 }
 const count = (value) => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+}
+const PMS_TALK = {
+  agreed: (other) => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
+  asked: (other) => ({ title: `${other}'s PM asks yours something`, help: 'Your PM sees none of it until you agree, once. The question is below and under "Needs you".' }),
+  not_agreed: (other) => ({ title: `${other}: only answers to your questions`, help: "Your PM does not see what their PM asks on its own until you agree, once." }),
+  stopped: (other) => ({ title: `${other}: stopped`, help: "Nothing goes between the two PMs, not even what is waiting to be sent." })
+};
+function OtherPerson({ person: { account, talk }, pending, actions }) {
+  const text = PMS_TALK[talk]?.(account);
+  if (!text) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { ...text, children: [
+    talk === "agreed" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Let our PMs talk: ${account}`, onClick: () => actions.stopPerson(account, false), children: "Let our PMs talk" }),
+    talk === "stopped" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Stop: ${account}`, onClick: () => actions.stopPerson(account, true), children: "Stop" })
+  ] });
+}
+function Replies({ question: { replies } }) {
+  if (replies.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "team-question-replies", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What was said" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-question-text", children: text })
+    ] }, id)) })
+  ] });
 }
 const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
 const ACTS = {
@@ -19913,6 +19945,9 @@ const ACTS = {
   questions_resumed: (who) => `${who} let the questions go on`,
   all_questions_stopped: (who) => `${who} stopped the questions in every project`,
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
+  person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
+  not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };
@@ -19924,22 +19959,37 @@ function recordText({ at, act, by, role, machine, with: other, own_computers: ow
   if (own) parts.push("between your computers");
   if (machine) parts.push(machine);
   if (spent) parts.push(spentText(spent));
-  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+  return { title: say(who, issue ? `#${issue}` : "", other ?? "the other side", ending), help: parts.join(" · ") };
 }
 function Record({ entries }) {
   const shown = entries.map(recordText).filter(Boolean);
   if (shown.length === 0) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Record", children: shown.map(({ title, help }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help }, index)) });
 }
+const filesText = (files, more) => `${files.join(", ")}${more ? ` and ${plural(more, "more file")}` : ""}`;
+function overlapText({ branch_here: here, issue_here: issue, same_issue: same, files, more_files: more }) {
+  const own = issue && !same ? `#${issue} here, on ${here},` : `${here} here`;
+  return `${same ? `${own} works on the same task` : `${own} changes the same files`}${files.length ? `: ${filesText(files, more)}` : ""}.`;
+}
 function People({ team }) {
   if (team.work.length === 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Nobody is working now", help: "Whoever starts an Issue shows up here, also when they show no more than that." });
   return team.work.map((work) => {
     const { title, help } = workText(work);
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-settings-person", children: work.person ?? "Unknown" }) }, work.issue);
+    const meets = (team.overlaps ?? []).filter(({ issue, machine }) => issue === work.issue && machine === work.machine);
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title,
+        help,
+        details: meets.map((one) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: overlapText(one) }, one.branch_here)),
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-settings-person", children: work.person ?? "Unknown" })
+      },
+      work.issue
+    );
   });
 }
 function questionsHelp(view) {
-  if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
+  if (!view.board_shared) return "Questions to other people travel through GitHub Discussions, and the messages between agents are not shared there. Your own computers ask each other once they are connected under System.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
 function OfferActions({ offer, pending, actions }) {
@@ -19994,7 +20044,7 @@ function OfferedWork({ view, pending, error, actions }) {
 }
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions } = view;
+  const { team, questions, people = [], unsent = [] } = view;
   const stale = team?.not_fresh ?? [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Connection", children: [
@@ -20040,7 +20090,24 @@ function View({ view, pending, error, actions, openSharing }) {
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
-      questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))
+      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }, person.account)),
+      unsent.map(({ question, to, issue, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: text,
+          help: `Not sent yet. Your PM wants to tell ${to}'s PM this${issue ? `, about #${issue}` : ""}. Answer under "Needs you".`
+        },
+        `${question}:${text}`
+      )),
+      questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: question.text,
+          help: questionText(question),
+          details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Replies, { question })
+        },
+        question.id
+      ))
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Record, { entries: view.record ?? [] })
   ] });

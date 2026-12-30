@@ -490,7 +490,7 @@ fn merged_branches(git_root: &Path, base: &str) -> Result<HashSet<String>, Strin
 
 /// `work/issue-<number>` or `work/issue-<number>-…`, as the cleanup of
 /// completed tasks reads it. Nothing else is guessed.
-fn issue_of_branch(branch: &str) -> Option<u64> {
+pub(crate) fn issue_of_branch(branch: &str) -> Option<u64> {
     let rest = branch.strip_prefix("work/issue-")?;
     let digits = rest.split('-').next()?;
     if !digits.chars().all(|digit| digit.is_ascii_digit()) {

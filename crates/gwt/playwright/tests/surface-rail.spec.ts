@@ -1051,7 +1051,7 @@ test.describe("Surface rail", () => {
         }));
       // Two panels draw their controls once gwt has answered.
       const answered = async (index: number) => {
-        if (settingsPanelIds[index] === "system") await expect(settings.getByLabel("Repository address")).toBeVisible();
+        if (settingsPanelIds[index] === "system") await expect(settings.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
         if (settingsPanelIds[index] === "team") await expect(settings.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
       };
       const desktop: string[] = [];

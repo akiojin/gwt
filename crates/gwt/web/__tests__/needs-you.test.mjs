@@ -435,3 +435,14 @@ test("earlier answers are found by their words, and older ones are shown on requ
   await type(find(".need-find"), "");
   assert.equal(asked(), undefined);
 });
+
+// SPEC decision-queue FR-031: gwt's own cards recommend nothing, and what a yes
+// brings with it stands on them all the same.
+test("a card without a recommendation still says what the answer means", async () => {
+  const ask = question("ask", { recommendation: null, reason: "Your PM answers, and that uses your plan.",
+    options: ["Let our PMs talk", "Not now"], confirms: { operation: "pm.team_question.person", params_sha256: "0" } });
+  const { card } = await page({ decisions: [ask] });
+  const text = card("ask").textContent;
+  assert.match(text, /What led to ask\./);
+  assert.match(text, /that uses your plan/);
+});
