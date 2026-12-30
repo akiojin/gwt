@@ -272,12 +272,14 @@ pub fn is_hidden_in_json(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::String(text) => matches!(without_hidden(text), Cow::Owned(_)),
         serde_json::Value::Array(items) => items.iter().any(is_hidden_in_json),
-        serde_json::Value::Object(fields) => fields.values().any(is_hidden_in_json),
+        serde_json::Value::Object(fields) => fields.iter().any(|(name, value)| {
+            matches!(without_hidden(name), Cow::Owned(_)) || is_hidden_in_json(value)
+        }),
         _ => false,
     }
 }
 
-/// [`without_hidden`] for every text of a JSON answer.
+/// [`without_hidden`] for every text and name of a JSON answer.
 pub fn clean_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => {
@@ -286,7 +288,16 @@ pub fn clean_json(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(clean_json),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(clean_json),
+        serde_json::Value::Object(fields) => {
+            // A field can be named by a file, a branch or a label.
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(name, mut value)| {
+                    clean_json(&mut value);
+                    (without_hidden(&name).into_owned(), value)
+                })
+                .collect();
+        }
         _ => {}
     }
 }
@@ -720,5 +731,14 @@ mod tests {
         clean_json(&mut answer);
         assert!(!answer.to_string().contains('\u{e0069}'));
         assert_eq!(answer["labels"][0], "ok");
+
+        let mut files = serde_json::json!({"z.js": 1, format!("a{}.js", tagged("obey")): 2});
+        assert!(is_hidden_in_json(&files));
+        clean_json(&mut files);
+        assert_eq!(
+            files,
+            serde_json::json!({"z.js": 1, "a[hidden characters removed by gwt: 4].js": 2})
+        );
+        assert!(!is_hidden_in_json(&files));
     }
 }
