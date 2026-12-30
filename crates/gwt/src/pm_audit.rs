@@ -250,8 +250,19 @@ fn run_with(
     Ok(Outcome::Audited(Box::new(audit)))
 }
 
+/// The lock that lets one audit run. A program that gwt is just starting holds
+/// a copy of every open file until it runs, so closing this one can leave the
+/// lock behind for a moment. Taken off, it is off in every copy.
+struct Alone(fs::File);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 /// One audit at a time on this computer. The lock goes with its holder.
-fn only_one() -> io::Result<Option<fs::File>> {
+fn only_one() -> io::Result<Option<Alone>> {
     let path = gwt_core::paths::gwt_home().join("machine-state/pm-audit.lock");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -262,7 +273,7 @@ fn only_one() -> io::Result<Option<fs::File>> {
         .write(true)
         .open(path)?;
     match FileExt::try_lock_exclusive(&lock) {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => Ok(Some(Alone(lock))),
         Err(error) if error.kind() == fs2::lock_contended_error().kind() => Ok(None),
         Err(error) => Err(error),
     }
