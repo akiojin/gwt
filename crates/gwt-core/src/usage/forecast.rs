@@ -3,8 +3,9 @@
 //!
 //! Nothing is read for this: every poll already brings the percent used of
 //! each limit. A few of those readings are kept, and the pace is how much the
-//! percent rose since the one about a fifth of the limit's length ago. The
-//! result is only shown. No launch, account or limit decision reads it.
+//! percent rose since the one about a fifth of the limit's length ago. No
+//! launch, account or limit decision reads it. It is shown, and a boost reads
+//! how much likely goes unused (the boost specification).
 
 use std::fs;
 use std::io;
@@ -90,11 +91,7 @@ impl UsagePace {
                 continue;
             };
             // At a limit that everything shares, the others say nothing.
-            let reached = account.limit_reached
-                || account.windows.iter().any(|window| {
-                    matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly)
-                        && window.used_percent >= 100.0
-                });
+            let reached = account.shared_limit_reached();
             let id = account.pool_account().to_string();
             // A reading from before the reset is of a limit that is over.
             let open = |window: &&mut UsageWindow| window.resets_at.is_some_and(|at| at > now);
@@ -115,6 +112,42 @@ impl UsagePace {
             }
         }
         changed
+    }
+
+    /// The most of `account`'s limit `kind` that is likely used by its reset.
+    /// `None` when that cannot be read: no limit of that kind, no time of its
+    /// reset, an old reading, or a limit that is reached already.
+    pub fn expected_use(
+        &self,
+        account: &ProviderUsage,
+        kind: WindowKind,
+        now: UtcTimestamp,
+    ) -> Option<ExpectedUse> {
+        let known = matches!(account.state, UsageState::Ok | UsageState::Stale { .. });
+        let at = account
+            .fetched_at
+            .filter(|_| known && !account.shared_limit_reached())?;
+        let window = account.windows.iter().find(|window| window.kind == kind)?;
+        let resets_at = window.resets_at.filter(|resets_at| *resets_at > now)?;
+        let minutes = window.length_minutes()?;
+        // Same place as in `record`: a limit nothing is used of has no track.
+        let track = self.limits.iter().find(|track| {
+            let moved = resets_at.signed_duration_since(track.resets_at).abs();
+            track.provider == account.provider
+                && track.account == account.pool_account()
+                && track.kind == kind
+                && track.minutes == minutes
+                && moved.whole_seconds() <= i64::from(minutes)
+        });
+        let Some(track) = track else {
+            let fresh = now.whole_seconds_since(at) <= span_secs(minutes) / 3;
+            return (fresh && window.used_percent <= 0.0).then_some(ExpectedUse::AtMost(0.0));
+        };
+        Some(match track.pace(window.used_percent, at, now)? {
+            Pace::Early => ExpectedUse::Early,
+            Pace::Idle => ExpectedUse::AtMost(window.used_percent),
+            Pace::Moving { most, .. } => ExpectedUse::AtMost(most.min(100.0) as f32),
+        })
     }
 
     /// Keep this reading where it is due. `None` when it cannot be placed
@@ -195,14 +228,18 @@ impl UsagePace {
     }
 }
 
+fn span_secs(minutes: u32) -> i64 {
+    (i64::from(minutes) * 60 / 5).min(LONGEST_SPAN_SECS)
+}
+
 impl Track {
     /// How long a stretch the pace is measured over.
     fn span_secs(&self) -> i64 {
-        (i64::from(self.minutes) * 60 / 5).min(LONGEST_SPAN_SECS)
+        span_secs(self.minutes)
     }
 
-    /// Where `used` percent, read at `at`, leads by the reset.
-    fn forecast(&self, used: f32, at: UtcTimestamp, now: UtcTimestamp) -> Option<UsageForecast> {
+    /// How fast this limit is used, from `used` percent read at `at`.
+    fn pace(&self, used: f32, at: UtcTimestamp, now: UtcTimestamp) -> Option<Pace> {
         let span = self.span_secs();
         let enough = span / 3;
         if used >= 100.0 || now.whole_seconds_since(at) > enough {
@@ -233,29 +270,64 @@ impl Track {
             }
         };
         if measured < enough {
-            return Some(UsageForecast::Early);
+            return Some(Pace::Early);
         }
         let rise = (used - before).max(0.0);
         // A rest says nothing of the pace after it.
         if measured >= span && rise < ROUNDING {
-            return Some(UsageForecast::Idle);
+            return Some(Pace::Idle);
         }
         let times = self.resets_at.whole_seconds_since(at) as f64 / measured as f64;
         let least = used + (rise - ROUNDING).max(0.0) * (1.0 - DRIFT) * times;
         let most = used + (rise + ROUNDING) * (1.0 + DRIFT) * times;
-        if most < 100.0 {
-            Some(UsageForecast::Lasts)
-        } else if least >= 100.0 {
-            let seconds = (100.0 - used) / rise * measured as f64;
-            let at = at.checked_add(Duration::seconds(seconds as i64))?;
-            // It passed while nothing was read, so the pace was another one.
-            (at > now).then_some(UsageForecast::Limit { at })
-        } else if measured < span {
-            Some(UsageForecast::Early)
-        } else {
-            Some(UsageForecast::Close)
+        if measured < span && least < 100.0 && most >= 100.0 {
+            return Some(Pace::Early);
+        }
+        Some(Pace::Moving {
+            least,
+            most,
+            left_secs: (100.0 - used) / rise * measured as f64,
+        })
+    }
+
+    /// Where `used` percent, read at `at`, leads by the reset.
+    fn forecast(&self, used: f32, at: UtcTimestamp, now: UtcTimestamp) -> Option<UsageForecast> {
+        match self.pace(used, at, now)? {
+            Pace::Early => Some(UsageForecast::Early),
+            Pace::Idle => Some(UsageForecast::Idle),
+            Pace::Moving { most, .. } if most < 100.0 => Some(UsageForecast::Lasts),
+            Pace::Moving { least, .. } if least < 100.0 => Some(UsageForecast::Close),
+            Pace::Moving { left_secs, .. } => {
+                let at = at.checked_add(Duration::seconds(left_secs as i64))?;
+                // It passed while nothing was read, so the pace was another one.
+                (at > now).then_some(UsageForecast::Limit { at })
+            }
         }
     }
+}
+
+/// How fast one limit is used.
+enum Pace {
+    /// Not measured for long enough.
+    Early,
+    /// Not used while it was measured.
+    Idle,
+    /// The least and the most percent that is used by the reset, and how long
+    /// until it is full.
+    Moving {
+        least: f64,
+        most: f64,
+        left_secs: f64,
+    },
+}
+
+/// The most of one limit that is likely used by its reset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExpectedUse {
+    /// Not measured for long enough to tell.
+    Early,
+    /// At most this percent, 100 when it is likely full.
+    AtMost(f32),
 }
 
 #[cfg(test)]
@@ -526,5 +598,70 @@ mod tests {
         let mut near = read(WindowKind::Weekly, 52.0, 7 * DAY + 40, 5 * DAY + 60);
         pace.observe(std::slice::from_mut(&mut near), t(5 * DAY + 60));
         assert_eq!(pace.limits[0].points.len(), kept);
+    }
+
+    fn expected(pace: &UsagePace, account: &ProviderUsage) -> Option<ExpectedUse> {
+        pace.expected_use(account, WindowKind::Weekly, account.fetched_at.unwrap())
+    }
+
+    /// Boost FR-002. What goes unused is said low, so the use is said high: the
+    /// same reading as "it lasts", with the rounding and the drift added.
+    #[test]
+    fn the_expected_use_is_the_high_end_of_the_pace() {
+        // 10 points a day, 40 % after 4 days, 3 days left.
+        let (pace, forecast) = week(&[10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(forecast, Some(UsageForecast::Lasts));
+        let Some(ExpectedUse::AtMost(most)) =
+            expected(&pace, &read(WindowKind::Weekly, 40.0, 7 * DAY, 4 * DAY))
+        else {
+            panic!("a measured pace has an expected use");
+        };
+        assert!((most - 76.3).abs() < 0.1, "{most}");
+    }
+
+    #[test]
+    fn a_limit_likely_full_is_expected_full_and_a_rest_keeps_what_is_used() {
+        let (pace, _) = week(&[20.0, 45.0, 70.0]);
+        assert_eq!(
+            expected(&pace, &read(WindowKind::Weekly, 70.0, 7 * DAY, 3 * DAY)),
+            Some(ExpectedUse::AtMost(100.0))
+        );
+        let (pace, _) = week(&[60.0, 80.0, 80.0, 80.0]);
+        assert_eq!(
+            expected(&pace, &read(WindowKind::Weekly, 80.0, 7 * DAY, 4 * DAY)),
+            Some(ExpectedUse::AtMost(80.0))
+        );
+    }
+
+    #[test]
+    fn nothing_is_expected_of_a_limit_that_cannot_be_read() {
+        let (pace, _) = week(&[10.0, 20.0, 30.0]);
+        let good = read(WindowKind::Weekly, 30.0, 7 * DAY, 3 * DAY);
+        assert!(expected(&pace, &good).is_some());
+        let mut reached = good.clone();
+        reached.limit_reached = true;
+        let mut no_reset = good.clone();
+        no_reset.windows[0].resets_at = None;
+        let mut off = good.clone();
+        off.state = UsageState::Disabled;
+        for account in [reached, no_reset, off] {
+            assert_eq!(expected(&pace, &account), None, "{account:?}");
+        }
+        assert_eq!(
+            pace.expected_use(&good, WindowKind::Weekly, t(3 * DAY + 9 * HOUR)),
+            None,
+            "an old reading"
+        );
+        let early = read(WindowKind::Weekly, 2.0, 7 * DAY, 2 * HOUR);
+        let mut pace = UsagePace::default();
+        pace.observe(&mut [early.clone()], t(2 * HOUR));
+        assert_eq!(expected(&pace, &early), Some(ExpectedUse::Early));
+        let unused = read(WindowKind::Weekly, 0.0, 7 * DAY, 2 * DAY);
+        assert_eq!(
+            expected(&UsagePace::default(), &unused),
+            Some(ExpectedUse::AtMost(0.0))
+        );
+        // Used, but nothing was kept of it yet.
+        assert_eq!(expected(&UsagePace::default(), &good), None);
     }
 }
