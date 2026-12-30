@@ -31,13 +31,13 @@ const TEST_WORKFLOW: &str = "test.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
 /// The workflows that run post-merge CI on a develop push (Issue #5169).
 const POST_MERGE_CALLERS: &[&str] = &["test.yml", "lint.yml", "build.yml"];
-/// `(release.yml job, workflow it calls, whether the candidate waits for it)`
+/// `(release.yml job, workflow it calls)`
 /// (pr-ci-throughput FR-024): the three that a develop push runs through the
 /// release run, so a candidate is published only from a tree that passed.
-const CANDIDATE_CHECKS: &[(&str, &str, bool)] = &[
-    ("verify-build", "build.yml", true),
-    ("verify-test", "test.yml", true),
-    ("verify-lint", "lint.yml", false),
+const CANDIDATE_CHECKS: &[(&str, &str)] = &[
+    ("verify-build", "build.yml"),
+    ("verify-test", "test.yml"),
+    ("verify-lint", "lint.yml"),
 ];
 /// FR-023: true for every event but a pull request to develop.
 const NOT_A_DEVELOP_PULL_REQUEST: &str = "github.base_ref != 'develop'";
@@ -576,9 +576,9 @@ fn required_ci_workflows_run_on_develop_pushes() {
     let release = workflow(RELEASE_WORKFLOW);
     for name in POST_MERGE_CALLERS {
         let doc = workflow(name);
-        let (id, _, _) = CANDIDATE_CHECKS
+        let (id, _) = CANDIDATE_CHECKS
             .iter()
-            .find(|(_, file, _)| file == name)
+            .find(|(_, file)| file == name)
             .unwrap();
         assert!(
             triggers(&doc).get("push").is_none() && triggers(&doc).get("workflow_call").is_some(),
@@ -618,9 +618,9 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
         assert!(needs(upload).iter().any(|need| need == build));
     }
     let mut groups = Vec::new();
-    for (id, file, blocks) in CANDIDATE_CHECKS {
+    for (id, file) in CANDIDATE_CHECKS {
         let check = job(&release, id);
-        if *blocks {
+        if *id != "verify-lint" {
             assert_eq!(
                 condition(check),
                 "needs.create-tag.outputs.prerelease == 'true'"
@@ -641,11 +641,8 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
             Some("read"),
             "{id}: the checks must not inherit the release run's write access"
         );
-        assert_eq!(
-            gate.contains(&format!("needs.{id}.result == 'success'")),
-            *blocks
-        );
-        assert_eq!(needs(upload).iter().any(|need| need == id), *blocks);
+        assert!(gate.contains(&format!("needs.{id}.result == 'success'")));
+        assert!(needs(upload).iter().any(|need| need == id));
 
         // Called workflows share the caller's `github.workflow`. Without a
         // literal of their own they would cancel each other's pending run.

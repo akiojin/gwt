@@ -464,12 +464,13 @@ fn the_dmg_job_packages_the_binaries_build_gwt_built() {
 fn a_failed_candidate_is_not_sent_to_apple() {
     let workflow = release_workflow();
     let dmg = release_job(&workflow, "build-dmg");
-    assert!(dmg.contains("needs: [create-tag, build-gwt, verify-build, verify-test]"));
+    assert!(dmg.contains("needs: [create-tag, build-gwt, verify-build, verify-test, verify-lint]"));
     let upload = workflow.split("\n  upload-release:\n").nth(1).unwrap();
     // The very checks without which upload-release publishes nothing. A formal
     // release has none of them here, and goes on.
     let checks = "(needs.create-tag.outputs.prerelease != 'true' ||
-      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}";
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success' &&
+      needs.verify-lint.result == 'success')) }}";
     assert!(dmg.contains(checks) && upload.contains(checks));
     assert!(dmg.contains("${{ !cancelled() &&"));
 }

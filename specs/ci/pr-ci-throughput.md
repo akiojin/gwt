@@ -2,7 +2,7 @@
 id: pr-ci-throughput
 title: PR CI の所要時間短縮 — 全作業の着地律速の解消
 area: ci
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on: []
@@ -97,7 +97,7 @@ v1 で未転記だった原典の有限スライス（原文のまま。文中�
 develop 向け PR の検査を絞り、残りを先行版の前に置く（本 Issue の有限スライス。実測は 2026-12-24 採取）:
 
 - **FR-023**: develop 向けの pull request では、次の検査だけを実行する。(1) `Clippy & Rustfmt`（Linux の Clippy、Windows 向けのコードの Clippy（FR-029）、deny rule、リリース手順、仕様検査を含む）。(2) `Cargo Deny (advisories + sources)`。(3) `coverage / Rust Coverage`（workspace の全テストの実行と、行カバレッジの基準）。(4) `Test (Python runner)`。(5) `Test (Frontend + WebView E2E)`。依存部品の自動更新（dependabot）の PR では、`Check (Windows)` も実行する。残りの required check は、同じ名前のまま skipped で報告する。required context の名前と件数、branch protection、coverage の基準は変えない。main 向けの pull request と `merge_group` では、止める力を持つ検査をすべて実行する（FR-030・FR-031）。この省略は、FR-002 の「全テスト棚卸しの保持」と Issue #4119 の契約に対する例外とする。Rust の全テストは (3) が実行するため、develop 向け PR でも棚卸しは欠けない。
-- **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build と Test のすべてが成功するまで、先行版を公開しない。Lint の失敗は公開を止めず、Issue で知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop 向けの pull request と `merge_group` だけで実行し、develop への push と毎日の実行では測らない（同じテストは、先行版の前の Test がマージ後のツリーで実行する）。
+- **FR-024**: Build・Test・Lint の各 workflow は、develop への push では Release workflow の中から、先行版ごとに 1 回、マージ後のツリーで実行する。Build・Test・Lint のすべてが成功するまで、先行版を公開しない。失敗は Issue でも知らせる。検査に落ちた push の変更は、次に合格した先行版にまとめて入る。coverage は develop 向けの pull request と `merge_group` だけで実行し、develop への push と毎日の実行では測らない（同じテストは、先行版の前の Test がマージ後のツリーで実行する）。
 - **FR-025**: `coverage / Rust Coverage` は、ビルド、workspace の全テストの実行、行カバレッジの 2 つの基準の判定を、1 つの job で行う。分割して集計用の job を別に持つ形にはしない。基準、対象の範囲、全テストの棚卸しは変えない。
 - **FR-026**: develop 向けの pull request では、変更ファイルから影響が及ばないと判定できる次の作業を省く。(1) Python の索引 runner、CI のスクリプト、workflow のどれも変えない変更では、`Test (Python runner)`。(2) 画面のファイルとその試験の道具を変えない変更では、`Test (Frontend + WebView E2E)` の中の画面付きブラウザー試験。同じ job の他のテストは実行する。画面付きブラウザー試験を実行する場合、develop 向けの pull request では全ケースを暗い配色で 1 回、2 分割で並行に実行する。明るい配色を含む両方の配色は、先行版の公開の前、main 向けの pull request、本文で証拠（`Headed Evidence: CI`）を求めた pull request で実行する。判定に失敗した場合と変更の一覧が空の場合は、省かない。
 - **FR-027**: Rust の整形、rustdoc の警告、Markdown の書式は検査しない。CI、pre-push hook、`verify.plan` が導く必須の検証のどこにも置かない。これらは動作の誤りも、安全の問題も見つけない。検査を一部だけに残すと、別の変更が残した書式で、関係のない変更が止まる。`Clippy & Rustfmt` は required context の名前なので変えず、Clippy、使われていない依存、deny rule、リリース手順、hook の契約、仕様の検査を続ける。変更した文書に対するローカルの Markdown の確認は、文書だけの変更の検証として残してよい。
@@ -106,7 +106,7 @@ develop 向け PR の検査を絞り、残りを先行版の前に置く（本 I
 
 流れる検査は必ず止める（2026-12-30 のオーナーの指示。実測は同日採取）:
 
-- **FR-030**: CI で実行する検査は、失敗したら変更のマージか先行版の公開を止める。止める力を持たない検査は実行しない。検査でない仕事（リリースの組み立て、cache の準備、失敗を Issue で知らせる仕事など）は、この定めの対象にしない。次の物は実行をやめる。(1) `Flake detection (changed test targets)`（FR-005〜FR-008）。(2) CI の `Commit Message Lint`。コミットの文は、手元の commit-msg hook が検査する。(3) 毎晩の検査のすべて（`nightly.yml`）。(4) 毎日と develop push の coverage の計測、外部のサービスへの送信。(5) `Clippy (Windows)`。FR-029 が同じ検査をマージの前に行う。(6) 合否を見ない計測（build profile の比較、音声認識の正確さの比較）。(7) 公式インストーラーの週次の確認。必要な時に手で動かす。(1) と (2) は branch protection の必須の一覧に名前が残っているため、設定から外れるまで、実行しない job を同じ名前で残す。名前だけの job を先に消すと、すべての PR が報告されない検査を待って止まる。安全の検査（秘密の検出、依存部品の脆弱性、署名と公証の確かめ）は、この定めで消したり弱めたりしない。先行版ごとに実行する Lint の job（`Cargo Deny`、`Clippy (macOS)`、`Clippy & Rustfmt`）は、FR-024 のとおり公開を止めないため、止める形に変えるまでの間の例外とする。
+- **FR-030**: CI で実行する検査は、失敗したら変更のマージか先行版の公開を止める。止める力を持たない検査は実行しない。検査でない仕事（リリースの組み立て、cache の準備、失敗を Issue で知らせる仕事など）は、この定めの対象にしない。次の物は実行をやめる。(1) `Flake detection (changed test targets)`（FR-005〜FR-008）。(2) CI の `Commit Message Lint`。コミットの文は、手元の commit-msg hook が検査する。(3) 毎晩の検査のすべて（`nightly.yml`）。(4) 毎日と develop push の coverage の計測、外部のサービスへの送信。(5) `Clippy (Windows)`。FR-029 が同じ検査をマージの前に行う。(6) 合否を見ない計測（build profile の比較、音声認識の正確さの比較）。(7) 公式インストーラーの週次の確認。必要な時に手で動かす。(1) と (2) は branch protection の必須の一覧に名前が残っているため、設定から外れるまで、実行しない job を同じ名前で残す。名前だけの job を先に消すと、すべての PR が報告されない検査を待って止まる。安全の検査（秘密の検出、依存部品の脆弱性、署名と公証の確かめ）は、この定めで消したり弱めたりしない。
 - **FR-031**: 毎晩の検査のうち、製品の不具合を見つける力を持ち、短く、安定している 2 つは、先行版の公開を止める必須の検査にする。(1) 実 E5 モデルを使う Windows の索引と検索の end-to-end。`Test (Rust, Windows)` の一部として実行する。(2) 検索の経路の時間の上限。`Test (Python runner)` の中で実行する。どちらも、main 向けの pull request でも実行し、develop 向けの pull request では実行しない。`Test (Python runner)` の中の実モデルの確認は、変更を選ばず実行し、失敗を見逃さない。
 
 ## 受け入れ基準
@@ -145,7 +145,7 @@ v1 で未転記だった原典の Acceptance（子 Issue #5566・#5599 の節と
 develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Acceptance:
 
 - **AC-025**: 契約テストが、develop 向け PR で実行する job の一覧と、省略の条件が develop 向け PR だけに当たることを固定する。必須の context は、すべて job の名前として残る。（検証方法：`ci_concurrency_contract_test`）
-- **AC-026**: 契約テストが、先行版の公開が Build と Test の成功を条件にし、検査の成果物が配布物に混ざらないことを固定する。着地後の先行版の実行で、検査の成功の後に公開されることを確かめる。（検証方法：`ci_concurrency_contract_test` と、着地後の Release の実行結果）
+- **AC-026**: 契約テストが、先行版の公開が Build・Test・Lint の成功を条件にし、検査の成果物が配布物に混ざらないことを固定する。着地後の先行版の実行で、検査の成功の後に公開されることを確かめる。（検証方法：`ci_concurrency_contract_test` と、着地後の Release の実行結果）
 - **AC-027**: 着地の前後で、develop 向け PR 1 本の job の数、実行時間の合計、最初の job の作成から required check の完了までの時間を記録する。（検証方法：Issue #5170 の実測の記録）
 - **AC-028**: 契約テストが、coverage の job が 1 つで、基準の判定に省略の条件が付かないことを固定する。（検証方法：`ci_pre_pr_contract_test`）
 - **AC-029**: 判定のテストが、画面だけ、Rust だけ、CI だけ、空の一覧のそれぞれで省く作業を固定し、契約テストが、省略の条件が develop 向けの pull request だけに当たり、判定の失敗では省かないことを固定する。（検証方法：`scripts/test_ci_changed_surface.py`、`ci_concurrency_contract_test`、`frontend_e2e_workflow_contract_test`）
@@ -192,3 +192,4 @@ develop 向け PR の検査を絞るスライス（FR-023・FR-024）の Accepta
 - v7 r1（2026-12-25、#5170）：意味変更。写真の判定を待つ所を、画面の試験から分けた（FR-028、AC-031）。待ち時間 12 分を過ぎると、判定の対象だった証拠ごと画面の試験をやり直すことになり、画面の pull request が何本も止まったためである。合格の条件は変えていない。
 - v8 r1（2026-12-27、#5170）：意味変更。develop 向け PR の必須の検査に、Windows 向けのコードの Clippy を足した（FR-029、AC-032、FR-023 と振る舞いの該当の語、設計 1 項）。根拠：1 日で 8 つの先行版が、マージの後に見つかる同じ種類の誤りで落ちた実測。
 - v9 r1（2026-12-30、#5170）：意味変更。失敗しても何も止めない検査を流さない定めを加え、毎晩の検査のうち 2 つを先行版の公開の条件へ移した（FR-030・FR-031、AC-033・AC-034、FR-023・FR-024・FR-029 と振る舞い・用語の該当の語、設計 1 項）。FR-005〜FR-008 は、番号と文面を残して終わりとした。FR-002 と AC-009 の「観測専用の計測を nightly へ移す」は、FR-030 が置き換える。根拠：オーナーの指示（「ワークフローでは、必須ではないものを実行する意味はないと思っています。」）と、2026-12-30 の実測。
+- v10 r1（2026-12-30、#5170）：意味変更。先行版の公開の条件に Lint の成功を加えた（FR-024・AC-026、FR-030 の例外を外した）。Mac だけの Clippy と、マージ後の依存部品の検査が落ちても、先行版が公開されていたためである。直近の 40 回のうち 36 回で Lint が最後に終わり、待つ時間は中央値で約 4 分延びる。
