@@ -57,6 +57,26 @@ impl StartByHandAsk {
     }
 }
 
+/// A short name for work that belongs to no task: the first line of what a
+/// person asked for (launch-wizard FR-197). An agent cannot name it, because
+/// gwt keeps no record of such work that an agent may write to.
+pub(crate) fn work_name(request: &str) -> Option<String> {
+    const LONGEST: usize = 60;
+    let line = request
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ', '\t']))
+        .find(|line| !line.trim().is_empty())?;
+    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= LONGEST {
+        return Some(words);
+    }
+    let start: String = words.chars().take(LONGEST - 1).collect();
+    // Not in the middle of a word, where a space is near.
+    let end = start.rfind(' ').filter(|at| at * 2 > start.len());
+    let start = start[..end.unwrap_or(start.len())].trim_end();
+    Some(format!("{start}…"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StartByHandTool {
     /// `None` is gwt's own choice.
@@ -123,6 +143,26 @@ mod tests {
             docker: false,
             from_queue: false,
         }
+    }
+
+    #[test]
+    fn one_off_work_is_named_after_the_first_line_of_the_request() {
+        for (request, name) in [
+            (
+                "Look at the updates\nand the logs",
+                Some("Look at the updates"),
+            ),
+            ("\n\n ## 仕様を1つずつ  読む\n", Some("仕様を1つずつ 読む")),
+            (
+                "Read every specification in the repository and tell me which ones disagree",
+                Some("Read every specification in the repository and tell me…"),
+            ),
+            (" \n##\n", None),
+        ] {
+            assert_eq!(work_name(request).as_deref(), name);
+        }
+        let long = work_name(&"字".repeat(61)).unwrap();
+        assert_eq!(long, format!("{}…", "字".repeat(59)));
     }
 
     #[test]

@@ -520,6 +520,9 @@ pub struct LaunchConfig {
     /// Long initial task materialized as a file after worktree resolution.
     /// Retained separately from argv so launch provenance still sees its skill.
     pub pending_initial_prompt: Option<String>,
+    /// The name of work that has no Issue: the start of what a person asked for.
+    #[serde(default)]
+    pub purpose: Option<String>,
     pub env_vars: HashMap<String, String>,
     pub codex_auth_root: Option<crate::CodexAuthRoot>,
     pub remove_env: Vec<String>,
@@ -1320,6 +1323,7 @@ impl AgentLaunchBuilder {
             command: runner.executable,
             args,
             pending_initial_prompt: None,
+            purpose: None,
             codex_auth_root: None,
             env_vars,
             remove_env: Vec::new(),

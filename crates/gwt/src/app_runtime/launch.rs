@@ -848,6 +848,7 @@ impl AppRuntime {
                         .as_ref()
                         .and_then(|prepared| prepared.purpose_title.clone())
                 })
+                .or_else(|| config.purpose.clone())
         };
         let tab = self
             .tab_mut(tab_id)

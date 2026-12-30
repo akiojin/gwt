@@ -129,6 +129,15 @@ pub(super) const STOP_REMINDER_SHORT: &str = "Board Post Reminder (Stop): the ag
 Board recently; no additional completed-status post is required before stopping. If Work \
 current state changed, update it with a `workspace.update` JSON envelope and `params.purpose` for Agent/window title bars.";
 
+/// Work that a person started without an Issue (launch-wizard FR-197).
+pub(super) const NO_RECORD_REMINDER: &str = "This work has no Issue. gwt has named it already and \
+keeps no Work record for it, so `pane.name`, `workspace.ensure` and `workspace.update` are always \
+refused here. Do not run them, and do not report that as a problem.";
+
+pub(super) const NO_RECORD_STOP_REMINDER: &str = "Board Post Reminder (Stop): the agent is \
+stopping. If other agents need its result, prompt it to post what it completed to the shared \
+Board with a `board.post` JSON envelope.";
+
 pub(super) const AUTONOMOUS_STOP_REMINDER: &str = "Board Post Reminder (Stop, autonomous): \
 Do not stop to wait for a PM reply on a reversible, in-scope decision. Record \
 `PM default ruling (override available): <choice and rationale>` on the Board and continue. \

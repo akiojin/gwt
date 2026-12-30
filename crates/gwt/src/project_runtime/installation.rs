@@ -4146,6 +4146,7 @@ pub(crate) fn prepare_owner_agent_admission(
             input.issue_link_cache_dir,
         )
         .map_err(|error| error.to_string())?
+        .or_else(|| config.purpose.clone())
     };
     let is_pm = config
         .working_dir
