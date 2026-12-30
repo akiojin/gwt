@@ -17,6 +17,8 @@ use crate::{
 };
 
 pub(crate) mod endings;
+pub(crate) mod history;
+pub mod levels;
 pub mod merges;
 pub mod timing;
 
@@ -226,7 +228,11 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         .rev()
         .filter(|line| line.issue_number == issue_number)
         .find_map(|line| match line.event {
-            Event::Started { tool, .. } => Some(tool),
+            // Work on the key of another company is that company's, also after
+            // the key was turned off.
+            Event::Started { tool, model, .. } => Some(
+                crate::execution_environments::companies::tool_that_worked(&tool, model.as_deref()),
+            ),
             _ => None,
         })
 }
@@ -390,16 +396,21 @@ pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    let gave_up = issues_given_up(project_root)?;
+    Ok(rows(&lines, &gave_up))
+}
+
+/// The Issues whose work used every attempt.
+fn issues_given_up(project_root: &Path) -> io::Result<Vec<u64>> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
     let limit = prefs.autonomous_tuning.max_attempts;
-    let gave_up: Vec<u64> = prefs
+    Ok(prefs
         .autonomous_records
         .iter()
         .filter(|record| record.attempts >= limit)
         .map(|record| record.issue_number)
-        .collect();
-    Ok(rows(&lines, &gave_up))
+        .collect())
 }
 
 #[derive(Default)]
@@ -459,6 +470,11 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                 limited,
                 ..
             } => {
+                // Another company's work is not counted for Claude Code.
+                let tool = &crate::execution_environments::companies::tool_that_worked(
+                    tool,
+                    model.as_deref(),
+                );
                 let worker = Worker {
                     tool: tool.clone(),
                     model: model.clone(),
@@ -597,6 +613,17 @@ mod tests {
             row.gave_up,
             row.median_minutes,
         )
+    }
+
+    #[test]
+    fn work_that_went_on_with_another_company_counts_for_it_alone() {
+        let mut by_glm = with(started(1, 5, "claude"), false, &["claude"]);
+        if let Event::Started { model, .. } = &mut by_glm.event {
+            *model = Some("glm-5.4".into());
+        }
+        let rows = rows(&[started(1, 0, "claude"), by_glm, landed(1, 9)], &[]);
+        assert_eq!(row(&rows, "company-zai"), (1, 1, 0, 0, Some(9)));
+        assert_eq!(row(&rows, "claude").0, 0);
     }
 
     /// launch-resolver AC-015: a result belongs to the tool, model and kind,

@@ -4988,6 +4988,13 @@ impl OwnerState {
                     return;
                 }
             }
+            // The page lays a pane out anew as it stops. A pane that is going, or
+            // gone, has no size left to change, and nobody is to be told so.
+            OwnerCommand::Resize { id, .. }
+                if !self.runtimes.contains_key(&id) || self.closing.contains_key(&id) =>
+            {
+                Ok(json!({"ok":true}))
+            }
             OwnerCommand::Resize {
                 id,
                 incarnation,
@@ -11808,6 +11815,7 @@ impl OwnerState {
         if progress || event.source_event.as_deref() == Some("Stop") {
             self.account_turn_was_heard(&id);
         }
+        self.account_input_was_told(&id, event.source_event.as_deref());
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
@@ -12497,6 +12505,9 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
@@ -12504,6 +12515,7 @@ impl OwnerState {
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 hook_state: runtime.hook_status,
                 cli: runtime
                     .agent
@@ -13119,12 +13131,16 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
                 window_id: &id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 has_agent_session: runtime.agent.is_some(),
                 is_pm,
                 raw_status,
@@ -17912,6 +17928,43 @@ mod tests {
             matches!(result, Ok(Err(error)) if error.code == crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch),
             "an unbound readiness request must receive an explicit owner refusal"
         );
+    }
+
+    #[test]
+    fn a_pane_that_is_stopping_or_gone_takes_a_resize_without_a_complaint() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _receiver, _handle) = owner_fixture(root.path());
+        state.closing.insert(
+            "stopping".into(),
+            ClosingRuntime {
+                incarnation: 3,
+                pm_worktree: false,
+                held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
+            },
+        );
+        let mut answer = |command| {
+            let (reply, mut answer) = oneshot::channel();
+            state.request(request(command), reply);
+            answer.try_recv().expect("answered at once")
+        };
+        for id in ["stopping", "gone"] {
+            let resize = OwnerCommand::Resize {
+                id: id.into(),
+                incarnation: 3,
+                cols: 90,
+                rows: 30,
+            };
+            assert!(answer(resize).is_ok(), "{id}");
+        }
+        // What a person typed is never dropped in silence.
+        let typed = OwnerCommand::Input {
+            id: "gone".into(),
+            incarnation: 3,
+            data: b"x".to_vec(),
+        };
+        assert!(answer(typed).is_err());
     }
 
     #[test]

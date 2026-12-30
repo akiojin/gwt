@@ -4,9 +4,10 @@
 //! by the terminal's gwtd on its behalf (see [`crate::terminal_gwtd`]).
 //!
 //! Account-level usage is sourced here:
-//! - Codex: local rollout files (always allowed when enabled).
+//! - Codex: local rollout files (always allowed when enabled), and what Codex
+//!   itself answers when those are old, asked at most every `ASK_AGAIN_SECS`.
 //! - Claude: what Claude Code itself answers to `/usage`, opt-in and asked at
-//!   most every `CLAUDE_MIN_FETCH_SECS`; the last successful result is cached
+//!   most every `ASK_AGAIN_SECS`; the last successful result is cached
 //!   in between so the UI keeps showing the value (with staleness applied).
 //!
 //! Per-session rows are gathered by [`collect_sessions`], which enumerates the
@@ -17,24 +18,27 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gwt_agent::{AgentId, AgentStatus};
+use gwt_agent::{model_connection::OtherCompany, AgentId, AgentStatus};
 use gwt_config::{usage_config::UsageConfig, Settings};
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
     forecast::{usage_pace_path, UsagePace},
-    state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
-    ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
+    state::{age_secs, apply_staleness, may_ask_again, DEFAULT_STALE_AFTER_SECS},
+    zai, ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
     UsageSnapshot, UsageState, WindowKind,
 };
 use time::Duration as SignedDuration;
 
+use crate::execution_environments::model_servers;
+use crate::github_apps::keys::{OsSecretStore, SecretStore};
+
 #[path = "usage_collection_sources.rs"]
 mod sources;
 
-/// Base polling cadence. Codex (local) refreshes every tick; Claude is further
-/// gated by [`should_fetch_claude`].
+/// Base polling cadence. What Codex wrote on this computer is read every tick;
+/// a tool is asked only as often as [`may_ask_again`] lets it.
 pub const TICK_SECS: u64 = 30;
 
 /// Consumption aggregation scans many local files, so it is recomputed at most
@@ -173,6 +177,9 @@ struct AccountState {
     codex_account_id: Option<String>,
     codex_auth_observed: bool,
     codex_authenticated_at: Option<UtcTimestamp>,
+    /// What Codex itself last said is left of the plan, and when.
+    codex_answer: Option<(codex::CodexAccount, UtcTimestamp)>,
+    last_codex_ask: Option<UtcTimestamp>,
     claude_account_id: Option<String>,
     /// The name of the plan, asked for once per sign-in.
     claude_plan: Option<String>,
@@ -204,6 +211,11 @@ pub struct Poller {
     primary: AccountState,
     /// Issue #7841: the other pool accounts, by pool account id.
     pool: HashMap<String, AccountState>,
+    /// What is left on the plans of other companies' keys, by the id of the
+    /// key's row, with the time Z.ai was asked.
+    plans: HashMap<String, (UtcTimestamp, ProviderUsage)>,
+    /// What is left of the Google plan, with the time Antigravity CLI was asked.
+    google: Option<(UtcTimestamp, ProviderUsage)>,
     /// Which account ran each Codex conversation that a pool account with its
     /// own home had a part in. Account homes share `sessions/`, so what the
     /// rollouts say is attributed here.
@@ -216,6 +228,8 @@ pub struct Poller {
     /// What the forecasts are measured from, once it was read.
     pace: Option<UsagePace>,
 }
+
+const GOOGLE_ASK_AGAIN_AFTER: SignedDuration = SignedDuration::minutes(5);
 
 /// No official usage source exists for this provider yet (Issue #7841 AC-2).
 const NO_OFFICIAL_USAGE_SOURCE: &str = "no official usage source";
@@ -243,17 +257,19 @@ fn default_account_id(
 }
 
 /// The rows Issues' quota handling and `issue.monitor.status` read: the
-/// default home's Codex and Claude rows, as before accounts were pooled. A
-/// forecast is for people, so none of them sees it (FR-055).
+/// default home's Codex and Claude rows, as before accounts were pooled, and the
+/// plans of other companies' keys (tools-and-accounts FR-044) and of Google
+/// (FR-050). A forecast is for people, so none of them sees it (FR-055).
 pub fn monitor_rows(accounts: &[ProviderUsage]) -> Vec<ProviderUsage> {
     let mut seen = HashSet::new();
     accounts
         .iter()
         .filter(|account| {
-            matches!(
+            let of_a_tool = matches!(
                 account.provider,
-                UsageProvider::Codex | UsageProvider::ClaudeCode
-            ) && seen.insert(account.provider)
+                UsageProvider::Codex | UsageProvider::ClaudeCode | UsageProvider::Antigravity
+            );
+            account.provider == UsageProvider::ZAi || of_a_tool && seen.insert(account.provider)
         })
         .cloned()
         .map(|mut account| {
@@ -332,13 +348,30 @@ fn codex_ran(
     }
 }
 
-/// One Codex account's row from what `ran` says is its own.
+/// How a Codex account is asked for its limits: with its `CODEX_HOME`.
+type AskCodex = fn(&std::path::Path) -> Option<codex::CodexAccount>;
+
+/// Whether Codex is to be asked, because the numbers at hand are old or a
+/// limit has started again since. While its sessions run they write new ones.
+fn codex_is_to_be_asked(row: &ProviderUsage, now: UtcTimestamp) -> bool {
+    may_ask_again(row.fetched_at, now)
+        || row
+            .windows
+            .iter()
+            .any(|window| window.resets_at.is_some_and(|at| at <= now))
+}
+
+/// One Codex account's row from what `ran` says is its own, or from what
+/// Codex answers when that is old.
+#[allow(clippy::too_many_arguments)]
 fn codex_row(
     transcripts: &mut UsageCache,
     state: &mut AccountState,
     home: &std::path::Path,
     ran: impl Fn(&std::path::Path, Option<UtcTimestamp>) -> bool,
+    ask: AskCodex,
     now: UtcTimestamp,
+    force: bool,
 ) -> (ProviderUsage, bool) {
     let identity = codex::read_auth_account_identity(home);
     let changed = !state.codex_auth_observed || state.codex_account_id != identity;
@@ -350,8 +383,33 @@ fn codex_row(
         };
         state.codex_account_id = identity;
         state.codex_auth_observed = true;
+        state.codex_answer = None;
+        state.last_codex_ask = None;
     }
-    let account = transcripts.codex_account_matching(home, now, state.codex_authenticated_at, ran);
+    let mut read = |state: &AccountState| {
+        transcripts.codex_account_matching(
+            home,
+            now,
+            state.codex_authenticated_at,
+            state.codex_answer.clone(),
+            &ran,
+        )
+    };
+    let mut account = read(state);
+    if state.codex_account_id.is_some()
+        && account.account_id == state.codex_account_id
+        && (force
+            || may_ask_again(state.last_codex_ask, now) && codex_is_to_be_asked(&account, now))
+    {
+        state.last_codex_ask = Some(now);
+        // Whoever signed in meanwhile, the next read says whose row this is.
+        if let Some(limits) = ask(home) {
+            if codex::read_auth_account_identity(home) == state.codex_account_id {
+                state.codex_answer = Some((limits, now));
+            }
+        }
+        account = read(state);
+    }
     if account.account_id != state.codex_account_id {
         // The auth file changed during collection. Publish identity only;
         // the next tick will establish the new observation boundary.
@@ -392,7 +450,7 @@ fn claude_row(
     force: bool,
 ) -> (ProviderUsage, bool) {
     let mut changed = state.observe_claude_identity(claude::read_profile_account_identity(home));
-    if !force && !should_fetch_claude(state.last_claude_fetch, now) {
+    if !force && !may_ask_again(state.last_claude_fetch, now) {
         // Asked a moment ago: reuse the cached value with staleness.
         let nothing = ProviderUsage {
             account_id: state.claude_account_id.clone(),
@@ -572,7 +630,7 @@ impl Poller {
         for account in &mut accounts {
             account.pool_account_id = Some(default_account_id(&store, account.provider));
         }
-        let providers = providers
+        let mut providers: Vec<_> = providers
             .into_iter()
             .map(|mut descriptor| {
                 descriptor.default_account_id =
@@ -581,6 +639,12 @@ impl Poller {
             })
             .collect();
         accounts.extend(self.pool_accounts(&config, &store, now, force));
+        let plans = self
+            .company_plans(&OsSecretStore::MODEL_KEYS, now, force)
+            .await;
+        // Z.ai is no tool of gwt, so it is named only where there is a key.
+        providers.extend(plans.first().map(sources::of_zai));
+        accounts.extend(plans);
         gwt_core::usage::account_limits::attach_account_limits(
             &mut accounts,
             &gwt_core::usage::account_limits::read_account_limits(
@@ -660,7 +724,9 @@ impl Poller {
                         state,
                         &home,
                         |rollout, at| codex_ran(owners, Some(&account.id), rollout, at),
+                        crate::account_homes::ask_codex_limits,
                         now,
+                        force,
                     )
                     .0
                 }
@@ -691,6 +757,58 @@ impl Poller {
             rows.push(row);
         }
         self.pool.retain(|id, _| kept.contains(id));
+        rows
+    }
+
+    /// One row for every key of Z.ai: what is left of its plan
+    /// (tools-and-accounts FR-044).
+    async fn company_plans(
+        &mut self,
+        keys: &dyn SecretStore,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> Vec<ProviderUsage> {
+        let servers = model_servers::list().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the keys of other companies could not be read");
+            Vec::new()
+        });
+        let mut plans = std::mem::take(&mut self.plans);
+        let mut rows = Vec::new();
+        for server in &servers {
+            if server.other_company() != Some(OtherCompany::ZAi) {
+                continue;
+            }
+            let before = plans.remove(&server.id);
+            // A replaced key has a row of its own again.
+            let label = server
+                .key_end
+                .as_ref()
+                .map(|end| format!("API key ••••{end}"));
+            let before = before.filter(|(_, row)| row.account_label == label);
+            let asked = before.as_ref().map(|(asked, _)| *asked);
+            if !force && !may_ask_again(asked, now) {
+                let (asked, row) = before.expect("a plan that was asked about");
+                rows.push(serve_cached_or(&Some(row.clone()), now, row.clone()));
+                self.plans.insert(server.id.clone(), (asked, row));
+                continue;
+            }
+            let plan = match model_servers::key_of(keys, server) {
+                Ok(Some(key)) => zai::ask(&model_servers::quota_url(), &key).await,
+                _ => zai::KeyPlan::Unclear("no credentials"),
+            };
+            let unclear = matches!(plan, zai::KeyPlan::Unclear(_));
+            let fresh = ProviderUsage {
+                account_label: label,
+                ..zai::usage_row(&server.id, plan, now)
+            };
+            let before = before.map(|(_, row)| row);
+            rows.push(match unclear {
+                true => serve_stale_cached_or(&before, now, fresh.clone()),
+                false => fresh.clone(),
+            });
+            let kept = before.filter(|_| unclear).unwrap_or(fresh);
+            self.plans.insert(server.id.clone(), (now, kept));
+        }
         rows
     }
 
@@ -747,7 +865,12 @@ impl Poller {
 
     /// The default Codex home's row. Conversations run by another pool
     /// account are that account's, not this one's.
-    fn codex_account(&mut self, config: &UsageConfig, now: UtcTimestamp) -> ProviderUsage {
+    fn codex_account(
+        &mut self,
+        config: &UsageConfig,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> ProviderUsage {
         if !config.codex_enabled {
             return ProviderUsage::degraded(UsageProvider::Codex, UsageState::Disabled);
         }
@@ -760,12 +883,55 @@ impl Poller {
             &mut self.primary,
             &home,
             |rollout, at| codex_ran(owners, None, rollout, at),
+            crate::account_homes::ask_codex_limits,
             now,
+            force,
         );
         if changed {
             self.last_consumption_at = None;
         }
         account
+    }
+
+    /// The row of the one Google account of Antigravity CLI
+    /// (tools-and-accounts FR-050). Asking starts the CLI, so it is asked less
+    /// often than the services gwt can ask itself.
+    fn google_account(&mut self, now: UtcTimestamp, force: bool) -> ProviderUsage {
+        if !crate::antigravity_cli::is_signed_in() {
+            self.google = None;
+            return ProviderUsage::degraded(
+                UsageProvider::Antigravity,
+                UsageState::Unknown {
+                    reason: "not signed in".into(),
+                },
+            );
+        }
+        let kept = self.google.as_ref().map(|(_, row)| row.clone());
+        let due = self
+            .google
+            .as_ref()
+            .is_none_or(|(asked, _)| now - *asked >= GOOGLE_ASK_AGAIN_AFTER);
+        if !force && !due {
+            return serve_cached_or(
+                &kept,
+                now,
+                kept.clone().expect("a plan that was asked about"),
+            );
+        }
+        let fresh = crate::antigravity_cli::usage(now);
+        let good = fresh
+            .clone()
+            .filter(|row| matches!(row.state, UsageState::Ok));
+        let shown = good.clone().unwrap_or_else(|| {
+            let unclear = UsageState::Unavailable {
+                reason: "Antigravity CLI gave no answer".into(),
+            };
+            let fallback = fresh
+                .unwrap_or_else(|| ProviderUsage::degraded(UsageProvider::Antigravity, unclear));
+            serve_stale_cached_or(&kept, now, fallback)
+        });
+        self.google = Some((now, good.or(kept).unwrap_or_else(|| shown.clone())));
+        shown
     }
 
     /// The default Claude home's row.
@@ -2354,14 +2520,109 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        assert!(!poller.codex_account(&config, now()).windows.is_empty());
+        assert!(!poller
+            .codex_account(&config, now(), false)
+            .windows
+            .is_empty());
         std::fs::remove_file(home.path().join("auth.json")).unwrap();
-        let lost = poller.codex_account(&config, now());
+        let lost = poller.codex_account(&config, now(), false);
         assert!(lost.windows.is_empty());
         assert!(lost.account_id.is_none());
     }
 
     // Issue #7841 T-301: account homes share one `sessions/` directory, so
+    // FR-057: with old numbers, or once a limit has started again, Codex
+    // itself is asked, no more often than the pause between two asks.
+    #[test]
+    fn a_codex_row_with_old_numbers_is_what_codex_says_now() {
+        thread_local!(static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn answers(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            codex::parse_answered_limits(&serde_json::json!({"rateLimits":{"planType":"pro",
+                "primary":{"usedPercent":3,"windowDurationMins":300,"resetsAt":1780018000}}}))
+        }
+        fn silent(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            None
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        let sign_in = |account: &str| {
+            std::fs::write(
+                home.path().join("auth.json"),
+                format!(r#"{{"tokens":{{"account_id":"{account}"}}}}"#),
+            )
+            .unwrap();
+        };
+        sign_in("account-a");
+        let wrote = |used: u32, at: UtcTimestamp, resets_at: i64| {
+            let event = serde_json::json!({"timestamp":at.to_rfc3339(), "type":"event_msg",
+                "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":used,
+                "window_minutes":300,"resets_at":resets_at}}}});
+            std::fs::write(
+                home.path()
+                    .join("sessions/rollout-2026-11-24T01-00-00-one.jsonl"),
+                event.to_string(),
+            )
+            .unwrap();
+        };
+        let mut state = AccountState {
+            codex_auth_observed: true,
+            codex_account_id: codex::read_auth_account_identity(home.path()),
+            codex_authenticated_at: Some(now() - SignedDuration::hours(9)),
+            ..Default::default()
+        };
+        let mut row = |ask: AskCodex, seconds: i64, force: bool| {
+            let at = now() + SignedDuration::seconds(seconds);
+            let mut transcripts = UsageCache::default();
+            let row = codex_row(
+                &mut transcripts,
+                &mut state,
+                home.path(),
+                |_, _| true,
+                ask,
+                at,
+                force,
+            )
+            .0;
+            let used = row.windows.first().map(|window| window.used_percent);
+            (
+                used,
+                row.fetched_at.map(|read| (at - read).whole_seconds()),
+                ASKED.take(),
+            )
+        };
+        let later = now().timestamp() + 3600;
+
+        // A session has just written: nothing to ask.
+        wrote(40, now(), later);
+        assert_eq!(row(answers, 60, false), (Some(40.0), Some(60), 0));
+        // It stopped. When Codex does not answer, what it wrote stays, with
+        // its time, and Codex is left alone for a while.
+        assert_eq!(row(silent, 200, false), (Some(40.0), Some(200), 1));
+        assert_eq!(row(answers, 300, false), (Some(40.0), Some(300), 0));
+        assert_eq!(row(answers, 380, false), (Some(3.0), Some(0), 1));
+        // The answer is kept until it is old too.
+        assert_eq!(row(answers, 500, false), (Some(3.0), Some(120), 0));
+        assert_eq!(row(answers, 560, false), (Some(3.0), Some(0), 1));
+        // A person who asks does not wait.
+        assert_eq!(row(answers, 570, true), (Some(3.0), Some(0), 1));
+        // A session runs again, and its limit starts again under it.
+        wrote(
+            50,
+            now() + SignedDuration::seconds(800),
+            now().timestamp() + 830,
+        );
+        assert_eq!(row(answers, 820, false), (Some(50.0), Some(20), 0));
+        assert_eq!(row(answers, 840, false), (Some(3.0), Some(0), 1));
+
+        // Somebody else signed in: the answer was not about them.
+        sign_in("account-b");
+        assert_eq!(row(silent, 850, false), (None, None, 1));
+        std::fs::remove_file(home.path().join("auth.json")).unwrap();
+        assert_eq!(row(answers, 2000, true), (None, None, 0));
+    }
+
     // each Codex pool account reads only the conversations it ran, and the
     // default home's row no longer counts another account's conversations.
     #[test]
@@ -2446,7 +2707,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let default_row = poller.codex_account(&config, now());
+        let default_row = poller.codex_account(&config, now(), false);
         assert_eq!(default_row.windows[0].used_percent, 40.0);
         let rows = poller.pool_accounts(&config, &store, now(), false);
         assert_eq!(rows.len(), 1);
@@ -2499,7 +2760,7 @@ mod tests {
             }
             poller.codex_owners = codex_owners(runs);
             poller.transcripts.begin_poll();
-            let first = poller.codex_account(&config, now());
+            let first = poller.codex_account(&config, now(), false);
             let second = poller
                 .pool_accounts(&config, &store, now(), false)
                 .remove(0);
@@ -2596,7 +2857,7 @@ mod tests {
             codex_enabled: false,
             claude_account_enabled: false,
         };
-        let account = poller.codex_account(&config, now());
+        let account = poller.codex_account(&config, now(), false);
         assert_eq!(account.provider, UsageProvider::Codex);
         assert_eq!(account.state, UsageState::Disabled);
     }
@@ -2953,5 +3214,87 @@ mod tests {
         // untouched without scanning the filesystem.
         let out = poller.consumption(&config, &Default::default(), &[], now(), false);
         assert_eq!(out, cached);
+    }
+
+    /// tools-and-accounts FR-044: a plan of Z.ai is read like the others, its
+    /// last answer outlives a failure, and a key without a plan says so.
+    #[test]
+    fn a_key_of_zai_says_what_is_left_of_its_plan() {
+        use std::io::{BufRead, BufReader, Write};
+
+        struct Keys;
+        impl SecretStore for Keys {
+            fn put(&self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!("nothing is saved")
+            }
+            fn get(&self, name: &str) -> Result<Option<String>, String> {
+                Ok(Some(format!("sk-of-{name}")))
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!("nothing is deleted")
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let row = |id: &str, company: &str| serde_json::json!({"id": id, "name": id, "company": company, "key_end": "1234"});
+        let saved = serde_json::json!({"schema_version": 1, "servers": [
+            row("plan", "zai"), row("no-plan", "zai"), row("other", "deepseek")]});
+        std::fs::write(&file, saved.to_string()).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (asked, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Each key once, and the plan again after its limits changed.
+            for (count, stream) in listener.incoming().flatten().enumerate() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                while reader.read_line(&mut head).unwrap() > 2 {}
+                let of_plan = head.contains("sk-of-plan");
+                asked.send(head).unwrap();
+                let body = match of_plan {
+                    true => {
+                        r#"{"success":true,"data":{"level":"pro","limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":40,"nextResetTime":1798536725000}]}}"#
+                    }
+                    false => r#"{"success":false,"msg":"no coding plan"}"#,
+                };
+                let status = if count < 2 { "200 OK" } else { "503 Busy" };
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        model_servers::QUOTA_URL.set(Some(format!("http://{address}/quota")));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut poller = Poller::default();
+        let mut poll = |at| runtime.block_on(poller.company_plans(&Keys, at, false));
+
+        let first = now();
+        let rows = poll(first);
+        let ids: Vec<_> = rows.iter().map(ProviderUsage::pool_account).collect();
+        assert_eq!(ids, ["plan", "no-plan"], "DeepSeek has no plans");
+        assert_eq!(rows[0].windows[0].used_percent, 40.0);
+        assert_eq!(rows[0].plan.as_deref(), Some("pro"));
+        assert!(matches!(rows[1].state, UsageState::Unknown { .. }));
+        let head = requests.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("authorization: sk-of-plan\r\n"), "{head}");
+        assert_eq!(monitor_rows(&rows), rows);
+
+        requests.recv().unwrap();
+        poll(first + SignedDuration::seconds(30));
+        assert!(requests.try_recv().is_err(), "asked only every few minutes");
+        let later = poll(first + SignedDuration::seconds(200));
+        assert_eq!(later[0].windows[0].used_percent, 40.0);
+        assert!(matches!(later[0].state, UsageState::Stale { .. }));
+        model_servers::QUOTA_URL.set(None);
     }
 }

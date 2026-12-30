@@ -2554,6 +2554,10 @@ fn workspace_journal_event_keeps_latest_duplicate_assignment_after_update() {
     assigned.branch = Some("feature/current".to_string());
     assigned.updated_at = current_at;
     projection.agents = vec![stale, assigned];
+    projection.title = "Another Work".to_string();
+    projection.progress_summary = Some("what another Work came to".to_string());
+    projection.owner = Some("#1".to_string());
+    projection.status_category = WorkspaceStatusCategory::Done;
     save_workspace_projection_to_path(&current, &projection).unwrap();
 
     update_workspace_projection_with_journal_paths_at(
@@ -2584,6 +2588,12 @@ fn workspace_journal_event_keeps_latest_duplicate_assignment_after_update() {
         .unwrap();
     let event = workspace_work_event_from_journal_entry_for_root(&projection, &entry, &root);
     assert_eq!(event.work_item_id, "work-current");
+    assert_eq!(
+        (event.title, event.progress_summary, event.owner),
+        (None, None, None),
+        "the words of the Work that the projection stands on are not its own"
+    );
+    assert_ne!(event.status_category, Some(WorkspaceStatusCategory::Done));
     assert_eq!(
         workspace_assignment_for_session(&projection, "session-duplicate"),
         WorkspaceSessionAssignment::Assigned("work-current".to_string())

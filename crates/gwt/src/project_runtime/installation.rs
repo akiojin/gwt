@@ -8,6 +8,7 @@ use super::workspace::{
     save_workspace_launch_projection, WorkspaceLaunchProjectionKind,
 };
 use super::{launch_finalization::*, launch_payload::*, ActiveLaunchHandshakeCleanup};
+use crate::execution_environments::companies;
 use crate::launch_runtime::same_worktree_path;
 use crate::session_launch::{
     durable_launch_recovery_exists, recovery::clear_durable_launch_recovery,
@@ -682,15 +683,41 @@ fn monitor_row_refusal(root: &Path, restore: &OwnerSavedSessionRestore) -> Optio
     if restore.placeholders.is_empty() {
         return None;
     }
-    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
-    else {
+    let window_id = |row: &crate::PersistedWindowState| {
+        format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id)
+    };
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
         return None;
     };
-    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
-    let Some(issue_number) = restore.placeholders.iter().find_map(|row| {
-        let id = format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id);
-        super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
-    }) else {
+    let issue_of = |prefs| {
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+        let issue = restore.placeholders.iter().find_map(|row| {
+            let id = window_id(row);
+            super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
+        });
+        (monitor, issue)
+    };
+    let (mut monitor, mut issue) = issue_of(prefs);
+    let own = |row: &&crate::PersistedWindowState| {
+        row.session_id.as_deref() == Some(restore.source.id.as_str())
+    };
+    if issue.is_none()
+        && restore.placeholders.iter().filter(own).any(|row| {
+            crate::scheduler::take_back_seat_at_a_limit(root, &window_id(row), row).unwrap_or_else(
+                |error| {
+                    tracing::warn!(%error, "a seat that waits at a limit was not taken back");
+                    false
+                },
+            )
+        })
+    {
+        let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
+            return None;
+        };
+        (monitor, issue) = issue_of(prefs);
+    }
+    let Some(issue_number) = issue else {
         return Some("no_monitor_row");
     };
     match crate::scheduler::admit_issue_restore(root, &monitor, issue_number) {
@@ -3655,7 +3682,7 @@ fn record_model_rank(
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
     let Some(record) = level.and_then(|level| {
         crate::launch_wizard::model_ranks::rank_record(
-            config.agent_id.command(),
+            &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
             level,
             config.model.as_deref(),
         )
@@ -3787,7 +3814,10 @@ pub(crate) fn prepare_owner_agent_admission(
                 input.project_root,
             ))
             .map_err(|error| error.to_string())?;
-            if !prefs.environment_allows_tool(config.agent_id.command()) {
+            if !prefs.environment_allows_tool(&companies::tool_of(
+                config.agent_id.command(),
+                config.model.as_deref(),
+            )) {
                 return Err(
                     "The tool is no longer available for the selected agent. Reload and try again."
                         .into(),
@@ -3847,7 +3877,8 @@ pub(crate) fn prepare_owner_agent_admission(
             // never matched and its launch was refused on every retry.
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
-            let tool = config.agent_id.command();
+            // Another company's model starts as Claude Code or Codex too.
+            let tool = &companies::tool_of(config.agent_id.command(), config.model.as_deref());
             let candidate = if config.launch_route.is_attended() {
                 prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
             } else {
@@ -4375,7 +4406,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .get("GWT_AGENT_MEMBER_ID")
                     .filter(|_| inherited_agent_name.is_some() || input.is_continue_work)
                     .map(String::as_str),
-                config.agent_id.command(),
+                &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
                 selected_agent_member_id.as_deref(),
             )?,
         };
@@ -4384,7 +4415,7 @@ pub(crate) fn prepare_owner_agent_admission(
         let work = worked_issue.and_then(|number| {
             let path = crate::scheduler_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
-            let store = crate::execution_environments::load().ok();
+            let store = crate::execution_environments::load_for_work().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
             Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))

@@ -222,6 +222,9 @@ fn run(project_root: &Path, due: &[u64], now: Instant) {
             save_handled(project_root, handled);
         }
     });
+    // Closing the file alone does not let go of the lock while a program that
+    // another thread is just starting still holds a copy of it.
+    let _ = fs2::FileExt::unlock(&lock);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

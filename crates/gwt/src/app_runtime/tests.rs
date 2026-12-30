@@ -2906,6 +2906,7 @@ fn scheduler_autonomous_record(
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
+        left_at_limit: None,
         last_heartbeat: None,
         had_started: false,
         pr_number: None,
@@ -12665,6 +12666,29 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
         pty: probe.pty,
         reader: None,
     }
+}
+
+/// The PM goes on in another pane of the same window, as on its way to another
+/// account.
+pub(super) fn replace_live_pm_pane(
+    runtime: &mut AppRuntime,
+    window_id: &str,
+    pane: TestPaneGuard,
+) -> TestPaneGuard {
+    use gwt::project_runtime::events::OwnerCommand;
+    let owner = project_owner_fixture(runtime, window_id);
+    let before = runtime.runtimes[window_id].incarnation;
+    owner_fixture_block_on(owner.command(OwnerCommand::Close {
+        id: owner.pane_id(window_id),
+        incarnation: before,
+    }))
+    .expect("the owner closes the pane before");
+    drop(pane);
+    let blocking_tasks = runtime.blocking_tasks.clone();
+    let pane = attach_live_pm_pane(runtime, window_id);
+    runtime.blocking_tasks = blocking_tasks;
+    assert_ne!(runtime.runtimes[window_id].incarnation, before);
+    pane
 }
 
 fn assert_pm_pane_is_not_in_protected_inject(runtime: &AppRuntime, window_id: &str) {

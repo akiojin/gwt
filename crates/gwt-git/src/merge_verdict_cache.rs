@@ -33,7 +33,9 @@ const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
 /// the least recently computed are evicted.
 const MAX_ENTRIES: usize = 8192;
 /// Decoded cache files (one per project) kept in memory before the memo resets.
-const MAX_MEMOIZED_FILES: usize = 16;
+/// The tests of one process open more projects at once than a person does, and
+/// a reset takes along what another test has not written yet.
+const MAX_MEMOIZED_FILES: usize = if cfg!(test) { 4096 } else { 16 };
 /// Base lineages remembered per branch tip (`origin/develop`, `origin/main`,
 /// ...). A named base has one; the rest is what older versions of gwt left.
 const MAX_LINEAGES_PER_BRANCH: usize = 8;

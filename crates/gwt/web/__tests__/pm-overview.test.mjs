@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { conditionText, createPmOverview, createStandingInstructions } from "../pm-overview.js";
+import { conditionText, createPmOverview, createPmReview, createStandingInstructions } from "../pm-overview.js";
 import { createUiStateStore } from "../ui-state-store.js";
-import { settle } from "./settings-harness.mjs";
+import { flip, settle } from "./settings-harness.mjs";
 import { shownIn, typeInto } from "./type-into.mjs";
 
 function page(create, more = {}) {
@@ -188,4 +188,79 @@ test("a request that waits for the connection is not asked twice", async () => {
   section.mount(document.querySelector("main"));
   section.connected();
   assert.equal(sent.length, 1);
+});
+
+const times = (count, median, longest) => ({ count, median_seconds: median, longest_seconds: longest });
+const evaluation = {
+  overruled: { undone: 1, kept: 3, taken_up_again: 0, other_than_recommended: 1, recommendations: 6 },
+  questions: { asked: 8, answered: 6, as_recommended: 4, needless: 1 },
+  waits: { answered: times(5, 720, 7200), waiting: 1, longest_waiting_seconds: 10_800, not_written_down: 2 },
+  levels: null, replies: times(0, null, null), unread: ["The results of the work could not be read: locked"], not_counted: ["What you said"],
+};
+const finding = (id, kind, what = "It was <b>not</b> done.") => ({ id, kind, what, should: "Wait for the merge.",
+  about: { label: "A progress report", at: "2026-12-29T01:00:00Z", text: "#12 is done." }, evidence: [{ label: "What gwt knows of Issue #12", text: "open" }] });
+const check = (more = {}) => ({ id: "c", at: "2026-12-29T02:00:00Z", why: "release", version: "9.200.0", tool: "Codex", same_tool: false, records: 40, left: 2, findings: [], states: [], ...more });
+
+// pm-evaluation-and-audit AC-003, AC-012.
+test("how each Project Manager did opens for one project at a time", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createPmReview);
+  section.mount(host);
+  assert.deepEqual(sent, [{ kind: "pm_review", request_id: 1, action: "status" }]);
+  const projects = [
+    { project_key: "a", name: "Alpha", running: false, last: { at: new Date(Date.now() - 7_200_000).toISOString(), tool: "Codex", findings: 2, unanswered: 1 } },
+    { project_key: "b", name: "Beta", running: false, waits_because: "Near its limits." },
+  ];
+  await answer({ enabled: true, projects });
+  assert.match(text(), /AlphaChecked 2 hours ago by Codex: 2 findings\. 1 waits for the PM\./);
+  assert.match(text(), /BetaNear its limits\./);
+  assert.equal(host.querySelector("[data-pm-review-shown]"), null, "nothing is open at first");
+
+  named("Show how the PM of Alpha did").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 2, action: "status" });
+  const questions = [{ id: "q", question: "Blue or green?", answer: "Green", answered_at: "2026-12-28T01:00:00Z", needless: false }];
+  const checks = { changed_outside: false, audits: [
+    check({ findings: [finding("f", "said_done_but_is_not"), finding("g", "old_information")], states: [
+      { state: "waits_for_user", says: "Said to be done, but is not", important: true, reply: { text: "It was merged." } },
+      { state: "waits_for_pm", says: "Acted on old information", important: false }] }),
+    check({ id: "d", same_tool: true, why: "day", left: 0 })] };
+  await answer({ enabled: true, projects, shown: { project_key: "a", evaluation, questions, checks } });
+  assert.match(text(), /You decided otherwise2You undid 1 of 4 changes/);
+  assert.match(text(), /Usually 12 min5 answers, the longest after 2 h\. 1 waits now, for up to 3 h\. 2 answers not written down yet\./);
+  assert.match(text(), /The results of the work could not be read: locked/);
+  assert.doesNotMatch(text(), /The level it chose/, "what could not be read is not shown as 0");
+  assert.match(text(), /It replied to youNone/);
+  assert.match(text(), /by Codex before release 9\.200\.0It read 40 records\. 2 are left for the next check\./);
+  assert.match(text(), /It was <b>not<\/b> done\./, "the other tool's words stay text");
+  assert.match(text(), /Home asks you who is right: It was merged\./);
+  assert.equal(host.querySelectorAll("[data-important]").length, 1);
+  assert.match(text(), /the tool the PM uses itself.*It found nothing wrong\./);
+
+  named("Not needed: Blue or green?").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 3, action: "needless", decision: "q", needless: true });
+  await answer({ enabled: true, projects, shown: { project_key: "a", evaluation, questions: [{ ...questions[0], needless: true }], checks } });
+  assert.equal(named("This was not needed: Blue or green?").getAttribute("aria-pressed"), "true");
+  assert.ok(button("Check now"));
+});
+
+// pm-evaluation-and-audit FR-030, FR-031.
+test("a check is started, goes on, and tells when it is over", async () => {
+  const { host, sent, section, text, button, named, answer } = page(createPmReview);
+  section.mount(host);
+  const projects = running => [{ project_key: "a", name: "Alpha", running }];
+  const shown = { project_key: "a", evaluation, questions: [], checks: { audits: [] } };
+  await answer({ enabled: true, projects: projects(false) });
+  assert.match(text(), /AlphaNot checked yet/);
+  named("Show how the PM of Alpha did").click();
+  await answer({ enabled: true, projects: projects(false), shown });
+  button("Check now").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 3, action: "run" });
+  await answer({ enabled: true, projects: projects(true), shown });
+  assert.equal(button("Checking…").disabled, true);
+  await answer({ enabled: true, projects: projects(false), shown, error: "There is nothing new to check since the last time." });
+  assert.match(text(), /There is nothing new to check/);
+
+  const toggle = host.querySelector("#pm-review-switch");
+  assert.equal(toggle.checked, true);
+  flip(toggle);
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 4, action: "switch", enabled: false });
 });

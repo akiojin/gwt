@@ -614,8 +614,8 @@ fn a_failed_check_keeps_the_refusals_that_need_no_state() {
     let _home = ScopedGwtHome::set(tmp.path());
     let sessions_dir = tmp.path().join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
-    // The runtime state cannot be written below a file.
-    std::fs::write(tmp.path().join("blocked"), "").unwrap();
+    // A folder stands where the runtime state belongs.
+    std::fs::create_dir_all(tmp.path().join("blocked/runtime.json/x")).unwrap();
     let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-broken");
     let _runtime_path = ScopedEnvOverride::set(
         GWT_SESSION_RUNTIME_PATH_ENV,
@@ -634,6 +634,23 @@ fn a_failed_check_keeps_the_refusals_that_need_no_state() {
         let code = dispatch(&mut env, &argv(args));
         (code, String::from_utf8(env.stdout).unwrap())
     };
+    // Antigravity reads its answer only from JSON with exit code 0.
+    let antigravity = |command: &str| {
+        let mut env = TestEnv::new(tmp.path().to_path_buf());
+        env.stdin = serde_json::json!({
+            "conversationId": "agent-123",
+            "toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": command}},
+        })
+        .to_string();
+        let args = ["gwt", "hook", "provider-event", "antigravity", "PreToolUse"];
+        let code = dispatch(&mut env, &argv(&args));
+        (code, String::from_utf8(env.stdout).unwrap())
+    };
+    let (code, out) = antigravity("gh pr merge 1");
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &answer["decision"]), (0, &"deny".into()), "{out}");
+    assert_eq!(antigravity("ls"), (1, String::new()));
+
     for (args, tool) in [
         (&["gwt", "hook", "event", "PreToolUse"][..], "Bash"),
         (

@@ -13,14 +13,15 @@ AGENTS.md から移した運用の仕組みと解説です。義務と発動条�
 
 GitHub merge queue は organization 所有のリポジトリに限定され、User 所有の `akiojin/gwt` では有効化できない（#4937 の実操作は `422 Invalid rule 'merge_queue'`）。2026-10-08 のユーザー裁定で develop の `required_status_checks.strict` を `false` に変更し、必須チェックは維持した。全緑の PR は `BEHIND` でも auto-merge で着地できる。最新 base と組み合わせた事前検証は保証されないため、develop push の post-merge CI で検出し、PM が修正または revert の Issue を起票する。
 
-- **workflow 側の契約:** `test.yml` / `lint.yml` / `build.yml` は、develop push では `release.yml` の中から先行版（RC）ごとに 1 回、`coverage-ci.yml` は develop push で独立して走る。RC は Build と Test が成功するまで公開されない。Lint の失敗は公開を止めず、Issue で知らせる。PR の同期判定と concurrency（#5059 / #4119）は維持し、push の commit range でファイルを分類する。将来の organization 移行に備え `merge_group` 対応も残す。`crates/gwt/tests/ci_concurrency_contract_test.rs` が固定する。
-- **必須チェック（2026-12-10 実測、13 件）:** `Commit Message Lint` / `Clippy & Rustfmt` / `Test (Rust)` / `Build` / `Test (Python runner)` / `Test (Rust, Windows)` / `Cargo Deny (advisories + sources)` / `Check (Windows)` / `Check (macOS)` / `Test (Windows agent launch)` / `Flake detection (changed test targets)` / `coverage / Rust Coverage` / `Test (Frontend + WebView E2E)`。#5173 により coverage の閾値判定を Clippy から独立した必須チェックへ分離した。現在値は `gh api repos/akiojin/gwt/branches/develop/protection --jq '.required_status_checks'` で strict と contexts を一緒に読む。
-- **develop 向け PR で走る検査（`specs/ci/pr-ci-throughput.md` FR-023）:** `Clippy & Rustfmt` / `Cargo Deny (advisories + sources)` / `coverage / Rust Coverage` / `Test (Python runner)` / `Test (Frontend + WebView E2E)`。Rust の全テストは coverage が実行する。`Clippy & Rustfmt` は、Rust を変える PR では Windows だけで使うコードの Clippy も Linux の上で行う（FR-029。手元では `gcc-mingw-w64-x86-64` を入れて `bash scripts/ci-clippy-windows.sh origin/develop`）。dependabot の PR では `Check (Windows)` も走る。残りの必須チェックは同じ名前のまま skipped で報告する。macOS と Windows のテストは RC の前に走るため、その失敗は PR ではなく bug Issue に出る。RC が止まるので、先に直す。main 向けの PR は全検査を走らせる。変更の影響が及ばない検査は省く（FR-026）: Python の runner・CI のスクリプト・workflow を変えない PR では `Test (Python runner)`、画面のファイルを変えない PR では画面付きブラウザー試験を走らせない。画面付きブラウザー試験は、develop 向け PR では暗い配色だけを走らせ、本文に `Headed Evidence: CI` がある PR と RC では両方の配色を走らせる。判定は `scripts/ci_changed_surface.py`。
+- **workflow 側の契約:** `test.yml` / `lint.yml` / `build.yml` は、develop push では `release.yml` の中から先行版（RC）ごとに 1 回走る。`coverage-ci.yml` は develop 向けの PR だけで走り、develop push では `coverage-cache.yml` が次の PR のための cache だけを作る。RC は Build・Test・Lint が成功するまで公開されない。PR の同期判定と concurrency（#5059 / #4119）は維持し、push の commit range でファイルを分類する。将来の organization 移行に備え `merge_group` 対応も残す。`crates/gwt/tests/ci_concurrency_contract_test.rs` が固定する。
+- **必須チェック（2026-12-30 実測、develop 11 件）:** `Clippy & Rustfmt` / `Test (Rust)` / `Build` / `Test (Python runner)` / `Test (Rust, Windows)` / `Cargo Deny (advisories + sources)` / `Check (Windows)` / `Check (macOS)` / `Test (Windows agent launch)` / `coverage / Rust Coverage` / `Test (Frontend + WebView E2E)`。#5173 により coverage の閾値判定を Clippy から独立した必須チェックへ分離した。main も 11 件で、`coverage / Rust Coverage` の代わりに `check-source-branch` を持つ。必須の検査をやめる時は、先に設定から名前を外し、その後で job を消す（先に消すと、すべての PR が止まる）。現在値は `gh api repos/akiojin/gwt/branches/develop/protection --jq '.required_status_checks'` で strict と contexts を一緒に読む。
+- **develop 向け PR で走る検査（`specs/ci/pr-ci-throughput.md` FR-023）:** `Clippy & Rustfmt` / `Cargo Deny (advisories + sources)` / `coverage / Rust Coverage` / `Test (Python runner)` / `Test (Frontend + WebView E2E)`。Rust の全テストは coverage が実行する。`Clippy & Rustfmt` は、Rust を変える PR では Windows だけで使うコードの Clippy も Linux の上で行う（FR-029。手元では `gcc-mingw-w64-x86-64` を入れて `bash scripts/ci-clippy-windows.sh origin/develop`）。dependabot の PR では `Check (Windows)` も走る。残りの必須チェックは同じ名前のまま skipped で報告する。macOS と Windows のテストは RC の前に走るため、その失敗は PR ではなく bug Issue に出る。RC が止まるので、先に直す。main 向けの PR は、coverage を除く検査を走らせる（FR-030・FR-031）。変更の影響が及ばない検査は省く（FR-026）: Python の runner・CI のスクリプト・workflow を変えない PR では `Test (Python runner)`、画面のファイルを変えない PR では画面付きブラウザー試験を走らせない。画面付きブラウザー試験は、develop 向け PR では暗い配色だけを走らせ、本文に `Headed Evidence: CI` がある PR と RC では両方の配色を走らせる。判定は `scripts/ci_changed_surface.py`。
 - **書式の検査（FR-027）:** Rust の整形、rustdoc の警告、Markdown の書式は、CI・pre-push・`verify.plan` の必須検証のどこでも検査しない。`Clippy & Rustfmt` は必須チェックの名前として残し、中では Clippy・使われていない依存・deny rule・リリース手順・仕様を検査する。
-- **必須チェックを追加・改名するときの順序:** 先にその job（develop push / PR / `merge_group` で走るもの）を develop に着地させ、その後で branch protection の contexts を変える。逆順にすると、全 PR が報告されない check を待って止まる。
-- **develop push run の上限（Issue #5170）:** Release と Coverage は develop push を workflow ごとに 1 つの concurrency group にまとめ、実行中の run を取り消さない。GitHub は実行中の 1 本と最新の待ち 1 本だけを残し、その間の待ち run を取り消す。取り消された push のツリーは最新の待ち run に含まれるため、単独では検証されない。取り消された push の変更ファイルを分類から落とさないよう、`test.yml` は push イベントの範囲ではなく、同じ workflow が最後まで実行した直近の push ツリー以降を分類する（`scripts/ci_push_range.py`。そのツリーが分からない場合はイベントの範囲を使い、分類を理由に job を省かない）。失敗通知の Commit はその run が検証した SHA であり、原因の PR は、同じ workflow でその SHA より前に最後に成功した run 以降のマージ範囲から特定する（直前に完走した run が失敗していた場合、その run 以降だけを見ると原因のマージを取りこぼす）。
-- **仕様だけの変更の省略（Issue #5170、`specs/ci/pr-ci-throughput.md` FR-020〜FR-022）:** 変更ファイルがすべて `specs/**/*.md` の変更では、仕様検査を含む `Clippy & Rustfmt` と `Commit Message Lint` だけを実行し、残りの必須チェックは同じ名前のまま skipped で報告する。`Clippy & Rustfmt` は題が `docs(specs)` で始まる PR で job の中から変更ファイルを判定し、仕様だけの変更では Rust 用の step を省く。`test.yml` は変更ファイルだけで判定する。`lint.yml` / `build.yml` / `coverage.yml` は、PR の題が `docs(specs)` で始まるときだけ分類 job（`specs-only`）を走らせ、その job が変更ファイルで判定する。仕様だけの PR は題を `docs(specs)` で始める。develop push ではこの 3 workflow も分類 job を必ず走らせ、同じ workflow が最後まで実行した直近の push ツリー以降の変更ファイルで判定する。`merge_group` には題が無いため、この 3 workflow は全 job を実行する。分類の失敗、空の一覧、`specs/` 以外のファイルを含む変更は、すべての job を実行する。`specs/` を読むコード・スクリプト・workflow を増やすときは、`crates/gwt/tests/ci_concurrency_contract_test.rs` の `SPECS_PATH_MENTIONS` を見直し、その読み手の job を省略の対象から外す。
-- **失敗の検出と復旧:** `post-merge-ci.yml` が develop push の Test / Lint / Build / Coverage の失敗を検出し、run URL を付けた `bug` Issue を作成または既存 Issue に追記する。PM は通知 Issue を確認し、原因調査から修正または revert を手配する。自動 revert は行わない。
+- **必須チェックを追加・改名するときの順序:** 先にその job（develop push / PR / `merge_group` で走るもの）を develop に着地させ、その後で branch protection の contexts を変える。逆順にすると、全 PR が報告されない check を待って止まる。消すときは逆で、先に contexts から外し、その後で job を消す。
+- **必須でない検査は流さない（FR-030）:** 検査の job を足すときは、必須の検査にするか、必須の検査が `needs` で結果を求める形にする。落ちても何も止めない検査と、毎晩だけの検査は置かない。`ci_concurrency_contract_test.rs` の `every_check_that_runs_can_stop_a_change` が固定する。
+- **develop push run の上限（Issue #5170）:** Release と Coverage Cache は develop push を workflow ごとに 1 つの concurrency group にまとめ、実行中の run を取り消さない。GitHub は実行中の 1 本と最新の待ち 1 本だけを残し、その間の待ち run を取り消す。取り消された push のツリーは最新の待ち run に含まれるため、単独では検証されない。取り消された push の変更ファイルを分類から落とさないよう、`test.yml` は push イベントの範囲ではなく、同じ workflow が最後まで実行した直近の push ツリー以降を分類する（`scripts/ci_push_range.py`。そのツリーが分からない場合はイベントの範囲を使い、分類を理由に job を省かない）。失敗通知の Commit はその run が検証した SHA であり、原因の PR は、同じ workflow でその SHA より前に最後に成功した run 以降のマージ範囲から特定する（直前に完走した run が失敗していた場合、その run 以降だけを見ると原因のマージを取りこぼす）。
+- **仕様だけの変更の省略（Issue #5170、`specs/ci/pr-ci-throughput.md` FR-020〜FR-022）:** 変更ファイルがすべて `specs/**/*.md` の変更では、仕様検査を含む `Clippy & Rustfmt` だけを実行し、残りの必須チェックは同じ名前のまま skipped で報告する。`Clippy & Rustfmt` は題が `docs(specs)` で始まる PR で job の中から変更ファイルを判定し、仕様だけの変更では Rust 用の step を省く。`test.yml` は変更ファイルだけで判定する。`lint.yml` / `build.yml` / `coverage.yml` は、PR の題が `docs(specs)` で始まるときだけ分類 job（`specs-only`）を走らせ、その job が変更ファイルで判定する。仕様だけの PR は題を `docs(specs)` で始める。develop push ではこの 3 workflow も分類 job を必ず走らせ、同じ workflow が最後まで実行した直近の push ツリー以降の変更ファイルで判定する。`merge_group` には題が無いため、この 3 workflow は全 job を実行する。分類の失敗、空の一覧、`specs/` 以外のファイルを含む変更は、すべての job を実行する。`specs/` を読むコード・スクリプト・workflow を増やすときは、`crates/gwt/tests/ci_concurrency_contract_test.rs` の `SPECS_PATH_MENTIONS` を見直し、その読み手の job を省略の対象から外す。
+- **失敗の検出と復旧:** `post-merge-ci.yml` が develop push の Test / Lint / Build の失敗を検出し、run URL を付けた `bug` Issue を作成または既存 Issue に追記する。PM は通知 Issue を確認し、原因調査から修正または revert を手配する。自動 revert は行わない。
 - **BEHIND の扱い:** strict は base の branch protection から読む。`strict=false` の `BEHIND` は同期不要で、`pr.list` は `leave:` と operation なしを返す。`BEHIND` だけを理由に `pr.update_branch` しない。strict=true または strict 不明の場合は従来の同期指示を維持する。merge queue が有効な他リポジトリでは既存の queue に任せる挙動を維持する。
 - **切り戻し（設定変更はユーザー操作）:** `gh api -X PATCH repos/akiojin/gwt/branches/develop/protection/required_status_checks -F strict=true`。必須 contexts を変えずにマージ前の up-to-date 必須へ戻す。post-merge CI と `merge_group` 対応は残してよい。
 - **再測定:** 着地間隔と PR branch への base 同期回数を変更前と同じ方法で測り、観測期間と raw count を #4937 に記録する。
@@ -29,7 +30,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 
 - 正本は `.github/workflows/coverage.yml`、呼び出し元の `coverage-ci.yml`、`scripts/check-coverage-threshold.mjs`。workspace の Rust テストを `--workspace --all-features` で計測し、行カバレッジをスコープ別に判定する（閾値と報告形式は AGENTS.md「検証と完了条件」）。
 - 除外対象は `crates/gwt/src/` 配下の `main.rs`、`bin/gwtd.rs`、`app_runtime.rs`、`app_runtime/**/*.rs`、`docker_launch.rs`、`index_worker.rs`、`issue_cache.rs`、`launch_runtime.rs`、`native_app.rs`、`update_front_door.rs`、`cli/daemon/mod.rs`、`cli/index.rs`、`cli/index/**/*.rs`。これらの outer shell は専用の contract test 等で検証する。
-- PR（base: develop / main）では独立した `coverage-ci.yml` が `workflow_call` で coverage を実行する。対象は PR head SHA。develop push と `merge_group` でも呼び出し、日次（UTC 00:00）は develop、`workflow_dispatch` は選択した ref の SHA を計測する。1 つの job で全件を実行し、90% / 80% を判定する。lcov 生成・Codecov upload は日次／手動実行のみ。
+- develop 向けの PR では独立した `coverage-ci.yml` が `workflow_call` で coverage を実行する。対象は PR head SHA。`merge_group` でも呼び出す。1 つの job で全件を実行し、90% / 80% を判定する。develop push、main 向けの PR、毎日の実行では測らない（FR-024）。lcov 生成と Codecov への送信は行わない。
 - CI 対応を確認した `gwt-verify --mode pre-pr` では必須 CI に閾値判定を委ね、coverage のためだけに追加の full matrix を投入しない。ローカル計測は任意。定期レポートと競合する `coverage.yml` の手動 dispatch は担当 agent が行わず、必要なら PM が実施する。
 - `--scope` / `--scope-exclude` を両方省略した script の結果は outer shell 除外後の workspace 集計であり、指定閾値との比較は行うが CI の 90% / 80% の gate 判定ではない。その結果を「CI の 90% 未達」と報告しない。
 
@@ -59,7 +60,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 ## ローカル検証の詳細
 
 - Windows の canonical matrix は `verify.plan` の derive を使用する。この repo の `profile.gwt-verify` を検出すると、既存の package / target 選択を保って nextest（`--profile gwt-verify --retries 0`）と必要な doctest を導出する。実 Git / process fixture は専用 group 内で直列、純粋 unit は並列に実行し、`verify.run` の証跡に JUnit と遅いテスト上位 20 件を保存する。非 Windows は AGENTS.md の nextest コマンドを明示登録する。test-gh-guard 付き binary の復旧用に `cargo build -p gwt --bin gwtd` を最後に含める。
-- `.config/nextest.toml` により単一テストを 120 秒で失敗させ、後続を継続する。同一 process 内の競合調査・nightly flake 検出には従来の `cargo test` を使うが、per-test timeout は適用されない。
+- `.config/nextest.toml` により単一テストを 120 秒で失敗させ、後続を継続する。同一 process 内の競合調査には従来の `cargo test` を使うが、per-test timeout は適用されない。
 - GUI のユーザー確認が必要な実装でも、起動は `browser-check` 手順に従う。production の `GWT.app` や既存 gwt インスタンスの URL を共有せず、この checkout の `target/debug/gwt` を隔離 HOME（fresh home + `~/.gwt/runtime` symlink + credential / `.docker` symlink + `session.json` seed）で `--no-tray --no-open` 起動し、`GWT_BROWSER_URL_FILE` から得た URL を HTTP 200 確認後に共有する。検査完了の連絡を受けたらプロセスを停止する。
 
 ## 直接操作の事故低減
@@ -110,6 +111,22 @@ gwt のフックが働くのは、gwt（v9.187.0-rc.366 以降）が始めた Co
 ## Hook ペイロード契約
 
 - 新しいプロバイダーを launch candidate pool に追加するときは、対応する各 Hook イベントについて実セッションから採取した JSON を `crates/gwt/tests/fixtures/hook_payloads/<provider>/<version>/` に追加し、パーサー入口の契約テストで検証する。セッション ID・絶対パス・トークンなどの秘匿値は採取時に置換する。
+
+## Claude Code のプラグイン
+
+[Claude Code 用の設定](../.claude/settings.json) の `enabledPlugins` は、このリポジトリの手順が使う物だけをオンにする。
+オンの物は、始まる会話ごとに説明の文を足し、物によってはプロセスも起こすためである。
+オンにするのは次の 3 つで、残りはオフにする。
+
+| プラグイン | オンにする理由 |
+| --- | --- |
+| frontend-design | tui-design スキルが、Web UI の部品で使うよう指している |
+| security-guidance | 編集とコミットを、危険な書き方と鍵について調べる。安全を緩めないために残す |
+| typescript-lsp | 会話に足す文がほぼ無く、入っている PC では型の誤りを知らせる |
+
+- 画面を開いて操作するために playwright のプラグインは要らない。固定した版の Playwright を端末から使う（browser-check スキルの readiness）。
+- 1 人だけが使う物は、Git に入らない `.claude/settings.local.json` でオンにする。この設定は個人の設定（`~/.claude/settings.json`）より優先される。
+- プラグインを足す時は、使う手順をスキルか文書に書いてからオンにする。
 
 ## 旧 AGENTS.md から削除した情報の所在
 
