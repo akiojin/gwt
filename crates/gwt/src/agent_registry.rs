@@ -5884,6 +5884,13 @@ impl RegistryWrite {
         {
             return Ok(Some(latest));
         }
+        if !self.mirrors_current {
+            // An earlier save of this transaction left its copy behind. A mirror
+            // may be one generation old and no older, so it follows first; until
+            // it does, nothing more is saved.
+            publish_verified(&registry.sources[key], path)?;
+            self.mirrors_current = true;
+        }
         if next.store.project_records
             && (next.project_assignments.get(key) != registry.project_assignments.get(key)
                 || next.pm_projects.get(key) != registry.pm_projects.get(key)
@@ -5983,18 +5990,23 @@ impl RegistryWrite {
         self.committed = Some(proven);
         // `acquire` proved both mirrors under the locks this transaction still holds.
         self.mirrors_current = false;
-        publish_verified(&next.sources[key], path).inspect_err(|e| {
+        self.before = Some(saved.clone());
+        // The generation is committed and every reader sees it, so a mirror that
+        // could not follow is no failed save: a caller told so kept working from
+        // the state before it. The next `acquire` publishes the mirrors.
+        if let Err(error) = publish_verified(&next.sources[key], path) {
             crate::launch_trace::save_failed(
                 key,
                 &previous,
                 &next.sources[key].transaction_id,
                 prefs,
                 "mirror_save",
-                e,
-            )
-        })?;
+                &error,
+            );
+            tracing::warn!(target: "gwt::storage", project = key, %error, "the Issues state is saved; its copy follows with the next save");
+            return Ok(Some(saved));
+        }
         self.mirrors_current = true;
-        self.before = Some(saved.clone());
         if let Err(error) = closed_history::collect_superseded(key, &histories) {
             tracing::warn!(target: "gwt::storage", project = key, %error, "superseded closed Issue histories stay on disk");
         }
@@ -11551,6 +11563,81 @@ mod tests {
         fs::write(&floor_path, &floor_before).unwrap();
         crate::try_mutate_scheduler_prefs(&a_path, |_| Ok(())).unwrap();
         assert_eq!(fs::read(&floor_path).unwrap(), committed);
+    }
+
+    /// The record was saved and its copy ran out of time. The writer heard that
+    /// nothing was saved, went on from the state before it, and joined the two:
+    /// a task that waited for a sign-in and also had an agent at work, which
+    /// neither the sign-in nor "Put back" could move again.
+    #[test]
+    fn a_save_whose_copy_could_not_follow_is_still_a_save() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (path, ..) = two_active_sources();
+        let floor_path = path.with_extension("committed.json");
+        for (late, number) in [(&path, 7486), (&floor_path, 7487)] {
+            fs::write(late.with_extension("parent-sync-fail-once"), b"").unwrap();
+            let failure =
+                ScopedEnvOverride::set("GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE", late);
+            let floor_before = fs::read(&floor_path).unwrap();
+            let (saved, ()) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+                prefs.merged_issues.push(number);
+                Ok(())
+            })
+            .unwrap();
+            drop(failure);
+            assert!(saved.merged_issues.contains(&number));
+            assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), saved);
+            if late == &path {
+                assert_eq!(fs::read(&floor_path).unwrap(), floor_before);
+            }
+            crate::try_mutate_scheduler_prefs(&path, |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&floor_path).unwrap(), fs::read(&path).unwrap());
+            assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), saved);
+        }
+    }
+
+    /// Two saves can stand in one transaction, as when a new host takes over.
+    /// While the first one's copy is still behind, the second must not commit:
+    /// the copy would then be a generation nobody knows, and no save after it
+    /// would be accepted.
+    #[test]
+    fn a_second_save_waits_for_the_copy_the_first_one_left_behind() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (path, ..) = two_active_sources();
+        let aside = path.with_extension("aside");
+        let result = crate::scheduler::with_scheduler_prefs_lock(&path, |registry| {
+            let mut prefs = registry.load(&path)?.unwrap();
+            // Nothing can replace the copy, as while another program holds it.
+            fs::rename(&path, &aside)?;
+            fs::create_dir(&path)?;
+            prefs.merged_issues.push(7486);
+            let mut prefs = registry.commit(&path, &prefs, true)?.unwrap();
+            prefs.merged_issues.push(7487);
+            let second = registry.commit(&path, &prefs, true);
+            fs::remove_dir(&path)?;
+            fs::rename(&aside, &path)?;
+            Ok(second.is_err())
+        });
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.merged_issues.push(7488);
+            Ok(())
+        })
+        .unwrap();
+        assert!(saved.merged_issues.contains(&7486) && saved.merged_issues.contains(&7488));
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), saved);
+        assert_eq!(
+            fs::read(path.with_extension("committed.json")).unwrap(),
+            fs::read(&path).unwrap()
+        );
+        assert!(result.unwrap(), "the second save is not half made either");
     }
 
     #[test]

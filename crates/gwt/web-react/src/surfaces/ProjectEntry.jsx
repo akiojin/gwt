@@ -28,7 +28,7 @@ export function ProjectEntry({ store, onAdd, onOpen }) {
   const { title, copy } = SETUP[setup?.kind] ?? SETUP.other;
   return (
     <>
-      <div className={`project-picker${shown ? " visible" : ""}`} id="project-picker">
+      <div className={`project-picker${shown ? " visible" : ""}${opening ? " opening" : ""}`} id="project-picker">
         <div className="project-picker-card">
           <h2 className="project-picker-title">{opening ? "Opening this project…" : "This project is not open"}</h2>
           <p className="project-picker-copy" role="status">{opening

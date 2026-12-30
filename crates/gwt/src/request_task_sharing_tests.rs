@@ -370,3 +370,185 @@ fn finished_requests_are_shared_only_as_far_back_as_the_limit() {
         assert_eq!(shared[..2], ["t000", "t002"]);
     });
 }
+
+/// FR-011: the holder keeps its texts in full whatever comes back.
+#[test]
+fn a_change_from_another_machine_keeps_what_only_the_holder_has() {
+    let fixture = Fixture::new();
+    let conditions = ["tell a@example.com", "tell b@example.com", "it works"];
+    let whole = TaskDraft {
+        title: "Set API_KEY=abc123".into(),
+        completion_conditions: conditions.map(String::from).to_vec(),
+        ..draft("report")
+    };
+    fixture.track("desk", "report");
+    let on_desk = |action: Action, id: &str| {
+        fixture.on("desk", |project| {
+            let store = TaskStore::for_repo(project);
+            let request = Request {
+                operation_id: id.into(),
+                expected_revision: store.read().unwrap().unwrap().revision,
+                reason: "asked".into(),
+                action,
+            };
+            store.apply(&pm(), &request).unwrap();
+        })
+    };
+    let update = |task: TaskDraft| Action::Update { task };
+    on_desk(update(whole.clone()), "whole");
+    let held = || {
+        fixture.on("desk", |project| {
+            let state = TaskStore::for_repo(project).read().unwrap().unwrap();
+            state.tasks["report"].clone()
+        })
+    };
+    // One change of the laptop, and what the desk made of it.
+    let ask = |change: &dyn Fn(&SharedTask) -> Action| {
+        fixture.sync("desk");
+        let task = only_task(&fixture.sync("laptop")).clone();
+        let text = serde_json::to_string(&task.task).unwrap();
+        for private in ["abc123", "@example.com"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        fixture.on("laptop", |project| {
+            let asked = request_change(project, &task.item, task.seen, &change(&task.task));
+            let sent = asked.unwrap().change.to_string();
+            assert!(!sent.contains("d@example.com"), "{sent}");
+        });
+        fixture.sync("laptop");
+        fixture.sync("desk");
+        let done = fixture.sync("laptop");
+        fixture.sync("desk");
+        done.settled.last().unwrap().outcome.clone()
+    };
+    let applied = |outcome| matches!(outcome, ChangeOutcome::Applied { .. });
+
+    let goal = "tell d@example.com";
+    assert!(applied(ask(&|seen| update(TaskDraft {
+        purpose: goal.into(),
+        ..seen.draft.clone()
+    }))));
+    let now = held();
+    assert_eq!(now.draft.title, whole.title);
+    assert_eq!(now.draft.completion_conditions, conditions);
+    assert_eq!(now.draft.purpose, "tell [REDACTED MAIL]");
+
+    on_desk(progress("report", "ask c@example.com"), "next");
+    assert!(applied(ask(&|seen| {
+        progress("report", seen.next_action.as_deref().unwrap())
+    })));
+    assert_eq!(held().next_action.unwrap(), "ask c@example.com");
+
+    // Nobody can say what stood in the part that did not leave the desk.
+    assert!(!applied(ask(&|seen| update(TaskDraft {
+        title: format!("{} now", seen.draft.title),
+        ..seen.draft.clone()
+    }))));
+    assert_eq!(held().draft.title, whole.title);
+    assert!(applied(ask(&|seen| update(TaskDraft {
+        title: "Set the key".into(),
+        ..seen.draft.clone()
+    }))));
+    assert_eq!(held().draft.title, "Set the key");
+}
+
+/// The PM shares from its own worktree, the scan of Issues from the project's
+/// folder. Both must hide the same, or the holder does not know its text again.
+#[test]
+fn the_holder_knows_its_texts_wherever_they_were_shared_from() {
+    let fixture = Fixture::new();
+    fixture.track("desk", "report");
+    let from_pm = || {
+        fixture.on("desk", |project| {
+            let worktree = project_dir(project).join("pm/worktree");
+            std::fs::create_dir_all(&worktree).unwrap();
+            assert_eq!(project_dir(&worktree), project_dir(project));
+            sync_now(&worktree).unwrap();
+        })
+    };
+    let from_project = || drop(fixture.sync("desk"));
+    let whole = format!(
+        "Fix {}/src/a.rs in /home/me/app",
+        fixture.project().display()
+    );
+    // Nothing in it is marked, so nothing would refuse a change around it.
+    let place = format!("{}/src/b.rs works", fixture.project().display());
+    fixture.on("desk", |project| {
+        let request = Request {
+            operation_id: "whole".into(),
+            expected_revision: 1,
+            reason: "asked".into(),
+            action: Action::Update {
+                task: TaskDraft {
+                    title: whole.clone(),
+                    completion_conditions: vec![place.clone()],
+                    ..draft("report")
+                },
+            },
+        };
+        TaskStore::for_repo(project).apply(&pm(), &request).unwrap();
+    });
+    let (pm_side, project_side): (&dyn Fn(), &dyn Fn()) = (&from_pm, &from_project);
+    let sides = [(pm_side, project_side), (project_side, pm_side)];
+    for (round, (share, take_in)) in sides.into_iter().enumerate() {
+        share();
+        let task = only_task(&fixture.sync("laptop")).clone();
+        let update = Action::Update {
+            task: TaskDraft {
+                purpose: format!("purpose {round}"),
+                ..task.task.draft.clone()
+            },
+        };
+        fixture
+            .on("laptop", |project| {
+                request_change(project, &task.item, task.seen, &update)
+            })
+            .unwrap();
+        fixture.sync("laptop");
+        take_in();
+        fixture.sync("laptop");
+        let held = fixture.on("desk", |project| {
+            let state = TaskStore::for_repo(project).read().unwrap().unwrap();
+            state.tasks["report"].draft.clone()
+        });
+        assert_eq!(held.purpose, format!("purpose {round}"));
+        assert_eq!(held.title, whole);
+        assert_eq!(held.completion_conditions, [place.as_str()]);
+    }
+}
+
+/// Two conditions that look the same from outside: which one went is not known.
+#[test]
+fn a_removed_condition_that_looks_like_another_is_not_guessed() {
+    let task = |conditions: &[&str]| TaskDraft {
+        completion_conditions: conditions.iter().map(|text| text.to_string()).collect(),
+        ..draft("report")
+    };
+    let own = task(&["tell a@example.com", "tell b@example.com", "it works"]);
+    let back = |conditions: &[&str]| {
+        let mut action = Action::Update {
+            task: task(conditions),
+        };
+        keep_own_texts(&mut action, &held(&own)).map(|()| match action {
+            Action::Update { task } => task.completion_conditions,
+            _ => unreachable!(),
+        })
+    };
+    let mail = "tell [REDACTED MAIL]";
+    assert!(back(&[mail, "it works"]).is_err());
+    assert_eq!(back(&["it works"]).unwrap(), ["it works"]);
+    assert_eq!(back(&[mail, mail]).unwrap(), own.completion_conditions[..2]);
+}
+
+fn held(draft: &TaskDraft) -> Task {
+    let fixture = Fixture::new();
+    fixture.track("desk", &draft.id);
+    let task = fixture.on("desk", |project| {
+        let state = TaskStore::for_repo(project).read().unwrap().unwrap();
+        state.tasks[&draft.id].clone()
+    });
+    Task {
+        draft: draft.clone(),
+        ..task
+    }
+}

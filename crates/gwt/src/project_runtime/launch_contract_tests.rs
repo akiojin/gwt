@@ -553,6 +553,12 @@ mod agent_endpoint_env_tests {
             if recovery == "absent-runtime" {
                 std::fs::remove_dir_all(launch.sessions_dir.join("runtime"))
                     .expect("remove every runtime sidecar of the vanished holder");
+                // Its launch was over: the receipt goes once the process stands.
+                crate::session_launch::recovery::clear_durable_launch_recovery(
+                    &launch.sessions_dir,
+                    &launch.session.id,
+                )
+                .expect("the launch of the vanished holder is over");
             } else {
                 let host_started_at = crate::process::host_process_start_time(std::process::id())
                     .expect("test Host process identity");

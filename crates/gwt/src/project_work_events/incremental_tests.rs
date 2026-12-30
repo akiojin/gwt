@@ -1007,6 +1007,47 @@ fn the_buckets_of_a_store_are_the_same_however_they_are_asked() {
         std::fs::remove_file(store.join("ff")).unwrap();
         both(Some(255));
     }
+    // One bucket moved. Unix tells even when its time is set back.
+    let before = shard_buckets_digest(&settled_buckets(&store).unwrap());
+    let moved = store.join("0a");
+    #[cfg(unix)]
+    let time = std::fs::metadata(&moved).unwrap().modified().unwrap();
+    std::fs::write(moved.join("new.jsonl"), "{}\n").unwrap();
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    both(Some(255));
+    assert!(!buckets_stand_as(&before, &store));
+    #[cfg(unix)]
+    {
+        let set_back = std::fs::FileTimes::new().set_modified(time);
+        let folder = std::fs::File::open(&moved).unwrap();
+        folder.set_times(set_back).unwrap();
+        both(Some(255));
+        assert!(!buckets_stand_as(&before, &store));
+    }
     std::fs::create_dir(store.join("not-a-bucket")).unwrap();
     both(None);
+}
+
+/// An answer for all buckets in one go counts only when it says that nothing
+/// moved: exFAT numbers files differently there (FR-005g).
+#[test]
+fn an_answer_in_one_go_that_differs_is_asked_again_of_each_bucket() {
+    use super::super::{buckets_stand_as_asked, settled_buckets, shard_buckets_digest};
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path();
+    for bucket in ["0a", "ff"] {
+        std::fs::create_dir(store.join(bucket)).unwrap();
+    }
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    let whole = shard_buckets_digest(&settled_buckets(store).unwrap());
+    let one_missing = |store: &Path| {
+        let mut buckets = settled_buckets(store)?;
+        buckets.remove("ff");
+        Some(buckets)
+    };
+    assert!(buckets_stand_as_asked(&whole, store, settled_buckets));
+    assert!(buckets_stand_as_asked(&whole, store, |_| None));
+    assert!(buckets_stand_as_asked(&whole, store, one_missing));
+    assert!(!buckets_stand_as_asked("another", store, one_missing));
 }

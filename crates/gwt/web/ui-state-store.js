@@ -59,7 +59,18 @@ function snapshot(value) {
   return Object.freeze(copy);
 }
 
+// The stores of a project that the page has left stay as they were: a late
+// answer, timer or frame of it draws nothing over the project that came after
+// (project-per-browser-tab FR-048). Stores made before the first project belong
+// to the page and never end.
+let holder = { left: false };
+export function holdStores() {
+  const mine = holder = { left: false };
+  return () => { mine.left = true; };
+}
+
 export function createUiStateStore(initialState, { scheduleFrame = defaultScheduleFrame } = {}) {
+  const owner = holder;
   let current = snapshot(initialState);
   let disposed = false;
   let notifying = false;
@@ -80,7 +91,7 @@ export function createUiStateStore(initialState, { scheduleFrame = defaultSchedu
     pendingFrame = pending;
     try {
       pending.cancel = scheduleFrame(() => {
-        if (disposed || pendingFrame !== pending) return;
+        if (disposed || owner.left || pendingFrame !== pending) return;
         pendingFrame = null;
         const state = read();
         const errors = [];
@@ -105,6 +116,7 @@ export function createUiStateStore(initialState, { scheduleFrame = defaultSchedu
   }
 
   function update(reduce) {
+    if (owner.left) return;
     if (disposed) throw new Error('UI state store is disposed');
     const next = snapshot(reduce(current));
     if (next === current) return;
@@ -132,6 +144,7 @@ export function createUiStateStore(initialState, { scheduleFrame = defaultSchedu
   }
 
   function subscribe(select, render, frame = false) {
+    if (owner.left) return () => {};
     if (disposed) throw new Error('UI state store is disposed');
     const view = { select, render, frame, selected: select(read()) };
     views.add(view);

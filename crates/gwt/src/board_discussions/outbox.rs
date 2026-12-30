@@ -148,6 +148,11 @@ impl Outbox {
         items
     }
 
+    /// Whether the post `id` waits here, wherever it is meant to go.
+    pub fn holds(&self, id: &str) -> bool {
+        self.path(id).exists()
+    }
+
     /// Whether anything is waiting to be sent, without parsing the items.
     pub fn is_empty(&self) -> bool {
         !std::fs::read_dir(&self.dir).is_ok_and(|files| {

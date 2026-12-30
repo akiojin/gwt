@@ -148,13 +148,9 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
-    // gwt keeps words for a PM between two accounts. It says no only while it
-    // types something of its own.
-    takes: words => rig.until("gwt takes the words", async () => {
-      const sent = await rig.tell(words);
-      assert.ok(sent.ok || /another protected PTY input transaction is active/.test(sent.error), JSON.stringify(sent));
-      return sent.ok;
-    }, 60_000, 1000),
+    // gwt keeps words for a PM between two accounts, and those that come while
+    // it types something of its own.
+    async takes(words) { const sent = await rig.tell(words); assert.ok(sent.ok, JSON.stringify(sent)); },
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
@@ -545,6 +541,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
       assert.equal(codex(isPm).length, 1);
+      const { hooks } = JSON.parse(readFileSync(`${codex(isPm)[0].cwd}/.codex/hooks.json`, "utf8"));
+      assert.deepEqual(Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.filter(hook => hook.additionalContextLimit).map(hook => [event, hook.additionalContextLimit]))), [["SessionStart", 10000]], "what gwt says at the start arrives whole");
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 1], "nobody starts twice");

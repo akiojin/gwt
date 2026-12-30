@@ -164,3 +164,17 @@ test("a chosen image stands for the project and its tasks, with the letters behi
   assert.deepEqual(projects.map(row => [row.icon, row.picture, row.ownIcon]), [["G", "/project-pictures/1.png", true], ["B", null, false]]);
   assert.deepEqual([tasks[0].icon, tasks[0].picture], ["G", "/project-pictures/1.png"]);
 });
+
+test("another project taking over the page moves the mark of the one in view, and nothing else", () => {
+  const side = createSideList({ currentKey: A });
+  side.receive(whole([project(A, "gwt", { running: 1 }), project(B, "bt")], [task("w", "running")]));
+  const before = side.store.read();
+  side.setCurrent(B);
+  const after = side.store.read();
+  assert.deepEqual(after.projects.map(row => row.current), [false, true]);
+  assert.deepEqual(after.projects.map(({ current: _current, ...row }) => row), before.projects.map(({ current: _current, ...row }) => row));
+  assert.equal(after.loaded, true);
+  assert.deepEqual(after.counts, before.counts);
+  side.setCurrent(B);
+  assert.equal(side.store.read(), after, "the same project again draws nothing");
+});

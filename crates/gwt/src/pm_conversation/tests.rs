@@ -191,6 +191,8 @@ fn codex_context_is_not_what_the_person_said() {
             said("skill", &[skill]),
             said("both", &["<environment_context>\n</environment_context>", "Start the first task"]),
             said("about", &["<skill> does not load. Why?"]),
+            said("hook", &["<hook_prompt hook_run_id=\"run-1\">Resident PM loop: run one cycle before stopping. a &amp; b</hook_prompt>"]),
+            said("hooks", &["What is a <hook_prompt >?"]),
         ],
     );
     assert_eq!(
@@ -199,7 +201,11 @@ fn codex_context_is_not_what_the_person_said() {
             .iter()
             .map(|message| message.text.as_str())
             .collect::<Vec<_>>(),
-        ["Start the first task", "<skill> does not load. Why?"]
+        [
+            "Start the first task",
+            "<skill> does not load. Why?",
+            "What is a <hook_prompt >?"
+        ]
     );
 }
 

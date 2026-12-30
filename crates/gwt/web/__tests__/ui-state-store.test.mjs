@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createUiStateStore } from '../ui-state-store.js';
+import { createUiStateStore, holdStores } from '../ui-state-store.js';
 
 test('one model update reaches every view, including a newly mounted view', () => {
   const store = createUiStateStore({ turns: [] });
@@ -227,4 +227,32 @@ test('pending visible frame views keep progressing when the document becomes hid
     store.dispose();
     Object.assign(globalThis, original);
   }
+});
+
+test('the stores of a project end with it: no late answer, frame or timer of it draws again', () => {
+  const page = createUiStateStore({ value: 0 }), ofPage = [];
+  page.subscribe(state => state.value, value => ofPage.push(value));
+  const endFirst = holdStores();
+  const frames = [], drawn = [];
+  const first = createUiStateStore({ value: 0 }, { scheduleFrame: callback => { frames.push(callback); return () => {}; } });
+  first.subscribe(state => state.value, value => drawn.push(['now', value]));
+  first.subscribeFrame(state => state.value, value => drawn.push(['frame', value]));
+  first.update(() => ({ value: 1 }));
+  endFirst();
+  const endSecond = holdStores();
+  const second = createUiStateStore({ value: 0 }), next = [];
+  second.subscribe(state => state.value, value => next.push(value));
+  drawn.length = 0;
+  for (const frame of frames.splice(0)) frame();
+  first.update(() => ({ value: 2 }));
+  first.subscribe(state => state.value, value => drawn.push(['late', value]))();
+  assert.deepEqual(drawn, []);
+  assert.deepEqual(frames, []);
+  assert.deepEqual(first.read(), { value: 1 });
+  second.update(() => ({ value: 5 }));
+  page.update(() => ({ value: 6 }));
+  assert.deepEqual([next, ofPage], [[0, 5], [0, 6]], 'the project in view and the page itself go on');
+  endSecond();
+  page.update(() => ({ value: 7 }));
+  assert.equal(ofPage.at(-1), 7);
 });

@@ -137,11 +137,7 @@ impl SchedulerState {
         now: &str,
     ) -> SchedulerStopOutcome {
         if stop.next == TaskStopNext::QueueFront {
-            let outcome = self.stop_to_queue_front(target, stop.by, now);
-            if stop.renews && matches!(outcome, SchedulerStopOutcome::Stopped { .. }) {
-                self.require_fresh_launch_session(target.issue_number);
-            }
-            return outcome;
+            return self.stop_to_queue_front(target, stop.by, now);
         }
         let outcome = self.stop_only_with_settlement(
             target,
@@ -214,19 +210,18 @@ impl SchedulerState {
             }
         }
         // The newest request of a seat is the one that counts.
-        let mut asked: Vec<_> = self
-            .agent_switch_intents
-            .values()
-            .filter_map(|intent| {
-                let stop = intent
-                    .stop
-                    .as_ref()
-                    .filter(|stop| stop.project_deadline_ms.is_none() && !stop.renews)?;
-                let number = intent.source.assignment.issue_number?;
-                (self.launched_windows.get(&number) == Some(&intent.source.window_id))
-                    .then_some((intent, stop, number))
-            })
-            .collect();
+        let mut asked: Vec<_> =
+            self.agent_switch_intents
+                .values()
+                .filter_map(|intent| {
+                    let stop = intent.stop.as_ref().filter(|stop| {
+                        stop.project_deadline_ms.is_none() && !stop.is_of_nobody()
+                    })?;
+                    let number = intent.source.assignment.issue_number?;
+                    (self.launched_windows.get(&number) == Some(&intent.source.window_id))
+                        .then_some((intent, stop, number))
+                })
+                .collect();
         asked.sort_by(|(left, ..), (right, ..)| left.created_at.cmp(&right.created_at));
         for (intent, stop, issue_number) in asked {
             let state = match intent.stage {
