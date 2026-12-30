@@ -1,4 +1,5 @@
 import { memo, useEffect, useState } from "react";
+import { CopyMark } from "../components/CopyMark.jsx";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"], ["commands", "Commands"]];
@@ -38,8 +39,8 @@ function commandLabel({ fields }) {
 }
 
 function CopyButton({ entry, copied, onCopy }) {
-  return <button type="button" className="text-button logs-copy-button" onClick={() => onCopy(entry, logRecordText(entry))}>
-    <span aria-live="polite">{copied === undefined ? "Copy diagnostics" : copied ? "Copied" : "Could not copy"}</span>
+  return <button type="button" className="text-button logs-copy-button" data-said={copied ? "copied" : undefined} onClick={() => onCopy(entry, logRecordText(entry))}>
+    <CopyMark copied={copied === true} /><span aria-live="polite">{copied === undefined ? "Copy diagnostics" : copied ? "Copied" : "Could not copy"}</span>
   </button>;
 }
 

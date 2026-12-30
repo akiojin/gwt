@@ -127,7 +127,12 @@ pub(super) fn collect(
     until: UtcTimestamp,
 ) -> io::Result<Material> {
     let instructions = instruction::load(project_root).map_err(io::Error::other)?;
-    let decisions = queue::list(project_root, None, true).map_err(io::Error::other)?;
+    let mut decisions = queue::list(project_root, None, true).map_err(io::Error::other)?;
+    // The auditor is an agent, too, and what waits for the person's yes is for
+    // none of them.
+    decisions
+        .iter_mut()
+        .for_each(crate::request_task_sharing::people::hide_the_questions);
     let decisions: Vec<_> = decisions
         .iter()
         .filter(|item| !item.target.starts_with(queue::AUDIT_TARGET_PREFIX))

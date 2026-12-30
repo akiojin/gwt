@@ -105,7 +105,7 @@ test("an instruction for every project is added, kept while refused, and withdra
   assert.match(text(), /None yet/);
   assert.doesNotMatch(text(), /Only here/);
   const field = named("New standing instruction"), add = async () => {
-    host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    host.querySelector("[data-standing-instructions] form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
     await settle();
   };
   assert.ok(button("Add").disabled);
@@ -169,7 +169,7 @@ test("the words of an instruction stay when its section closes and opens again",
   button("gwt settings").click();
   assert.deepEqual(went, ["second"]);
 
-  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  host.querySelector("[data-standing-instructions] form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
   const { request_id } = sent.at(-1), asked = sent.length;
   release();
@@ -179,6 +179,89 @@ test("the words of an instruction stay when its section closes and opens again",
   assert.equal(sent.at(-1).request_id, request_id);
   assert.match(host.textContent, /the disk is full/);
   assert.equal(shownIn(named("New standing instruction")), "Report in Japanese");
+});
+
+const rule = (id, kind, text, more = {}) => item(id, text, { rule: kind, ...more });
+
+// settings-and-profiles FR-047.
+test("a rule is added, changed and removed under its kind, apart from the instructions", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createStandingInstructions);
+  const rules = () => host.querySelector("[data-rules]");
+  const submit = async form => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); await settle(); };
+  const request = message => { const { kind: _kind, request_id: _id, ...asked } = message; return asked; };
+  section.mount(host);
+  const held = rule("a", "ask_first", "Closing Issues", { in_settings: false, stops: [{ operation: "issue.close", words: "close an Issue" }, { operation: "pr.close", words: "close a pull request" }] });
+  await answer(lists([rule("g", "go_ahead", "Everything else"), held, rule("n", "never", "Force push"), item("e", "Report in Japanese")]));
+  assert.deepEqual([...rules().querySelectorAll("[data-rule-group]")].map(group => group.dataset.ruleGroup), ["never", "ask_first", "go_ahead"], "the strictest first");
+  assert.match(rules().textContent, /Closing IssuesYou approved it on Dec 26.*gwt stops AI before it can: close an Issue, close a pull request/);
+  assert.doesNotMatch(rules().textContent, /Report in Japanese/);
+  assert.doesNotMatch(host.querySelector("[data-standing-instructions]").textContent, /Force push|Closing Issues/);
+
+  // The words stay until gwt has them, and its refusal stands where it was pressed.
+  typeInto(named("New rule"), " Fixes that\n pass ");
+  [...rules().querySelectorAll(".rule-add button")].find(node => node.textContent === "Go ahead").click();
+  await settle();
+  await submit(rules().querySelector(".rule-add form"));
+  assert.deepEqual(request(sent.at(-1)), { action: "add_rule", scope: "every_project", text: "Fixes that pass", rule: "go_ahead" });
+  await answer({ ...lists([held]), error: "There are too many rules to follow at once." });
+  assert.match(rules().querySelector('[role="alert"]').textContent, /too many rules/);
+  assert.equal(host.querySelector('[data-standing-instructions] [role="alert"]'), null);
+  assert.match(shownIn(named("New rule")), /Fixes that/);
+
+  // A change takes away what gwt stops, and never adds to it.
+  named("Change: Closing Issues").click();
+  await settle();
+  const form = host.querySelector(".rule-edit form"), [, pulls] = form.querySelectorAll('input[type="checkbox"]');
+  assert.equal(form.querySelectorAll('input[type="checkbox"]').length, 2);
+  pulls.checked = false;
+  pulls.dispatchEvent(new window.Event("click", { bubbles: true }));
+  [...form.querySelectorAll("button")].find(node => node.textContent === "Never").click();
+  await settle();
+  await submit(host.querySelector(".rule-edit form"));
+  assert.deepEqual(request(sent.at(-1)), { action: "change_rule", scope: "every_project", id: "a", text: "Closing Issues", rule: "never", stops: ["issue.close"] });
+  await answer(lists([rule("b", "never", "Closing Issues")]));
+  assert.equal(host.querySelector(".rule-edit"), null);
+
+  named("Remove: Closing Issues").click();
+  assert.deepEqual(request(sent.at(-1)), { action: "withdraw", scope: "every_project", id: "b" });
+  await answer(lists());
+  assert.match(rules().textContent, /None yet/);
+  assert.equal(button("Start a new record"), undefined);
+  assert.match(text(), /Standing instructions/);
+});
+
+test("rules that cannot be read say what is stopped, where the file is and the way out", async () => {
+  const { host, sent, section, named, button, answer } = page(createStandingInstructions);
+  section.mount(host, { project: true, openOther() {} });
+  const lost = scope => ({ scope, items: [], unreadable: true, file: `~/.gwt/${scope}/user-instructions.json` });
+  await answer({ lists: [{ scope: "every_project", items: [rule("n", "never", "Force push")] }, lost("project")] });
+  const notice = host.querySelector("[data-rules] .rule-unread");
+  assert.match(notice.textContent, /AI cannot do what a rule may hold back.*put it back.*Start a new record/s);
+  assert.match(notice.textContent, /~\/\.gwt\/project\/user-instructions\.json/);
+  assert.match(host.querySelector("[data-rules]").textContent, /1 more for every project is in gwt settings/);
+  assert.ok(named("New rule").disabled);
+  button("Start a new record").click();
+  assert.equal(sent.at(-1).action, "start_anew");
+  assert.equal(sent.at(-1).scope, "project");
+  // One for every project holds this one back too.
+  await answer({ lists: [lost("every_project"), { scope: "project", items: [] }] });
+  assert.match(host.querySelector(".rule-unread").textContent, /every_project/);
+  assert.equal(named("New rule").disabled, false);
+  button("Start a new record").click();
+  assert.equal(sent.at(-1).scope, "every_project");
+  // A file that is gone is said to be, and no old file is promised.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { ...lost("project"), missing: true }] });
+  assert.match(host.querySelector(".rule-unread").textContent, /is missing\.There were rules in it\. Until.*AI cannot do.*put it back.*~\/\.gwt\/project/s);
+  assert.doesNotMatch(host.querySelector(".rule-unread").textContent, /old file/);
+  assert.ok(button("Start a new record"));
+  // The empty list says why it is empty and where the old record is.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { scope: "project", items: [], put_aside: "~/.gwt/x/user-instructions.unreadable-1.json" }] });
+  assert.equal(host.querySelector(".rule-unread"), null);
+  const aside = () => host.querySelector("[data-rules-aside]");
+  assert.match(aside().textContent, /not in use until you add them again.*~\/\.gwt\/x\/user-instructions\.unreadable-1\.json/s);
+  section.refresh();
+  await answer(lists());
+  assert.equal(aside(), null);
 });
 
 test("a request that waits for the connection is not asked twice", async () => {

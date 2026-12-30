@@ -2598,9 +2598,9 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
     );
   }
 
-  const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
-  const cleanupIndex = renderWorkspaceBody.indexOf("renderedWindowElementKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
+  const removeWindowBody = extractFunctionBody(appSource, "removeWindow");
+  const cleanupIndex = removeWindowBody.indexOf("renderedWindowElementKeys.delete(windowId);");
+  const removeIndex = removeWindowBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear per-window render key");
   assert.ok(
     cleanupIndex < removeIndex,
@@ -2654,7 +2654,7 @@ test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const bar = document.querySelector(".titlebar");
   assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
     ["pm-home", "title", "window-actions"]);
-  assert.match(source, /onHome: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(source, /onHome: \(\) => openPage\(HUB_URL_PATH\)/);
   // SPEC-2008 retired maximize and minimize, SPEC #3885 FR-015 moved the agent's
   // stop to the Issue row's menu, and a fixed surface has nothing to close.
   assert.deepEqual([...bar.querySelectorAll(".window-actions button")].map(button => button.dataset.action), ["restart", "open-issue"]);
@@ -2812,9 +2812,9 @@ test("Runtime status key covers state detail preset visibility and cleanup", () 
     "applyStatus must compute effective detail before the status key",
   );
 
-  const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
-  const cleanupIndex = renderWorkspaceBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
+  const removeWindowBody = extractFunctionBody(appSource, "removeWindow");
+  const cleanupIndex = removeWindowBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
+  const removeIndex = removeWindowBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear runtime status render key");
   assert.ok(
     cleanupIndex < removeIndex,

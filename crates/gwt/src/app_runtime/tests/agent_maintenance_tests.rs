@@ -645,6 +645,21 @@ fn startup_does_not_install_missing_current_or_unknown_version_agents_and_failur
             calls.lines().any(|line| line.starts_with("install")),
             fail_update
         );
+        if installed == Some("1.2.4") {
+            assert_eq!(
+                calls
+                    .lines()
+                    .filter(|line| line.starts_with("view @openai/codex "))
+                    .count(),
+                1,
+                "a tool with no newer version is asked about once: {calls}"
+            );
+        }
+        // Pages that show the tools hear that the guard is released.
+        assert!(outbound.iter().any(|event| {
+            let event = serde_json::to_value(&event.event).unwrap();
+            event["kind"] == "supported_agent_list" && event["maintenance_pending"] == false
+        }));
         if fail_update {
             assert!(outbound
                 .iter()

@@ -1194,6 +1194,52 @@ fn codex_hook_discovery_mode_keeps_worktree_local_hooks_for_every_codex_version(
     );
 }
 
+/// common-pm-per-terminal FR-024: only a Codex that knows the setting gets it.
+#[test]
+fn only_a_codex_that_knows_the_start_limit_gets_it() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config = |agent, version: Option<&str>| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(temp.path())
+            .build();
+        config.tool_version = version.map(str::to_owned);
+        config
+    };
+    let report = |output: &str| gwt_agent::HostRunnerHealthReport {
+        version_output: Some(output.to_string()),
+    };
+    let codex = gwt_agent::AgentId::Codex;
+    for (config, report, knows) in [
+        (config(codex.clone(), Some("0.180.0")), None, Some(true)),
+        (config(codex.clone(), Some("0.145.0")), None, Some(true)),
+        (config(codex.clone(), Some("0.144.6")), None, Some(false)),
+        (
+            config(codex.clone(), Some("latest")),
+            Some(report("codex-cli 0.180.0")),
+            Some(true),
+        ),
+        (
+            config(codex.clone(), None),
+            Some(report("codex-cli 0.133.0")),
+            Some(false),
+        ),
+        (config(codex, Some("installed")), None, None),
+        (
+            config(gwt_agent::AgentId::ClaudeCode, Some("2.1.358")),
+            None,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            super::super::codex_knows_start_context_limit(&config, report.as_ref()),
+            knows,
+            "{:?}",
+            config.tool_version
+        );
+    }
+}
+
 /// A detected version on the launch config determines hook compatibility;
 /// non-Codex agents retain their unconditional mode.
 #[test]

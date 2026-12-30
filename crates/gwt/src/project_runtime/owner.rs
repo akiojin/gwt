@@ -4636,19 +4636,7 @@ impl OwnerState {
                 } => (id, incarnation, None, Some(text)),
                 _ => unreachable!(),
             };
-            let entry = self.exact(&id, incarnation).and_then(|runtime| {
-                let writers = self.pty_writers.read().map_err(|error| error.to_string())?;
-                writers
-                    .get(&id)
-                    .filter(|entry| {
-                        entry.current.load(Ordering::Acquire)
-                            && Arc::ptr_eq(&entry.current, &runtime.current)
-                            && Arc::ptr_eq(&entry.handle, &runtime.pty)
-                    })
-                    .cloned()
-                    .ok_or_else(|| "pane has no current physical writer".into())
-            });
-            match entry {
+            match self.current_writer(&id, incarnation) {
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
@@ -4725,6 +4713,16 @@ impl OwnerState {
                     });
                 }
             }
+            return;
+        }
+        if let OwnerCommand::AnswerQuestion {
+            id,
+            incarnation,
+            asking,
+            answers,
+        } = request.command
+        {
+            self.answer_question(id, incarnation, asking, answers, reply);
             return;
         }
         if let OwnerCommand::CancelPmWake {
@@ -5047,6 +5045,7 @@ impl OwnerState {
             | OwnerCommand::MobileInputOutcome { .. }
             | OwnerCommand::SettleMobileInput { .. }
             | OwnerCommand::SendInput { .. }
+            | OwnerCommand::AnswerQuestion { .. }
             | OwnerCommand::PmWakeInput { .. }
             | OwnerCommand::CancelPmWake { .. }
             | OwnerCommand::PendingCancel { .. }
@@ -5055,6 +5054,95 @@ impl OwnerState {
             | OwnerCommand::ContinueWork { .. } => unreachable!(),
         };
         let _ = reply.send(result);
+    }
+
+    fn current_writer(
+        &self,
+        id: &str,
+        incarnation: u64,
+    ) -> Result<Arc<super::agent_dispatch::PtyWriterEntry>, String> {
+        let runtime = self.exact(id, incarnation)?;
+        let writers = self.pty_writers.read().map_err(|error| error.to_string())?;
+        writers
+            .get(id)
+            .filter(|entry| {
+                entry.current.load(Ordering::Acquire)
+                    && Arc::ptr_eq(&entry.current, &runtime.current)
+                    && Arc::ptr_eq(&entry.handle, &runtime.pty)
+            })
+            .cloned()
+            .ok_or_else(|| "pane has no current physical writer".into())
+    }
+
+    /// What a person chose on the page goes into the menu that the tool shows,
+    /// key by key (task-conversation-screen FR-089).
+    fn answer_question(
+        &mut self,
+        id: String,
+        incarnation: u64,
+        asking: String,
+        answers: Vec<super::agent_question::QuestionAnswer>,
+        reply: oneshot::Sender<OwnerReply>,
+    ) {
+        // Only the tool's own question, never a permission or a sign-in.
+        let captured = self.current_writer(&id, incarnation).and_then(|entry| {
+            let runtime = self.exact(&id, incarnation)?;
+            if !runtime
+                .policy
+                .approval
+                .is_some_and(|prompt| prompt.question)
+            {
+                return Err("This agent does not wait for an answer any more.".into());
+            }
+            let agent = runtime.agent.as_ref().ok_or("This is no agent.")?;
+            let session = agent.active.session_id.clone();
+            Ok((entry, runtime.pane.clone(), session))
+        });
+        let (entry, pane, session) = match captured {
+            Ok(captured) => captured,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        self.account_input_started(&id, incarnation);
+        self.begin_policy_input(&id, b"\r");
+        self.input_jobs += 1;
+        let writers = self.pty_writers.clone();
+        let sender = self.sender.clone();
+        spawn_owner_worker(move || {
+            let mut began = false;
+            // Two questions can have the same words.
+            let result = super::agent_question::is_asking(&session, &asking)
+                .and_then(|()| {
+                    super::agent_question::Keyboard {
+                        screen: &|| pane.lock().ok().map(|pane| pane.screen().contents()),
+                        write: &mut |keys| {
+                            super::agent_dispatch::write_current_raw_input(
+                                &writers, &id, &entry, keys,
+                            )?;
+                            began = true;
+                            Ok(())
+                        },
+                        patience: super::agent_question::PATIENCE,
+                    }
+                    .answer(&answers)
+                })
+                .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
+            let _ = sender.send(OwnerMessage::InputWritten {
+                reply,
+                result,
+                input: Some(accounts::InputCapture {
+                    id,
+                    incarnation,
+                    bytes: b"\r".to_vec(),
+                    typed: false,
+                    started,
+                    began,
+                }),
+            });
+        });
     }
 
     fn mobile_input_command(&mut self, command: OwnerCommand) -> OwnerReply {
@@ -11840,7 +11928,19 @@ impl OwnerState {
         }
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         runtime.policy.pending_account_post = None;
-        runtime.policy.approval = None;
+        let asks = crate::autonomous_handoff::is_question_tool;
+        match event.source_event.as_deref() {
+            Some("PreToolUse") if event.tool_name.as_deref().is_some_and(asks) => {
+                runtime.policy.asked = true;
+            }
+            // Its helpers go on with their own tools meanwhile.
+            Some("PreToolUse") => {}
+            Some("PostToolUse") if !event.tool_name.as_deref().is_some_and(asks) => {}
+            _ => runtime.policy.asked = false,
+        }
+        let question =
+            (runtime.policy.approval).filter(|prompt| runtime.policy.asked && prompt.question);
+        runtime.policy.approval = question;
         runtime.policy.approval_settle_at = None;
         runtime.policy.start_question_due = None;
         runtime.policy.start_rest_due = None;
@@ -11873,7 +11973,9 @@ impl OwnerState {
             runtime.policy.released_api_error = runtime.policy.api_error.take();
         }
         runtime.hook_status = Some(hook_status);
-        if crate::window_state::is_live_agent_hook_state(hook_status) {
+        if question.is_some() {
+            // It waits on, and says so already.
+        } else if crate::window_state::is_live_agent_hook_state(hook_status) {
             let agent_id = runtime
                 .agent
                 .as_ref()
@@ -17319,7 +17421,7 @@ mod tests {
             let runtime = &state.runtimes[&id];
             (OwnerState::runtime_status(runtime), runtime.detail.clone())
         };
-        let hook = |state: &mut OwnerState, source: &str, status: &str| {
+        let tell = |state: &mut OwnerState, source: &str, status: &str, tool: Option<&str>| {
             state.handle_transport_event(TransportEvent::RuntimeHook(crate::RuntimeHookEvent {
                 kind: crate::RuntimeHookEventKind::RuntimeState,
                 source_event: Some(source.into()),
@@ -17331,10 +17433,13 @@ mod tests {
                 project_root: Some(root.path().display().to_string()),
                 branch: None,
                 status: Some(status.into()),
-                tool_name: None,
+                tool_name: tool.map(str::to_string),
                 message: None,
                 occurred_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             }));
+        };
+        let hook = |state: &mut OwnerState, source: &str, status: &str| {
+            tell(state, source, status, None);
         };
         let signed_out = "● Please run /login · API Error: 401 OAuth token has expired.\n";
         let why = Some(crate::scheduler::provider_reauthentication_required_message("claude"));
@@ -17355,6 +17460,28 @@ mod tests {
         let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
         hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why));
+
+        // agent-management FR-255: its own question waits for the person, until
+        // the menu is gone.
+        let menu = "  Ask · Database\n\n  Which database?\n\n  ❯ 1. PostgreSQL\n    2. SQLite\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel";
+        let asks = Some(super::super::runtime_events::question_detail(Some(
+            "claude",
+        )));
+        let asked = Some("AskUserQuestion");
+        hook(&mut state, "PreToolUse", "Running");
+        assert_eq!(look(&mut state, menu), (Running, None), "no tool asks");
+        tell(&mut state, "PreToolUse", "Running", asked);
+        assert_eq!(look(&mut state, "● Looking"), (Running, None));
+        assert_eq!(look(&mut state, menu), (Waiting, asks.clone()));
+        // A helper of the agent goes on with its own tools.
+        for source in ["PreToolUse", "PostToolUse"] {
+            tell(&mut state, source, "Running", Some("Read"));
+            assert_eq!(look(&mut state, menu), (Waiting, asks.clone()), "{source}");
+        }
+        assert_eq!(look(&mut state, "● Answered"), (Running, None));
+        assert_eq!(look(&mut state, menu), (Waiting, asks));
+        tell(&mut state, "PostToolUse", "Running", asked);
+        assert_eq!(look(&mut state, menu), (Running, None));
 
         let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
         handle.shutdown().await;
