@@ -704,7 +704,11 @@ impl Pane {
         // later, so keep reading while one is open.
         if self.choice_open || self.parser.screen().has_numbered_row('❯') {
             let screen = self.parser.screen().contents();
-            self.choice_open = selected_row_is_choice(screen.lines());
+            let open = selected_row_is_choice(screen.lines());
+            if open != self.choice_open {
+                self.pty.set_choice_open(open);
+            }
+            self.choice_open = open;
             self.pty
                 .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
         }
@@ -1434,6 +1438,29 @@ mod tests {
         pty.write_input(b"\x1b").expect("a person can answer");
         pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
         assert!(pty.reserve_input_transaction().is_ok());
+        let _ = pane.kill();
+    }
+
+    /// Claude Code takes the number of a row at once, with no Enter after it. Read
+    /// as text that waits in the composer, it held back what gwt does next.
+    #[test]
+    fn a_number_that_answers_a_choice_is_no_unsent_text() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-answered-choice", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let question = "\x1b[2J\x1b[HRed or blue?\r\n❯ 1. Red\r\n  2. Blue\r\n  3. Type something.";
+        pane.process_bytes(question.as_bytes());
+        pty.write_input(b"2").unwrap();
+        assert!(!pty.has_unsent_user_input());
+        // Words of their own in place of a row are a text until they are sent.
+        pty.write_input("green, 2".as_bytes()).unwrap();
+        assert!(pty.has_unsent_user_input());
+        pty.write_input(b"\r").unwrap();
+        assert!(!pty.has_unsent_user_input());
+
+        pane.process_bytes("\x1b[2J\x1b[HBlue it is.\r\n❯ ".as_bytes());
+        pty.write_input(b"2").unwrap();
+        assert!(pty.has_unsent_user_input(), "the composer has it");
         let _ = pane.kill();
     }
 

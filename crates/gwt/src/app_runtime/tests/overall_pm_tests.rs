@@ -1036,6 +1036,49 @@ fn a_pm_that_does_not_answer_says_why() {
     assert_eq!(hold(&mut runtime), serde_json::Value::Null);
 }
 
+/// On the way to the next account the terminal of the one before is gone and
+/// there is none yet, also while it waits for the first that has room again.
+/// What was said then came back as not sent.
+#[test]
+fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
+    // The window has its next session before the agent of it is known.
+    let going = "Resuming with another account";
+    let waiting = "Waiting to resume (account resets at 2026-12-30T00:06:00+00:00)";
+    for (detail, next_session) in [
+        (going, None),
+        (going, Some("next")),
+        (waiting, None),
+        (waiting, Some("next")),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+        let context = runtime.test_context();
+        let session = probe.session.as_ref().unwrap().id.clone();
+        if let Some(next) = next_session {
+            assert!(runtime.tabs[0]
+                .workspace
+                .set_session_id("agent", Some(next.into())));
+        }
+        let session = next_session.map_or(session, str::to_owned);
+        let state = runtime.project_state_mut(&context).unwrap();
+        state
+            .pm_sessions
+            .insert(context.project_root.clone(), session);
+        runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
+        runtime.window_details.insert(window, detail.into());
+        let key = context.project_key.to_string();
+        let sent = hub(
+            &mut runtime,
+            serde_json::json!({"kind": "home_pm_send", "project_key": key,
+                "text": "And then?\r", "request_id": 6}),
+        );
+        assert_eq!(sent[0]["ok"], true, "{sent:?}");
+        let held = gwt::overall_pm::delivery::held().unwrap();
+        assert_eq!(held[&key][0].text, "And then?", "{detail} {next_session:?}");
+    }
+}
+
 /// AC-025. A PM that its limit stopped has no round of its own, and the
 /// overall PM never has one.
 #[test]
