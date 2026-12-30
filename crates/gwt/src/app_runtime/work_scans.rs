@@ -17,7 +17,7 @@ mod worktree_status;
 pub(super) use worktree_status::WorktreeStatusCache;
 
 use gwt::project_work_events::store_watch::StoreWatch;
-use notify::Watcher;
+use notify::{EventHandler, Watcher};
 use sha2::{Digest, Sha256};
 
 /// Watches kept beside the first one before all roots share one again. Each
@@ -376,8 +376,18 @@ impl WorkScanInputs {
 
     fn watch(&self, folders: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
         let reader = self.reader();
-        let watcher = read_aside(move |notice| reader.read(notice), MAX_WAITING_NOTICES)
-            .and_then(notify::recommended_watcher);
+        let mut sieve = NoticeSieve {
+            watched: Arc::clone(&self.watched),
+            elsewhere: None,
+        };
+        let aside = read_aside(move |notice| reader.read(notice), MAX_WAITING_NOTICES);
+        let watcher = aside.and_then(|mut aside| {
+            notify::recommended_watcher(move |notice| {
+                if sieve.keeps(&notice) {
+                    aside.handle_event(notice);
+                }
+            })
+        });
         // Together: macOS starts all of them again for each one that is added.
         let operations = folders.iter().map(notify::PathOp::watch_recursive);
         let watching = watcher.and_then(|mut watcher| {
@@ -482,6 +492,52 @@ impl NoticeReader {
             changes.note(scopes);
             changes.lost.extend(lost);
         }
+    }
+}
+
+/// Leaves out what no root is concerned by, at a small part of what the reader
+/// needs to say so. Where worktrees share a watched folder, that is each file of
+/// a new one until it is a root too, tens of thousands at once.
+struct NoticeSieve {
+    watched: Arc<RwLock<Option<Arc<RootIndex>>>>,
+    /// A folder that is in none of these roots. The next notice is mostly about
+    /// a file beside the last one.
+    elsewhere: Option<(Arc<RootIndex>, PathBuf)>,
+}
+
+impl NoticeSieve {
+    fn keeps(&mut self, notice: &notify::Result<notify::Event>) -> bool {
+        let Ok(event) = notice else {
+            return true;
+        };
+        if event.need_rescan() || event.paths.is_empty() {
+            return true;
+        }
+        let roots = {
+            let watched = self.watched.read();
+            watched.unwrap_or_else(PoisonError::into_inner).clone()
+        };
+        roots.is_none_or(|roots| event.paths.iter().any(|path| self.concerns(&roots, path)))
+    }
+
+    fn concerns(&mut self, roots: &Arc<RootIndex>, path: &Path) -> bool {
+        // A short name of Windows (`GWT~1`) hides which folder it is.
+        let hidden = path.as_os_str().as_encoded_bytes().contains(&b'~');
+        let Some(folder) = path.parent().filter(|_| !hidden) else {
+            return true;
+        };
+        if roots.is_root(path) || roots.above.contains(path) {
+            return true;
+        }
+        let known = self.elsewhere.as_ref();
+        if known.is_some_and(|(of, known)| Arc::ptr_eq(of, roots) && known == folder) {
+            return false;
+        }
+        if folder.ancestors().any(|folder| roots.is_root(folder)) {
+            return true;
+        }
+        self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        false
     }
 }
 
@@ -1394,8 +1450,6 @@ mod tests {
     /// Also when many come at once and the reader is held up.
     #[test]
     fn the_system_waits_for_the_reader_only_when_very_many_wait() {
-        use notify::EventHandler;
-
         let (go_on, wait) = mpsc::channel();
         let (tell, told) = mpsc::channel();
         let read = move |event: notify::Result<notify::Event>| {
@@ -2190,6 +2244,82 @@ mod tests {
         let before = inputs.current_revision().unwrap();
         fs::write(two.join("edited"), "in the new folder").unwrap();
         wait_for_change(&inputs, before);
+    }
+
+    #[test]
+    fn what_the_sieve_leaves_out_would_say_nothing_to_the_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let paths = linked_worktrees(temp.path(), &repo);
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths[..1]).expect("watch");
+        // Only what is fed here counts.
+        inputs.watchers.clear();
+        let (reader, stores) = (inputs.reader(), &inputs.stores.as_ref().unwrap().0);
+        let heard = || {
+            let revision = inputs.revision.load(Ordering::SeqCst);
+            (revision, inputs.status_changes().latest, stores.position())
+        };
+        let mut sieve = NoticeSieve {
+            watched: Arc::clone(&inputs.watched),
+            elsewhere: None,
+        };
+        let mut left_out = Vec::new();
+        for name in [
+            "",
+            "one",
+            "one/src/a.rs",
+            "one/.gwt/work/events/0a/0a.jsonl",
+            "two",
+            "two/a",
+            "two/b",
+            "two/.gwt/work/events/0a/0a.jsonl",
+            "two/.gwt/work/events/0a/0b.jsonl",
+            "ON~1/src/a.rs",
+            "repo",
+            "repo/a.rs",
+            "repo/.git",
+            "repo/.git/index",
+            "repo/.git/objects/0a/0a",
+            "repo/.git/worktrees/one/HEAD",
+            "another",
+        ] {
+            let removed = notify::EventKind::Remove(notify::event::RemoveKind::Any);
+            for kind in [created(&root).unwrap().kind, removed] {
+                let notice = notify::Event::new(kind).add_path(root.join(name));
+                if sieve.keeps(&Ok(notice.clone())) {
+                    continue;
+                }
+                left_out.push(name);
+                let before = heard();
+                reader.read(Ok(notice));
+                assert_eq!(heard(), before, "{name}");
+                assert!(inputs.status_changes().lost.is_empty(), "{name}");
+            }
+        }
+        left_out.dedup();
+        let of_two = ["two", "two/a", "two/b"].map(str::to_owned);
+        let shards = ["0a", "0b"].map(|name| format!("two/.gwt/work/events/0a/{name}.jsonl"));
+        let expected = [
+            &of_two[..],
+            &shards,
+            &["repo/a.rs".to_owned(), "another".to_owned()],
+        ];
+        assert_eq!(left_out, expected.concat());
+
+        // Once it is a root, nothing below it is left out.
+        let first = root.join("two/.gwt/work/events/0a/0b.jsonl");
+        assert!(!sieve.keeps(&created(&first)));
+        let both = WatchRoots::capture(&repo, &paths).unwrap().index();
+        *inputs.watched.write().unwrap() = Some(Arc::new(both));
+        assert!(sieve.keeps(&created(&first)));
+
+        assert!(sieve.keeps(&Err(notify::Error::generic("lost"))));
+        let dropped = notify::Event::new(notify::EventKind::Other);
+        let dropped = dropped.set_flag(notify::event::Flag::Rescan);
+        assert!(sieve.keeps(&Ok(dropped.add_path(root.join("another")))));
     }
 
     /// The notice that a folder went is read when another one stands there and
