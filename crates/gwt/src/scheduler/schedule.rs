@@ -1472,7 +1472,7 @@ impl SchedulerState {
             if reasons.is_empty() && offered.is_some_and(|tools| tools.is_empty()) {
                 // Also where it chose only accounts gwt no longer works with
                 // (tools-and-accounts FR-055).
-                "this project uses no account that can start work. Choose its accounts in gwt's Settings, under This project".into()
+                "this project has no account and tool that can start work. Look in Tools and accounts, and at This project in gwt's Settings".into()
             } else if reasons.is_empty() {
                 "no launch profile is ready".into()
             } else {
@@ -3604,7 +3604,10 @@ mod tests {
                 .agent_schedule_launch_exclusion(41)
                 .unwrap();
             assert!(reason.starts_with("no_tool_can_start"), "{reason}");
-            assert!(reason.contains("Choose its accounts"), "{reason}");
+            assert!(
+                reason.contains("Look in Tools and accounts, and at This project"),
+                "{reason}"
+            );
         }
     }
 

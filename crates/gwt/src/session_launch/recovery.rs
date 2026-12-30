@@ -322,6 +322,22 @@ pub fn persist_durable_launch_recovery_with_identity(
     sync_durable_launch_recovery_directory(parent).map_err(|error| error.to_string())
 }
 
+/// Whether the first launch of this Session's task has not ended yet. A receipt
+/// that cannot be read says nothing.
+pub(crate) fn first_launch_is_under_way(
+    sessions_dir: &Path,
+    session: &gwt_agent::SessionExecutionIdentity,
+) -> bool {
+    durable_launch_recovery_path(sessions_dir, &session.session_id)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<DurableLaunchRecoveryRecord>(&bytes).ok())
+        .is_some_and(|record| {
+            record.kind == DurableLaunchRecoveryKind::Genesis
+                && record.expected_session_identity.as_ref() == Some(session)
+        })
+}
+
 pub(crate) fn clear_durable_launch_recovery_if_matches(
     sessions_dir: &Path,
     expected: &DurableLaunchRecoveryRecord,

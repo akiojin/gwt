@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+import { pop } from "../hosts/motion.js";
 import { useTurningMark } from "../hosts/useTurningMark.js";
 
 // What a task is doing, everywhere a task shows. The shape says it, the colour
@@ -16,9 +18,14 @@ const SHAPES = {
 // `still` keeps the mark of nothing running from turning.
 export function TaskMark({ state, label, still = false }) {
   const mark = useTurningMark(state === "running" && !still);
+  const element = useRef(null), last = useRef(state);
+  useLayoutEffect(() => {
+    if (last.current !== state && element.current) pop(element.current);
+    last.current = state;
+  }, [state]);
   if (!SHAPES[state]) return null;
   return (
-    <span className="task-mark" data-state={state} title={label}>
+    <span className="task-mark" data-state={state} title={label} ref={element}>
       <svg ref={mark} viewBox="0 0 16 16" aria-hidden="true" focusable="false">{SHAPES[state]}</svg>
       {label ? <span className="task-mark__label">{label}</span> : null}
     </span>

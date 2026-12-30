@@ -34,6 +34,8 @@ fn default_schema_version() -> u64 {
 
 struct ParsedEnvelope {
     operation: String,
+    /// As they were sent: what the user allows is this exact call.
+    params: Value,
     command: CliCommand,
     requested_project_root: Option<String>,
     /// Issue #3655 AC-1: the reason an agent gave when it declared itself
@@ -154,6 +156,15 @@ pub(super) fn dispatch_input<E: CliEnv>(
         if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
             return report_undelivered_response(env, prog, &operation, &error);
         }
+        let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
+        return 2;
+    }
+    if let Some(payload) = super::rule_gate::held_back(&operation, &parsed.params, env.repo_path())
+    {
+        if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
+            return report_undelivered_response(env, prog, &operation, &error);
+        }
+        let message = payload["error"].as_str().unwrap_or_default();
         let _ = writeln!(env.stderr(), "{prog} {operation}: {message}");
         return 2;
     }
@@ -323,6 +334,10 @@ pub(super) fn dispatch_input<E: CliEnv>(
                 note_soft_failure(env, input, &operation, &mut payload);
             }
             attach_project_store(&mut payload);
+            // An operation that runs another one reads that one's answer itself.
+            if captured.is_none() && repeats_its_data(&payload) && answers_the_resident_pm(env) {
+                payload["output"] = OUTPUT_IS_DATA.into();
+            }
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
             }
@@ -491,6 +506,24 @@ fn attach_error_metadata(payload: &mut Value, error: Option<&gwt_github::SpecOps
     if payload.get("error_code").is_none() {
         payload["error_code"] = code.into();
     }
+}
+
+/// What stands in `output` when it would only say `data` again
+/// (gwtd-envelope-structured-response FR-006).
+const OUTPUT_IS_DATA: &str = "Read `data`: it holds the whole answer.";
+
+fn repeats_its_data(payload: &Value) -> bool {
+    payload["output"]
+        .as_str()
+        .and_then(|output| serde_json::from_str::<Value>(output).ok())
+        .is_some_and(|output| {
+            (output.is_object() || output.is_array()) && output == payload["data"]
+        })
+}
+
+/// The Project Manager reads every answer into one long conversation.
+fn answers_the_resident_pm<E: CliEnv>(env: &E) -> bool {
+    super::hook::is_resident_pm_session(env.repo_path(), super::pm::ambient_session_id().as_deref())
 }
 
 fn write_dispatch_response<E: CliEnv>(
@@ -2947,6 +2980,61 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 })
             }
         }
+        "pm.rule.propose" => {
+            use gwt_core::user_rule::{Rule, RuleKind};
+            reject_unknown_params(
+                params,
+                &[
+                    "original",
+                    "kind",
+                    "rule",
+                    "stops",
+                    "replaces",
+                    "remove",
+                    "every_project",
+                ],
+                "pm.rule.propose",
+            )?;
+            let replaces = optional_string(params, "replaces")?;
+            let rule = if optional_bool(params, "remove")?.unwrap_or(false) {
+                if ["kind", "rule", "stops"]
+                    .iter()
+                    .any(|key| params.contains_key(*key))
+                    || replaces.is_none()
+                {
+                    return Err(CliParseError::InvalidValue {
+                        flag: "remove",
+                        reason: "ends the rule that `replaces` names and takes no new one",
+                    });
+                }
+                None
+            } else {
+                let kind = match required_string(params, "kind")?.as_str() {
+                    "never" => RuleKind::Never,
+                    "ask_first" => RuleKind::AskFirst,
+                    "go_ahead" => RuleKind::GoAhead,
+                    _ => {
+                        return Err(CliParseError::InvalidValue {
+                            flag: "kind",
+                            reason: "expected one of: never, ask_first, go_ahead",
+                        })
+                    }
+                };
+                let stops = optional_string_vec(params, "stops")?;
+                Some(
+                    Rule::new(kind, &required_string(params, "rule")?, &stops)
+                        .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+                )
+            };
+            CliCommand::Pm(crate::cli::pm::PmCommand::RulePropose(Box::new(
+                crate::cli::pm::RuleProposeRequest {
+                    original: required_string(params, "original")?,
+                    rule,
+                    replaces,
+                    every_project: optional_bool(params, "every_project")?.unwrap_or(false),
+                },
+            )))
+        }
         "pm.theme.record" => {
             reject_unknown_params(
                 params,
@@ -3221,6 +3309,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         .map(str::to_owned);
     Ok(ParsedEnvelope {
         operation: envelope.operation,
+        params: envelope.params,
         command,
         requested_project_root,
         declared_block,
@@ -4948,6 +5037,47 @@ mod tests {
             assert!(legacy.is_object() || legacy.is_array(), "{operation}");
             assert_eq!(reply["data"], legacy, "{operation}");
         }
+    }
+
+    /// gwtd-envelope-structured-response FR-006: the resident PM reads an
+    /// answer once, everybody else gets both forms.
+    #[test]
+    fn the_resident_pm_gets_a_structured_answer_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&worktree).unwrap();
+        crate::pm_registry::save_pm_prefs(
+            &worktree
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .join("project-state/agents.json"),
+            &serde_json::from_value(json!({"registration": {
+                "session_id": "the-pm", "agent_id": "claude", "worktree_path": worktree}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut env = TestEnv::new(worktree);
+        let mut ask = |session: &str| -> Value {
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session,
+            );
+            env.stdout.clear();
+            env.stdin = envelope("pr.list", json!({}));
+            assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
+            serde_json::from_slice(&env.stdout).unwrap()
+        };
+        let other = ask("another-session");
+        let pm = ask("the-pm");
+        assert_eq!(pm["data"], other["data"]);
+        assert_eq!(pm["output"], super::OUTPUT_IS_DATA);
+        assert_eq!(
+            serde_json::from_str::<Value>(other["output"].as_str().unwrap()).unwrap(),
+            other["data"]
+        );
     }
 
     #[test]

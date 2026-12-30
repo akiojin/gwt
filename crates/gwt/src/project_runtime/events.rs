@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 /// Private mobile input capability advertised before sending any input frame.
 pub const MOBILE_INPUT_PERMIT_PROTOCOL_VERSION: u64 = 1;
 
+/// Why a text of gwt was refused. None of it was written.
+pub const QUESTION_ON_SCREEN: &str = "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first.";
+
 /// Read-only physical input facts; consumers cannot grant input with this snapshot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct OwnerInputObservation {
@@ -344,6 +347,14 @@ pub enum OwnerCommand {
         id: String,
         incarnation: u64,
         text: String,
+    },
+    /// Answer the question that the agent asks in its terminal.
+    AnswerQuestion {
+        id: String,
+        incarnation: u64,
+        /// The tool call that the person saw.
+        asking: String,
+        answers: Vec<super::agent_question::QuestionAnswer>,
     },
     PmWakeInput {
         id: String,

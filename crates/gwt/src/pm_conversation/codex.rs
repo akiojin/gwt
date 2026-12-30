@@ -20,13 +20,15 @@ pub(super) fn validate_identity(value: &Value, id: &str, cwd: &Path) -> Result<b
 
 /// How the blocks begin and end in which Codex tells the model about the place
 /// and its instructions. It sends them in a person's name.
-const CONTEXT: [(&str, &str); 6] = [
+const CONTEXT: [(&str, &str); 7] = [
     ("<environment_context>", "</environment_context>"),
     ("<user_instructions>", "</user_instructions>"),
     ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
     ("<permissions instructions>", "</permissions instructions>"),
     ("<skill>", "</skill>"),
     ("<turn_aborted>", "</turn_aborted>"),
+    // What a hook tells the model to go on with after its turn.
+    ("<hook_prompt ", "</hook_prompt>"),
 ];
 
 /// Whether a block is one that Codex wrote. A person's own words that only

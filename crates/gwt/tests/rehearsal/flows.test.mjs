@@ -148,13 +148,9 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
-    // gwt keeps words for a PM between two accounts. It says no only while it
-    // types something of its own.
-    takes: words => rig.until("gwt takes the words", async () => {
-      const sent = await rig.tell(words);
-      assert.ok(sent.ok || /another protected PTY input transaction is active/.test(sent.error), JSON.stringify(sent));
-      return sent.ok;
-    }, 60_000, 1000),
+    // gwt keeps words for a PM between two accounts, and those that come while
+    // it types something of its own.
+    async takes(words) { const sent = await rig.tell(words); assert.ok(sent.ok, JSON.stringify(sent)); },
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
@@ -395,21 +391,22 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     }));
   }
 
-  // launch-resolver FR-024. The first words of a long task only name its file.
+  // launch-resolver FR-024, FR-031. New work takes the accounts in turn, so the
+  // reviewer starts on the second. The first words of a long task only name its file.
   test("two accounts: a reviewer meets a limit nobody knew of with its first words", () => walk({ pace: 12 }, async (rig, step) => {
     const second = await step("the person adds a second account", () => signedInTwice(rig)), isReviewer = cwd => cwd.endsWith("/.intake");
     await step("the PM makes a theme and one task", () => rig.asks());
     const question = await step("the agent starts and asks", () => rig.question());
-    rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), in: "/.intake" } } });
+    rig.weather({ limits: { [second.home]: { ...limitFor(LONG), in: "/.intake" } } });
     rig.answer(question);
     // gwt closes the reviewer on its verdict, so what gwt keeps says that it took it.
     await step("gwt takes the verdict", () => rig.until("the review has passed", () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8"))
       .autonomous_records?.some(row => row.issue_number === NUMBER && row.review_passed), 300_000));
     await step("checked, reviewed, merged and reported", () => rig.finishes());
-    assert.equal(second.first(isReviewer).length, 1);
+    assert.deepEqual([second.starts(isReviewer).length, second.first(isReviewer).length], [1, 1]);
     assert.deepEqual(second.starts(isAgent), [], "the agent at work met no limit");
     const verdicts = file => rig.lines(file).filter(row => row.operation === "scheduler.review_verdict");
-    assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [true]);
+    assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [false], "the one on the first account gives it");
     assert.ok(verdicts("operations.jsonl").every(row => row.ok));
   }));
 
@@ -431,7 +428,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       assert.ok(second.works(isAgent) > 0);
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
-    assert.equal(second.starts().length, 1, "all other work starts on the first of the list");
+    assert.deepEqual([second.first(isAgent).length, second.starts(isAgent).length], [1, 1], "the agent moved once");
+    assert.equal(second.starts().length, 2, "the review takes the turn after the account that the agent started on");
   }));
 
   // The one whose limit ends first takes the work, whichever it is, and gwt may
@@ -496,13 +494,14 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
 
   test("two accounts: three agents reach the limit of the first at once", () => walk({ pace: 60 }, async (rig, step) => {
     const MANY = [2, 3, 4], at = number => cwd => cwd.endsWith(`issue-${number}`);
-    const second = await step("the person adds a second account", () => signedInTwice(rig));
     rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 3 });
     await step("the PM makes three tasks", async () => {
       await rig.tell("Please make it say goodbye in three ways.");
       await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
     });
     const questions = await step("three agents ask", () => rig.until("three questions", async () => { const { decisions } = await rig.homePage(); return decisions.length === 3 && decisions; }, 240_000, 1500));
+    // Only now: new work takes the accounts of a tool in turn.
+    const second = await step("the person adds a second account", () => signedInTwice(rig));
     await step("each goes on with the second account, once", async () => {
       for (const question of questions) rig.answer(question);
       await rig.until("all three work", () => MANY.every(number => rig.lines("operations.jsonl").some(row => at(number)(row.cwd) && row.operation === "decision.record")));
@@ -522,9 +521,13 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
   // has on record. The answer comes after the change, to the one that did not ask.
   test("two tools: Claude Code is at its limit, and Codex takes the work over", () => walk({ pace: 12, codex: () => 'model = "gpt-6-astra"\n', codexWorks: true }, async (rig, step) => {
     const codex = own => rig.lines("codex-starts.jsonl").filter(row => own(row.cwd)), claude = own => rig.lines("claude-starts.jsonl").filter(row => own(row.cwd)).length;
+    // The tool of new work is drawn. Codex is off while the task starts.
+    const uses = on => rig.sendPage({ kind: "set_account_used", account_id: "codex", on });
+    uses(false);
     await step("the PM makes a theme and one task", () => rig.asks());
     const question = await step("the agent starts and asks", () => rig.question());
     assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 0]);
+    uses(true);
     await step("at the limit the work goes to Codex", async () => {
       rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
       rig.answer(question);
@@ -545,6 +548,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
       assert.equal(codex(isPm).length, 1);
+      const { hooks } = JSON.parse(readFileSync(`${codex(isPm)[0].cwd}/.codex/hooks.json`, "utf8"));
+      assert.deepEqual(Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.filter(hook => hook.additionalContextLimit).map(hook => [event, hook.additionalContextLimit]))), [["SessionStart", 10000]], "what gwt says at the start arrives whole");
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 1], "nobody starts twice");

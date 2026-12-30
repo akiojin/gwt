@@ -1071,6 +1071,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         request_id: Option<u64>,
     },
+    /// What the person chose for the question that this agent asks in its
+    /// terminal. Answered like [`FrontendEvent::PaneSendInput`].
+    AnswerAgentQuestion {
+        session_id: String,
+        /// The question that the page shows, `SessionAsking::id`.
+        asking: String,
+        answers: Vec<crate::project_runtime::agent_question::QuestionAnswer>,
+        #[serde(default)]
+        request_id: Option<u64>,
+    },
     /// SPEC-3431 FR-111 (T-206): PM-privileged message delivery into another
     /// agent pane of the same project. Caller identity comes only from the
     /// authenticated WebSocket principal; the general self-only contract of
@@ -8589,6 +8599,7 @@ mod tests {
             older_messages: snapshot.messages.clone(),
             has_older: false,
             work: Vec::new(),
+            asking: None,
         };
         let home = serde_json::to_value(page).unwrap();
         for rows in [

@@ -1098,8 +1098,7 @@ fn scheduler_codex_config_error(
 
 /// The session this launch takes over from, when the work goes on with `tool`
 /// only because the tool before it reached its usage limit (Issue #9052,
-/// launch-resolver FR-024), or in a new conversation because the one before was
-/// full (agent-seat-and-conversation FR-005).
+/// launch-resolver FR-024).
 fn unfinished_predecessor(
     prefs: &gwt::SchedulerPrefs,
     cache: &LaunchWizardMemoryCache,
@@ -1110,22 +1109,7 @@ fn unfinished_predecessor(
 ) -> Option<gwt_agent::Session> {
     cache
         .latest_resumable_branch_session(project_root, branch)
-        .filter(|session| {
-            left_at_its_limit(prefs, session, issue_number, tool)
-                || left_when_full(prefs, session, issue_number, tool)
-        })
-}
-
-fn left_when_full(
-    prefs: &gwt::SchedulerPrefs,
-    session: &gwt_agent::Session,
-    issue_number: u64,
-    tool: &str,
-) -> bool {
-    session.linked_issue_number == Some(issue_number)
-        && prefs.conversation_was_renewed(&session.id)
-        && (!runs_on_a_private_model(session)
-            || companies::tool_of_session(session).eq_ignore_ascii_case(tool.trim()))
+        .filter(|session| left_at_its_limit(prefs, session, issue_number, tool))
 }
 
 /// What was said on the user's own model server is told to no one else. The
@@ -1158,17 +1142,12 @@ fn left_at_its_limit(
 
 /// The next session has a conversation of its own, so it is told where the work
 /// stands instead.
-fn append_handover(prompt: String, before: Option<&gwt_agent::Session>, was_full: bool) -> String {
+fn append_handover(prompt: String, before: Option<&gwt_agent::Session>) -> String {
     let Some(before) = before else {
         return prompt;
     };
-    let why = if was_full {
-        "saved its work on this Issue when its conversation was nearly full"
-    } else {
-        "reached its usage limit while it was working on this Issue"
-    };
     format!(
-        "{prompt}\n\nThis session takes over unfinished work. {} {why} (gwt Session {}), and its conversation cannot be carried over. Before you change anything, run `handover.read` for that conversation, and read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
+        "{prompt}\n\nThis session takes over unfinished work. {} reached its usage limit while it was working on this Issue (gwt Session {}), and its conversation cannot be carried over. Before you change anything, run `handover.read` for that conversation, and read the Issue with its latest comments, the commits on this branch, and `git status` and `git diff` in this worktree. Uncommitted changes there are that session's unfinished work: keep them, check them and go on from them. Do not start over or discard them.",
         before.agent_id.display_name(),
         before.id,
     )
@@ -1383,21 +1362,18 @@ fn prepare_scheduler_launch(
         request.issue_number,
         request.delivery_id.as_deref(),
     );
-    let (took_over_from, was_full) = gwt::load_scheduler_prefs(&prefs_path)
+    let took_over_from = gwt::load_scheduler_prefs(&prefs_path)
         .ok()
         .and_then(|prefs| {
-            let before = unfinished_predecessor(
+            unfinished_predecessor(
                 &prefs,
                 cache,
                 project_root,
                 &session.wizard.branch_name,
                 request.issue_number,
                 &tool,
-            )?;
-            let was_full = prefs.conversation_was_renewed(&before.id);
-            Some((before, was_full))
-        })
-        .unzip();
+            )
+        });
     session
         .wizard
         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
@@ -1421,7 +1397,6 @@ fn prepare_scheduler_launch(
                     request.launch_session_strategy,
                 ),
                 took_over_from.as_ref(),
-                was_full == Some(true),
             ),
         });
     record_scheduler_worker_phase("monitor_prompt", &mut phase_started);
@@ -9481,7 +9456,7 @@ mod limit_handover_tests {
         private.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
         assert!(!left_at_its_limit(&prefs, &private, 42, "codex"));
 
-        assert_eq!(append_handover("Do it.".into(), None, false), "Do it.");
+        assert_eq!(append_handover("Do it.".into(), None), "Do it.");
     }
 
     /// tools-and-accounts FR-046: the key of another company is left and taken
@@ -9519,46 +9494,11 @@ mod limit_handover_tests {
         assert!(!left_at_its_limit(&prefs, &session, 42, &to));
     }
 
-    /// agent-seat-and-conversation AC-017: the next session of a full
-    /// conversation goes on from it, with the same tool too.
-    #[test]
-    fn work_of_a_full_conversation_is_handed_to_the_next_one() {
-        let mut session =
-            gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
-        session.linked_issue_number = Some(42);
-        let mut prefs = gwt::SchedulerPrefs::default();
-        assert!(!left_when_full(&prefs, &session, 42, "claude"));
-        prefs.agent_switch_intents = serde_json::from_value(serde_json::json!({ "operation": {
-            "request": {"operation_id": "operation", "member_id": "member",
-                "expected_roster_revision": 1, "disposition": "save_and_return"},
-            "source": {"assignment": {"role": "implementation", "reservation_id": "reservation",
-                    "session_id": session.id, "issue_number": 42, "spec_number": null,
-                    "delivery_id": "delivery", "host_id": "host", "host_pid": 1, "host_started_at": 2},
-                "window_id": "window", "claim_id": "claim",
-                "confirmation": {"window_id": "window", "claim_id": "claim",
-                    "delivery_id": "delivery", "confirmed_at": "2026-12-26T00:00:00Z"}},
-            "stage": "completed",
-            "stop": {"reason": "full", "next": "queue_front", "renews": true}
-        }}))
-        .unwrap();
-        assert!(left_when_full(&prefs, &session, 42, "claude"));
-        assert!(left_when_full(&prefs, &session, 42, "codex"));
-        assert!(!left_when_full(&prefs, &session, 7, "claude"));
-        let mut private = session.clone();
-        private.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
-        assert!(left_when_full(&prefs, &private, 42, "claude"));
-        assert!(!left_when_full(&prefs, &private, 42, "codex"));
-
-        let full = append_handover("Do it.".into(), Some(&session), true);
-        assert!(full.contains("conversation was nearly full"), "{full}");
-        assert!(full.contains("Do not start over"), "{full}");
-    }
-
     #[test]
     fn the_next_tool_is_told_what_was_left_at_a_limit() {
         let session =
             gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
-        let prompt = append_handover("Do it.".into(), Some(&session), false);
+        let prompt = append_handover("Do it.".into(), Some(&session));
         assert!(prompt.starts_with("Do it."), "{prompt}");
         for part in [
             "Claude Code reached its usage limit",

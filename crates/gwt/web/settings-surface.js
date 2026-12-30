@@ -75,6 +75,8 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   document = globalThis.document,
+  signal,
+  confirm,
   // Opens a view of Tools and accounts.
   onOpenTools = () => {},
   // gwt's own log, which also holds what updates recorded.
@@ -646,7 +648,7 @@ export function createSettingsSurface({
     openSection(existing, target, true);
     if (target === "general") send({ kind: "get_update_settings" });
   }
-  document.addEventListener("settings:open", event => openSettings(event.detail || {}));
+  document.addEventListener("settings:open", event => openSettings(event.detail || {}), { signal });
 
   return {
     applyGlobalUpdateSettings,

@@ -97,15 +97,21 @@ test("without a project there is no way to project settings", () => {
   assert.equal(body.querySelector('[data-settings-switch], [data-settings-link="issues"], [data-settings-place]'), null);
 });
 
-test("the folder of the project is copied whole, and the button says whether it was", async () => {
+test("the folder of the project is copied whole, and the button says whether it was", async context => {
   const copied = [], answers = [true, false];
   const { body, show } = createSettings({ copyText: async text => { copied.push(text); return answers.shift(); } });
   show(body);
   const copy = body.querySelector('[aria-label="Copy the folder of this project"]');
-  for (const said of ["Copied", "Not copied"]) {
+  // A failure stays to be read; the next press asks again.
+  const turn = async () => { for (let left = 5; left; left -= 1) await new Promise(resolve => setImmediate(resolve)); };
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [said, later] of [["Copied", "Copy"], ["Not copied", "Not copied"]]) {
     copy.click();
-    await settle();
+    await turn();
     assert.equal(copy.textContent, said);
+    context.mock.timers.tick(2000);
+    await turn();
+    assert.equal(copy.textContent, later);
   }
   assert.deepEqual(copied, ["/projects/A", "/projects/A"]);
 });
