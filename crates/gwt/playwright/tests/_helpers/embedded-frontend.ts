@@ -66,6 +66,7 @@ const ROOT_MODULES = new Set([
   "projects-folder.js",
   "registration-notice.js",
   "project-specs.js",
+  "project-page.js",
   "project-themes.js",
   "project-requests.js",
   "repository-screen.js",

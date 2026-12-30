@@ -250,7 +250,7 @@ function setupRow(state, row, cannot) {
   };
 }
 
-export function createGithubApps({ document, window, send, post = postForm }) {
+export function createGithubApps({ document, window, send, signal, post = postForm }) {
   const local = LOOPBACK.has(window.location.hostname);
   const state = createUiStateStore({ view: null, pending: false, error: "", unread: "", sheet: null, asking: false, tab: "", signedIn: true, looked: false, givingKey: false });
   const model = createUiStateStore(pageView(state.read(), local));
@@ -328,8 +328,9 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     if (sheet?.visited && ["not_installed", "permissions_missing"].includes(row?.status)) act(check(row), row.key === MINE);
     else read();
   }
-  window.addEventListener("focus", returned);
-  document.addEventListener("visibilitychange", returned);
+  window.addEventListener("focus", returned, { signal });
+  document.addEventListener("visibilitychange", returned, { signal });
+  signal?.addEventListener("abort", () => window.clearTimeout(timer));
 
   const actions = Object.freeze({
     open: key => { set({ sheet: { key }, error: "", tab: "" }); read(); },

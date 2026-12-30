@@ -191,17 +191,27 @@ impl LaunchWizardMemoryCache {
         ) {
             Ok(environment) => {
                 let (env, remove_env) = environment.into_parts();
-                let detected = gwt_agent::builtin_agent_descriptors()
-                    .iter()
-                    .filter_map(|descriptor| {
-                        gwt_agent::AgentDetector::detect_by_command_with_environment(
-                            descriptor.command,
-                            &env,
-                            &remove_env,
-                            Some(cwd),
-                        )
-                    })
-                    .collect();
+                // Each tool is asked for its version, so all are asked at once.
+                let detected = thread::scope(|scope| {
+                    let asked: Vec<_> = gwt_agent::builtin_agent_descriptors()
+                        .iter()
+                        .map(|descriptor| {
+                            let (env, remove_env) = (&env, &remove_env);
+                            scope.spawn(move || {
+                                gwt_agent::AgentDetector::detect_by_command_with_environment(
+                                    descriptor.command,
+                                    env,
+                                    remove_env,
+                                    Some(cwd),
+                                )
+                            })
+                        })
+                        .collect();
+                    asked
+                        .into_iter()
+                        .filter_map(|tool| tool.join().ok().flatten())
+                        .collect()
+                });
                 options.retain(|agent| agent.custom_agent.is_some());
                 options.extend(
                     crate::build_builtin_agent_options(detected)

@@ -1,8 +1,12 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { ProgressRing } from "../components/ProgressRing.jsx";
+import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { KeepRunning, ProjectAutonomy, useProjectRun } from "./ProjectAutonomy.jsx";
@@ -67,9 +71,9 @@ function RunBar({ run, autonomy, actions }) {
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">
-        <span>Running <b data-count="running">{run.running}</b></span>
-        <span>Queued <b data-count="queued">{run.queued}</b></span>
-        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today">{run.doneToday}</b></span>}
+        <span>Running <b data-count="running"><RollingNumber value={run.running} /></b></span>
+        <span>Queued <b data-count="queued"><RollingNumber value={run.queued} /></b></span>
+        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today"><RollingNumber value={run.doneToday} /></b></span>}
         <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}>{run.limit}</button>
         {run.capacity?.attention ? <CapacityButton capacity={run.capacity} onOpen={actions.openCapacity} /> : null}
         {run.failure ? <button type="button" className="task-link" data-action="monitor-diagnostics" data-tone="blocked" aria-haspopup="dialog"
@@ -156,7 +160,9 @@ const Row = memo(function Row({ row, current, actions }) {
   );
 });
 
-function Section({ section, selected, actions }) {
+const orderOf = rows => rows.map(row => row.number).join();
+
+function Section({ section, selected, scene, actions }) {
   return (
     <section className="task-section" data-task-section={section.id} data-theme-section={section.number ?? undefined} aria-label={section.title}>
       <div className="task-section__head">
@@ -170,20 +176,20 @@ function Section({ section, selected, actions }) {
         </button>
         {section.progress ? (
           <>
-            <span className="task-tally">{section.progress.total ? <span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span> : null}
-              {section.progress.total ? `${section.progress.done} of ${section.progress.total} tasks finished` : "No tasks yet"}</span>
+            <span className="task-tally">{section.progress.total ? <><ProgressRing percent={section.progress.percent} />
+              <span><RollingNumber value={section.progress.done} />{` of ${section.progress.total} tasks finished`}</span></> : "No tasks yet"}</span>
             <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
       </div>
       {section.folded ? null : (
-        <div className="task-rows" role="list" aria-label={section.title}>
+        <MovingRows order={orderOf(section.rows)} scene={scene} className="task-rows" role="list" aria-label={section.title}>
           {section.rows.map(row => <Row key={row.number} row={row} current={row.number === selected} actions={actions} />)}
           {section.empty ? <p className="task-note">{section.empty}</p> : null}
           {section.more ? <button type="button" className="task-more" data-action="show-waiting" onClick={() => actions.show(section.id, section.more.next)}>
             <Chevron open />{COPY.waiting(section.more.rest)}</button> : null}
           {section.less ? <button type="button" className="task-more" data-action="show-fewer" onClick={() => actions.show(section.id)}>{COPY.fewer}</button> : null}
-        </div>
+        </MovingRows>
       )}
     </section>
   );
@@ -312,6 +318,9 @@ function SelectionBar({ selection, actions }) {
 
 function List({ view, selected, actions }) {
   const inputRef = useRef(null);
+  const filters = useSlidingMark('[aria-pressed="true"]');
+  // Rows slide when the work changes their order, not when the person asks for others.
+  const scene = `${view.filters.find(filter => filter.current)?.key} ${view.query}`;
   const act = {
     ...actions,
     // The bar goes away with its last selection, so the focus needs a place.
@@ -323,10 +332,10 @@ function List({ view, selected, actions }) {
       <RunBar run={view.run} autonomy={view.autonomy} actions={actions} />
       <div className="task-bar">
         <SearchBox query={view.query} onQuery={actions.search} inputRef={inputRef} />
-        <div className="task-filters" role="group" aria-label={COPY.filters}>
+        <div className="task-filters" role="group" aria-label={COPY.filters} ref={filters}>
           {view.filters.map(filter => (
             <button key={filter.key} type="button" className="task-chip" data-issue-list-filter={filter.key} aria-pressed={filter.current}
-              onClick={() => actions.setFilter(filter.key)}>{filter.label}{filter.count === null ? null : <> <span>{filter.count}</span></>}</button>
+              onClick={() => actions.setFilter(filter.key)}>{filter.label}{filter.count === null ? null : <> <span><RollingNumber value={filter.count} /></span></>}</button>
           ))}
         </div>
         <span className="task-bar__actions">
@@ -357,16 +366,16 @@ function List({ view, selected, actions }) {
       ) : null}
       {view.list ? (
         <div className="task-section" data-task-section="list">
-          <div className="task-rows" role="list" aria-label={COPY.title}>
+          <MovingRows order={orderOf(view.list.rows)} scene={scene} className="task-rows" role="list" aria-label={COPY.title}>
             {view.list.rows.map(row => <Row key={row.number} row={row} current={row.number === selected} actions={actions} />)}
             {view.list.more ? <button type="button" className="task-more" data-action="show-more" onClick={() => actions.show("list", view.list.more.next)}>
               <Chevron open />{COPY.more(view.list.more.rest)}</button> : null}
-          </div>
+          </MovingRows>
         </div>
       ) : null}
       {view.finished ? <FinishedTasks view={view.finished} selected={selected} onOpen={actions.open}
         onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
-      {view.sections.map(section => <Section key={section.id} section={section} selected={selected} actions={actions} />)}
+      {view.sections.map(section => <Section key={section.id} section={section} selected={selected} scene={scene} actions={actions} />)}
       <LooseWork loose={view.loose} actions={actions} />
       {view.asked ? <Asked asked={view.asked} actions={actions} /> : null}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
