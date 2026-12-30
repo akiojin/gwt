@@ -1,0 +1,174 @@
+name: Trial of the real E5 gates
+on:
+  push:
+    branches: [bridge/trial-real-e5-gates]
+permissions:
+  contents: read
+jobs:
+  test-python-runner:
+    name: Test (Python runner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Check CI source classification and paired evidence
+        run: python -m unittest discover -s scripts -p 'test_ci_*.py'
+      # Both suites use the same requirements. Install once at the real
+      # runner's content-addressed path, leaving the fake suite's HOME intact.
+      - name: Install runtime deps
+        id: runtime
+        if: ${{ !cancelled() }}
+        run: |
+          runtime_home="$(mktemp -d /tmp/gwt-e5-home.XXXXXX)"
+          requirements_hash="$(sha256sum crates/gwt-core/runtime/project_index_requirements.txt | cut -d ' ' -f1 | cut -c1-16)"
+          venv="$runtime_home/.gwt/runtime/venvs/chroma-venv-${requirements_hash}"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --upgrade pip
+          # This runner has no GPU; avoid PyPI torch's unused CUDA dependencies.
+          "$venv/bin/python" -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          "$venv/bin/python" -m pip install --no-cache-dir -r crates/gwt-core/runtime/project_index_requirements.txt
+          "$venv/bin/python" -m pip install --no-cache-dir pytest
+          "$venv/bin/python" -m pip check
+          "$venv/bin/python" -c "import torch; print('torch:', torch.__version__, 'CUDA:', torch.version.cuda); assert torch.version.cuda is None"
+          echo "home=$runtime_home" >> "$GITHUB_OUTPUT"
+          echo "venv=$venv" >> "$GITHUB_OUTPUT"
+          echo "cargo_home=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_OUTPUT"
+          echo "rustup_home=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_OUTPUT"
+          echo "hf_home=${HF_HOME:-$HOME/.cache/huggingface}" >> "$GITHUB_OUTPUT"
+      - name: Run Phase 8 runner tests
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        env:
+          GWT_INDEX_FAKE_EMBEDDING: "1"
+        run: '"${{ steps.runtime.outputs.venv }}/bin/python" -m pytest -q crates/gwt-core/runtime/tests crates/gwt-core/runtime/test_chroma_index_runner.py'
+        timeout-minutes: 10
+      # The real model shares this runner: its own job would install the same
+      # dependencies again.
+      - name: Snapshot real HOME project stores
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
+      - name: Restore real-model Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: linux-workspace
+        continue-on-error: true
+      - name: Cache HuggingFace model (e5-base)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-cache-multilingual-e5-base-v1
+      - name: Bootstrap gwt runtime assets
+        env:
+          RUNTIME_HOME: ${{ steps.runtime.outputs.home }}
+        run: |
+          runtime_dir="$RUNTIME_HOME/.gwt/runtime"
+          runner_hash="$(sha256sum crates/gwt-core/runtime/chroma_index_runner.py | cut -d ' ' -f1 | cut -c1-16)"
+          mkdir -p "$runtime_dir/runners"
+          cp crates/gwt-core/runtime/chroma_index_runner.py "$runtime_dir/runners/chroma_index_runner-${runner_hash}.py"
+          cp crates/gwt-core/runtime/index_path_policy.json "$runtime_dir/runners/"
+      - name: Run ignored e2e tests with real e5 model
+        env:
+          HOME: ${{ steps.runtime.outputs.home }}
+          USERPROFILE: ${{ steps.runtime.outputs.home }}
+          CARGO_HOME: ${{ steps.runtime.outputs.cargo_home }}
+          RUSTUP_HOME: ${{ steps.runtime.outputs.rustup_home }}
+          HF_HOME: ${{ steps.runtime.outputs.hf_home }}
+          GWT_INDEX_FAKE_EMBEDDING: "0"
+        run: cargo test -p gwt-core --test index_runner_spawn -- --ignored
+        timeout-minutes: 30
+      # SPEC #3820 AC-4: `gwtd search` with the real model stays inside its
+      # budget. It compiles `gwt`, so a develop pull request leaves it to the
+      # release candidate.
+      - name: Cache Linux GTK dependency packages
+        if: github.base_ref != 'develop'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        if: github.base_ref != 'develop'
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - name: Build the search route budget test
+        if: github.base_ref != 'develop'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test -p gwt --test runtime_tests --no-run
+        timeout-minutes: 25
+      - name: Gate the search route budget with real E5
+        if: github.base_ref != 'develop'
+        env:
+          HOME: ${{ steps.runtime.outputs.home }}
+          USERPROFILE: ${{ steps.runtime.outputs.home }}
+          CARGO_HOME: ${{ steps.runtime.outputs.cargo_home }}
+          RUSTUP_HOME: ${{ steps.runtime.outputs.rustup_home }}
+          HF_HOME: ${{ steps.runtime.outputs.hf_home }}
+          GWT_INDEX_FAKE_EMBEDDING: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_e5_search_route_stays_within_its_budget -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 15
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
+  test-windows-index-e2e:
+    name: Test (real E5 index, Windows)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      GWT_INDEX_FAKE_EMBEDDING: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: windows-workspace
+        continue-on-error: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Cache HuggingFace model (Windows E5)
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.HF_HOME }}
+          key: hf-cache-windows-multilingual-e5-base-v1
+      - name: Install index runtime dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r crates/gwt-core/runtime/project_index_requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pythonPath = (Get-Command python).Source
+          "PYTHON=$pythonPath" >> $env:GITHUB_ENV
+        timeout-minutes: 10
+      - name: Prepare the real E5 model before offline measurements
+        shell: pwsh
+        run: |
+          @'
+          from sentence_transformers import SentenceTransformer
+          SentenceTransformer("intfloat/multilingual-e5-base")
+          SentenceTransformer("intfloat/multilingual-e5-base", revision="d128750597153bb5987e10b1c3493a34e5a4502a")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "HF_HUB_OFFLINE=1" >> $env:GITHUB_ENV
+          "TRANSFORMERS_OFFLINE=1" >> $env:GITHUB_ENV
+        timeout-minutes: 15
+      - name: Build the real-model runtime harness
+        run: cargo test -p gwt --test runtime_tests --no-run
+        timeout-minutes: 45
+      - name: Build and search every index scope with real E5
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_e5_all_scopes_build_and_search -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 20
+      - name: Measure warm search during background index build and resume
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_warm_search_finishes_during_background_build_and_build_resumes -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 20
+
