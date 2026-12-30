@@ -638,9 +638,7 @@ define("src/components/LaunchControls.jsx", (module, require) => {
 var LaunchControls_exports = {};
 __export(LaunchControls_exports, {
   LaunchAnswers: () => LaunchAnswers,
-  LaunchChecks: () => LaunchChecks,
   LaunchChoice: () => LaunchChoice,
-  LaunchChoiceOrText: () => LaunchChoiceOrText,
   LaunchField: () => LaunchField,
   LaunchReasoning: () => LaunchReasoning,
   LaunchSelect: () => LaunchSelect,
@@ -775,92 +773,8 @@ function SettledInput({ value, onSettle, ...input }) {
     }
   );
 }
-function LaunchText({ label, value, placeholder, onChange, wide, type = "text" }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LaunchField, { label, wide, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SettledInput, { type, "aria-label": label, placeholder: placeholder || void 0, value, onSettle: onChange }) });
-}
-const OTHER = "__other__";
-function LaunchChoiceOrText({ label, value, choices, onChange, placeholder, customLabel }) {
-  const [shown, choose] = useChosen(value || "");
-  const [writing, setWriting] = (0, import_react.useState)(false);
-  const input = (0, import_react.useRef)(null);
-  const known = choices || [];
-  const other = writing || Boolean(shown) && !known.includes(shown);
-  (0, import_react.useLayoutEffect)(() => {
-    if (writing) (0, import_focus.focusElement)(input.current?.querySelector("input"));
-  }, [writing]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LaunchField, { label, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-      "select",
-      {
-        className: "launch-select",
-        "aria-label": label,
-        value: other ? OTHER : shown,
-        onChange: (event) => {
-          const next = event.target.value;
-          setWriting(next === OTHER);
-          if (next !== OTHER) {
-            choose(next);
-            onChange(next);
-          }
-        },
-        children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "(use config default)" }),
-          known.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: choice, children: choice }, choice)),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: OTHER, children: "Other…" })
-        ]
-      }
-    ),
-    other ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: input, className: "launch-other", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      SettledInput,
-      {
-        type: "text",
-        "aria-label": customLabel,
-        placeholder,
-        value: known.includes(shown) ? "" : shown,
-        onSettle: (text) => {
-          setWriting(false);
-          choose(text);
-          onChange(text);
-        }
-      }
-    ) }) : null
-  ] });
-}
-const listOf = (text) => [...new Set(String(text || "").split(",").map((item) => item.trim()).filter(Boolean))];
-function LaunchChecks({ label, value, choices, onChange, placeholder }) {
-  const [shown, choose] = useChosen(value || "");
-  const known = choices || [], picked = listOf(shown);
-  const settle = (items) => {
-    const text = listOf(items.join(",")).join(",");
-    choose(text);
-    onChange(text);
-  };
-  const extra = picked.filter((item) => !known.includes(item));
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LaunchField, { label, wide: true, children: [
-    known.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-multi-choice", role: "group", "aria-label": label, children: known.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "launch-inline-check", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "input",
-        {
-          type: "checkbox",
-          value: choice,
-          "aria-label": `${label}: ${choice}`,
-          checked: picked.includes(choice),
-          onChange: (event) => settle([...known.filter((item) => item === choice ? event.target.checked : picked.includes(item)), ...extra])
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: choice })
-    ] }, choice)) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-other", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      SettledInput,
-      {
-        type: "text",
-        "aria-label": `Other ${label.toLowerCase()}`,
-        placeholder,
-        value: extra.join(","),
-        onSettle: (text) => settle([...known.filter((item) => picked.includes(item)), text])
-      }
-    ) })
-  ] });
+function LaunchText({ label, value, placeholder, onChange, wide }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LaunchField, { label, wide, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SettledInput, { type: "text", "aria-label": label, placeholder: placeholder || void 0, value, onSettle: onChange }) });
 }
 function LaunchReasoning({ label, options, value, onChange }) {
   const [shown, choose] = useChosen(value);
@@ -4230,12 +4144,12 @@ function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
   ] });
 }
 const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
-function AccountLogin({ login, row, error, onMount, onClose }) {
+function AccountLogin({ login, row, already, error, onMount, onClose }) {
   const terminal = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => onMount(terminal.current, login.id), [login.id, onMount]);
   let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
-    status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
+    status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : already ? `You already have this account: ${already.title}. Nothing was added.` : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     AccountDialog,
@@ -4265,9 +4179,9 @@ function AccountSessions({ sessions, rows, saving, account = null, onResume }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__card-head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: session.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: session.url, children: session.title }) : session.title }) }),
       account ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__meta", children: `Using ${name(session.execution_account.account_id)}` }),
       session.account_switches?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__reasons", "aria-label": "Changes of sign-in", children: session.account_switches.map((change) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: `${name(change.from)} → ${name(change.to)} (${change.reason === "rate_limit" ? "rate limit" : "manual"})` }, `${change.at}:${change.from}:${change.to}`)) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: session.next_account_id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => onResume(session.id), children: `Go on with ${name(session.next_account_id)}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "No other account of this tool is signed in." }) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: session.other_account_ids?.length ? session.other_account_ids.map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => onResume(session.id, id), children: `Go on with ${name(id)}` }, id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "No other account of this tool is signed in." }) })
     ] }, session.id)) }),
-    usingAccounts.some((session) => session.next_account_id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "It changes after the reply at work. The conversation goes on from where it was." }) : null
+    usingAccounts.some((session) => session.other_account_ids?.length) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "It changes after the reply at work. The conversation goes on from where it was." }) : null
   ] });
 }
 });
@@ -6517,7 +6431,6 @@ __export(ExecutionEnvironmentForms_exports, {
   EnvironmentName: () => EnvironmentName,
   EnvironmentRuntime: () => EnvironmentRuntime,
   LaterProjects: () => LaterProjects,
-  SharedTools: () => SharedTools,
   ToolSettings: () => ToolSettings,
   WhereItRuns: () => WhereItRuns
 });
@@ -6530,25 +6443,6 @@ function LaterProjects({ projects }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: projects.length === 1 ? "1 project will use it as soon as you add it:" : `${projects.length} projects will use it as soon as you add it:` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: project.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: project.url, target: "_blank", rel: "noopener", children: project.title }) : project.title }, project.id)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What a project uses is set in its settings." })
-  ] });
-}
-function SharedTools({ account, choices = [], sharing, saving, onOpen, onAdd }) {
-  if (!account || !choices.length && !sharing.length) return null;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Other tools on this plan", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Other tools on this plan" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "gwt-env__choices gwt-account__tools", children: [
-      sharing.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.toolName }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "aria-label": `Details for ${item.toolName}`, onClick: () => onOpen(item.id), children: "Details" })
-      ] }, item.id)),
-      choices.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-blocked": item.blockedReason ? "" : void 0, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.toolName }),
-          item.blockedReason || item.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.blockedReason || item.note }) : null
-        ] }),
-        item.blockedReason ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "aria-label": `Use this plan in ${item.toolName}`, disabled: saving, onClick: () => onAdd({ account_id: account.id, via_tool: item.tool, name: item.name }), children: "Use here" })
-      ] }, item.tool))
-    ] })
   ] });
 }
 function EnvironmentName({ name, automatic = null, onSave }) {
@@ -6764,7 +6658,7 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
   ] });
 }
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" });
   if (!row) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
@@ -6776,8 +6670,6 @@ function Detail({ model, row, headingRef, actions }) {
   const { environment, account, usage } = row;
   const place = (model.column || []).find((item) => item.id === row.id);
   const onlyForPm = row.listed && new Set((model.rows || []).filter((item) => item.listed).map((item) => item.environment.id)).size === 1;
-  const planOf = (item) => item.account?.id || item.environment.accountId;
-  const sharing = (model.rows || []).filter((item) => item.id !== row.id && planOf(item) === planOf(row));
   const save = (change) => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -6819,7 +6711,6 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-used-by": true, children: environment.projects.map((project) => project.title).join(", ") })
         ] }) : null
       ] }),
-      sharing.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${sharing.map((item) => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.` }) : null,
       account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
         account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in" }) : null,
         place?.planPage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: place.planPage, target: "_blank", rel: "noopener noreferrer", "data-plan-page": true, children: place.kind === "api_key" ? "See its cost" : "Open the plan's page" }) : null
@@ -6845,7 +6736,6 @@ function Detail({ model, row, headingRef, actions }) {
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UsageAndLimits, { usage, toolName: row.toolName, getAccountUsage, onSetUsageCollection }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
-    account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.SharedTools, { account: place, choices: row.shares, sharing, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onAdd }) : null,
     environment.readOnlyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.ToolSettings, { environment }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__detail", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Advanced" }),
@@ -6903,7 +6793,6 @@ function ExecutionEnvironments({
   onVersions = nothing,
   onKeep = nothing,
   onUseOfficial = nothing,
-  onAdd = nothing,
   onCheckAgain = nothing,
   onUpdate = nothing,
   onDelete = nothing,
@@ -6966,7 +6855,6 @@ function ExecutionEnvironments({
       onRename,
       onUpdate,
       onUse,
-      onAdd,
       onUseForPm,
       getAccountUsage,
       onSetUsageCollection,
@@ -6982,7 +6870,7 @@ function ExecutionEnvironments({
       onSignIn: (id) => signIn(rows.find((item) => item.id === id)),
       rows
     } }),
-    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), already: rows.find((item) => item.id === login.alreadyAdded), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_AccountPool.CopilotSignIn,
       {
         row: target,
@@ -10554,39 +10442,6 @@ const Launch = ({ wizard: w, speed, send }) => /* @__PURE__ */ (0, import_jsx_ru
     w.execution_environment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Environment, { environment: w.execution_environment }) : null
   ] }) : null
 ] });
-function Hermes({ wizard: w, send }) {
-  const set = (field) => (value) => send({ kind: "set_hermes_option", field, value });
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Hermes options", copy: "Provider, model, profile, toolsets and skills for the Hermes agent, listed from your ~/.hermes config. Blank fields use your hermes setup (config.yaml); pick Other… for values not in config.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Grid, { children: [
-    w.model_is_chosen ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoiceOrText, { label: "Provider", value: w.hermes_provider, choices: w.hermes_provider_options, onChange: set("provider"), placeholder: "custom provider id", customLabel: "Custom provider" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        import_LaunchControls.LaunchChoiceOrText,
-        {
-          label: "Model",
-          value: w.selected_model,
-          choices: w.hermes_model_options,
-          onChange: (model) => send({ kind: "set_model", model }),
-          placeholder: "e.g. anthropic/claude-sonnet-4",
-          customLabel: "Custom model"
-        }
-      )
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoiceOrText, { label: "Profile", value: w.hermes_profile, choices: w.hermes_profile_options, onChange: set("profile"), placeholder: "custom profile name", customLabel: "Custom profile" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChecks, { label: "Toolsets", value: w.hermes_toolsets, choices: w.hermes_toolset_options, onChange: set("toolsets"), placeholder: "other toolsets, comma-separated (optional)" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChecks, { label: "Skills", value: w.hermes_skills, choices: w.hermes_skill_options, onChange: set("skills"), placeholder: "other skills, comma-separated (optional)" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchText, { label: "Max turns", type: "number", value: w.hermes_max_turns, placeholder: "e.g. 40 (optional)", onChange: set("max_turns") }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      import_LaunchControls.LaunchToggle,
-      {
-        label: "Safe mode",
-        copy: "Disable user config/plugins (also disables gwt hooks)",
-        checked: w.hermes_safe_mode,
-        onChange: (enabled) => send({ kind: "set_hermes_safe_mode", enabled })
-      }
-    )
-  ] }) });
-}
-const OpenCode = ({ wizard: w, send }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "OpenCode options", copy: "Model and provider sign-in for the OpenCode agent. Blank model uses your OpenCode config.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Grid, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchText, { label: "Model", value: w.selected_model, placeholder: "e.g. anthropic/claude-sonnet-4 (blank = config)", onChange: (model) => send({ kind: "set_model", model }) }) }) });
 const PoolOrder = ({ summary }) => summary ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-note launch-agent-sets__order", role: "note", children: `The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}` }) : null;
 function Sets({ pool, send, children }) {
   const last = pool.sets.length - 1;
@@ -10619,11 +10474,7 @@ function Sets({ pool, send, children }) {
 }
 function Settings({ view, send }) {
   const w = view.wizard;
-  const forms = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { wizard: w, speed: view.speed, send }),
-    w.show_hermes_options ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Hermes, { wizard: w, send }) : null,
-    w.show_opencode_options ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenCode, { wizard: w, send }) : null
-  ] });
+  const forms = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { wizard: w, speed: view.speed, send });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     w.issue_monitor_pool?.sets?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sets, { pool: w.issue_monitor_pool, send, children: forms }) : forms,
     w.show_linked_issue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Linked issue", copy: "Read-only: this agent will be linked to the originating issue.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Grid, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchField, { label: "Issue number", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-static-value", children: `#${w.linked_issue_number}` }) }) }) }) : null
@@ -20789,6 +20640,7 @@ __export(TeamSettings_exports, {
   Attention: () => Attention,
   Press: () => Press,
   TeamSettings: () => TeamSettings,
+  directText: () => directText,
   handOverText: () => handOverText,
   overlapText: () => overlapText,
   plural: () => plural,
@@ -20855,11 +20707,16 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
 }
 const count = (value) => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
+const DELIVERY = {
+  waiting: " Its arrival is not confirmed yet. gwt sends it when both computers are on.",
+  dropped: " Its arrival was not confirmed, and it is not sent any more.",
+  refused: " The other computer did not take it, and it is not sent again."
+};
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false, direct = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own || direct ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${direct ? ` It goes directly, not through GitHub.${DELIVERY[direct] ?? ""}` : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
 const PMS_TALK = {
   agreed: (other) => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
@@ -20875,12 +20732,80 @@ function OtherPerson({ person: { account, talk }, pending, actions }) {
     talk === "stopped" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Stop: ${account}`, onClick: () => actions.stopPerson(account, true), children: "Stop" })
   ] });
 }
+const computerText = ({ name, number }) => `${name}, number ${number}`;
+const HINDRANCES = {
+  app: "Not possible here: gwt writes to GitHub as its App in this project, and an App stands for no person.",
+  not_asked: "Not possible yet: GitHub has not said who you are. Press Refresh above."
+};
+function directText({ account, wanted = false, told = false, computers = [] }, number) {
+  if (!wanted) return {
+    title: `${account}: questions go through GitHub`,
+    help: `Directly, they go from computer to computer, and nothing of them is on GitHub. For that, gwt writes the key of this computer into your latest question with ${account} there. ${account}'s computer then sees the addresses of yours, on the internet and in your home or office network.`
+  };
+  if (computers.length === 0) return {
+    title: `${account}: not connected yet`,
+    help: told ? `${account} was told about this computer, number ${number}. The PMs talk directly once ${account} agrees, too.` : `${account} is told about this computer in the next question between you two on GitHub.`
+  };
+  return {
+    title: `${account}: the PMs talk directly`,
+    help: `New questions go from computer to computer. If you two compare, ${account} sees the number ${number ?? "of this computer"} for yours.`
+  };
+}
+const computerState = ({ connected, clocks_differ: clocks }) => [
+  connected ? "connected now" : "connects when there is something to say",
+  clocks && "its clock and the one here may differ, so check both"
+].filter(Boolean).join("; ");
+function DirectTalk({ account, direct, pending, actions }) {
+  const person = direct.people.find((one) => one.account.toLowerCase() === account.toLowerCase()) ?? { account };
+  const { wanted = false, computers = [], offered = [] } = person;
+  const hindrance = HINDRANCES[direct.hindrance];
+  const start = !wanted && offered.length === 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      import_SettingsRow.SettingsRow,
+      {
+        ...directText({ ...person, account }, direct.number),
+        details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          computers.filter(({ unused }) => !unused).map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `Their computer is ${computerText(computer)}: ${computerState(computer)}.` }, computer.id)),
+          hindrance ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: hindrance }) : null
+        ] }),
+        children: [
+          start ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending || !!hindrance, "aria-label": `Talk directly: ${account}`, onClick: () => actions.talkDirectly(account, true), children: "Talk directly" }) : null,
+          wanted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `End direct talk: ${account}`, onClick: () => actions.talkDirectly(account, false), children: "Go back to GitHub" }) : null
+        ]
+      }
+    ),
+    [...offered, ...computers.filter(({ unused }) => unused)].map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: computer.unused ? `${account}'s computer was away for long: ${computerText(computer)}` : `${account} offers a computer: ${computerText(computer)}`,
+        help: computer.unused ? "Nothing comes from it any more until you agree to it again." : `If you do not know of it, ask ${account} for its number in person or by phone first.`,
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending || !!hindrance, "aria-label": `Talk directly: ${account}, ${computer.number}`, onClick: () => actions.agreeToComputer(account, computer.id), children: "Talk directly" })
+      },
+      computer.id
+    ))
+  ] });
+}
+function OwnComputer({ computer, pending, actions }) {
+  const [asked, setAsked] = (0, import_react.useState)(false);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: `Your other computer: ${computerText(computer)}`,
+      help: asked ? "No gwt will talk with it again. This cannot be undone." : "If it is lost, take it back here. Everybody's gwt then stops talking with it.",
+      children: asked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsked(false), children: "Keep it" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.takeBackComputer(computer.id), children: "Take it back for good" })
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Take back: ${computer.number}`, onClick: () => setAsked(true), children: "Take back" })
+    }
+  );
+}
 function Replies({ question: { replies } }) {
   if (replies.length === 0) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "team-question-replies", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What was said" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text, direct }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}${DELIVERY[direct] ? `.${DELIVERY[direct]}` : ""}` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-question-text", children: text })
     ] }, id)) })
   ] });
@@ -20903,6 +20828,9 @@ const ACTS = {
   all_questions_stopped: (who) => `${who} stopped the questions in every project`,
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  direct_agreed: (who, _issue, to) => `${who} let the PMs talk directly with ${to}'s computer`,
+  direct_stopped: (who, _issue, to) => `${who} ended the direct talk with ${to}`,
+  computer_taken_back: (who) => `${who} took a computer back`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
   not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
@@ -21001,7 +20929,7 @@ function OfferedWork({ view, pending, error, actions }) {
 }
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions, people = [], unsent = [] } = view;
+  const { team, questions, people = [], unsent = [], direct = null } = view;
   const stale = team?.not_fresh ?? [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Connection", children: [
@@ -21047,7 +20975,12 @@ function View({ view, pending, error, actions, openSharing }) {
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
-      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }, person.account)),
+      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }),
+        direct && person.talk === "agreed" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DirectTalk, { account: person.account, direct, pending, actions }) : null
+      ] }, person.account)),
+      direct?.problem ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Direct talk rests", help: `gwt tries again in a minute: ${direct.problem}` }) : null,
+      direct?.own.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OwnComputer, { computer, pending, actions }, computer.id)),
       unsent.map(({ question, to, issue, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsRow.SettingsRow,
         {

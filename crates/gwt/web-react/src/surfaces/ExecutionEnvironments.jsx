@@ -9,7 +9,7 @@ import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
 import { AGENT_TOOLS, AgentTool, MoreTools } from "./AgentTools.jsx";
-import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
+import { EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
 
 // The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
@@ -169,7 +169,7 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
 }
 
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
   if (!row) {
     return (
@@ -185,8 +185,6 @@ function Detail({ model, row, headingRef, actions }) {
   // the Project Manager's own list.
   const place = (model.column || []).find(item => item.id === row.id);
   const onlyForPm = row.listed && new Set((model.rows || []).filter(item => item.listed).map(item => item.environment.id)).size === 1;
-  const planOf = item => item.account?.id || item.environment.accountId;
-  const sharing = (model.rows || []).filter(item => item.id !== row.id && planOf(item) === planOf(row));
   const save = change => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -220,7 +218,6 @@ function Detail({ model, row, headingRef, actions }) {
             <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
           ) : null}
         </dl>
-        {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.`}</p> : null}
         {account ? (
           <div className="exec-env__actions">
             {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
@@ -251,7 +248,6 @@ function Detail({ model, row, headingRef, actions }) {
       ) : null}
       <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} account={account?.id ?? row.id} saving={model.saving} onResume={actions.onResumeNextPoolAccount} />
       {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
-      {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
         <summary>Advanced</summary>
@@ -308,7 +304,7 @@ const nothing = () => {};
 export function ExecutionEnvironments({
   store, toolActions, agentTools = null, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
   onTool = nothing, onCopy = nothing, onAutoUpdate = nothing, onVersions = nothing, onKeep = nothing, onUseOfficial = nothing,
-  onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
+  onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
@@ -364,7 +360,7 @@ export function ExecutionEnvironments({
         </LocalModel>
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (
@@ -375,7 +371,7 @@ export function ExecutionEnvironments({
         }} />
       )}
       {login ? (
-        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
+        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} already={rows.find(item => item.id === login.alreadyAdded)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
       ) : target && dialog.kind === "copilot" ? (
         <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
           onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />

@@ -1203,3 +1203,37 @@ test("a project that another one took the page from sends nothing, on no connect
   assert.deepEqual(sockets.map(socket => socket.sent.length), sent);
   assert.equal(context.pendingMessages?.length ?? 0, 0, "and keeps nothing for a later connection");
 });
+
+// Issue #8631: every open page took the whole project again, its settings
+// included, each time an agent started, because its window got a session.
+test("a terminal that shows another session asks for its own screen only", async () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const reports = [];
+  Object.assign(context, { queueMicrotask, requestVisiblePmReports: (...asked) => reports.push(asked) });
+  vm.runInContext(source.slice(source.indexOf("      const terminalsWithoutScreen ="),
+    source.indexOf("      function closeSocketInputHandoff()")), context);
+  context.connectSocket();
+  const project = sockets.at(-1); project.open();
+  project.sent.length = 0; reports.length = 0;
+  context.resyncCalls.length = 0;
+
+  context.requestTerminalSnapshots(["agent-1"]);
+  context.requestTerminalSnapshots(["agent-1", "pm"]);
+  await Promise.resolve();
+  const asked = project.sent.map(message => ({ kind: message.kind, ids: [...message.ids] }));
+  assert.deepEqual(asked, [{ kind: "load_terminal_snapshots", ids: ["agent-1", "pm"] }]);
+  assert.deepEqual(reports, [[true, "agent-1"], [true, "pm"]], "a PM shows its reports again");
+  assert.equal(context.resyncCalls.length, 0);
+
+  // The next connection brings every screen.
+  context.requestTerminalSnapshots(["agent-1"]);
+  project.close();
+  await Promise.resolve();
+  assert.equal(project.sent.length, 1);
+  assert.ok(!(context.pendingMessages ?? []).some(entry => entry.message?.kind === "load_terminal_snapshots"));
+});
+
+test("only a connection asks for everything", () => {
+  const callers = source.split("requestSocketSnapshots()").length - 1;
+  assert.equal(callers, 2, "its definition and the recovery of a connection");
+});

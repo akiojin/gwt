@@ -164,6 +164,49 @@ fn the_frontend_job_runs_the_embedded_e2e_suite() {
     );
 }
 
+/// A skipped browser test looks like one that passed. The suite fails for a
+/// skip that `elsewhere.json` does not name, and what needs the real gwt runs
+/// in a job that `Test (Rust)` requires.
+#[test]
+fn what_the_browser_suite_skips_is_named_and_runs_with_the_real_gwt() {
+    assert!(frontend_step(HEADED_WEBVIEW_STEP)
+        .contains("headed_e2e_reporter.cjs,/workspace/crates/gwt/playwright/skips-reporter.cjs"));
+    let workflow: serde_yaml::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(repo_root().join(".github/workflows/test.yml")).unwrap(),
+    )
+    .unwrap();
+    let jobs = &workflow["jobs"];
+    let live = &jobs["test-linux-live-gwt"];
+    assert_eq!(live["if"], jobs["test-linux-live"]["if"]);
+    assert!(live["continue-on-error"].is_null());
+    let halves = live["strategy"]["matrix"]["half"].as_sequence().unwrap();
+    let step = live["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("scripts/run-live-visual-tests.mjs"))
+        })
+        .expect("the job runs what elsewhere.json names under live");
+    assert!(step["if"].is_null() && step["continue-on-error"].is_null());
+    assert!(step["run"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("--shard=${{{{ matrix.half }}}}/{}", halves.len())));
+    let gate = &jobs["test-rust-required"];
+    assert!(gate["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|need| need == "test-linux-live-gwt"));
+    assert!(gate["steps"][0]["run"]
+        .as_str()
+        .unwrap()
+        .contains("test \"$LIVE_GWT_RESULT\" = success"));
+}
+
 /// Issue #5170: the two runs overlap, each in its own container. Each
 /// container starts its own Xvfb, so a single worker still owns its display.
 #[test]

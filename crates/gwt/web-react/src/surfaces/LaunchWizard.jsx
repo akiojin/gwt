@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useModalDialog } from "../hosts/useModalDialog.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
-import { LaunchAnswers, LaunchChecks, LaunchChoice, LaunchChoiceOrText, LaunchField, LaunchReasoning, LaunchSelect, LaunchText, LaunchToggle } from "../components/LaunchControls.jsx";
+import { LaunchAnswers, LaunchChoice, LaunchField, LaunchReasoning, LaunchSelect, LaunchText, LaunchToggle } from "../components/LaunchControls.jsx";
 import { rowName } from "./plain-text.js";
 import { reasoningName } from "../../../web/agent-avatar.js";
 
@@ -291,33 +291,6 @@ const Launch = ({ wizard: w, speed, send }) => (
   </Section>
 );
 
-function Hermes({ wizard: w, send }) {
-  const set = field => value => send({ kind: "set_hermes_option", field, value });
-  return (
-    <Section title="Hermes options" copy="Provider, model, profile, toolsets and skills for the Hermes agent, listed from your ~/.hermes config. Blank fields use your hermes setup (config.yaml); pick Other… for values not in config.">
-      <Grid>
-        {w.model_is_chosen ? null : <>
-          <LaunchChoiceOrText label="Provider" value={w.hermes_provider} choices={w.hermes_provider_options} onChange={set("provider")} placeholder="custom provider id" customLabel="Custom provider" />
-          <LaunchChoiceOrText label="Model" value={w.selected_model} choices={w.hermes_model_options} onChange={model => send({ kind: "set_model", model })}
-            placeholder="e.g. anthropic/claude-sonnet-4" customLabel="Custom model" />
-        </>}
-        <LaunchChoiceOrText label="Profile" value={w.hermes_profile} choices={w.hermes_profile_options} onChange={set("profile")} placeholder="custom profile name" customLabel="Custom profile" />
-        <LaunchChecks label="Toolsets" value={w.hermes_toolsets} choices={w.hermes_toolset_options} onChange={set("toolsets")} placeholder="other toolsets, comma-separated (optional)" />
-        <LaunchChecks label="Skills" value={w.hermes_skills} choices={w.hermes_skill_options} onChange={set("skills")} placeholder="other skills, comma-separated (optional)" />
-        <LaunchText label="Max turns" type="number" value={w.hermes_max_turns} placeholder="e.g. 40 (optional)" onChange={set("max_turns")} />
-        <LaunchToggle label="Safe mode" copy="Disable user config/plugins (also disables gwt hooks)" checked={w.hermes_safe_mode}
-          onChange={enabled => send({ kind: "set_hermes_safe_mode", enabled })} />
-      </Grid>
-    </Section>
-  );
-}
-
-const OpenCode = ({ wizard: w, send }) => (
-  <Section title="OpenCode options" copy="Model and provider sign-in for the OpenCode agent. Blank model uses your OpenCode config.">
-    <Grid><LaunchText label="Model" value={w.selected_model} placeholder="e.g. anthropic/claude-sonnet-4 (blank = config)" onChange={model => send({ kind: "set_model", model })} /></Grid>
-  </Section>
-);
-
 const PoolOrder = ({ summary }) => summary ? (
   <div className="launch-note launch-agent-sets__order" role="note">{`The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}`}</div>
 ) : null;
@@ -361,11 +334,7 @@ function Sets({ pool, send, children }) {
 
 function Settings({ view, send }) {
   const w = view.wizard;
-  const forms = <>
-    <Launch wizard={w} speed={view.speed} send={send} />
-    {w.show_hermes_options ? <Hermes wizard={w} send={send} /> : null}
-    {w.show_opencode_options ? <OpenCode wizard={w} send={send} /> : null}
-  </>;
+  const forms = <Launch wizard={w} speed={view.speed} send={send} />;
   return <>
     {w.issue_monitor_pool?.sets?.length ? <Sets pool={w.issue_monitor_pool} send={send}>{forms}</Sets> : forms}
     {w.show_linked_issue ? <Section title="Linked issue" copy="Read-only: this agent will be linked to the originating issue.">

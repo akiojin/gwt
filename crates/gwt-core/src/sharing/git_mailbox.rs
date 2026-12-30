@@ -25,6 +25,8 @@ use super::{
 };
 use crate::operation_deadline::NamedFileLock;
 
+pub mod letters;
+
 const REMOTE_PREFIX: &str = "refs/heads/machines/";
 const COPY_PREFIX: &str = "refs/copies/machines/";
 /// The commit this machine's branch is known to hold.

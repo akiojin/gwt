@@ -288,6 +288,7 @@ impl LaunchWizardMemoryCache {
                     available_version: None,
                     update_check_error: None,
                     update_available: false,
+                    update_failure: None,
                     up_to_date: false,
                     auto_update: None,
                     kept_version: None,

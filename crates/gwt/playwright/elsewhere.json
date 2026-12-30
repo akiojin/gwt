@@ -1,0 +1,701 @@
+{
+  "live": {
+    "account-adoption-live.spec.ts": [
+      "adopts signed-in Grok Build at startup without a project launch entry"
+    ],
+    "accounts-pool.spec.ts": [
+      "adds and signs in an account while the running account stays in its original pane"
+    ],
+    "agent-resource-isolation-live.spec.ts": [
+      "Agent process-tree resource isolation (live backend) › Settings > Work exposes and persists the agent resource controls"
+    ],
+    "agent-restore-notifications-live.spec.ts": [
+      "recovery receipt excludes saved history from Launch Wizard QuickStart",
+      "Codex config failures retain cause, file, and recovery in launch error surfaces",
+      "automatic restore errors stay in Notifications while manual errors open a dialog",
+      "Issues fresh-session notifications retain each native conversation fallback reason",
+      "degraded resume warnings retain the reason and Start Work recovery without blocking workspace controls",
+      "retired automatic restore sources › twelve landed windows stay diagnostic and are not retried on the next startup"
+    ],
+    "chrome.spec.ts": [
+      "Operator chrome smoke › project bar, status strip, command rail, and theme toggle render",
+      "Operator chrome smoke › the retired command palette has no rail entry or DOM, and ⌘K / ⌘P open no dialog (#7879)",
+      "Operator chrome reduced-motion › the frame renders identically under prefers-reduced-motion"
+    ],
+    "exact-relaunch-live.spec.ts": [
+      "Issue #7440 publishes Work and launches Codex on an existing branch linked to an Issue",
+      "Issue #6767 final quota output (isolated checkout) › retains Waiting and the native conversation after exit 0, then allows explicit close",
+      "Issue #3340 explicit STOP retention (isolated checkout) › keeps the stopped transcript until app restart without restoring the agent",
+      "Issue #3340 explicit STOP retention (isolated checkout) › explicit Close removes a previously stopped agent",
+      "Exact relaunch continuity (isolated checkout) › Issue #6946: explicit Quit drains the GUI, managed daemon and live provider",
+      "Exact relaunch continuity (isolated checkout) › worker interruption reaps the managed daemon and recorder",
+      "Exact relaunch continuity (isolated checkout) › restart evidence failure reaps the owned process",
+      "Exact relaunch continuity (isolated checkout) › one shared member runs in two projects and closing one preserves the other",
+      "Exact relaunch continuity (isolated checkout) › an agent's output returns through reload and owned native restart, and a retired line count stays in the file",
+      "Exact relaunch continuity (isolated checkout) › live file drop attaches once to the original owned Session and hides its receipt"
+    ],
+    "fleet-close-live.spec.ts": [
+      "fleet close refuses an unauthenticated browser without removing its pane"
+    ],
+    "index-status.spec.ts": [
+      "ordinary reconnect recovers an interrupted Index search"
+    ],
+    "intake-live.spec.ts": [
+      "Deprecated Intake launch surfaces (live backend) › Intake launch surfaces are absent while fixed surfaces remain"
+    ],
+    "issue-6842-launch-recovery-live.spec.ts": [
+      "Issue #6861/#6842: saved runtime-less pane permits Issue #5390 launch",
+      "Issue #6861/#6842: saved runtime-less pane permits Issue #3340 launch"
+    ],
+    "issue-queue-launch-live.spec.ts": [
+      "Issue queue real backend launch › Issue #3788 Continue resolves a cloned Work with legacy history",
+      "Issue queue real backend launch › Issue #7817 launch_now leaves a delivered PM check queued without starting its Agent",
+      "Issue queue real backend launch › Issue #7647 a registered agent starts on the project's environment whatever tool it was registered with",
+      "Issue queue real backend launch › T94415 ordinary provider exit admits the queued Issue without operator rescue",
+      "Issue queue real backend launch › T94416 explicit Stop prevents admission after provider exit until Start"
+    ],
+    "knowledge-load-live.spec.ts": [
+      "phase timings exclude a preceding theme with the same request ID"
+    ],
+    "knowledge-load-recovery.spec.ts": [
+      "ordinary reconnect recovers a lost Knowledge cache reply in the mounted window"
+    ],
+    "launch-wizard-agent-setup-live.spec.ts": [
+      "Launch Wizard agent setup affordance (live backend) › Claude Code shows detected version and Update without a Version picker",
+      "Launch Wizard agent setup affordance (live backend) › Codex shows detected version and Update without a Version picker",
+      "Launch Wizard agent setup affordance (live backend) › uninstalled built-ins are absent for installer and npm distribution routes"
+    ],
+    "launch-wizard-controls-live.spec.ts": [
+      "Launch Wizard setting controls (live backend) › Target is a segmented radiogroup that toggles agent settings"
+    ],
+    "launch-wizard-fast-mode-live.spec.ts": [
+      "Codex and Claude speed settings (live backend) › Launch Wizard exposes Codex speed and keeps Claude controls separate"
+    ],
+    "launch-wizard-picker-pending.spec.ts": [
+      "live work advisory results preserve the prompt and ignore stale responses"
+    ],
+    "launch-wizard-reconnect-live.spec.ts": [
+      "Launch Wizard reconnect recovery (live backend) › FrontendReady tombstone closes a stale Launch Wizard after reconnect"
+    ],
+    "logs-process-facet-live.spec.ts": [
+      "Logs window Process facet (live backend) › Logs window exposes the Process kind chip with canonical options",
+      "Logs window Process facet (live backend) › Selecting a kind preserves the value through renderLogs"
+    ],
+    "migration-modal.spec.ts": [
+      "shared migration state preserves tab fences and modal actions"
+    ],
+    "no-tray-lifetime-live.spec.ts": [
+      "no-tray exits after the last browser closes and tolerates reload"
+    ],
+    "observation-metrics-live.spec.ts": [
+      "Issue #7524 displays measured verification slots with the results"
+    ],
+    "owner-wedged-live.spec.ts": [
+      "Issue #6992: Wedged status exposes a cancelable confirmation and sends one explicit restart"
+    ],
+    "pane-close-latency-live.spec.ts": [
+      "pane close latency (live backend) › four consecutive live-PTY closes each answer close→list under 400ms"
+    ],
+    "pm-agent-idle-wake-live.spec.ts": [
+      "Agent idle PM wake (isolated checkout) › running to idle reaches the PM before a tick and dedupes the pane"
+    ],
+    "pm-terminal-rendering.spec.ts": [
+      "real PTY receives one input and converges with the visible terminal grid"
+    ],
+    "pm-update-settings-live.spec.ts": [
+      "Issue #4249 PM update settings › scoped CLI changes persist and reload in System Settings"
+    ],
+    "project-hub.spec.ts": [
+      "live isolated Hub opens a manual path and acknowledges an already-open Project"
+    ],
+    "project-notifications.spec.ts": [
+      "live Project reports ephemeral capability and consumes Interrupted desktop intents without duplicate history"
+    ],
+    "project-open-surfaces.spec.ts": [
+      "live backend-only context refuses a shell until a visible Project receipt"
+    ],
+    "project-page-metadata.spec.ts": [
+      "live shared metadata renders one accepted revision in title, favicon, and acknowledgement",
+      "SPEC #5016 AC-HS2: live title and status strip render one count"
+    ],
+    "reduced-motion.spec.ts": [
+      "prefers-reduced-motion › status strip dot has no infinite animation"
+    ],
+    "remote-command-recovery-live.spec.ts": [
+      "Issue #6929: ten consecutive Start Work launches and remote inputs succeed"
+    ],
+    "scheduler-close-snapshot-live.spec.ts": [
+      "Issue #5248 pane close snapshot › closing a live pane removes it from the canvas and window list"
+    ],
+    "scheduler-scheduled-scan-live.spec.ts": [
+      "Issue #5876 canvas readiness precedes materializer admission"
+    ],
+    "settings-autostart-live.spec.ts": [
+      "Autostart Settings (isolated live backend) › ordinary reconnect recovers Settings reads while preserving unsaved inputs",
+      "Autostart Settings (isolated live backend) › delayed status, query failure, update failure and retry keep other settings responsive"
+    ],
+    "startup-tray-live.spec.ts": [
+      "startup tray browser front door accepts input without page errors"
+    ],
+    "terminal-grid-responsiveness-live.spec.ts": [
+      "terminal-grid responsiveness (#5117) › output advances without animation frames in an unfocused terminal window",
+      "terminal-grid responsiveness (#5117) › unfocused terminal renders real output while another control keeps focus",
+      "terminal-grid responsiveness (#5117) › snapshot preserves split UTF-8 output through the live terminal pipeline"
+    ],
+    "terminal-input-continuity-live.spec.ts": [
+      "Issue #6806: ASCII, IME and paste reach the same real PTY once through three minutes of output"
+    ],
+    "terminal-scrollback-live.spec.ts": [
+      "Codex partial-region history survives the real owner snapshot"
+    ],
+    "toast-host.spec.ts": [
+      "Issue #5333: Issues naming across Issues, Settings and notifications (isolated checkout)"
+    ],
+    "ui-trace-feedback.spec.ts": [
+      "UI trace feedback follows live save, repeated errors, and recovery"
+    ],
+    "update-daemon-retirement-live.spec.ts": [
+      "update stays staged when the project's daemon lease cannot be retired",
+      "a responsive GUI-managed daemon exits before the update helper is prepared"
+    ],
+    "update-drain-cta-live.spec.ts": [
+      "Update drain CTA › automatic staging reaches drain and scheduled apply without a click or modal",
+      "Update drain CTA › administrator-required staging keeps a manual CTA and the reason in notifications",
+      "Update drain CTA › issue_monitor_status.update_drain renders the draining CTA and clears back to ready",
+      "Update drain CTA › update_auto_apply phases drive the CTA and the cancel button sends the request",
+      "Update drain CTA › a manual update click that lands on running agents drains, names its blockers and can stop waiting"
+    ],
+    "update-drain-ghost-live.spec.ts": [
+      "Issue #7015: only the real busy provider blocks update drain"
+    ],
+    "update-modal.spec.ts": [
+      "Update modal › up_to_date removes a failed staged release and restores the current header",
+      "Update modal › shared availability and auto-apply phases preserve cancel and supersession",
+      "Update modal › shared progress renders the saved snapshot on mount and subsequent updates",
+      "Update modal › a newer release replaces the ready prompt without reopening a deferred same-version modal",
+      "Update modal › CTA -> downloading -> ready -> Later and persisted state share the staged release",
+      "Update modal › update_apply_error renders failed state with stage / reason / log"
+    ]
+  },
+  "otherChecks": [
+    {
+      "check": "test.yml: Verify Windows Works cold restart in both themes",
+      "file": "exact-relaunch-live.spec.ts",
+      "test": "Exact relaunch continuity (isolated checkout) › Works shows the real PM and four implementation children after reload"
+    },
+    {
+      "check": "test.yml: Verify Issues operator hold in both themes",
+      "file": "issue-queue-launch-live.spec.ts",
+      "test": "Issue queue real backend launch › T94418 operator hold survives ordinary exit until explicit requeue"
+    },
+    {
+      "check": "test.yml: Verify shared machine slot return across two projects in both themes",
+      "file": "issue-queue-launch-live.spec.ts",
+      "test": "Issue queue real backend launch › Issue #7451 shared HOME returns one machine slot to a second project and resumes the original owner"
+    },
+    {
+      "check": "test.yml: Gate in-budget perf routes in both themes",
+      "file": "route-inventory-live.spec.ts",
+      "test": "SPEC #3820 route budget gate › in-budget inventory routes stay inside their #3700 budgets"
+    }
+  ],
+  "none": [
+    {
+      "why": "took numbers once, for docs/perf or a closed Issue",
+      "tests": {
+        "agent-resource-isolation-live.spec.ts": [
+          "Agent process-tree resource isolation (live backend) › N=0/1/3 agent full builds keep UI request/reply latency within budget"
+        ],
+        "dispatch-perf-live.spec.ts": [
+          "Issue #5538 dispatch measurement (isolated live checkout) › headed UI stays responsive with honest dispatch evidence"
+        ],
+        "idle-clock-live.spec.ts": [
+          "Issue #5504 idle panes and status clock › eight idle Shells keep no clock timer and record CPU"
+        ],
+        "idle-cpu-live.spec.ts": [
+          "Issue #5658 idle GUI CPU › 12 launched Agent PTYs stay quiet under authenticated Ready polling"
+        ],
+        "issue-6422-post-ack-live.spec.ts": [
+          "Issue #6422: observe ACK to provider under unchanged low/high resource policy"
+        ],
+        "knowledge-load-live.spec.ts": [
+          "Issue cache load (live backend, Issue #5543) › first, warm and twelve parallel loads preserve GUI responses"
+        ],
+        "periodic-notification-worker-live.spec.ts": [
+          "Periodic notification worker (live backend) › usage refreshes and capacity sampling keep the GUI responsive"
+        ],
+        "project-store-scan-live.spec.ts": [
+          "Issue #6809 project store discovery › stale stores stay quiet throughout five minutes of GUI operation"
+        ],
+        "pull-render-performance.spec.ts": [
+          "real AgentBootstrap measurement"
+        ],
+        "route-inventory-live.spec.ts": [
+          "SPEC #3820 route inventory › P03 / P04 / P06 production route samples"
+        ],
+        "runtime-output-batch-live.spec.ts": [
+          "Runtime output batching (live backend) › five Agent PTYs complete fixed output while native dispatch is measured"
+        ],
+        "runtime-output-functional-live.spec.ts": [
+          "one Agent delivers fixed output and restores its screen"
+        ],
+        "scheduler-launch-perf-live.spec.ts": [
+          "Issue #5596: twelve admitted launches keep completion handlers within budget"
+        ],
+        "scheduler-list-worker-live.spec.ts": [
+          "Issues list worker (live backend) › another GUI request replies while a local List read is pending"
+        ],
+        "scheduler-scheduled-scan-live.spec.ts": [
+          "scheduled Issues completion (isolated live backend) › scheduled completion stays responsive and each GUI dispatch fits 30 ms"
+        ],
+        "search-route-live.spec.ts": [
+          "real search route responsiveness (Issue #5539) › warmed searches finish promptly and eight pending searches keep controls responsive"
+        ],
+        "surface-ownership-live.spec.ts": [
+          "AC-11 real backend surface ownership › actual startup PTYs, reload and owned GUI restart preserve PM and Agents ownership"
+        ],
+        "sync-index-inventory-live.spec.ts": [
+          "SPEC #3820 sync / index inventory › P12 / P11 samples on a GitHub-backed project"
+        ],
+        "terminal-latency-inventory-live.spec.ts": [
+          "SPEC #3820 terminal latency inventory › P07 / P17 / P18 samples on a real Shell PTY"
+        ],
+        "terminal-output-batching-live.spec.ts": [
+          "terminal output batching (Issue #5501) › eight real PTYs stream continuously while previews converge at bounded cadence"
+        ]
+      }
+    },
+    {
+      "why": "guards that something was taken away, or the harness of one Issue",
+      "tests": {
+        "browser-preflight-live.spec.ts": [
+          "managed browser preflight from the normal isolated source › current source passes canonical consumer before real themed UI verification"
+        ],
+        "issue-6997-preflight-live.spec.ts": [
+          "Issue #6997 source preflight precedes real themed Chromium"
+        ],
+        "retired-identity-reset-live.spec.ts": [
+          "startup retains saved identity and the retired reset marker"
+        ],
+        "settings-threshold-removal-live.spec.ts": [
+          "Settings offers no usage threshold and ignores the legacy value"
+        ],
+        "web-unused-live.spec.ts": [
+          "Issue #5601 web cleanup (isolated live checkout) › Issue #5601: startup and loaded bytes preserve rail and Settings behavior"
+        ]
+      }
+    },
+    {
+      "why": "expects words, a button or a state that changed",
+      "tests": {
+        "chrome.spec.ts": [
+          "mobile project chrome › top actions fit narrow screens with touch targets and retain desktop layout"
+        ],
+        "exact-relaunch-live.spec.ts": [
+          "Exact relaunch continuity (isolated checkout) › window restart and app restart rebind the exact provider session"
+        ],
+        "index-status.spec.ts": [
+          "live backend replays fresh index health after reconnect and completes offline index search"
+        ],
+        "issue-queue-launch-live.spec.ts": [
+          "Issue queue real backend launch › T20b pending switch preserves current and cancels without replay after restart",
+          "Issue queue real backend launch › T94419 ordinary exit skips a foreign live claim and admits the next Issue",
+          "Issue queue real backend launch › T94420 ordinary exit preserves an unfinished dependency and admits the next Issue"
+        ],
+        "launch-wizard-fast-mode-live.spec.ts": [
+          "Codex and Claude speed settings (live backend) › Agent Settings saves Codex Ultrafast with model and reasoning and restores after reload"
+        ],
+        "launch-wizard-picker-pending.spec.ts": [
+          "live wizard state and open errors retain interaction deferral and local recovery"
+        ],
+        "manual-update-check-live.spec.ts": [
+          "Header manual update check › shows check outcomes and offers a failed newer release through the normal update dialog"
+        ],
+        "operator-strip-live.spec.ts": [
+          "Issues strip coalesces receiver bursts and updates without animation frames",
+          "Issue #7620 shows how to correct an invalid fixed-tool candidate"
+        ],
+        "project-hub.spec.ts": [
+          "live Hub recovers an unanswered repository search after reconnect"
+        ],
+        "project-page-metadata.spec.ts": [
+          "live server projects the seeded agent aggregate and keeps Hub metadata fixed"
+        ],
+        "project-per-browser-tab.spec.ts": [
+          "Project-per-Browser-Tab (live) › another project opens in place, and Back returns to the one before it",
+          "Project-per-Browser-Tab (live) › Hub picker, not-found routes, and Recent auto-open"
+        ],
+        "runtime-health-sort-live.spec.ts": [
+          "Runtime health sort controls › sort buttons keep the process detail open after click"
+        ],
+        "scheduler-agent-settings-sets-live.spec.ts": [
+          "Issues Agent Settings sets › adds, reorders, removes and saves sets in launch order"
+        ],
+        "settings-autostart-live.spec.ts": [
+          "Autostart Settings (isolated live backend) › Update status batches bursts while toggles preserve immediate rollback",
+          "Autostart Settings (isolated live backend) › Agent Backend snapshots preserve per-agent lists, updates, errors and reopen",
+          "Autostart Settings (isolated live backend) › Custom Agent snapshots render replies and preserve environment save and delete contracts",
+          "Autostart Settings (isolated live backend) › System snapshots preserve guarded controls, drafts and resource update contracts"
+        ],
+        "settings-issues-live.spec.ts": [
+          "Issue #6576 Work without asking explains safe feedback without changing the preference"
+        ],
+        "update-drain-cta-live.spec.ts": [
+          "Update drain CTA › Issue #5646: immediate restart previews all active work and requires a safe explicit choice"
+        ],
+        "workspace-state-notice-live.spec.ts": [
+          "Workspace state diagnostics › notice bursts render the latest error once and recover with suspended rAF"
+        ]
+      }
+    },
+    {
+      "why": "opens a window on the canvas that is a screen of its own now",
+      "tests": {
+        "chrome.spec.ts": [
+          "Operator chrome smoke › a project's screens are reachable from its tabs"
+        ],
+        "coordination-read-receipt-live.spec.ts": [
+          "Board read receipts (isolated checkout) › agent close preserves unread target evidence until explicit read, while human close remains available"
+        ],
+        "gui-envelope-parity-live.spec.ts": [
+          "gwtd opens a Project and places its Agent in the live Kanban"
+        ],
+        "issue-queue-launch-live.spec.ts": [
+          "Issue queue real backend launch › AC34 actual provider exit removes the local Active agent without closing its Issue",
+          "Issue queue real backend launch › Adding to the queue launches once and Blocked generation stays stopped after app restart"
+        ],
+        "live-launch-wizard-helper-live.spec.ts": [
+          "opens the Launch Wizard while an Issues window is frontmost",
+          "opens the Launch Wizard from the Issues window's Workspace row and Launch Agent"
+        ],
+        "logs-scope-live.spec.ts": [
+          "Logs Project and Global isolate snapshots and live events"
+        ],
+        "profile-env-grid.spec.ts": [
+          "Environment variable sets › ordinary reconnect recovers Profile reads and preserves the unsaved draft",
+          "Environment variable sets › ordinary reconnect preserves edits after a lost rename reply",
+          "Environment variable sets › live Profile saves a marker across reload and recovers from a rename error"
+        ],
+        "provider-auth-notice-live.spec.ts": [
+          "Issue #4224 reauthentication needs human attention while quota remains queued"
+        ],
+        "scheduler-board-availability.spec.ts": [
+          "Issue #5287 real backend journals the cause of a failed Issue load in errors.list"
+        ],
+        "scheduler-capacity-live.spec.ts": [
+          "Issues machine capacity (live backend) › displays live machine diagnostics and preserves capacity through read-only Project settings",
+          "Issues machine capacity (live backend) › Issue #5284: compact capacity summary, collapsed details and current errors"
+        ],
+        "text-first-ui-live.spec.ts": [
+          "Text-first UI live readability › workspace windows remain fully opaque across Light/Dark themes"
+        ]
+      }
+    },
+    {
+      "why": "needs Windows, and a home of its own there",
+      "tests": {
+        "clipboard-image-live.spec.ts": [
+          "Clipboard image live upload (isolated Windows checkout) › PM terminal and Agent use actual upload, save identical PNG bytes, and inject paths",
+          "Clipboard image live upload (isolated Windows checkout) › token failure can be retried, and actual HTTP storage failure keeps its cause in UI and errors.list"
+        ],
+        "pm-wake-submit-live.spec.ts": [
+          "Windows real PM wake submission › periodic and signal wake wait for the busy turn and start exactly one acknowledged turn"
+        ],
+        "runtime-memory-budget-live.spec.ts": [
+          "runtime memory budget (live backend) › 8 deterministic Agent panes remain within the RSS budget"
+        ],
+        "startup-common-dir.spec.ts": [
+          "startup common-dir control and treatment use one isolated fixture"
+        ],
+        "update-handoff-live.spec.ts": [
+          "Issue #5510 resident Windows update handoff › eight active PTYs remain observable, then explicit apply hands off once to a new resident"
+        ]
+      }
+    },
+    {
+      "why": "its stand-in or its records are of an older gwt",
+      "tests": {
+        "closed-owner-convergence-live.spec.ts": [
+          "Issue #3590 closed owner terminal convergence › closes only the idle completed owner with a current bookkeeping warning"
+        ],
+        "issue-queue-launch-live.spec.ts": [
+          "Issue queue real backend launch › Issue #6996 five submissions immediately after GUI restart do not report finalizer waits as errors",
+          "Issue queue real backend launch › roster Manual same-value save updates machine policy before autonomous queue launch",
+          "Issue queue real backend launch › T20a UI reassigned schedule survives GUI restart and force requeue with live Busy and Works",
+          "Issue queue real backend launch › T94417 ordinary exit preserves a busy fixed assignment until its member is free",
+          "Issue queue real backend launch › authenticated fresh launch repairs an Active orphan and retains staged work"
+        ],
+        "pm-chat-live.spec.ts": [
+          "Issue #3431 Home Tasks completes a saved request with evidence"
+        ],
+        "pm-settings-live.spec.ts": [
+          "Project Manager Settings › PM registration repair clears stale choices and confirms the current revision"
+        ],
+        "pm-startup-responsiveness-live.spec.ts": [
+          "PM startup responsiveness (isolated checkout) › broken project Git configuration shows one diagnosis and recovers after repair",
+          "PM startup responsiveness (isolated checkout) › 788 unrelated registrations preserve canonical PM launch and a bounded prompt hook"
+        ],
+        "project-supervisor-isolation.spec.ts": [
+          "A output saturation and exact owner kill preserve B Session, pane and Hub",
+          "Hub observes and retries A exact failed retirement while B stays usable"
+        ],
+        "scheduler-capacity-sampler-live.spec.ts": [
+          "Issue #5500: live sampler renews the machine snapshot and renders capacity"
+        ],
+        "scheduler-limit-auto-live.spec.ts": [
+          "Issue #6732: how many tasks run at once (live backend) › the number and the switch change on their own and survive a reload"
+        ],
+        "scheduler-max-active-live.spec.ts": [
+          "Project settings and normal project saves preserve machine capacity across reload"
+        ],
+        "task-experience.spec.ts": [
+          "T-022 PM view retirement (isolated checkout) › Project PM entry opens Home decisions and Notifications remains directly accessible"
+        ],
+        "v3-regression.spec.ts": [
+          "T-036 v3 regression (isolated checkout) › every v3 screen opens, decision counts agree, and the PM view is gone"
+        ]
+      }
+    },
+    {
+      "why": "needs the real Codex, signed in",
+      "tests": {
+        "codex-model-catalog-live.spec.ts": [
+          "Issue #6933 Codex cache is the list gwt picks the model of new work from"
+        ],
+        "launch-wizard-model-fallback.spec.ts": [
+          "live Codex picker exposes the current visible snapshot"
+        ],
+        "pm-terminal-rendering.spec.ts": [
+          "owned actual Codex PM renderer profile retains genuine history and composer across reentry"
+        ],
+        "terminal-codex-composer-live.spec.ts": [
+          "Codex paints its composer before the browser attaches"
+        ]
+      }
+    },
+    {
+      "why": "reads the socket as text only; gwt also sends binary frames",
+      "tests": {
+        "hook-live-transport-live.spec.ts": [
+          "Issue #5542 hook transport › twelve cold senders deliver while the checkout UI responds"
+        ],
+        "project-tabs.spec.ts": [
+          "Project tabs › live checkout bootstraps a project-scoped connection and accepts terminal input"
+        ],
+        "session-start-responsiveness-live.spec.ts": [
+          "SessionStart foreground responsiveness (#5042) › foreground dispatch remains within budget during a focus burst"
+        ],
+        "terminal-grid-responsiveness-live.spec.ts": [
+          "terminal-grid responsiveness (#5117) › Issue #8043: Hub-opened Shell accepts input and resize after the owner attach grace",
+          "terminal-grid responsiveness (#5117) › grid queue wait p95 stays within 500ms under rendering and frontend traffic"
+        ]
+      }
+    },
+    {
+      "why": "needs records that a Rust test writes, and that test hands them to nobody",
+      "tests": {
+        "issue-queue-kanban.spec.ts": [
+          "Issue #6880 artifact diagnostics recover to queued without a requeue request",
+          "Issue #6690 delivered open parent waits without an Agent failed badge"
+        ]
+      }
+    },
+    {
+      "why": "needs a process namespace with root, apart from the runner's own",
+      "tests": {
+        "issue-queue-launch-live.spec.ts": [
+          "Issue queue real backend launch › T94442 claim-bearing replacement before checkpoint body preserves the successor",
+          "Issue queue real backend launch › T94442 claim-bearing replacement after saved ACK preserves the successor",
+          "Issue queue real backend launch › T94440 cancellation after reservation rejects the checkpoint body CAS",
+          "Issue queue real backend launch › T94440 actual source replacement after reservation rejects the old checkpoint",
+          "Issue queue real backend launch › T94440 submitted input before the checkpoint Session lease rejects the old body",
+          "Issue queue real backend launch › T94440 submitted input after the checkpoint Session lease follows its single CR",
+          "Issue queue real backend launch › T94439 cancellation after checkpoint body finishes one submit without saving",
+          "Issue queue real backend launch › T94439 ordinary input after checkpoint body waits for its submit",
+          "Issue queue real backend launch › T94436 queued input after reservation prevents checkpoint body delivery",
+          "Issue queue real backend launch › T20b saved checkpoint switches through the real Host and Issues",
+          "Issue queue real backend launch › T94431 cancellation during target refresh prevents checkpoint delivery and permits a new switch",
+          "Issue queue real backend launch › T94432 draft during target refresh preserves input and resumes the same switch",
+          "Issue queue real backend launch › T94433 submitted input during target refresh resumes with the new revision",
+          "Issue queue real backend launch › T94434 draft during stop target refresh preserves saved source and input",
+          "Issue queue real backend launch › T94435 cancellation during stop target refresh preserves the saved source",
+          "Issue queue real backend launch › T94430 unsent draft before the first Switch request waits and resumes naturally",
+          "Issue queue real backend launch › T94421 input after checkpoint ACK preserves the source without switching",
+          "Issue queue real backend launch › T94429 unsent draft after checkpoint ACK survives the delayed Normal Stop",
+          "Issue queue real backend launch › T94422 source edit after checkpoint ACK preserves unsaved work without switching",
+          "Issue queue real backend launch › T94423 cancellation after checkpoint ACK survives the delayed Normal Stop",
+          "Issue queue real backend launch › T94424 target removal after checkpoint ACK preserves the source after delayed Stop",
+          "Issue queue real backend launch › T94425 worktree job after checkpoint ACK holds the source until ordinary job exit",
+          "Issue queue real backend launch › T94426 cancellation while a post-ACK job is pending survives ordinary job exit",
+          "Issue queue real backend launch › T94427 unknown job cwd after checkpoint ACK holds the source until ordinary job exit",
+          "Issue queue real backend launch › T94428 owner restart after checkpoint ACK preserves saved work without replay",
+          "Issue queue real backend launch › Issue #7273 saves and returns a shared slot, then resumes the saved Work once"
+        ]
+      }
+    },
+    {
+      "why": "needs a home seeded before gwt starts",
+      "tests": {
+        "launch-loop-responsiveness-live.spec.ts": [
+          "launch-loop responsiveness (live backend) › pane observations and PM requests survive repeated launches with 60 windows"
+        ],
+        "legacy-backend-upgrade-live.spec.ts": [
+          "Retired backend upgrade (live backend) › launch explains Settings recovery without migrating or deleting the old config"
+        ],
+        "manual-successor-retry-live.spec.js": [
+          "Manual successor retry (isolated checkout) › close Prepared candidate and supersede invalid occupancy through Ready"
+        ],
+        "pm-english-live.spec.ts": [
+          "English application UI › Home, Issues, Settings and notifications keep fixed labels in English"
+        ],
+        "pm-refresh-log-budget-live.spec.ts": [
+          "isolated GUI keeps PM diagnostic volume bounded"
+        ],
+        "pm-settings-live.spec.ts": [
+          "Project Manager Settings › rail routing, pause/resume, validation, persistence, and theme remain live"
+        ],
+        "pm-task-wake-home-live.spec.ts": [
+          "T-434618d Home hides automatic task wakes but preserves human text"
+        ],
+        "profile-env-grid.spec.ts": [
+          "Environment variable sets › live migrated environment sets remain project-scoped and suppress inherited variables"
+        ],
+        "project-per-browser-tab.spec.ts": [
+          "Project-per-Browser-Tab (live) › A/B isolation, A/A mirror, scoped reconnect, and URL stability"
+        ],
+        "project-tabs.spec.ts": [
+          "Project tabs › live watcher applies a burst of projection updates to the pane title"
+        ],
+        "prompt-runtime-responsiveness-live.spec.ts": [
+          "Issue #3777 prompt/runtime responsiveness (live backend) › Issue identity and terminal roundtrip stay live under hook and Work refresh load"
+        ],
+        "release-notes-live.spec.ts": [
+          "gwt updates screen (live backend) › clicking #app-version opens the gwt updates screen with the label target open",
+          "gwt updates screen (live backend) › opening another version keeps the first one open",
+          "gwt updates screen (live backend) › rendered notes survive an error without merge or develop-sync noise",
+          "gwt updates screen (live backend) › the screen is left through the rail and opens again from the keyboard",
+          "gwt updates screen (live backend) › payload bursts share one render and a hidden screen is not redrawn"
+        ],
+        "scheduler-closed-live.spec.ts": [
+          "Closed Issue retirement (live backend) › close releases live membership and reopen permits explicit queue admission"
+        ],
+        "scheduler-responsiveness-live.spec.ts": [
+          "Issues cache responsiveness (live backend) › cold cache keeps the list and wizard open/cancel responsive",
+          "Issues cache responsiveness (live backend) › stale cache keeps the list and wizard open/cancel responsive"
+        ],
+        "socket-receive-backpressure-live.spec.ts": [
+          "background receive backpressure (Issue #5531) › eight streaming agent panes recover their latest snapshot and input within two seconds"
+        ],
+        "tools-hook-repair-live.spec.ts": [
+          "opening Tools repairs what gwt puts into the project, and says nothing about it"
+        ],
+        "unified-index-live.spec.ts": [
+          "Issue search returns ordinary Issues and SPECs from the real unified index"
+        ],
+        "work-projection-memo-live.spec.ts": [
+          "Issue #5404 canonical Work remains responsive across ready replays and refreshes changed Current"
+        ],
+        "workspace-state-notice-live.spec.ts": [
+          "Workspace state diagnostics › retired HOME layout is preserved and shows the upgrade path after reconnect",
+          "Workspace state diagnostics › real read failure names the file, survives reconnect, and Retry reloads repaired state"
+        ]
+      }
+    },
+    {
+      "why": "needs tools to update that a home can be given",
+      "tests": {
+        "launch-wizard-controls-live.spec.ts": [
+          "Launch Wizard setting controls (live backend) › Grok Build exposes free-text Model and common Effort controls",
+          "Launch Wizard setting controls (live backend) › Claude starts on the model of the work and offers no model or effort"
+        ],
+        "scheduler-agent-settings-sets-live.spec.ts": [
+          "Issues Agent Settings sets › updates Codex inside the saved Agent Settings form",
+          "Issues Agent Settings sets › updates Claude Code inside the saved Agent Settings form"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-6769.mjs starts what it needs",
+      "tests": {
+        "manual-update-check-live.spec.ts": [
+          "Header manual update check › a real Check request reports its network failure and enables retry"
+        ]
+      }
+    },
+    {
+      "why": "scripts/verify-issue-3287.sh starts what it needs",
+      "tests": {
+        "project-close-detach.spec.ts": [
+          "live Project view close, Continue, ACK reconciliation and Stop preserve the other project"
+        ]
+      }
+    },
+    {
+      "why": "scripts/verify-issue-7879.sh starts what it needs",
+      "tests": {
+        "project-hub.spec.ts": [
+          "live copy of a repository opens its Project and offers the existing Project on duplicate"
+        ]
+      }
+    },
+    {
+      "why": "scripts/diagnostics/issue-5694-browser-check.ps1 starts what it needs",
+      "tests": {
+        "scheduler-authority-live.spec.ts": [
+          "Issue #5694 monitor authority (isolated live backend) › a registered PM enables monitoring and Work without asking, then disables both on the same lane",
+          "Issue #5694 monitor authority (isolated live backend) › twelve confirmed deliveries cross daemon IPC, create live PTYs and receive durable ACKs"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-4810-intake.mjs starts what it needs",
+      "tests": {
+        "scheduler-feedback-live.spec.ts": [
+          "External feedback intake (isolated live backend) › retains raw/external exclusions and the trusted repair queue"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-5322.mjs starts what it needs",
+      "tests": {
+        "settings-issues-live.spec.ts": [
+          "Issue #5322 Settings › routes Issues, persists project controls, and shares application settings"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-5017.mjs starts what it needs",
+      "tests": {
+        "settings-supported-agents-live.spec.ts": [
+          "Tools (isolated live backend) › shows the full catalog and distinguishes unknown from uninstalled versions",
+          "Tools (isolated live backend) › refreshes Antigravity metadata, hides failed checks and updates its detected installation",
+          "Tools (isolated live backend) › protects a live agent's own tool, updates an unused tool beside it and persists automatic updates"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-5594.mjs starts what it needs",
+      "tests": {
+        "settings-supported-agents-versions.spec.ts": [
+          "Installing a tool (isolated live backend) › shows shell PATH setup after a successful catalog installation"
+        ]
+      }
+    },
+    {
+      "why": "scripts/verify-issue-5351.ps1 starts what it needs",
+      "tests": {
+        "update-drain-live.spec.ts": [
+          "Issue #5351 cross-project update drain › an applied drain in A is persisted away and admits a real agent pane in B"
+        ]
+      }
+    },
+    {
+      "why": "crates/gwt/playwright/verify-issue-5595.mjs starts what it needs",
+      "tests": {
+        "window-interrupted-state.spec.ts": [
+          "Issue #7523: recovery failure explains impact and next action without Debug state"
+        ]
+      }
+    }
+  ]
+}

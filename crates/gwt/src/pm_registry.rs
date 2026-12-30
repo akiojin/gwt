@@ -1127,8 +1127,11 @@ pub enum PmDeliveryPrepareOutcome {
     Existing(PmDeliveryReceiptStatus),
 }
 
+/// The same before and after [`gwt_core::hidden_text::without_hidden`], which
+/// the prompt passes on its way to the agent.
 pub fn pm_delivery_prompt_sha256(prompt: &str) -> String {
     use sha2::{Digest, Sha256};
+    let prompt = gwt_core::hidden_text::without_hidden(prompt);
     format!("{:x}", Sha256::digest(prompt.as_bytes()))
 }
 
@@ -10364,6 +10367,37 @@ mod tests {
 
         assert_eq!(monitor.active_count(), before);
         assert_eq!(monitor.active_count(), 0);
+    }
+
+    /// autonomous-execution-auto-merge AC-024: a message that loses what was
+    /// hidden in it on the way is still known as the one that was sent.
+    #[test]
+    fn a_delivery_is_recognized_without_what_was_hidden_in_it() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        for (body, hidden) in [
+            (format!("One comment says{order} hello"), 4),
+            (
+                "One comment says \u{202e}hello\u{202c} there".to_string(),
+                1,
+            ),
+        ] {
+            let prompt = protected_pm_delivery_prompt(operation_id, &body).unwrap();
+            let typed = crate::project_runtime::agent_dispatch::pane_input_body_bytes(
+                prompt.trim_end_matches('\r'),
+                false,
+            )
+            .unwrap();
+            let typed = String::from_utf8(typed).unwrap();
+            assert!(typed.contains(&format!("[hidden characters removed by gwt: {hidden}]")));
+            assert_eq!(
+                parse_protected_pm_delivery_prompt(&typed),
+                Some((operation_id.to_string(), pm_delivery_prompt_sha256(&body)))
+            );
+        }
     }
 
     #[test]

@@ -66,7 +66,7 @@ mod pm;
 pub(crate) use pm::{caller_is_registered_pm, message_receipts_path};
 pub mod pm_authorization;
 pub mod pm_overall;
-mod pr;
+pub(crate) mod pr;
 mod project_execution_policy;
 mod provider_reset;
 pub(crate) mod register;

@@ -51,6 +51,7 @@ impl Sota {
         entry.person_question = Some(PersonQuestion {
             question_id: about.map_or(&entry.id, |entry| &entry.id).clone(),
             to: about.is_none().then(|| "sota".into()),
+            introduces: None,
         });
         board_discussions::receive_for_test(self.root(), &entry, "Mio");
         entry
@@ -294,6 +295,7 @@ fn a_post_nobody_is_known_for_is_hidden() {
     entry.person_question = Some(PersonQuestion {
         question_id: entry.id.clone(),
         to: Some("sota".into()),
+        introduces: None,
     });
     coordination::import_remote_entries(sota.root(), vec![entry]).unwrap();
     assert!(!shown(&sota).contains("port"));
@@ -362,6 +364,7 @@ fn only_the_asked_person_is_heard_under_a_question_of_this_side() {
     answer.person_question = Some(PersonQuestion {
         question_id: mine.id.clone(),
         to: None,
+        introduces: None,
     });
     board_discussions::receive_for_test(sota.root(), &answer, "Bob");
     assert!(shown(&sota).contains("8080"), "they were asked");

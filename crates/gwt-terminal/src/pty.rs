@@ -469,6 +469,8 @@ struct PtyInputState {
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// How many letters of it are left, while its keys tell.
+    draft: Draft,
     /// A person pressed a key that can bring earlier words back into the input
     /// line, and neither sent nor cleared it since.
     may_have_recalled: Arc<AtomicBool>,
@@ -480,7 +482,50 @@ struct PtyInputState {
     menu_open: bool,
     /// The same for a menu without numbers.
     points_at_a_choice: bool,
+    /// Whether a text that gwt typed can still stand in the input line.
+    text_of_gwt: bool,
     raw_framing: RawInputFraming,
+    input_line: Arc<InputLine>,
+}
+
+/// What a person typed since the input line was last empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Draft {
+    /// Nothing, as far as the keys tell.
+    #[default]
+    None,
+    Letters(usize),
+    /// All of it went away again with Backspace: `exactly` that, or maybe some of
+    /// what stood there before.
+    Deleted {
+        exactly: bool,
+    },
+    /// Another key, or a paste, was among it.
+    Unknown,
+}
+
+/// Whether one Backspace takes this and nothing else away. Others can join with
+/// what is before them, as an accent or the parts of an emoji do.
+fn is_one_letter(key: char) -> bool {
+    matches!(key,
+        ' '..='~'
+        | '\u{a1}'..='\u{24f}'
+        | '\u{370}'..='\u{482}'
+        | '\u{48a}'..='\u{52f}'
+        | '\u{3000}'..='\u{3029}'
+        | '\u{3041}'..='\u{3096}'
+        | '\u{309b}'..='\u{30ff}'
+        | '\u{3400}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{ff01}'..='\u{ff9d}')
+}
+
+/// The input line on the screen, read only while a person deleted what they
+/// typed there. Whoever reads the screen must never wait for `input_state`.
+#[derive(Debug, Default)]
+struct InputLine {
+    is_watched: AtomicBool,
+    is_empty: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -803,6 +848,7 @@ pub struct PtyHandle {
     may_have_recalled: Arc<AtomicBool>,
     /// Whether the input line showed words since then.
     recalled_words: AtomicBool,
+    input_line: Arc<InputLine>,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -1303,6 +1349,7 @@ impl PtyHandle {
     ) -> Self {
         let input_state = PtyInputState::default();
         let may_have_recalled = Arc::clone(&input_state.may_have_recalled);
+        let input_line = Arc::clone(&input_state.input_line);
         Self {
             master: Arc::new(Mutex::new(Some(master))),
             child: Arc::new(child),
@@ -1321,6 +1368,7 @@ impl PtyHandle {
             points_at_a_choice: AtomicBool::new(false),
             may_have_recalled,
             recalled_words: AtomicBool::new(false),
+            input_line,
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1380,6 +1428,22 @@ impl PtyHandle {
         state.menu_open = self.menu_open.load(Ordering::Acquire);
         state.choice_open = self.choice_open.load(Ordering::Acquire);
         state.points_at_a_choice = self.points_at_a_choice.load(Ordering::Acquire);
+        state.text_of_gwt = self.awaits_typed_text();
+    }
+
+    /// Whether a person deleted all that they typed into the input line.
+    pub(crate) fn may_have_deleted(&self) -> bool {
+        self.input_line.is_watched.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_input_line_is_empty(&self, is_empty: bool) {
+        self.input_line.is_empty.store(is_empty, Ordering::Release);
+    }
+
+    /// Whether the screen shows that all of it is gone. No key tells this, so
+    /// whoever keeps a copy of `has_unsent_user_input` has to be told.
+    pub fn shows_deleted(&self) -> bool {
+        self.may_have_deleted() && self.input_line.is_empty.load(Ordering::Acquire)
     }
 
     /// Whether a person pressed a key that can bring earlier words back.
@@ -1442,7 +1506,7 @@ impl PtyHandle {
     fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
         let left_behind = || {
             let keys = self.input_state.lock();
-            let wrote = keys.map_or(true, |state| state.unsent_user_input);
+            let wrote = keys.map_or(true, |state| state.has_unsent_input());
             let recalled = self.may_have_recalled() && self.recalled_words.load(Ordering::Acquire);
             self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
                 typed.left_behind(next, wrote, recalled)
@@ -1494,6 +1558,11 @@ impl PtyHandle {
             typed.enter();
         } else if !data.is_empty() {
             *typed = TypedText::new(data);
+            // What the line shows from now on is this text, and no draft. The
+            // last answer stands until a person presses a key.
+            if self.shows_deleted() {
+                self.input_line.is_watched.store(false, Ordering::Release);
+            }
             self.awaits_typed_text
                 .store(!typed.is_empty(), Ordering::Release);
         }
@@ -1827,7 +1896,7 @@ impl PtyHandle {
     pub fn has_unsent_user_input(&self) -> bool {
         self.input_state
             .lock()
-            .map(|state| state.unsent_user_input)
+            .map(|state| state.has_unsent_input())
             .unwrap_or(false)
     }
 
@@ -1845,7 +1914,7 @@ impl PtyHandle {
         let state = self.input_state.lock().ok()?;
         Some((
             state.ordinary_input_revision,
-            state.unsent_user_input,
+            state.has_unsent_input(),
             state.last_human_input_at.map(|at| {
                 gwt_core::operation_deadline::now()
                     .checked_duration_since(at)
@@ -1864,7 +1933,7 @@ impl PtyHandle {
     /// Atomically observe an empty composer after a full human quiet interval.
     pub fn quiet_ordinary_input_revision(&self, quiet_for: Duration) -> Option<u64> {
         let state = self.input_state.lock().ok()?;
-        (!state.unsent_user_input && state.human_input_is_quiet(quiet_for))
+        (!state.has_unsent_input() && state.human_input_is_quiet(quiet_for))
             .then_some(state.ordinary_input_revision)
     }
 
@@ -2583,7 +2652,64 @@ impl PtyInputState {
         })
     }
 
+    /// Whether the input line can hold words that a person typed and did not send.
+    fn has_unsent_input(&self) -> bool {
+        let is_gone = matches!(self.draft, Draft::Deleted { exactly: false })
+            && self.input_line.is_empty.load(Ordering::Acquire);
+        self.unsent_user_input && !is_gone
+    }
+
+    fn set_draft(&mut self, draft: Draft) {
+        let is_deleted = |draft| matches!(draft, Draft::Deleted { exactly: false });
+        if is_deleted(draft) != is_deleted(self.draft) {
+            // Only a screen that is drawn from now on tells.
+            self.input_line.is_empty.store(false, Ordering::Release);
+            self.input_line
+                .is_watched
+                .store(is_deleted(draft), Ordering::Release);
+        }
+        self.draft = draft;
+    }
+
+    fn next_draft(&self, keys: &[u8]) -> Draft {
+        if keys.is_empty() || is_terminal_report(keys) {
+            return self.draft;
+        }
+        let was_empty = !self.may_have_recalled.load(Ordering::Acquire);
+        let (mut letters, mut exactly) = match self.draft {
+            Draft::Letters(letters) => (letters, true),
+            Draft::None if was_empty => (0, true),
+            Draft::Deleted { exactly } => (0, exactly || !self.has_unsent_input()),
+            Draft::None | Draft::Unknown => return Draft::Unknown,
+        };
+        let Ok(keys) = std::str::from_utf8(keys) else {
+            return Draft::Unknown;
+        };
+        for key in keys.chars() {
+            match key {
+                '\x7f' if letters > 0 => letters -= 1,
+                '\x7f' => exactly &= was_empty && !self.text_of_gwt,
+                // What is typed behind the rest of something is no count.
+                key if !is_one_letter(key) || !exactly => return Draft::Unknown,
+                _ => letters += 1,
+            }
+        }
+        if letters > 0 {
+            Draft::Letters(letters)
+        } else {
+            Draft::Deleted { exactly }
+        }
+    }
+
     fn note_user_input(&mut self, data: &[u8]) {
+        // gwt typed into the line since the screen showed that the draft is gone.
+        if self.unsent_user_input
+            && !self.has_unsent_input()
+            && !self.input_line.is_watched.load(Ordering::Acquire)
+        {
+            self.unsent_user_input = false;
+            self.set_draft(Draft::None);
+        }
         // The number of a row is the whole answer to a choice. No Enter follows
         // it, and it leaves nothing in the composer.
         if self.choice_open && matches!(data, [b'0'..=b'9']) {
@@ -2592,6 +2718,7 @@ impl PtyInputState {
         // Enter makes a new line after a backslash, and so does Ctrl+J.
         let after_backslash = std::mem::replace(&mut self.after_backslash, data.ends_with(b"\\"));
         if self.unsent_user_input && (data == b"\n" || after_backslash && data == b"\r") {
+            self.set_draft(Draft::Unknown);
             return;
         }
         // No break inside a paste submits it.
@@ -2608,7 +2735,16 @@ impl PtyInputState {
             }
         }
         let last = &data[typed..];
+        let draft = if typed > 0 || framing.paste || framing.prefix > 0 {
+            Draft::Unknown
+        } else {
+            self.next_draft(last)
+        };
         self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, last);
+        self.unsent_user_input &= draft != (Draft::Deleted { exactly: true });
+        let is_over =
+            !self.unsent_user_input && matches!(draft, Draft::Letters(_) | Draft::Unknown);
+        self.set_draft(if is_over { Draft::None } else { draft });
         if last
             .iter()
             .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
@@ -2887,7 +3023,7 @@ impl PtyInputReservation {
                 details: format!("input state lock poisoned: {error}"),
             })?;
         let current = state.ordinary_input_revision;
-        let unsent = state.unsent_user_input;
+        let unsent = state.has_unsent_input();
         if current != expected
             || unsent
             || (!quiet_for.is_zero() && !state.human_input_is_quiet(quiet_for))
@@ -4899,6 +5035,58 @@ mod tests {
             assert!(state.unsent_user_input, "{keys:?}");
             state.note_user_input(b"\r");
             assert!(!state.unsent_user_input, "{keys:?} sent");
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-086: Backspace is the usual way to take a draft away.
+    #[test]
+    fn a_draft_is_gone_once_backspace_took_all_of_it() {
+        let unsent = |keys: &[&str], text_of_gwt: bool, shows_nothing: bool| {
+            let mut state = PtyInputState {
+                text_of_gwt,
+                ..Default::default()
+            };
+            for key in keys {
+                let mut framing = state.raw_framing;
+                framing.observe(key.as_bytes());
+                state.accept_ordinary(key.as_bytes(), true, framing, &Arc::from(key.as_bytes()));
+                if state.input_line.is_watched.load(Ordering::Acquire) {
+                    let is_empty = &state.input_line.is_empty;
+                    is_empty.store(shows_nothing, Ordering::Release);
+                }
+            }
+            state.has_unsent_input()
+        };
+        for (keys, gone) in [
+            (&["a", "b", "\x7f", "\x7f"][..], true),
+            (&["ab\x7f\x7f"], true),
+            (&["直して", "\x7f\x7f\x7f"], true),
+            (&["go on\r", "a", "\x7f"], true),
+            (&["a", "\x7f", "b", "\x7f"], true),
+            // Something is left, or nobody can count it.
+            (&["a", "b", "\x7f"], false),
+            (&["a", "\x7f", "b"], false),
+            (&["a", "\x1b[D", "\x7f"], false),
+            (&["a", "\t", "\x7f", "\x7f"], false),
+            (&["a", "\\", "\r", "\x7f", "\x7f"], false),
+            (&["\x1b[200~a\x1b[201~", "\x7f"], false),
+            (&["\x1b[A", "a", "\x7f"], false),
+            (&["か\u{3099}", "\x7f", "\x7f"], false),
+            (&["❤\u{fe0f}", "\x7f", "\x7f"], false),
+        ] {
+            for text_of_gwt in [false, true] {
+                for shows_nothing in [false, true] {
+                    let is_unsent = unsent(keys, text_of_gwt, shows_nothing);
+                    assert_eq!(is_unsent, !gone, "{keys:?}");
+                }
+            }
+        }
+        // One more than they typed can take the end of what gwt typed there.
+        // The screen tells.
+        for keys in [&["a", "\x7f", "\x7f"][..], &["\x7f"], &["a\x7f\x7f"]] {
+            assert!(!unsent(keys, false, false), "{keys:?} in an empty line");
+            assert!(unsent(keys, true, false), "{keys:?} behind a text of gwt");
+            assert!(!unsent(keys, true, true), "{keys:?} on the screen");
         }
     }
 

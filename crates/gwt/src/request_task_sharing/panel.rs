@@ -13,7 +13,10 @@ use super::{
     record::{self, Act, Entry},
     team::{self, TeamAction, TeamView},
 };
-use crate::board_discussions;
+use crate::{
+    board_discussions,
+    direct_talk::{self, agreement, introductions, seal::ComputerId, view::DirectView},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -34,6 +37,20 @@ pub enum Request {
         account: String,
         stopped: bool,
     },
+    /// Let the PMs talk without GitHub in between, or not any more.
+    TalkDirectly {
+        account: String,
+        enabled: bool,
+    },
+    /// The person knows this computer of `account`.
+    AgreeToComputer {
+        account: String,
+        computer: ComputerId,
+    },
+    /// A computer of this person is lost. No gwt talks with it again.
+    TakeBackComputer {
+        computer: ComputerId,
+    },
     /// The same for every project of this machine, whatever each one says.
     StopAllQuestions {
         stopped: bool,
@@ -53,6 +70,9 @@ impl Request {
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
             Self::StopPerson { .. } => "stop_person",
+            Self::TalkDirectly { .. } => "talk_directly",
+            Self::AgreeToComputer { .. } => "agree_to_computer",
+            Self::TakeBackComputer { .. } => "take_back_computer",
             Self::StopAllQuestions { .. } => "stop_all_questions",
             Self::Change { .. } => "change",
         }
@@ -75,6 +95,8 @@ pub struct Reply {
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
     pub people: Vec<PersonView>,
+    /// With whom the PMs talk, or may talk, from computer to computer.
+    pub direct: DirectView,
     /// Posts that wait for the person's press on their card.
     pub unsent: Vec<Unsent>,
     /// The latest acts of both sides, newest first.
@@ -133,23 +155,34 @@ fn answer_with<C: IssueClient>(
             done(saved, changed, act);
         }
         Request::StopPerson { account, stopped } => {
-            match questions::set_person(root, account, !*stopped) {
-                Ok(()) => record::add(
-                    root,
-                    &Entry {
-                        with: Some(account.clone()),
-                        ..Entry::here(
-                            if *stopped {
-                                Act::PersonStopped
-                            } else {
-                                Act::PersonAgreed
-                            },
-                            record::Role::Person,
-                        )
-                    },
-                ),
-                Err(error) => done(Err(error.to_string()), false, Act::PersonStopped),
-            }
+            let act = if *stopped {
+                Act::PersonStopped
+            } else {
+                Act::PersonAgreed
+            };
+            let saved = questions::set_person(root, account, !*stopped);
+            errors.extend(note(root, act, Some(account), saved));
+        }
+        Request::TalkDirectly { account, enabled } => {
+            let act = if *enabled {
+                Act::DirectAgreed
+            } else {
+                Act::DirectStopped
+            };
+            let now = UtcTimestamp::now();
+            let saved = agreement::set_wanted(root, account, *enabled, now);
+            errors.extend(note(root, act, Some(account), saved));
+        }
+        Request::AgreeToComputer { account, computer } => {
+            let now = UtcTimestamp::now();
+            let saved = agreement::agree(root, account, computer, now, now);
+            errors.extend(note(root, Act::DirectAgreed, Some(account), saved));
+        }
+        Request::TakeBackComputer { computer } => {
+            let here = introductions::here(root)
+                .ok_or_else(|| std::io::Error::other("GitHub cannot be told now"));
+            let saved = here.and_then(|here| introductions::take_back_own(root, &here, computer));
+            errors.extend(note(root, Act::ComputerTakenBack, None, saved));
         }
         Request::StopAllQuestions { stopped } => {
             let act = if *stopped {
@@ -211,12 +244,31 @@ fn answer_with<C: IssueClient>(
         }
         Err(error) => errors.push(error),
     }
+    match direct_talk::view::view(root) {
+        Ok(view) => reply.direct = view,
+        Err(error) => errors.push(error.to_string()),
+    }
     match record::read(root, &board_discussions::accounts(root)) {
         Ok(entries) => reply.record = entries,
         Err(error) => errors.push(error),
     }
     reply.error = (!errors.is_empty()).then(|| errors.join(" "));
     reply
+}
+
+/// Keep on record what the person did. Gives what went wrong instead.
+fn note(root: &Path, act: Act, with: Option<&str>, saved: std::io::Result<()>) -> Option<String> {
+    if let Err(error) = saved {
+        return Some(format!("The setting was not saved: {error}"));
+    }
+    record::add(
+        root,
+        &Entry {
+            with: with.map(Into::into),
+            ..Entry::here(act, record::Role::Person)
+        },
+    );
+    None
 }
 
 fn change_offer<C: IssueClient>(
