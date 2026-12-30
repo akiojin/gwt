@@ -1190,7 +1190,18 @@ pub(crate) fn deliver_pm_wake(
         }
         // Reuse the canonical paste/reservation/submit implementation and its
         // actual-commit current-generation fence; no GUI physical writer exists.
-        super::agent_dispatch::write_current_pane_input(writers, id, entry, &prompt, None)?;
+        // One that typed nothing goes out later, so that no notice is lost.
+        let began = std::cell::Cell::new(false);
+        let written = super::agent_dispatch::write_current_pane_input_noting(
+            writers, id, entry, &prompt, None, &began,
+        );
+        match written {
+            Err(error) if !began.get() => {
+                tracing::info!(%error, "PM wake waits for the input line");
+                return Ok(PmWakeWrite::Deferred);
+            }
+            written => written?,
+        }
         if delivery.idle {
             let loop_path = pm_registry::pm_loop_state_path_for_repo_path(root);
             let current =
@@ -1597,8 +1608,7 @@ mod tests {
                     command: "/bin/sh".into(),
                     args: vec![
                         "-c".into(),
-                        "stty -echo -icanon -isig; printf 'PM_WAKE_READY\\n'; exec cat >/dev/null"
-                            .into(),
+                        "stty -echo -icanon -isig; printf 'PM_WAKE_READY\\n'; exec cat".into(),
                     ],
                     cols: 80,
                     rows: 24,
@@ -1716,6 +1726,65 @@ mod tests {
                 stale.is_err(),
                 "a replacement incarnation cannot receive the captured wake"
             );
+            // A menu takes the place of the input line, and nothing is typed.
+            for (screen, shows) in [
+                (
+                    "\x1b[2J\x1b[H\u{276f} 1. Stop\r\n  2. Add funds\r\n\r\nEnter to confirm\r",
+                    true,
+                ),
+                ("\x1b[2J\x1b[H\r", false),
+            ] {
+                owner
+                    .command(OwnerCommand::Input {
+                        id: id.clone(),
+                        incarnation,
+                        data: screen.as_bytes().to_vec(),
+                    })
+                    .await
+                    .unwrap();
+                // test-hygiene: allow-wall-clock-deadline the screen comes from a real child through a PTY
+                let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+                loop {
+                    let drawn = owner
+                        .command(OwnerCommand::Snapshot {
+                            id: id.clone(),
+                            incarnation,
+                        })
+                        .await
+                        .unwrap();
+                    if drawn["screen"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Enter to confirm")
+                        == shows
+                    {
+                        break;
+                    }
+                    // test-hygiene: allow-wall-clock-deadline only prevents a hung fixture
+                    let in_time = std::time::Instant::now() < deadline;
+                    assert!(in_time, "the screen was not drawn");
+                    // test-hygiene: allow-short-duration a polling interval
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                if shows {
+                    let waits = owner
+                        .command(OwnerCommand::PmWakeInput {
+                            id: id.clone(),
+                            incarnation,
+                            host_instance_id: host_instance_id.clone(),
+                            delivery: PmWakeInput {
+                                operation_id: "menu".into(),
+                                wake_id: None,
+                                prompt: "MENU\r".into(),
+                                idle: true,
+                                periodic_input: None,
+                            },
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(waits["status"], "deferred", "the notice is kept for later");
+                }
+            }
             let delivered = owner
                 .command(OwnerCommand::PmWakeInput {
                     id: id.clone(),

@@ -451,27 +451,34 @@ fn merge(
     }
     let mut merged = Vec::new();
     let mut by_hand = Vec::new();
-    for name in names {
-        let read = |commit: &str| at_commit(root, commit, &name);
+    let mut refused = Vec::new();
+    let one = |name: &str| {
+        let read = |commit: &str| at_commit(root, commit, name);
         match (read(&sides.base)?, read(&sides.ours)?, read(&sides.shared)?) {
             (Some(base), Some(ours), Some(shared)) if is_json(&ours.0) || is_json(&shared.0) => {
-                merged.push(merge_one(
-                    root,
-                    &sides,
-                    &name,
-                    [base, ours, shared],
-                    choices,
-                )?);
+                merge_one(root, &sides, name, [base, ours, shared], choices).map(Some)
             }
-            _ => by_hand.push(name),
+            _ => Ok(None),
+        }
+    };
+    for name in names {
+        match one(&name) {
+            Ok(Some(done)) => merged.push(done),
+            Ok(None) => by_hand.push(name),
+            // The others are written, and what is told of them is not lost.
+            Err(why) if spec.is_none() => refused.push(json!({ "spec": name, "why": why })),
+            Err(why) => return Err(why),
         }
     }
     let [ours, shared] = sides.names;
     let mut out = json!({
         "sides": { "ours": ours, "shared": shared },
         "specs": merged,
-        "next": "Where `left` is not empty, nothing is written: read both sides, and run this again with `spec` and `choices`, as in {\"FR-001\": \"ours\"}, \"shared\", or {\"text\": \"…\"} for a text that keeps what both mean. Where `renumbered` is not empty, change the number in the places of `named_in` that mean the rule of `ours`. Then `git add -A` the files.",
+        "next": "Where `left` is not empty, nothing is written: read both sides, and run this again with `spec` and `choices`, as in {\"FR-001\": \"ours\"}, \"shared\", or {\"text\": \"…\"} for a text that keeps what both mean. Where `renumbered` is not empty, change the number in the places of `named_in` that mean the rule of `ours`. What is in `refused` is not written: bring it together by hand. Then `git add -A` the files.",
     });
+    if !refused.is_empty() {
+        out["refused"] = json!(refused);
+    }
     if !by_hand.is_empty() {
         out["by_hand"] = json!({
             "specs": by_hand,
@@ -888,6 +895,49 @@ mod tests {
         let (_, spec) = open(&root, "old").unwrap();
         let rules = &spec["sections"][0]["entries"];
         assert_eq!(rules[0]["impl"], json!(["src/old.rs", "src/new.rs"]));
+    }
+
+    /// One specification that cannot be brought together does not hide what is
+    /// told of the others, which are written.
+    #[test]
+    fn a_refused_specification_does_not_hide_the_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = project(folder.path());
+        let twice = root.join("specs/core/alone.json");
+        let seat = std::fs::read_to_string(root.join("specs/core/seat.json")).unwrap();
+        let mut alone: Value = serde_json::from_str(&seat).unwrap();
+        alone["id"] = json!("alone");
+        let first = alone["sections"][0].clone();
+        alone["sections"].as_array_mut().unwrap().push(first);
+        let write = |title: &str| {
+            let mut spec = alone.clone();
+            spec["title"] = json!(title);
+            std::fs::write(&twice, format(&spec).unwrap()).unwrap();
+        };
+        write("一");
+        commit(&root, "two specifications");
+        git(&root, &["checkout", "-qb", "work"]);
+        write("二");
+        let new = json!([{ "section": "機能要件", "text": "枝の三つ目の決まり。" }]);
+        change(&root, "seat", new);
+        commit(&root, "work");
+        git(&root, &["checkout", "-q", "develop"]);
+        write("三");
+        let new = json!([{ "section": "機能要件", "text": "先に入った三つ目。" }]);
+        change(&root, "seat", new);
+        commit(&root, "landed first");
+        git(&root, &["checkout", "-q", "work"]);
+        begin_merge(&root);
+
+        let done = answer(&root, bring(None, &[])).unwrap();
+        assert_eq!(
+            done["specs"][0]["renumbered"],
+            json!({ "FR-003": "FR-004" })
+        );
+        assert_eq!(done["refused"][0]["spec"], "specs/core/alone");
+        let why = done["refused"][0]["why"].as_str().unwrap();
+        assert!(why.contains("twice"), "{why}");
+        assert!(answer(&root, bring(Some("alone"), &[])).is_err());
     }
 
     fn bring(spec: Option<&str>, choices: &[(&str, Choice)]) -> SpecFileCommand {

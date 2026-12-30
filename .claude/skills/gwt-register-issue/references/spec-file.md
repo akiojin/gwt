@@ -136,7 +136,9 @@ spec file conflicts, run `spec.merge` instead of editing the conflict:
 3. `renumbered` names the new rules of `ours` whose number `shared` took.
    Change the number in the code and texts under `named_in` that mean the rule
    of `ours`; the others may name a rule of another spec.
-4. `git add -A` the spec files and go on with the merge.
+4. `refused` names the specs that were not brought together, with the reason.
+   Mend the cause, or bring those together by hand; the others are written.
+5. `git add -A` the spec files and go on with the merge.
 
 ## Headings
 
