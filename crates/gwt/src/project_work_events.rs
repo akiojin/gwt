@@ -3303,6 +3303,7 @@ const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 2;
 struct ShardBucketSnapshotFile<Name> {
     version: u32,
     buckets: BTreeMap<String, ShardBucketSnapshot<Name>>,
+    /// The last field: see [`group_record_at_the_end`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<GroupScanRecord>,
 }
@@ -3374,6 +3375,29 @@ fn group_header_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     Some(Sha256::digest(format!("{len}:{}", modified.as_nanos())).into())
 }
 
+/// The group record of a sidecar, which ends with it: megabytes of shards come
+/// before, and the first pass of a start asks the sidecar of every worktree
+/// (#8631). `None` where the file does not look like that.
+fn group_record_at_the_end(mut file: &std::fs::File) -> Option<GroupScanRecord> {
+    use std::io::{Read, Seek, SeekFrom};
+    const LONGER_THAN_A_RECORD: u64 = 4096;
+    let version = format!("{{\"version\":{SHARD_BUCKET_SNAPSHOT_VERSION},");
+    let mut start = vec![0; version.len()];
+    file.read_exact(&mut start).ok()?;
+    if start != version.as_bytes() {
+        return None;
+    }
+    let length = file.metadata().ok()?.len();
+    let end = SeekFrom::Start(length.saturating_sub(LONGER_THAN_A_RECORD));
+    file.seek(end).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    // Within a string the quotes would have a backslash.
+    let key = b",\"group\":";
+    let at = bytes.windows(key.len()).rposition(|found| found == key)?;
+    serde_json::from_slice(bytes[at + key.len()..].strip_suffix(b"}")?).ok()
+}
+
 /// Whether a scan of this worktree was ever kept whole. A directory is kept
 /// only once it stood still, and Git has just written those of a new worktree.
 fn was_scanned_at_rest(dir: &Path, group: &str) -> bool {
@@ -3418,9 +3442,8 @@ impl ShardBucketSnapshots {
             version: u32,
             group: Option<GroupScanRecord>,
         }
-        use std::io::Read;
-        // The group follows all bucket descriptors in the JSON file. Reuse
-        // just this header, never the result of checking the live buckets.
+        use std::io::{Read, Seek};
+        // Reuse just this header, never the result of checking the live buckets.
         type Headers = HashMap<PathBuf, ([u8; 32], GroupScanRecord)>;
         static HEADERS: OnceLock<Mutex<Headers>> = OnceLock::new();
         const MAX_HEADERS: usize = 4096;
@@ -3445,13 +3468,13 @@ impl ShardBucketSnapshots {
         }
         #[cfg(test)]
         GROUP_HEADER_READS.set(GROUP_HEADER_READS.get() + 1);
-        let mut bytes = Vec::new();
-        (&file).read_to_end(&mut bytes).ok()?;
-        let header: Header = serde_json::from_slice(&bytes).ok()?;
-        if header.version != SHARD_BUCKET_SNAPSHOT_VERSION {
-            return None;
-        }
-        let record = header.group?;
+        let record = group_record_at_the_end(&file).or_else(|| {
+            let mut bytes = Vec::new();
+            (&file).rewind().ok()?;
+            (&file).read_to_end(&mut bytes).ok()?;
+            let header: Header = serde_json::from_slice(&bytes).ok()?;
+            (header.version == SHARD_BUCKET_SNAPSHOT_VERSION).then_some(header.group?)
+        })?;
         if let Some(stamp) = before.filter(|_| identity() == before) {
             let mut cache = headers();
             if cache.len() >= MAX_HEADERS && !cache.contains_key(path) {
@@ -4146,6 +4169,49 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(read().is_none());
         assert_eq!(reads, 1, "the second lookup must skip the sidecar body");
+    }
+
+    #[test]
+    fn a_group_record_is_read_from_the_end_of_a_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let path = temp.path().join("snapshot.json");
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let record = group_record_at_the_end(&std::fs::File::open(&path).unwrap())?;
+            Some((record.snapshot, record.source_count))
+        };
+        let identity = ShardDirStamp::of(&std::fs::metadata(temp.path()).unwrap())
+            .unwrap()
+            .identity;
+        let shards = (0..100).map(|n| (format!("{n}\",\"group\":{{}}"), 1, u128::MAX));
+        let file = |version, shards| ShardBucketSnapshotFile {
+            version,
+            buckets: BTreeMap::from([("0a".into(), ShardBucketSnapshot { identity, shards })]),
+            group: Some(GroupScanRecord {
+                snapshot: "found".into(),
+                source_count: 7,
+                legacy: Some("fingerprint".into()),
+                events_dir: Some(identity),
+                buckets_digest: "digest".into(),
+            }),
+        };
+        let written = serde_json::to_vec(&file(SHARD_BUCKET_SNAPSHOT_VERSION, shards.collect()));
+        let written = written.unwrap();
+        assert!(written.len() > 5000);
+        assert_eq!(read(&written), Some(("found".to_owned(), 7)));
+        // Nothing of the shards is looked at.
+        let mut shards_broken = written.clone();
+        shards_broken[40..written.len() - 1000].fill(b'!');
+        assert_eq!(read(&shards_broken), Some(("found".to_owned(), 7)));
+
+        assert_eq!(read(&written[..written.len() - 1]), None);
+        assert_eq!(read(b""), None);
+        let mut without = file(SHARD_BUCKET_SNAPSHOT_VERSION, Vec::new());
+        without.group = None;
+        assert_eq!(read(&serde_json::to_vec(&without).unwrap()), None);
+        let other = file(SHARD_BUCKET_SNAPSHOT_VERSION + 1, Vec::new());
+        assert_eq!(read(&serde_json::to_vec(&other).unwrap()), None);
     }
 
     /// Issue #8121: once a full scan records the group in the sidecar, the
