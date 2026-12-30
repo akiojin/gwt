@@ -6,10 +6,10 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, PoisonError, RwLock,
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 mod worktree_status;
@@ -375,52 +375,9 @@ impl WorkScanInputs {
     }
 
     fn watch(&self, folders: &[PathBuf]) -> Option<notify::RecommendedWatcher> {
-        let changes = Arc::clone(&self.changes);
-        let revision = Arc::clone(&self.revision);
-        let healthy = Arc::clone(&self.healthy);
-        let watched = Arc::clone(&self.watched);
-        let stores = self.stores.as_ref().map(|stores| Arc::clone(&stores.0));
-        let read = move |event: notify::Result<notify::Event>| {
-            let roots = watched
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            let Some(roots) = roots else {
-                return;
-            };
-            if let Some(stores) = &stores {
-                stores.note(&event, RESCANS_ARE_LOCAL);
-            }
-            let lost = event
-                .as_ref()
-                .map_or_else(|_| Vec::new(), |event| roots.lost(event));
-            // macOS says who was too slow: this reader or itself.
-            let dropped = event.as_ref().ok().filter(|event| event.need_rescan());
-            let dropped = dropped.map(|event| event.info().unwrap_or("not told why").to_owned());
-            let path = event
-                .as_ref()
-                .ok()
-                .map(|event| event.paths.first().cloned());
-            // Whoever reads the new revision finds what changed with it.
-            let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
-                let wide = [StatusScope::Everywhere, StatusScope::Unknown];
-                if wide.iter().any(|scope| scopes.contains(scope)) {
-                    changes.reason = Some(match (path, dropped) {
-                        (Some(path), Some(why)) => {
-                            format!("the system dropped changes in {path:?} ({why})")
-                        }
-                        (Some(path), None) => {
-                            format!("a change that may count for all: {path:?}")
-                        }
-                        (None, _) => "the watch failed".to_owned(),
-                    });
-                }
-                changes.note(scopes);
-                changes.lost.extend(lost);
-            }
-        };
-        let watcher = read_aside(read).and_then(notify::recommended_watcher);
+        let reader = self.reader();
+        let watcher = read_aside(move |notice| reader.read(notice), MAX_WAITING_NOTICES)
+            .and_then(notify::recommended_watcher);
         // Together: macOS starts all of them again for each one that is added.
         let operations = folders.iter().map(notify::PathOp::watch_recursive);
         let watching = watcher.and_then(|mut watcher| {
@@ -433,6 +390,16 @@ impl WorkScanInputs {
                 tracing::warn!(%error, folders, "worktrees cannot be watched; each scan asks Git about all of them");
             })
             .ok()
+    }
+
+    fn reader(&self) -> NoticeReader {
+        NoticeReader {
+            changes: Arc::clone(&self.changes),
+            revision: Arc::clone(&self.revision),
+            healthy: Arc::clone(&self.healthy),
+            watched: Arc::clone(&self.watched),
+            stores: self.stores.as_ref().map(|stores| Arc::clone(&stores.0)),
+        }
     }
 
     pub(super) fn current_revision(&self) -> Option<u64> {
@@ -461,20 +428,94 @@ impl WorkScanInputs {
     }
 }
 
+/// What a watch tells goes into these.
+struct NoticeReader {
+    changes: Arc<Mutex<StatusChanges>>,
+    revision: Arc<AtomicU64>,
+    healthy: Arc<AtomicBool>,
+    watched: Arc<RwLock<Option<Arc<RootIndex>>>>,
+    stores: Option<Arc<StoreWatch>>,
+}
+
+impl NoticeReader {
+    fn read(&self, event: notify::Result<notify::Event>) {
+        // Whoever asks next begins with a new watch and looks at everything.
+        if !self.healthy.load(Ordering::SeqCst) {
+            return;
+        }
+        let roots = self
+            .watched
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(roots) = roots else {
+            return;
+        };
+        if let Some(stores) = &self.stores {
+            stores.note(&event, RESCANS_ARE_LOCAL);
+        }
+        let lost = event
+            .as_ref()
+            .map_or_else(|_| Vec::new(), |event| roots.lost(event));
+        // macOS says who was too slow: this reader or itself.
+        let dropped = event.as_ref().ok().filter(|event| event.need_rescan());
+        let dropped = dropped.map(|event| event.info().unwrap_or("not told why").to_owned());
+        let path = event
+            .as_ref()
+            .ok()
+            .map(|event| event.paths.first().cloned());
+        // Whoever reads the new revision finds what changed with it.
+        let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(scopes) = record_change(event, &roots, &self.revision, &self.healthy) {
+            let wide = [StatusScope::Everywhere, StatusScope::Unknown];
+            if wide.iter().any(|scope| scopes.contains(scope)) {
+                changes.reason = Some(match (path, dropped) {
+                    (Some(path), Some(why)) => {
+                        format!("the system dropped changes in {path:?} ({why})")
+                    }
+                    (Some(path), None) => {
+                        format!("a change that may count for all: {path:?}")
+                    }
+                    (None, _) => "the watch failed".to_owned(),
+                });
+            }
+            changes.note(scopes);
+            changes.lost.extend(lost);
+        }
+    }
+}
+
+/// So many notices may wait for the reader, some 30 MB. From then on the system
+/// has to wait for it, as it would without a queue.
+const MAX_WAITING_NOTICES: usize = 100_000;
+
 /// Takes each notice from the system at once and has it read on a thread of its
 /// own, in the same order. macOS keeps few notices for a slow reader, and what
 /// it drops has to be looked for everywhere: 10 microseconds for each were
 /// already too slow for three new worktrees at a time. The thread ends with the
 /// watch, after the last notice.
 fn read_aside(
-    read: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
+    read: impl Fn(notify::Result<notify::Event>) + Send + 'static,
+    most: usize,
 ) -> notify::Result<impl notify::EventHandler> {
     let (taken, notices) = mpsc::channel();
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let still_waiting = Arc::clone(&waiting);
+    let read_all = move || {
+        for notice in notices {
+            read(notice);
+            still_waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+    };
     std::thread::Builder::new()
         .name("gwt-worktree-notices".into())
-        .spawn(move || notices.into_iter().for_each(read))
+        .spawn(read_all)
         .map_err(notify::Error::io)?;
     Ok(move |notice| {
+        while waiting.load(Ordering::SeqCst) >= most {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        waiting.fetch_add(1, Ordering::SeqCst);
         let _ = taken.send(notice);
     })
 }
@@ -1330,10 +1371,7 @@ fn record_change_where(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs, thread,
-        time::{Duration, Instant},
-    };
+    use std::{fs, thread, time::Instant};
 
     use gwt_core::test_support::ScopedGwtHome;
 
@@ -1348,9 +1386,14 @@ mod tests {
         dunce::canonicalize(repo).unwrap()
     }
 
+    fn created(path: &Path) -> notify::Result<notify::Event> {
+        let created = notify::EventKind::Create(notify::event::CreateKind::File);
+        Ok(notify::Event::new(created).add_path(path.to_path_buf()))
+    }
+
     /// Also when many come at once and the reader is held up.
     #[test]
-    fn the_system_never_waits_for_the_reader_of_its_notices() {
+    fn the_system_waits_for_the_reader_only_when_very_many_wait() {
         use notify::EventHandler;
 
         let (go_on, wait) = mpsc::channel();
@@ -1359,16 +1402,22 @@ mod tests {
             wait.recv().unwrap();
             tell.send(event.unwrap().paths.remove(0)).unwrap();
         };
-        let mut system = read_aside(read).unwrap();
-        let names: Vec<_> = (0..1000).map(|n| PathBuf::from(n.to_string())).collect();
-        for name in &names {
-            let created = notify::EventKind::Create(notify::event::CreateKind::File);
-            system.handle_event(Ok(notify::Event::new(created).add_path(name.clone())));
+        let mut system = read_aside(read, 1000).unwrap();
+        let names: Vec<_> = (0..1001).map(|n| PathBuf::from(n.to_string())).collect();
+        for name in &names[..1000] {
+            system.handle_event(created(name));
         }
         assert!(told.try_recv().is_err(), "all are taken, none is read");
-        // The watch ends, and what it told before is still read, in its order.
-        drop(system);
-        names.iter().for_each(|_| go_on.send(()).unwrap());
+
+        // One more waits for a place, and has it once the first was read.
+        let last = names[1000].clone();
+        let waits = thread::spawn(move || system.handle_event(created(&last)));
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waits.is_finished());
+        go_on.send(()).unwrap();
+        waits.join().unwrap();
+        // The watch ended with it. What it told is still read, in its order.
+        names[1..].iter().for_each(|_| go_on.send(()).unwrap());
         assert_eq!(told.iter().collect::<Vec<_>>(), names);
     }
 
@@ -2141,6 +2190,56 @@ mod tests {
         let before = inputs.current_revision().unwrap();
         fs::write(two.join("edited"), "in the new folder").unwrap();
         wait_for_change(&inputs, before);
+    }
+
+    /// The notice that a folder went is read when another one stands there and
+    /// is watched already.
+    #[test]
+    fn a_removal_that_is_read_late_costs_one_more_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let paths = linked_worktrees(temp.path(), &repo);
+        let two = &paths[1];
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+        let position = inputs.status_changes().latest;
+        let removed = notify::EventKind::Remove(notify::event::RemoveKind::Folder);
+        let removal = notify::Event::new(removed).add_path(two.clone());
+        inputs.reader().read(Ok(removal));
+        let asked_again = |inputs: &WorkScanInputs| {
+            let changes = inputs.status_changes();
+            changes.moved_since(two, None, position)
+        };
+        assert!(asked_again(&inputs));
+        assert!(inputs.status_changes().lost.contains(two));
+
+        inputs.observe_roots(&repo, &paths).expect("watch");
+        assert!(inputs.status_changes().lost.is_empty());
+        let before = inputs.current_revision();
+        assert_eq!(inputs.observe_roots(&repo, &paths), before);
+        fs::write(two.join("edited"), "in the new folder").unwrap();
+        wait_for_change(&inputs, before.unwrap());
+    }
+
+    /// Its notices may still wait to be read, thousands of them.
+    #[test]
+    fn a_watch_that_was_given_up_says_nothing_more() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let paths = linked_worktrees(temp.path(), &repo);
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+        let reader = inputs.reader();
+        inputs.clear();
+        let first = inputs.observe_roots(&repo, &paths).expect("a new watch");
+        let edited = paths[0].join("edited");
+        reader.read(created(&edited));
+        reader.read(Err(notify::Error::generic("lost filesystem notifications")));
+        assert_eq!(inputs.current_revision(), Some(first));
+        inputs.reader().read(created(&edited));
+        assert_ne!(inputs.current_revision(), Some(first));
     }
 
     /// Issue #8631: `work/a` was cleaned up, `work/a/b` came, and nobody
