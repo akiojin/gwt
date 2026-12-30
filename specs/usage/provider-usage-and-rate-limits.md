@@ -3,7 +3,7 @@ id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
 version: 15
-revision: 1
+revision: 2
 status: current
 depends_on:
   - operator-design-system
@@ -411,4 +411,5 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v12 r2（2026-12-29、#2970）：明記。Usage credits の金額は、通貨の小さい単位で届くので、通貨の桁に直して出す（FR-030）。
 - v13 r1（2026-12-29）：意味変更。Claude Code が上限と伝えた時は、選択画面が閉じるのを待たずに決めることを足した（FR-054 の 4、AC-058）。本物の上限の試しで、新しい選択画面を「お金の選択」と見て、画面が閉じるまでの約 1 分、ほかのアカウントへ移らなかったため。
 - v14 r1（2026-12-29、#2970）：意味変更。Codex の枠を、手元の記録が古い時に、Codex 自身にも聞く（FR-057、AC-059）。FR-056 の 4 に、待つのをやめた後のツールの扱いと、追加の利用が読めない時を足した。
+- v15 r2（2026-12-30、#9052）：意味は変えない。FR-054 の参照先を、くじの決まり（specs/monitor/launch-resolver.md FR-030・FR-032）に合わせた。
 - v15 r1（2026-12-30）：意味変更。時刻の無い断りで、先にある戻る時刻を消さないことを足した（FR-054 の 5、AC-060）。前は消えて、上限のアカウントでレビューが始まっていた。
