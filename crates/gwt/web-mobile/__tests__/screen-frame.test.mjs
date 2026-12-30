@@ -201,8 +201,14 @@ test("files go one after the other, in parts, and stop when they are taken back 
   page({ takeBack: "b" });
   await until(() => parts(2).length === 2);
   assert.equal(parts(2)[1].data_base64, "");
-  page({ upload: new File(["c"], "c.txt"), name: "c.txt", id: "c" });
+  // A file system counts the bytes of a name, not its letters.
+  page({ upload: new File(["c"], "c.txt"), name: `${"写".repeat(150)}.txt`, id: "c" });
   await until(() => parts(3).length === 1);
+  assert.equal(sent.find(({ type, id }) => type === "screen_upload" && id === 3).name, `${"写".repeat(65)}.txt`);
+  // Looking at something else does not end what is on its way.
+  screens.away(10);
+  await settle(60);
+  assert.equal(sent.at(-1).type, "screen_upload_part");
   screens.ended();
   await until(() => told().some(file => file?.id === "c"));
   assert.match(told().find(file => file?.id === "c").problem, /connection was lost/);

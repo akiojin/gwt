@@ -248,8 +248,7 @@ pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 /// Grok uses the Claude Code one. Launching the PM as any other agent would hand
 /// it a prompt that resolves to nothing, the exact failure the T-052
 /// materialization fix removed, reintroduced through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] =
-    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
+pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
 
 /// Agents whose prompt hook proves that a message typed into the terminal
 /// started a turn. gwt sends to no other one: a message nobody can confirm
@@ -368,12 +367,23 @@ pub fn project_manager_place(
 /// take is billed, and the person has not said yes (tools-and-accounts
 /// FR-008).
 pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Option<String> {
-    let store = store_of_project(project_root)?;
-    if !project_manager_places(&store, saved, &Default::default()).is_empty() {
-        return None;
-    }
-    let tools = project_manager_tools(&store, saved);
-    let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
+    let waits = || {
+        let store = store_of_project(project_root)?;
+        if !project_manager_places(&store, saved, &Default::default()).is_empty() {
+            return None;
+        }
+        let tools = project_manager_tools(&store, saved);
+        let tool = tools
+            .into_iter()
+            .find(|tool| store.tool_waits_for_a_yes(tool))?;
+        Some((store, tool))
+    };
+    let (store, tool) = waits()?;
+    // Nobody may have asked the tool since gwt started. It says so itself
+    // before the person is told to allow what is billed.
+    store.learn_how_it_is_billed(&tool);
+    let (_, tool) = waits()?;
+    let tool = &tool;
     Some(format!(
         "{} Then use Restart Project Manager.",
         crate::execution_environments::waits_for_a_yes_reason(tool) + "."
@@ -5664,6 +5674,10 @@ pub fn pm_wake_stall_is_reportable(since: &str, now: &str, interval_secs: u64) -
 /// tick never reached the decision, or the decision could not read the project.
 pub const PM_WAKE_STALL_NOT_EVALUATED: &str = "not_evaluated";
 
+/// The reason while a person has words in the PM's terminal and did not send
+/// them.
+pub const PM_WAKE_STALL_INPUT: &str = "input_not_quiet";
+
 #[derive(Serialize, Deserialize)]
 struct PmWakeDelivered {
     delivered_at: String,
@@ -8282,7 +8296,10 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "copilot", "custom", ""] {
+        // The three at the end were possible before (tools-and-accounts FR-055).
+        for agent_id in [
+            "gemini", "copilot", "custom", "", "hermes", "openclaw", "opencode",
+        ] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {
@@ -8301,6 +8318,10 @@ mod tests {
                 resolved.model, None,
                 "falling back must not keep the rejected profile's model"
             );
+            // What was saved stays saved.
+            let saved: PmSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(saved.launch_profile.unwrap().agent_id, agent_id);
         }
         assert!(PM_SUPPORTED_AGENTS
             .iter()

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { accountPools, accountRows, environmentRows, providerRows, toolRows, toolVersion, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { NO_SUPPORTED_AGENTS, agentVersionsListed, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -38,8 +39,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "none", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "none", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "none", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "none", "qwen"),
-  descriptor("zcode", "ZCode", "ZC", "none", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -520,8 +519,8 @@ const catalog = {
     { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true, update_available: false },
     { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
     { id: "opencode", name: "OpenCode", installed: false, install: plan },
-    { id: "qwen", name: "Qwen Code", installed: false, install: plan, needs_node: true },
-    { id: "zcode", name: "ZCode", installed: false, install_page: "https://zcode.z.ai/en/docs/install" },
+    { id: "gh", name: "GitHub Copilot", installed: false, install: plan, needs_node: true },
+    { id: "other", name: "Other CLI", installed: false },
   ],
 };
 const used = [{ id: "claude", title: "me@example.test", name: null, state: { kind: "available", label: "" }, tools: [{ id: "claude" }] }];
@@ -535,8 +534,8 @@ test("a tool's row holds its name and what can be done with it", () => {
     ["Claude Code", "1 account", ["Add account"]],
     ["Codex", null, ["Update", "Add account"]],
     ["OpenCode", null, ["Install"]],
-    ["Qwen Code", null, ["Install"]],
-    ["ZCode", null, ["How to install"]],
+    ["GitHub Copilot", null, ["Install"]],
+    ["Other CLI", null, ["How to install"]],
   ]);
   assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
   assert.deepEqual(tool(toolRows(catalog, used, canAdd, { accounts: "claude" }), "claude").accounts.names.map(item => item.title), ["me@example.test"]);
@@ -547,13 +546,83 @@ test("installing says what it does first, and offers no command that would fail"
   assert.deepEqual(kinds(tool(open, "opencode")), ["cancelPlan", "install"]);
   assert.equal(tool(open, "opencode").command, plan.command);
   assert.match(tool(open, "opencode").help, /It comes from npm\./);
-  const node = tool(toolRows(catalog, used, canAdd, { plan: "qwen" }), "qwen");
+  const node = tool(toolRows(catalog, used, canAdd, { plan: "gh" }), "gh");
   assert.deepEqual(kinds(node), ["cancelPlan"]);
   assert.match(node.help, /needs Node\.js/);
   assert.equal(node.command, undefined);
-  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "zcode" }), "zcode");
+  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "other" }), "other");
   assert.deepEqual(kinds(byHand), ["cancelPlan"]);
-  assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
+  assert.match(byHand.help, /Install it yourself\./);
+});
+
+test("FR-039: a tool follows the choice for all tools until it has its own", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, auto_update: false }
+    : agent.id === "claude" ? { ...agent, auto_update_refusal: "Claude Code updates itself." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id).autoUpdate;
+  assert.deepEqual(of("codex", { autoUpdate: true }), { own: false, on: false, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true }), { own: null, on: true, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true, autoUpdateDraft: false }), { own: null, on: false, refusal: null });
+  assert.equal(of("claude").refusal, "Claude Code updates itself.");
+  // A press shows before the answer, also when it takes the choice away.
+  assert.equal(of("codex", { autoUpdate: true, toolAutoUpdateDrafts: { codex: null } }).own, null);
+  assert.equal(of("codex", { toolAutoUpdateDrafts: { codex: true } }).own, true);
+});
+
+test("FR-040: a kept version is shown, and an update of it is only said", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.164.0" }
+    : agent.id === "claude" ? { ...agent, keep_refusal: "No way back." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id);
+  assert.equal(of("codex").keep.kept, "0.164.0");
+  assert.equal(of("codex").keep.lost, false);
+  assert.equal(of("codex").updateAvailable, true);
+  assert.deepEqual(kinds(of("codex")), ["addAccount"], "no Update while it is kept");
+  assert.equal(of("claude").keep.refusal, "No way back.");
+  assert.equal(of("claude").keep.kept, null);
+  const gone = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.150.0" } : agent);
+  assert.equal(tool(toolRows({ ...catalog, agents: gone }, used, canAdd), "codex").keep.lost, true);
+  assert.equal(of("codex", { maintenanceByAgent: { codex: { pending: true, keep: true } } }).busy, "Changing the version");
+});
+
+test("FR-040: the versions to choose from are asked for, and old once one is kept", () => {
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  const agents = createSupportedAgents({ send: message => sent.push(message), model });
+  const read = () => toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").keep;
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  assert.equal(read().reading, true);
+  model.update(current => agentVersionsListed(current, { agent_id: "codex", versions: [{ version: "0.163.0", published: "" }] }));
+  assert.deepEqual([read().reading, read().choices.length], [false, 1]);
+  agents.send({ kind: "keep_agent_version", agent_id: "codex", version: "0.163.0" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").busy, "Changing the version");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: false, message: "No." }));
+  assert.equal(read().choices.length, 1, "a failure leaves the choice");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: true, message: "" }));
+  assert.equal(read().choices, null);
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  model.update(current => supportedAgentsListed(current, { agents: catalog.agents }));
+  assert.equal(read().reading, false, "an answer lost with the connection does not wait forever");
+  assert.equal(sent.length, 3);
+});
+
+test("FR-041: two copies are not updated, and the switch says what it does", () => {
+  const copies = [{ path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false }, { path: "/home/me/.local/bin/codex", official: true }];
+  const agents = shown => catalog.agents.map(agent => agent.id === "codex" ? { ...agent, copies: shown } : agent);
+  const of = (shown, extra = {}) => tool(toolRows({ ...catalog, agents: agents(shown), ...extra }, used, canAdd), "codex");
+  assert.ok(kinds(of(copies.slice(0, 1))).includes("update"), "one goes on as it is");
+  assert.equal(of(copies.slice(0, 1)).copies.updates, true);
+  assert.ok(!kinds(of(copies)).includes("update"));
+  assert.deepEqual(of(copies).copies.items.map(item => [item.version, item.way]), [["0.164.0", "npm"], ["does not run", "its maker's installer"]]);
+  assert.equal(of([]).copies, null);
+
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  createSupportedAgents({ send: message => sent.push(message), model }).send({ kind: "use_official_agent", agent_id: "codex" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(of(copies, { maintenanceByAgent: state.maintenanceByAgent }).busy, "Switching to the official one");
+  assert.deepEqual(sent, [{ kind: "use_official_agent", agent_id: "codex" }]);
 });
 
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {

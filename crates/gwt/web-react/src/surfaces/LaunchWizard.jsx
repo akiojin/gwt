@@ -3,6 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useModalDialog } from "../hosts/useModalDialog.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
 import { LaunchAnswers, LaunchChecks, LaunchChoice, LaunchChoiceOrText, LaunchField, LaunchReasoning, LaunchSelect, LaunchText, LaunchToggle } from "../components/LaunchControls.jsx";
+import { rowName } from "./plain-text.js";
 import { reasoningName } from "../../../web/agent-avatar.js";
 
 // Starting an agent by hand. gwt owns the wizard: it says which step this is
@@ -70,9 +71,9 @@ function Advisory({ advisory, actions }) {
         {advisory.results.map((result, index) => (
           <div key={index} className="launch-advisory-item">
             <span className="launch-advisory-scope">{result.kind}</span>
-            <span className="launch-advisory-item-title">{result.title}</span>
+            <span className="launch-advisory-item-title">{rowName(result.title)}</span>
             {result.subtitle ? <span className="launch-advisory-item-sub">{result.subtitle}</span> : null}
-            {result.opens ? <button type="button" className="text-button" aria-label={`Open ${result.title}`} onClick={() => actions.openSimilar(index)}>Open</button> : null}
+            {result.opens ? <button type="button" className="text-button" aria-label={`Open ${rowName(result.title)}`} onClick={() => actions.openSimilar(index)}>Open</button> : null}
           </div>))}
       </>}
     </div>
@@ -206,7 +207,7 @@ function Branch({ wizard: w, draft, actions }) {
   );
 }
 
-const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)", qwen: "Qwen Code model id (blank = config)" };
+const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)" };
 
 function Model({ wizard: w, send }) {
   const change = model => send({ kind: "set_model", model });

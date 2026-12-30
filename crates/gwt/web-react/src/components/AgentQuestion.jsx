@@ -34,7 +34,7 @@ export function AgentQuestion({ asking, actions }) {
         <DecisionOptions options={questions[0].options} busy={busy} onAnswer={index => actions.chooseOption(sessionId, 0, index)} />
       </> : <form onSubmit={event => { event.preventDefault(); actions.sendAnswers(sessionId); }}>
         {questions.map((question, at) => <Choice key={at} asking={asking} at={at} actions={actions} />)}
-        <button type="submit" className="wizard-button primary" data-action="send-answers" disabled={!ready}>{questions.length > 1 ? "Send the answers" : "Send the answer"}</button>
+        <button type="submit" className="wizard-button primary" data-action="send-answers" disabled={!ready} aria-busy={busy || undefined}>{`${busy ? "Sending" : "Send"} the answer${questions.length > 1 ? "s" : ""}${busy ? "…" : ""}`}</button>
       </form>}
       {busy ? <p className="task-talk__quiet" role="status">Sending your answer…</p> : null}
       {error ? <p className="task-talk__error" role="alert">{error} <button type="button" className="text-button" data-action="question-terminal" onClick={() => actions.showTerminal(sessionId)}>See its terminal</button></p> : null}

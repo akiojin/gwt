@@ -77,6 +77,9 @@ test.describe("toast-host alerts region (real browser, SPEC #3206 P1)", () => {
       window.WebSocket = NoopSocket;
     });
     await installEmbeddedRoutes(page);
+    // The notices alone, in gwt's page and styles. The Project app itself would
+    // lay "Reconnecting" over them once it has waited for this dead socket.
+    await page.route("**/app.js", route => route.fulfill({ contentType: "text/javascript", body: "" }));
     await page.goto(APP_URL);
     await page.evaluate(async () => {
       const mod = await import("/toast-host.js");

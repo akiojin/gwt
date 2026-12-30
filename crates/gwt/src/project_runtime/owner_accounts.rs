@@ -18,6 +18,18 @@ pub(crate) struct InputCapture {
     pub began: bool,
 }
 
+/// Words that met a menu on usage credits, of which nothing was typed. A limit
+/// opens that menu a moment before the tool tells of the limit.
+pub(super) struct WordsAtAMenu {
+    input: InputCapture,
+    reply: oneshot::Sender<super::super::events::OwnerReply>,
+    refused: String,
+    until: Instant,
+}
+
+/// How long such words wait for the limit to be told.
+const LIMIT_IS_TOLD_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What an agent that was moved for its limit goes on with.
 const GO_ON: &str = "Please continue the work.\r";
 const REPLAY_IN_DOUBT: &str = "After the usage limit, gwt could not finish typing what the agent \
@@ -43,6 +55,8 @@ pub(super) enum InputBy {
     Keys,
     /// gwt, to wake the Project Manager.
     Wake,
+    /// gwt, which gives the agent on the next account what a person asked before.
+    Replay,
 }
 
 /// The turn of the words that gwt starts a new conversation with.
@@ -69,14 +83,20 @@ pub(super) struct AccountSwitchState {
     /// has ended.
     task_files: Vec<std::sync::Arc<tempfile::TempPath>>,
     replay: Option<String>,
+    /// gwt wrote the replay, to wake the Project Manager.
+    replay_wakes: bool,
+    /// A wake was thrown away for a question, so the PM never saw what it was for.
+    wake_made_room: bool,
     /// What the person asked last, where the replay holds more than one question.
     replay_ends_with: Option<String>,
     replay_incarnation: Option<u64>,
-    /// The replay on its way to the terminal, until the write has ended.
-    replay_sent: Option<(u64, String)>,
+    /// The replay on its way to the terminal, until the write has ended, and
+    /// whether it is a wake.
+    replay_sent: Option<(u64, String, bool)>,
     /// A replay that did not get there waits until then.
     replay_due: Option<Instant>,
     start_turn: StartTurn,
+    start_turn_until: Option<Instant>,
     /// When the person is told that the replay still waits.
     replay_notice_at: Option<Instant>,
     input: SubmittedInput,
@@ -109,6 +129,14 @@ impl AccountSwitchState {
             self.replay = None;
             self.replay_incarnation = None;
         }
+        let refused = self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit);
+        let was_behind = self.input.behind;
+        let before = (!self.input.by_gwt && !refused)
+            .then(|| self.input.submitted.clone())
+            .flatten();
         let mut submits = false;
         if by != InputBy::Keys {
             if let Ok(text) = std::str::from_utf8(bytes) {
@@ -120,38 +148,79 @@ impl AccountSwitchState {
                     submits = false;
                 }
                 if submits {
-                    self.input.submitted = Some(body.into());
+                    // What the person asked the new agent while the replay
+                    // waited was typed first, and no turn of its own is over.
+                    let asked = self.input.submitted.take().filter(|asked| {
+                        by == InputBy::Replay
+                            && !self.input.by_gwt
+                            && body != GO_ON.trim_end()
+                            && !body.ends_with(asked.as_str())
+                    });
+                    self.input.submitted = Some(match asked {
+                        Some(asked) => format!("{body}\n\n{asked}"),
+                        None => body.into(),
+                    });
                 }
             }
         } else {
-            self.input.observe(bytes);
-            submits = bytes.contains(&b'\r');
+            submits = self.input.observe(bytes);
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
-            self.input.behind = by != InputBy::Wake && self.input.turn_runs;
+            // The turn of the first words runs too, where no hook told of it yet.
+            self.input.behind =
+                by != InputBy::Wake && (self.input.turn_runs || self.start_turn_may_run(started));
+            if self.input.behind && matches!(by, InputBy::Text | InputBy::Keys) {
+                if was_behind {
+                    // Nobody read it, so it is still to come with this one.
+                    self.input.submitted = in_order(before, self.input.submitted.take());
+                } else {
+                    self.input.answering = before;
+                }
+            }
         }
-        if self
-            .request
-            .as_ref()
-            .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit)
-        {
+        self.input.wake_is_open |= by == InputBy::Wake;
+        if refused {
             if self.replay.is_none() {
                 self.replay = self.input.submitted.clone();
+                self.replay_wakes = self.input.by_gwt;
                 self.replay_ends_with = None;
+            } else if submits && by == InputBy::Replay {
+                // Refused as it was typed, it already holds what stands behind.
+                if self.replay.as_deref() != Some(GO_ON) {
+                    self.replay = self.input.submitted.clone();
+                    self.replay_wakes = false;
+                    self.replay_ends_with = None;
+                }
             } else if submits {
                 self.hold_what_was_asked_next();
             }
         }
     }
 
+    /// The PM was told of some of its work once, and still has to look.
+    fn look_again(&mut self, root: &std::path::Path) {
+        if std::mem::take(&mut self.wake_made_room) {
+            crate::pm_quiet::missed(root);
+        }
+    }
+
     /// The person asked more while what they asked before still waits. Both go
-    /// to the next account, in their order.
+    /// to the next account, in their order. A wake makes room: behind its words
+    /// the question would read as one of gwt. gwt wakes it again, once
+    /// `wake_made_room` was told of.
     fn hold_what_was_asked_next(&mut self) {
         let (Some(waits), Some(next)) = (self.replay.as_mut(), self.input.submitted.as_deref())
         else {
             return;
         };
+        if self.replay_wakes && !self.input.by_gwt {
+            *waits = next.into();
+            self.wake_made_room = true;
+            self.replay_wakes = false;
+            self.replay_ends_with = None;
+            return;
+        }
         let before = waits.trim_end();
         let last = (self.replay_ends_with.as_deref())
             .filter(|last| before.ends_with(last))
@@ -161,6 +230,11 @@ impl AccountSwitchState {
         }
         *waits = format!("{before}\n\n{next}");
         self.replay_ends_with = Some(next.trim_end().into());
+    }
+
+    /// Where no hook tells of that turn, it is not waited for for ever.
+    fn start_turn_may_run(&self, now: Instant) -> bool {
+        self.start_turn == StartTurn::ToCome && self.start_turn_until.is_some_and(|end| now < end)
     }
 
     fn start_turn_was_heard(&mut self) {
@@ -179,12 +253,14 @@ impl AccountSwitchState {
     fn mark_turn_completed(&mut self, completed: Instant) {
         // Typed while another turn went on and not read in it, it is the turn
         // that comes next. That one may begin without a word.
+        self.input.answering = None;
         self.input.turn_runs = std::mem::take(&mut self.input.behind);
         if self.input.turn_runs {
             return;
         }
         self.turn_completed_at = Some(completed);
-        self.input.submitted = None;
+        // One typed right behind a question has a turn after that of the question.
+        self.input.wake_is_open &= self.input.submitted.take().is_some() && !self.input.by_gwt;
     }
 
     /// Claude Code tells of a prompt when it is typed, also behind a turn that
@@ -196,10 +272,12 @@ impl AccountSwitchState {
     /// What was typed meanwhile is read after a tool, in the same turn.
     fn tool_ended(&mut self) {
         self.input.behind = false;
+        self.input.all_of_one_turn();
     }
 
     /// The person cut the turn off, and what was asked in it with it.
     fn forget_what_was_cut_off(&mut self) {
+        self.input.answering = None;
         self.input.turn_runs = std::mem::take(&mut self.input.behind);
         if self.request.is_none() && !self.input.turn_runs {
             self.input.submitted = None;
@@ -215,21 +293,29 @@ impl AccountSwitchState {
     }
 
     /// The write of a replay ended. One the agent got nothing of is given again,
-    /// and any other is not, so that it never comes twice. Returns whether it was
-    /// the replay's.
-    fn end_replay(&mut self, incarnation: u64, bytes: &[u8], began: bool, now: Instant) -> bool {
-        let Some((_, text)) = self
+    /// and any other is not, so that it never comes twice. Returns whose words
+    /// they were, where it was the replay's.
+    fn end_replay(
+        &mut self,
+        incarnation: u64,
+        bytes: &[u8],
+        began: bool,
+        now: Instant,
+    ) -> Option<InputBy> {
+        let (_, text, wakes) = self
             .replay_sent
-            .take_if(|(sent_to, text)| *sent_to == incarnation && text.as_bytes() == bytes)
-        else {
-            return false;
-        };
+            .take_if(|(sent_to, text, _)| *sent_to == incarnation && text.as_bytes() == bytes)?;
         if !began && self.replay.is_none() {
             self.replay = Some(text);
+            self.replay_wakes = wakes;
             self.replay_incarnation = Some(incarnation);
             self.replay_due = Some(now + REPLAY_RETRY);
         }
-        true
+        Some(if wakes {
+            InputBy::Wake
+        } else {
+            InputBy::Replay
+        })
     }
 }
 
@@ -286,6 +372,9 @@ struct SubmittedInput {
     draft: Vec<u8>,
     ambiguous: bool,
     submitted: Option<String>,
+    /// What the person asked in the turn that runs, while what was submitted
+    /// waits behind it.
+    answering: Option<String>,
     /// gwt wrote what was submitted, to wake the Project Manager.
     by_gwt: bool,
     /// The person submitted it while another turn went on, and no tool of that
@@ -293,11 +382,33 @@ struct SubmittedInput {
     behind: bool,
     /// As far as the tool tells. One that never does is taken to rest.
     turn_runs: bool,
+    /// A wake was typed, and its turn may not be over.
+    wake_is_open: bool,
     pasting: bool,
 }
 
+/// What was asked first and what was asked next, without saying the same twice.
+fn in_order(first: Option<String>, next: Option<String>) -> Option<String> {
+    let (Some(first), Some(next)) = (first.as_ref(), next.as_ref()) else {
+        return first.or(next);
+    };
+    if first.trim_end().ends_with(next.trim_end()) {
+        return Some(first.clone());
+    }
+    Some(format!("{}\n\n{next}", first.trim_end()))
+}
+
 impl SubmittedInput {
-    fn observe(&mut self, mut bytes: &[u8]) {
+    /// The turn that runs and what waits behind it are over, or refused, together.
+    fn all_of_one_turn(&mut self) {
+        if self.answering.is_some() {
+            self.submitted = in_order(self.answering.take(), self.submitted.take());
+        }
+    }
+
+    /// Whether something was submitted: Enter alone is no question.
+    fn observe(&mut self, mut bytes: &[u8]) -> bool {
+        let mut submits = false;
         while !bytes.is_empty() {
             let marker = if self.pasting {
                 b"\x1b[201~"
@@ -319,6 +430,7 @@ impl SubmittedInput {
             match byte {
                 b'\r' | b'\n' => {
                     if self.ambiguous || !self.draft.is_empty() {
+                        submits = true;
                         self.submitted = (!self.ambiguous)
                             .then(|| String::from_utf8(std::mem::take(&mut self.draft)).ok())
                             .flatten()
@@ -338,6 +450,7 @@ impl SubmittedInput {
                 _ => self.ambiguous = true,
             }
         }
+        submits
     }
 }
 
@@ -423,12 +536,18 @@ impl OwnerState {
         let Ok(store) = crate::execution_environments::load_for_project(&self.root) else {
             return false;
         };
-        // One that waits for the person's yes takes no work over.
+        // One that waits for the person's yes takes no work over. While its tool
+        // still has to say what its file is, the look at the accounts decides:
+        // it asks first.
         let waiting = store.accounts_that_wait_for_a_yes();
+        let may_take = |account: &Account| {
+            !waiting.contains(&account.id) || crate::account_homes::claude_file_is_unasked(account)
+        };
         let no_other_account = account_id.as_ref().is_none_or(|current| {
-            !store.accounts.iter().any(|account| {
-                account.tool == tool && account.id != *current && !waiting.contains(&account.id)
-            })
+            !store
+                .accounts
+                .iter()
+                .any(|account| account.tool == tool && account.id != *current && may_take(account))
         });
         // Only the scheduler can go on with another tool, and an exited pane
         // reaches it with its end.
@@ -466,7 +585,9 @@ impl OwnerState {
         });
         state.next_check = None;
         state.replay_incarnation = None;
+        state.input.all_of_one_turn();
         if state.replay.is_none() {
+            state.replay_wakes = !works_on_a_task && state.input.by_gwt;
             state.replay = if works_on_a_task {
                 Some(GO_ON.into())
             } else {
@@ -475,6 +596,11 @@ impl OwnerState {
         } else {
             state.hold_what_was_asked_next();
         }
+        // The question that goes on was typed beside a wake.
+        state.wake_made_room |=
+            std::mem::take(&mut state.input.wake_is_open) && !state.replay_wakes;
+        state.look_again(&self.root);
+        self.settle_words_at_a_menu(Instant::now());
         true
     }
 
@@ -507,34 +633,30 @@ impl OwnerState {
         if !live_account && !retiring_account {
             return;
         }
-        self.account_switches
-            .entry(id.into())
-            .or_default()
-            .record_input(incarnation, bytes, by, started);
+        let state = self.account_switches.entry(id.into()).or_default();
+        state.record_input(incarnation, bytes, by, started);
+        state.look_again(&self.root);
     }
 
     /// The write of an input ended, whoever asked for it.
     pub(super) fn account_input_written(&mut self, input: InputCapture, written: bool) {
-        let was_replay = self
-            .account_switches
-            .get_mut(&input.id)
-            .is_some_and(|state| {
-                state.end_replay(
-                    input.incarnation,
-                    &input.bytes,
-                    written || input.began,
-                    Instant::now(),
-                )
-            });
-        if was_replay && !written && input.began {
+        let replay = self.account_switches.get_mut(&input.id).and_then(|state| {
+            state.end_replay(
+                input.incarnation,
+                &input.bytes,
+                written || input.began,
+                Instant::now(),
+            )
+        });
+        if replay.is_some() && !written && input.began {
             self.account_switch_notice(&input.id, REPLAY_IN_DOUBT);
         }
         if written {
-            let by = if input.typed {
+            let by = replay.unwrap_or(if input.typed {
                 InputBy::Text
             } else {
                 InputBy::Keys
-            };
+            });
             self.remember_account_input(
                 &input.id,
                 input.incarnation,
@@ -544,6 +666,92 @@ impl OwnerState {
             );
         }
         self.account_input_finished(&input.id);
+    }
+
+    /// Whether this pane is left for its limit, now or once an account is free.
+    fn goes_on_after_its_limit(&self, id: &str, incarnation: u64) -> bool {
+        self.account_switches
+            .get(id)
+            .and_then(|state| state.request.as_ref())
+            .is_some_and(|request| {
+                request.incarnation == incarnation
+                    && request.reason == AccountSwitchReason::RateLimit
+                    && !request.no_other_account
+            })
+    }
+
+    /// Keep what a person sent into the menu that a limit opens. An agent that
+    /// goes on with another account gets it there. Any other menu is theirs to
+    /// answer, and their words stay refused. Gives back what is not kept.
+    pub(super) fn keep_words_at_a_menu(
+        &mut self,
+        reply: oneshot::Sender<super::super::events::OwnerReply>,
+        refused: &str,
+        input: InputCapture,
+    ) -> Option<(
+        oneshot::Sender<super::super::events::OwnerReply>,
+        InputCapture,
+    )> {
+        use super::super::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
+        let at_credits = refused.contains(gwt_terminal::pty::CREDITS_ARE_ASKED_FOR);
+        let at_a_menu = at_credits
+            || refused.contains(gwt_terminal::pty::A_CHOICE_IS_OPEN)
+            || [QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&refused);
+        let submits = std::str::from_utf8(&input.bytes).is_ok_and(|text| {
+            let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
+            submit.is_some() && !body.trim().is_empty()
+        });
+        let has_account = self.runtimes.get(&input.id).is_some_and(|runtime| {
+            runtime.incarnation == input.incarnation
+                && (at_credits
+                    || runtime.pty.asks_for_usage_credits()
+                    || self.goes_on_after_its_limit(&input.id, input.incarnation))
+                && runtime
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| agent.snapshot.execution_account.is_some())
+        });
+        // What gwt itself types again has its own way to wait.
+        let is_replay = self
+            .account_switches
+            .get(&input.id)
+            .is_some_and(|state| state.replay_sent.is_some());
+        if !at_a_menu || !submits || !has_account || is_replay || !input.typed || input.began {
+            return Some((reply, input));
+        }
+        let now = Instant::now();
+        self.words_at_a_menu.push(WordsAtAMenu {
+            input,
+            reply,
+            refused: refused.into(),
+            until: now + LIMIT_IS_TOLD_WITHIN,
+        });
+        self.settle_words_at_a_menu(now);
+        None
+    }
+
+    fn settle_words_at_a_menu(&mut self, now: Instant) {
+        for words in std::mem::take(&mut self.words_at_a_menu) {
+            let (id, incarnation) = (&words.input.id, words.input.incarnation);
+            if self.goes_on_after_its_limit(id, incarnation) {
+                // These words take the place of gwt's own.
+                if let Some(state) = self.account_switches.get_mut(id) {
+                    state.replay.take_if(|replay| replay.as_str() == GO_ON);
+                }
+                let bytes = &words.input.bytes;
+                self.remember_account_input(id, incarnation, bytes, InputBy::Text, now);
+                let _ = words.reply.send(Ok(serde_json::json!({ "ok": true })));
+            } else if now >= words.until
+                || self
+                    .runtimes
+                    .get(id)
+                    .is_none_or(|runtime| runtime.incarnation != incarnation)
+            {
+                let _ = words.reply.send(Err(words.refused));
+            } else {
+                self.words_at_a_menu.push(words);
+            }
+        }
     }
 
     pub(super) fn complete_account_turn(&mut self, id: &str, now: UtcTimestamp) {
@@ -638,10 +846,12 @@ impl OwnerState {
                     .flatten()
                     .filter(|due| *due > now),
             )
+            .chain(self.words_at_a_menu.iter().map(|words| words.until))
             .min()
     }
 
     pub(super) fn drive_account_switches(&mut self, now: UtcTimestamp) {
+        self.settle_words_at_a_menu(Instant::now());
         let due: Vec<_> = self
             .account_switches
             .iter()
@@ -1200,6 +1410,7 @@ impl OwnerState {
         let retired = state.retired.take().expect("closed account pane");
         if reason == AccountSwitchReason::RateLimit && state.replay.is_none() {
             state.replay = pm_start_that_was_refused(&retired.source, &account_id);
+            state.replay_wakes = false;
         }
         state.request = None;
         state.next_check = None;
@@ -1285,6 +1496,7 @@ impl OwnerState {
             } else {
                 StartTurn::NoWords
             };
+            state.start_turn_until = Some(Instant::now() + START_TURN_WAIT);
             state.replay_notice_at = Some(Instant::now() + REPLAY_NOTICE);
         }
     }
@@ -1317,6 +1529,7 @@ impl OwnerState {
             attempts: old.attempts,
             task_files: old.task_files,
             replay: old.replay,
+            replay_wakes: old.replay_wakes,
             replay_ends_with: old.replay_ends_with,
             ..Default::default()
         };
@@ -1382,7 +1595,7 @@ impl OwnerState {
             text.push('\r');
         }
         state.replay_due = None;
-        state.replay_sent = Some((incarnation, text.clone()));
+        state.replay_sent = Some((incarnation, text.clone(), state.replay_wakes));
         let bytes = text.clone().into_bytes();
         let (reply, mut refused) = oneshot::channel();
         self.request(
@@ -2332,6 +2545,72 @@ mod tests {
         assert!(!file.exists(), "nothing stays behind");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_whose_file_was_written_again_is_another_account_at_a_limit() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut plans = Vec::new();
+        crate::execution_environments::mutate(|store| {
+            for _ in 0..2 {
+                plans.push(store.add_pool_account("claude").unwrap());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let plan = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        let sign_in = |of: &crate::execution_environments::Account, file: &str| {
+            let home = std::path::PathBuf::from(of.credential_home.as_deref().unwrap());
+            std::fs::write(home.join(".credentials.json"), file).unwrap();
+            // A key saved beside the plan, like one in the environment.
+            let state = r#"{"oauthAccount":{},"primaryApiKey":"fixture"}"#;
+            std::fs::write(home.join(".claude.json"), state).unwrap();
+            home
+        };
+        for account in &plans {
+            crate::account_homes::claude_said(&sign_in(account, "one"), plan);
+        }
+        let order = [plans[0].id.clone(), plans[1].id.clone()];
+        crate::execution_environments::set_account_order(&order).unwrap();
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plans[0].id.clone(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: plans[0].credential_home.clone(),
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "claude".into();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "claude".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        let no_other = |state: &mut super::OwnerState| {
+            state.account_switches.clear();
+            let _ = state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now());
+            let request = state.account_switches["pane"].request.as_ref().unwrap();
+            request.no_other_account
+        };
+        assert!(!no_other(&mut state), "both are plans");
+        // Claude Code renewed the sign-in of the other one.
+        let home = sign_in(&plans[1], "written again");
+        assert!(!no_other(&mut state), "the look that follows asks first");
+        // Once it is known to be billed by use, it is no other account.
+        crate::account_homes::claude_said(
+            &home,
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"/login managed key"}"#,
+        );
+        assert!(no_other(&mut state));
+    }
+
     /// launch-resolver FR-024: a sign-in that waits for the person's yes is no
     /// account to wait for.
     #[cfg(unix)]
@@ -2397,6 +2676,131 @@ mod tests {
         assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
         let replay = state.account_switches["pane"].replay.as_deref();
         assert_eq!(replay, Some("Please continue the work.\r"));
+    }
+
+    /// agent-interruption-lifecycle FR-084: a limit opens its menu a moment
+    /// before the tool tells of it. What a person sends right then goes to the
+    /// next account, and never into the menu.
+    #[cfg(unix)]
+    #[test]
+    fn words_sent_into_the_menu_of_a_limit_go_to_the_next_account() {
+        use super::super::super::events::{OwnerReply, QUESTION_ON_SCREEN};
+        use super::super::tests::unbound_fixture;
+        use super::{InputCapture, Instant, UtcTimestamp, GO_ON};
+        use gwt_terminal::pty::CREDITS_ARE_ASKED_FOR;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let codex = root.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let tokens = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        std::fs::write(codex.join("auth.json"), tokens).unwrap();
+        let (_, plan) = crate::execution_environments::mutate(|store| {
+            store.register_account("codex").unwrap();
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let home = plan.credential_home.clone();
+        let signed_in = std::path::Path::new(home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(signed_in, tokens).unwrap();
+        crate::execution_environments::set_account_used("codex", true).unwrap();
+
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plan.id.clone(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: home,
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "codex".into();
+        agent.feedback = None;
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "codex".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        // As the terminal refuses it, once the write was on its way.
+        let refuse = |state: &mut super::OwnerState, text: &str, error: &str| {
+            let (reply, answer) = tokio::sync::oneshot::channel::<OwnerReply>();
+            state.account_input_started("pane", 1);
+            let input = InputCapture {
+                id: "pane".into(),
+                incarnation: 1,
+                bytes: text.as_bytes().to_vec(),
+                typed: true,
+                started: Instant::now(),
+                began: false,
+            };
+            state.finish_input(reply, Err(error.into()), Some(input));
+            answer
+        };
+
+        // The words come first and the limit right after: nobody is told that
+        // they were refused, and nothing holds the move back.
+        let mut first = refuse(&mut state, "How far is it?\r", CREDITS_ARE_ASKED_FOR);
+        assert!(first.try_recv().is_err(), "it waits for the limit");
+        assert!(state
+            .next_account_switch_deadline(Instant::now(), UtcTimestamp::now())
+            .is_some());
+        assert!(state
+            .account_switches
+            .get("pane")
+            .is_none_or(|switch| switch.input_writes == 0));
+        assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
+        assert_eq!(first.try_recv().unwrap().unwrap()["ok"], true);
+        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
+        assert_eq!(replay(&state).as_deref(), Some("How far is it?"));
+
+        // The limit is known by now, and any menu is the one of it.
+        let mut second = refuse(&mut state, "And the tests?\r", QUESTION_ON_SCREEN);
+        assert_eq!(second.try_recv().unwrap().unwrap()["ok"], true);
+        assert_eq!(
+            replay(&state).as_deref(),
+            Some("How far is it?\n\nAnd the tests?")
+        );
+
+        // What gwt itself goes on with gives way to the words of a person.
+        state.account_switches.get_mut("pane").unwrap().replay = Some(GO_ON.into());
+        let mut third = refuse(&mut state, "Stop here.\r", CREDITS_ARE_ASKED_FOR);
+        assert_eq!(third.try_recv().unwrap().unwrap()["ok"], true);
+        assert_eq!(replay(&state).as_deref(), Some("Stop here."));
+
+        // Without a submit nothing was asked, so it is refused as before.
+        let mut draft = refuse(&mut state, "a draft", CREDITS_ARE_ASKED_FOR);
+        assert!(draft.try_recv().unwrap().is_err());
+
+        // No other account can go on: the menu is the person's to answer.
+        let request = state.account_switches.get_mut("pane").unwrap();
+        request.request.as_mut().unwrap().no_other_account = true;
+        let mut alone = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
+        assert!(alone.try_recv().is_err());
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until);
+        assert_eq!(
+            alone.try_recv().unwrap().unwrap_err(),
+            CREDITS_ARE_ASKED_FOR
+        );
+
+        // A menu that no limit follows, and a question of another kind.
+        state.account_switches.clear();
+        let mut menu = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until - std::time::Duration::from_secs(1));
+        assert!(menu.try_recv().is_err());
+        state.settle_words_at_a_menu(until);
+        assert!(menu.try_recv().unwrap().is_err());
+        let mut question = refuse(&mut state, "Go on.\r", QUESTION_ON_SCREEN);
+        assert_eq!(
+            question.try_recv().unwrap().unwrap_err(),
+            QUESTION_ON_SCREEN
+        );
+        assert!(state.words_at_a_menu.is_empty());
     }
 
     /// launch-resolver FR-024, on the second account: the pane that goes on
@@ -2676,7 +3080,7 @@ mod tests {
         again(&mut state);
         let switch = state.account_switches.get_mut("pane").unwrap();
         let text = switch.take_replay(1).unwrap();
-        switch.replay_sent = Some((1, text.clone()));
+        switch.replay_sent = Some((1, text.clone(), false));
         let input = InputCapture {
             id: "pane".into(),
             incarnation: 1,
@@ -2773,9 +3177,9 @@ mod tests {
         assert!(!replays(StartTurn::ToCome, Status::Running));
     }
 
-    #[test]
-    fn what_a_person_asks_next_waits_with_the_question_before() {
-        let limited = |replay: Option<&str>| AccountSwitchState {
+    /// The state of a pane that its account refused.
+    fn limited(replay: Option<&str>) -> AccountSwitchState {
+        AccountSwitchState {
             request: Some(super::SwitchRequest {
                 incarnation: 1,
                 account_id: "one".into(),
@@ -2789,7 +3193,11 @@ mod tests {
             }),
             replay: replay.map(str::to_owned),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn what_a_person_asks_next_waits_with_the_question_before() {
         let after = |replay: Option<&str>, inputs: &[(&[u8], InputBy)]| {
             let mut state = limited(replay);
             for (bytes, by) in inputs {
@@ -2834,6 +3242,270 @@ mod tests {
             after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
             Some(super::GO_ON)
         );
+    }
+
+    /// A wake was refused, and waits for an account. Behind it, the question of
+    /// a person read as words of gwt, and nobody answered it.
+    #[test]
+    fn a_question_takes_the_place_of_a_wake_that_waits() {
+        let mut state = limited(None);
+        let mut tell = |text: &[u8], by| {
+            state.record_input(1, text, by, Instant::now());
+            state.replay.clone()
+        };
+        assert_eq!(tell(b"wake\r", InputBy::Wake).as_deref(), Some("wake"));
+        assert_eq!(tell(b"again\r", InputBy::Wake).as_deref(), Some("wake"));
+        assert_eq!(tell(b"one?\r", InputBy::Text).as_deref(), Some("one?"));
+        assert_eq!(tell(b"wake\r", InputBy::Wake).as_deref(), Some("one?"));
+        let both = tell(b"two?\r", InputBy::Text);
+        assert_eq!(both.as_deref(), Some("one?\n\ntwo?"));
+
+        // The next account refused the wake too, before the agent there got it,
+        // and the person had asked at its first screen.
+        let mut state = AccountSwitchState {
+            replay: Some("wake".into()),
+            replay_wakes: true,
+            replay_incarnation: Some(2),
+            ..Default::default()
+        };
+        state.record_input(2, b"one?\r", InputBy::Text, Instant::now());
+        assert_eq!(state.replay.as_deref(), Some("wake"), "it may still come");
+        state.hold_what_was_asked_next();
+        assert_eq!(state.replay.as_deref(), Some("one?"));
+    }
+
+    /// The person asks the agent on the next account while it reads its first
+    /// words. Then gwt types there what waited, and that account refuses it too.
+    #[test]
+    fn a_replay_does_not_take_the_place_of_what_was_asked_while_it_waited() {
+        let after = |refused: &str, wakes, asked: Option<&[u8]>, limit_first| {
+            let mut state = AccountSwitchState {
+                replay: Some(refused.into()),
+                replay_wakes: wakes,
+                replay_incarnation: Some(2),
+                ..Default::default()
+            };
+            state.input.submitted = Some(refused.into());
+            state.input.by_gwt = wakes;
+            if let Some(asked) = asked {
+                state.record_input(2, asked, InputBy::Text, Instant::now());
+            }
+            let typed = format!("{}\r", state.take_replay(2).unwrap());
+            state.replay_sent = Some((2, typed.clone(), wakes));
+            if limit_first {
+                state.request = limited(None).request;
+                state.replay = state.input.submitted.clone();
+                state.replay_wakes = state.input.by_gwt;
+            }
+            let by = state.end_replay(2, typed.as_bytes(), true, Instant::now());
+            state.record_input(2, typed.as_bytes(), by.unwrap(), Instant::now());
+            assert!(!limit_first || state.replay == state.input.submitted);
+            (state.input.submitted.unwrap(), state.input.by_gwt)
+        };
+        let asked: Option<&[u8]> = Some(b"two?\r");
+        for limit_first in [false, true] {
+            let is = |refused, wakes, asked| after(refused, wakes, asked, limit_first);
+            assert_eq!(is("wake", true, None), ("wake".into(), true));
+            assert_eq!(is("wake", true, asked), ("two?".into(), false));
+            assert_eq!(is("one?", false, None), ("one?".into(), false));
+            assert_eq!(is("one?", false, asked), ("one?\n\ntwo?".into(), false));
+        }
+    }
+
+    /// Both wait behind the turn that runs, so its refusal takes both.
+    #[test]
+    fn two_questions_that_nobody_read_both_go_on() {
+        for start in [super::StartTurn::ToCome, super::StartTurn::Heard] {
+            let began = Instant::now();
+            let mut state = AccountSwitchState {
+                start_turn: start,
+                start_turn_until: began.checked_add(super::START_TURN_WAIT),
+                ..Default::default()
+            };
+            if start == super::StartTurn::Heard {
+                state.prompt_was_heard();
+            }
+            for (bytes, by) in [
+                (b"one?\r".as_slice(), InputBy::Text),
+                (b"two?\r", InputBy::Keys),
+                (b"two?\r", InputBy::Text),
+            ] {
+                state.record_input(1, bytes, by, Instant::now());
+            }
+            assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
+            // They are the turn after it. What was read is not asked again.
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
+            state.tool_ended();
+            state.record_input(1, b"three?\r", InputBy::Text, Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("three?"));
+        }
+    }
+
+    /// The refusal of a turn takes the question of that turn, and the one behind.
+    #[test]
+    fn the_question_of_the_refused_turn_goes_on_with_the_one_behind_it() {
+        let asked = |hear: fn(&mut AccountSwitchState)| {
+            let mut state = AccountSwitchState::default();
+            state.record_input(1, b"one?\r", InputBy::Text, Instant::now());
+            state.prompt_was_heard();
+            state.record_input(1, b"two?\r", InputBy::Text, Instant::now());
+            hear(&mut state);
+            state.input.all_of_one_turn();
+            state.input.submitted
+        };
+        assert_eq!(asked(|_| ()).as_deref(), Some("one?\n\ntwo?"));
+        // It was read after a tool, so the same turn answers both.
+        let read = asked(AccountSwitchState::tool_ended);
+        assert_eq!(read.as_deref(), Some("one?\n\ntwo?"));
+        // The first was answered, or cut off by the person.
+        let answered = asked(|state| state.mark_turn_completed(Instant::now()));
+        assert_eq!(answered.as_deref(), Some("two?"));
+        let cut_off = asked(AccountSwitchState::forget_what_was_cut_off);
+        assert_eq!(cut_off.as_deref(), Some("two?"));
+        let both = |state: &mut AccountSwitchState| {
+            state.tool_ended();
+            state.mark_turn_completed(Instant::now());
+        };
+        assert_eq!(asked(both), None);
+    }
+
+    /// Without a hook nobody knows when a turn is over, so only the last goes on.
+    #[test]
+    fn questions_do_not_pile_up_where_no_hook_tells_of_a_turn() {
+        let mut state = AccountSwitchState {
+            start_turn: super::StartTurn::ToCome,
+            start_turn_until: Some(Instant::now()),
+            ..Default::default()
+        };
+        for bytes in [b"one?\r".as_slice(), b"two?\r", b"three?\r"] {
+            state.record_input(1, bytes, InputBy::Text, Instant::now());
+        }
+        state.input.all_of_one_turn();
+        assert_eq!(state.input.submitted.as_deref(), Some("three?"));
+    }
+
+    /// Keys whose text gwt cannot tell do not take away what waits before them.
+    #[test]
+    fn keys_that_gwt_cannot_read_leave_the_question_before() {
+        let mut state = AccountSwitchState::default();
+        state.prompt_was_heard();
+        state.record_input(1, b"one?\r", InputBy::Text, Instant::now());
+        state.record_input(1, b"\x1b[A\r", InputBy::Keys, Instant::now());
+        assert_eq!(state.input.submitted.as_deref(), Some("one?"));
+    }
+
+    /// Typed beside a question, a wake is refused with it, and only the question
+    /// goes on.
+    #[test]
+    fn a_wake_is_open_until_its_own_turn_is_over() {
+        let (wake, one): (&[u8], &[u8]) = (b"wake\r", b"one?\r");
+        let mut state = AccountSwitchState::default();
+        let began = Instant::now();
+        let later = began + std::time::Duration::from_secs(1);
+        let tell = |state: &mut AccountSwitchState, bytes: &[u8], by| {
+            state.record_input(1, bytes, by, later);
+        };
+        let over = |state: &mut AccountSwitchState| {
+            state.mark_turn_completed(began);
+            state.input.wake_is_open
+        };
+        tell(&mut state, wake, InputBy::Wake);
+        assert!(state.input.wake_is_open);
+        assert!(!over(&mut state));
+        tell(&mut state, one, InputBy::Text);
+        tell(&mut state, wake, InputBy::Wake);
+        assert_eq!(state.input.submitted.as_deref(), Some("one?"));
+        assert!(over(&mut state), "that was the turn of the question");
+        assert!(!over(&mut state));
+    }
+
+    /// Enter alone submits nothing, so the words before it stay those of gwt.
+    #[test]
+    fn enter_alone_does_not_make_a_wake_a_question() {
+        let mut state = AccountSwitchState::default();
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        state.record_input(1, b"\r", InputBy::Keys, Instant::now());
+        assert!(state.input.by_gwt);
+        // And while the wake waits for an account.
+        let mut state = limited(None);
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        state.record_input(1, b"\r", InputBy::Keys, Instant::now());
+        state.record_input(1, b"one?\r", InputBy::Text, Instant::now());
+        assert_eq!(state.replay.as_deref(), Some("one?"));
+    }
+
+    /// A project tells its Project Manager of a change or of due work once.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_that_made_room_comes_again() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        // The wake named planned work, which is told of once for each date.
+        let seen = gwt_core::paths::gwt_project_dir_for_repo_path(&state.root)
+            .join("project-state/pm-quiet.json");
+        std::fs::create_dir_all(seen.parent().unwrap()).unwrap();
+        let told = r#"{"snapshot":"a","told":["weekly@1"],"telling":["weekly@1"]}"#;
+        std::fs::write(&seen, told).unwrap();
+        let mut waits = limited(Some("wake"));
+        waits.replay_wakes = true;
+        waits.request = limited(None).request;
+        state.account_switches.insert("pane".into(), waits);
+        // The pane still waits, so what is typed there counts.
+        state
+            .account_switches
+            .get_mut("pane")
+            .unwrap()
+            .waiting_window = Some(crate::SchedulerWindowObservation {
+            monitor_owned: false,
+            window_id: "pane".into(),
+            issue_number: None,
+            status: crate::WindowProcessStatus::Waiting,
+            review_dispatch: false,
+            hold_reason: None,
+            last_output_at: None,
+            session_id: None,
+        });
+        state.remember_account_input("pane", 1, b"one?\r", InputBy::Text, Instant::now());
+        assert_eq!(
+            state.account_switches["pane"].replay.as_deref(),
+            Some("one?")
+        );
+        let again = || {
+            let now = std::fs::read_to_string(&seen).unwrap();
+            assert!(!now.contains("weekly@1"), "it is told of again: {now}");
+        };
+        again();
+
+        // Typed right behind the question, it is refused with it.
+        std::fs::write(&seen, told).unwrap();
+        state.account_switches.clear();
+        let agent = state.runtimes.get_mut("pane").unwrap().agent.as_mut();
+        agent.unwrap().snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "one".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        for (bytes, by) in [(b"one?\r", InputBy::Text), (b"wake\r", InputBy::Wake)] {
+            state.remember_account_input("pane", 1, bytes, by, Instant::now());
+        }
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: snapshot.agent_id.command().into(),
+            resets_at: None,
+            evidence: None,
+        };
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        again();
     }
 
     /// The terminal takes both before the refusal of the turn is heard.

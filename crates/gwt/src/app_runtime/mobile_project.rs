@@ -240,9 +240,14 @@ fn keep_upload(
                 },
             )
             .is_ok();
-    if kept {
-        let _ = upload.steps.blocking_send(UploadStep::Kept(upload_id));
-    } else {
+    let told = kept
+        && upload
+            .steps
+            .blocking_send(UploadStep::Kept(upload_id.clone()))
+            .is_ok();
+    // Without the phone nobody knows its name any more.
+    if !told {
+        let _ = store.take(&upload_id);
         let _ = std::fs::remove_file(&path);
     }
 }
@@ -600,6 +605,21 @@ mod tests {
         // It stopped halfway, or its access ended before the end.
         assert_eq!(send(&[b"wo"], true), [UploadStep::Written(2)]);
         assert_eq!(send(&[b"words"], false), [UploadStep::Written(5)]);
+        assert_eq!(left(), 1);
+        // The phone is gone by the time that the last part is written.
+        let (parts, arriving) = mpsc::channel(8);
+        let (steps, told) = mpsc::channel(8);
+        parts.try_send(b"words".to_vec()).unwrap();
+        let upload = ScreenUpload {
+            name: "a.txt".into(),
+            mime_type: None,
+            size: 5,
+            parts: arriving.into(),
+            steps,
+        };
+        let mut told = Some(told);
+        let told = std::cell::RefCell::new(&mut told);
+        keep_upload(&store, &upload, || told.borrow_mut().take().is_some());
         assert_eq!(left(), 1);
     }
 }
