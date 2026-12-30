@@ -2631,6 +2631,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// When each agent came to rest, as far as this process saw it.
+    pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
     /// Projects that were asked whether their older Board copy ended.
@@ -5940,6 +5942,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            agent_rests: HashMap::new(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
