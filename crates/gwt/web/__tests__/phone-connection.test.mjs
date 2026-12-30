@@ -360,3 +360,15 @@ test("draws codes of the known size and refuses a text that does not fit", () =>
   assert.deepEqual(finder, [true, false, true, true, true, false, true]);
   assert.throws(() => qrModules("x".repeat(900)), RangeError);
 });
+
+test("takes back only that a phone answers in person", async () => {
+  const device = { device_id: "d1", name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const screen = setUp(state({ devices: [device, { ...device, device_id: "d2", name: "iPad", answers_in_person: true }] }));
+  await screen.open();
+  assert.match(screen.container.textContent, /Answers from iPad/);
+  assert.ok(!screen.container.textContent.includes("Answers from iPhone"));
+  await screen.press("Take back");
+  assert.equal(screen.asked.length, 1);
+  await screen.press("Take back");
+  assert.deepEqual(screen.asked.at(-1), { action: "withdraw_passkey", device_id: "d2" });
+});

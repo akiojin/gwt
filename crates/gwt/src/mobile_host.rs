@@ -21,6 +21,8 @@ pub mod host_key;
 pub mod link;
 pub mod mailbox;
 pub mod panel;
+mod passkeys;
+pub mod person;
 pub mod registration_client;
 pub mod signal;
 pub mod sockets;
@@ -46,6 +48,10 @@ pub struct DeviceSummary {
     pub project: String,
     pub expires_at: u64,
     pub revoked: bool,
+    /// The person may answer there what lets gwt act or publish, each time
+    /// with Face ID or what the phone has in its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_in_person: bool,
 }
 
 fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
@@ -58,6 +64,7 @@ fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
             project: device.project().to_owned(),
             expires_at: device.expires_at(),
             revoked: device.is_revoked(),
+            answers_in_person: false,
         })
         .collect()
 }
@@ -173,6 +180,11 @@ impl MobileHost {
             .read()
             .map_err(|_| AuthorizationError::Unavailable)?;
         Ok(summaries(&authority))
+    }
+
+    /// What tells whether the person at a phone gave an answer themselves.
+    pub fn person(&self) -> Option<&Arc<person::PersonCheck>> {
+        self.link.as_ref().map(|link| link.person())
     }
 
     /// The phones and their mailboxes while phone connections are off. `None`

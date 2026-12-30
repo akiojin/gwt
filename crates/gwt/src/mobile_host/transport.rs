@@ -2050,7 +2050,7 @@ mod tests {
             next().await,
             json!({
                 "kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true,
-                "screens": crate::mobile_screen::SCREENS,
+                "screens": crate::mobile_screen::SCREENS, "person": true,
             })
         );
         let Some(MobileProjectRequest::View {

@@ -2062,6 +2062,112 @@ async fn mailboxes_are_put_away_one_by_one() {
     assert!(stage.dial(&third).await.is_ok());
 }
 
+/// Stands for the phone's own keeper of passkeys: what it says once its owner
+/// unlocked it for `challenge`.
+struct Keeper {
+    key: ring::signature::EcdsaKeyPair,
+    passkey: gwt::mobile_presence::Passkey,
+}
+
+impl Keeper {
+    fn new() -> Self {
+        use ring::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let random = ring::rand::SystemRandom::new();
+        let made = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &random).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, made.as_ref(), &random)
+            .unwrap();
+        // The public key as a browser writes it (RFC 5480).
+        let head = [
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        let written = URL_SAFE_NO_PAD.encode([&head[..], key.public_key().as_ref()].concat());
+        let id = URL_SAFE_NO_PAD.encode(Uuid::new_v4());
+        let passkey = gwt::mobile_presence::Passkey::new(&id, &written).unwrap();
+        Self { key, passkey }
+    }
+
+    fn unlocks(&self, challenge: &str) -> gwt::mobile_presence::Assertion {
+        use sha2::{Digest as _, Sha256};
+        let client = json!({"type": "webauthn.get", "challenge": challenge, "origin": PAGE_ORIGIN});
+        let client = client.to_string();
+        let host = PAGE_ORIGIN.split_once("://").unwrap().1;
+        let host = host.split(':').next().unwrap();
+        let mut data = Sha256::digest(host).to_vec();
+        data.extend([0b101, 0, 0, 0, 0]);
+        let signed = [&data[..], &Sha256::digest(&client)[..]].concat();
+        let random = ring::rand::SystemRandom::new();
+        let signature = self.key.sign(&random, &signed).unwrap();
+        gwt::mobile_presence::Assertion {
+            id: self.passkey.id().to_owned(),
+            client_data: URL_SAFE_NO_PAD.encode(client),
+            authenticator_data: URL_SAFE_NO_PAD.encode(data),
+            signature: URL_SAFE_NO_PAD.encode(signature),
+        }
+    }
+}
+
+/// FR-056: the person allows it here, and takes it back here without ending the
+/// phone's other access.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_answers_in_person_until_it_is_taken_back_here() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let device = phone.device_id.clone().unwrap();
+    let person = || stage.pc.person();
+    let answers = |action: Value| {
+        let view = stage.pc.panel(action).unwrap();
+        view["devices"][0]["answers_in_person"] == true
+    };
+    let status = || json!({"action": "status"});
+    assert!(!answers(status()));
+
+    let keeper = Keeper::new();
+    let now = Instant::now();
+    let allow = || {
+        let person = person();
+        let sign = person
+            .offer(PROJECT, &device, keeper.passkey.clone(), now)
+            .unwrap();
+        let said = keeper.unlocks(&sign.challenge);
+        let offer = person.offered(PROJECT, &device, &said, now).unwrap();
+        assert_eq!(offer.name, "Test phone");
+        person.settle(offer, true, now).unwrap();
+    };
+    allow();
+    assert!(answers(status()));
+
+    let question = gwt::mobile_presence::Answering {
+        project: PROJECT,
+        device: &device,
+        question: "decision",
+        content: b"Publish it?",
+        answer: "1. Publish",
+    };
+    let sign = person().ask(&question, now).unwrap();
+    let said = keeper.unlocks(&sign.challenge);
+    person().confirm(&question, &said, now).unwrap();
+
+    let withdraw = json!({"action": "withdraw_passkey", "device_id": device});
+    assert!(!answers(withdraw));
+    person().ask(&question, now).unwrap_err();
+    // The phone still sees its project.
+    line.send(&json!({"type": "snapshot_resync"}));
+    line.shows("ready$ ").await;
+
+    // It goes with the phone's access, also after this computer starts again.
+    allow();
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": device}))
+        .unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
+    assert_ne!(view["devices"][0]["answers_in_person"], true);
+    stage.pc.turn_off_and_on().await;
+    assert!(!answers(status()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn phones_stay_listed_while_turned_off() {
     let stage = stage(unix_now).await;

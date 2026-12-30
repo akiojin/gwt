@@ -1,5 +1,5 @@
 // Settings > Phone connection (Issue #6476).
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { CopyMark } from "../components/CopyMark.jsx";
 import { Help, SettingsRow as Row } from "../components/SettingsRow.jsx";
 import { useCopied } from "../hosts/useCopied.js";
@@ -161,9 +161,12 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
   const allowed = devices.filter(device => !device.revoked);
   return <>
     <h4>Allowed phones ({allowed.length})</h4>
-    {allowed.map(device => <Guarded key={device.device_id} title={device.name} help={`${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`}
+    {allowed.map(device => <Fragment key={device.device_id}><Guarded title={device.name} help={`${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`}
       question="End this phone’s access? It is cut off at once and needs a new code to connect again."
-      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
+      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />
+      {device.answers_in_person && <Guarded title={`Answers from ${device.name}`} help="This phone answers questions that let the PM act or publish, each time after it checks that it is you."
+        question="Take this back? Such questions are then answered on this computer again. The phone keeps its other access."
+        label="Take back" keep="Keep" onConfirm={() => actions.withdrawPasskey(device.device_id)} />}</Fragment>)}
     {allowed.length === 0 && <Help>None yet.</Help>}
     <Withdrawals link={link} enabled={enabled} now={now} />
     <Keys allowed={allowed.length} link={link} actions={actions} />

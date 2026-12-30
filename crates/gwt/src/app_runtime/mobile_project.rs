@@ -6,15 +6,22 @@ use super::{
     AppRuntime, OutboundEvent, UserEvent,
 };
 use gwt::{
+    mobile_host::{
+        consent,
+        person::{Offer, PersonCheck},
+    },
+    mobile_presence::Passkey,
     mobile_project::{
-        answer_to, MobileAsk, MobileAskRequest, MobileDeed, MobileProjectRequest,
-        MobileProjectView, MobileRefusal,
+        answer_to, look, MobileAsk, MobileAskRequest, MobileDeed, MobilePersonAsk,
+        MobilePersonRequest, MobileProjectRequest, MobileProjectView, MobileRefusal, MobileTold,
+        PersonAnswer,
     },
     mobile_screen::{MobileScreenRequest, ScreenUpload, UploadStep},
     overall_pm::delivery::FromPhone,
     protocol::{BackendEvent, FrontendEvent},
 };
 use gwt_core::repo_hash::ProjectKey;
+use std::time::Instant;
 
 /// An answer to a question on one of this computer's screens on a phone. It is
 /// held to what the phone's own page may answer.
@@ -61,6 +68,149 @@ fn answer_from_screen(
             decision,
             request,
         );
+    }
+}
+
+/// How long the window about a passkey waits for the person.
+const PASSKEY_WINDOW: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Do one step to an answer that only the phone's person may give there.
+fn person_step(
+    proxy: &super::AppEventProxy,
+    person: &PersonCheck,
+    root: std::path::PathBuf,
+    request: MobilePersonRequest,
+    still_allowed: impl Fn() -> bool,
+) {
+    let MobilePersonRequest {
+        access,
+        client_id,
+        id,
+        ask,
+        told,
+    } = request;
+    if !still_allowed() {
+        return;
+    }
+    let (project, device) = (access.project(), access.device_id());
+    let tell = |step: MobileTold| {
+        let _ = told.try_send((id, step));
+    };
+    let refuse = |reason: String| tell(MobileTold::Refused { reason });
+    let waiting = || {
+        gwt::pm_current::load_decisions(&root)
+            .map(|queue| queue.items)
+            .ok_or_else(|| "Your computer could not read its questions.".to_owned())
+    };
+    let answer = |question: &str, shown: &str, option| {
+        PersonAnswer::new(question, shown, option, &waiting()?).map_err(|error| error.to_string())
+    };
+    let step = match ask {
+        MobilePersonAsk::Look { question } => waiting()
+            .and_then(|waiting| look(&question, &waiting).map_err(|error| error.to_string()))
+            .map(|whole| MobileTold::Question {
+                whole,
+                passkey: person.has_passkey(&device),
+            }),
+        MobilePersonAsk::Sign {
+            question,
+            shown,
+            option,
+        } => answer(&question, &shown, option).and_then(|answer| {
+            person
+                .ask(&answer.answering(project, &device), Instant::now())
+                .map(MobileTold::Sign)
+                .map_err(|refusal| refusal.to_string())
+        }),
+        MobilePersonAsk::Answer {
+            question,
+            shown,
+            option,
+            said,
+        } => {
+            let answer = answer(&question, &shown, option).and_then(|answer| {
+                person
+                    .confirm(&answer.answering(project, &device), &said, Instant::now())
+                    .map_err(|refusal| refusal.to_string())?;
+                let phone = person
+                    .name_of(&device)
+                    .ok_or_else(|| MobileRefusal::OnComputer.to_string())?;
+                Ok((answer, phone))
+            });
+            match answer {
+                Ok((answer, phone)) if still_allowed() => decide(
+                    proxy.clone(),
+                    root,
+                    client_id,
+                    project.to_string(),
+                    id,
+                    answer.decision,
+                    DecisionRequest::AnswerOnPhone {
+                        text: answer.text,
+                        shown: answer.shown,
+                        phone,
+                    },
+                ),
+                Ok(_) => {}
+                Err(reason) => refuse(reason),
+            }
+            return;
+        }
+        MobilePersonAsk::Passkey { id, key } => Passkey::new(&id, &key)
+            .ok_or_else(|| "Your computer cannot check this phone's passkey.".to_owned())
+            .and_then(|passkey| {
+                person
+                    .offer(project.as_str(), &device, passkey, Instant::now())
+                    .map_err(|refusal| refusal.to_string())
+            })
+            .map(MobileTold::Sign),
+        MobilePersonAsk::Offered { said } => {
+            match person.offered(project.as_str(), &device, &said, Instant::now()) {
+                Ok(offer) => ask_about_passkey(person, offer, still_allowed, tell),
+                Err(refusal) => refuse(refusal.to_string()),
+            }
+            return;
+        }
+    };
+    match step {
+        Ok(step) => tell(step),
+        Err(reason) => refuse(reason),
+    }
+}
+
+/// Only the person at this computer lets a phone answer with its passkey.
+fn ask_about_passkey(
+    person: &PersonCheck,
+    offer: Offer,
+    still_allowed: impl Fn() -> bool,
+    tell: impl Fn(MobileTold),
+) {
+    let refuse = |reason: &str| {
+        tell(MobileTold::Refused {
+            reason: reason.to_owned(),
+        });
+    };
+    let Some(_window) = person.window() else {
+        return refuse("Your computer already asks about another phone.");
+    };
+    tell(MobileTold::Asking {
+        code: offer.check_code.clone(),
+    });
+    let since = Instant::now();
+    let answer = consent::ask_about_passkey(&offer, || {
+        still_allowed() && since.elapsed() < PASSKEY_WINDOW
+    });
+    let allowed = matches!(answer, Ok(true)) && still_allowed();
+    if let Err(reason) = &answer {
+        return refuse(reason);
+    }
+    match person.settle(offer, allowed, Instant::now()) {
+        Ok(()) if allowed => tell(MobileTold::Allowed),
+        Ok(()) => refuse("It was not allowed on your computer."),
+        Err(error) => {
+            tracing::warn!(%error, "a phone's passkey could not be kept");
+            refuse("Your computer could not keep this phone's passkey.");
+        }
     }
 }
 
@@ -193,6 +343,10 @@ impl AppRuntime {
             // The event loop hands it on as a page's own request, on the same
             // turn (`mobile_screen_event`).
             MobileProjectRequest::Screen(_) => Vec::new(),
+            MobileProjectRequest::Person(request) => {
+                self.person_ask_events(*request);
+                Vec::new()
+            }
             MobileProjectRequest::Ask(request) => {
                 let MobileAskRequest {
                     access,
@@ -207,6 +361,44 @@ impl AppRuntime {
                     access.is_open(&authority, now())
                 })
             }
+        }
+    }
+
+    /// One step to an answer by the phone's person.
+    fn person_ask_events(&self, request: MobilePersonRequest) {
+        let (told, id) = (request.told.clone(), request.id);
+        let refuse = move |reason: &str| {
+            let reason = reason.to_owned();
+            let _ = told.try_send((id, MobileTold::Refused { reason }));
+        };
+        let Some(person) = self.mobile_host.person().cloned() else {
+            return refuse("Phone connections are off on your computer.");
+        };
+        let Some(root) = self.mobile_project_root(request.access.project()) else {
+            return refuse("This project is not open on your computer.");
+        };
+        let authority = self.mobile_host.authorization().clone();
+        let proxy = self.proxy.clone();
+        // A window waits for a person, who may take their time: it holds up none
+        // of the workers.
+        let waits = matches!(request.ask, MobilePersonAsk::Offered { .. });
+        let work = move || {
+            let access = request.access.clone();
+            person_step(&proxy, &person, root, request, || {
+                access.is_open(&authority, now())
+            });
+        };
+        let started = if waits {
+            std::thread::Builder::new()
+                .name("gwt-phone-passkey".into())
+                .spawn(work)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        } else {
+            self.blocking_tasks.try_spawn(work)
+        };
+        if let Err(error) = started {
+            refuse(&error);
         }
     }
 

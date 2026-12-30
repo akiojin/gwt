@@ -14,6 +14,7 @@ use std::{
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     pm_authorization::OperationScope,
@@ -53,6 +54,8 @@ const SHOWN_WITHDRAWN: usize = 20;
 const SHOWN_ANSWERED: usize = 20;
 /// The target of a card that asks whether a report may be sent in public.
 pub const FEEDBACK_TARGET_PREFIX: &str = "feedback:";
+/// Stands in the text of a card that could not hold all of it.
+pub const SHORTENED: &str = "… [shortened]";
 /// The target of a card that settles a finding of an audit the PM disputes.
 pub const AUDIT_TARGET_PREFIX: &str = "pm-audit:";
 
@@ -179,6 +182,10 @@ pub struct DecisionAnswer {
     pub text: String,
     pub by: AnsweredBy,
     pub answered_at: UtcTimestamp,
+    /// The phone on which the user showed that it was them. Absent on every
+    /// answer that needed no such thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_phone: Option<String>,
 }
 
 /// Where an answer was written down, so that whoever works later finds it in
@@ -294,6 +301,55 @@ pub struct DecisionItem {
 }
 
 impl DecisionItem {
+    /// Names all that the person reads before they answer. gwt adds to a card
+    /// that waits, and the same card can be asked again: then this is another.
+    pub fn shown(&self) -> String {
+        // Without a rest, so that a new part of a card is decided about here.
+        let Self {
+            id,
+            issue,
+            kind,
+            target,
+            question,
+            materials,
+            options,
+            option_effects,
+            recommendation,
+            reason,
+            against,
+            unknowns,
+            impact,
+            owner,
+            detail_text,
+            source_report_id: _,
+            waiters: _,
+            status: _,
+            answer: _,
+            needs_record: _,
+            record: _,
+            withdrawal: _,
+            earlier,
+            merged_into: _,
+            deferred_seq: _,
+            created_at: _,
+            deliveries: _,
+            confirms,
+            changed,
+            rule,
+            needless_at: _,
+        } = self;
+        let read = (
+            (id, issue, kind, target, earlier.len()),
+            (question, materials, options, option_effects),
+            (recommendation, reason, against, unknowns),
+            (impact, owner, detail_text),
+            (confirms, changed, rule),
+        );
+        // Plain values under plain names: writing them cannot fail.
+        let read = serde_json::to_vec(&read).unwrap_or_default();
+        format!("{:x}", Sha256::digest(read))
+    }
+
     /// The keep-or-undo card of something the Project Manager already did.
     pub fn is_pm_change(&self) -> bool {
         self.target.starts_with(RATIFICATION_TARGET_PREFIX)
@@ -1399,12 +1455,42 @@ pub fn is_for_the_user(repo_path: &Path, id: &str) -> Result<bool> {
 /// Record the answer. Every waiter gets a pending delivery, which gwtd sends
 /// straight to the waiting session — never through the PM.
 pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<DecisionItem> {
+    answer_if(repo_path, id, text, by, None, |_| true)
+}
+
+/// Record the user's answer from a phone that showed that it was them. `shown`
+/// names the card as they saw it ([`DecisionItem::shown`]): when it says
+/// something else by now, the answer is not one to it.
+pub fn answer_on_phone(
+    repo_path: &Path,
+    id: &str,
+    text: &str,
+    shown: &str,
+    phone: &str,
+) -> Result<DecisionItem> {
+    answer_if(repo_path, id, text, AnsweredBy::User, Some(phone), |item| {
+        item.shown() == shown
+    })
+}
+
+/// `holds` sees the card under the lock that the answer is written under.
+fn answer_if(
+    repo_path: &Path,
+    id: &str,
+    text: &str,
+    by: AnsweredBy,
+    on_phone: Option<&str>,
+    holds: impl Fn(&DecisionItem) -> bool,
+) -> Result<DecisionItem> {
     let Some(text) = optional_text("answer", Some(text))? else {
         return invalid("decision answer must be nonempty");
     };
     update(repo_path, |queue| {
         let index = open_index(queue, id)?;
         let item = &mut queue.items[index];
+        if !holds(item) {
+            return invalid(format!("decision {id} changed since it was shown"));
+        }
         if item.rule.is_some() && by != AnsweredBy::User {
             return invalid(format!(
                 "decision {id} asks the user to approve a rule, so only the user answers it, on a gwt screen"
@@ -1419,6 +1505,7 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
             text,
             by,
             answered_at: UtcTimestamp::now(),
+            on_phone: on_phone.map(str::to_owned),
         });
         // Before the answer is kept: a rule that could not be saved leaves the
         // card open, and nobody is told that it holds.
@@ -2114,6 +2201,36 @@ mod tests {
             told,
             "Answer to \"The PM changed whether gwt updates itself. Keep or undo it?\" (operation `update.settings.set`, attempts run-2, run-1): Undo — the PM rolls the change back"
         );
+    }
+
+    /// An answer to a card that says more by now would allow what nobody read.
+    #[test]
+    fn an_answer_to_what_was_shown_does_not_settle_what_was_added() {
+        let (_home, _guard, repo) = scoped();
+        let ran = |attempt: &str| {
+            let entry = format!("- {attempt}");
+            let run = run(attempt, true);
+            register_pm_ratification(&repo, "update.settings.set", &entry, run).unwrap()
+        };
+        let keep = PM_RATIFICATION_OPTIONS[0];
+        let seen = ran("run-1");
+        let on_phone = |card: &DecisionItem| {
+            answer_on_phone(&repo, &card.id, keep, &card.shown(), "My iPhone")
+        };
+        assert_eq!(seen.shown(), seen.clone().shown());
+        let more = ran("run-2");
+        assert_eq!(more.id, seen.id);
+        on_phone(&seen).unwrap_err();
+        // Who else waits, and when it is looked at, is no other question.
+        let later = defer(&repo, &seen.id).unwrap();
+        assert_eq!(later.shown(), more.shown());
+        on_phone(&more).unwrap();
+
+        let again = reopen(&repo, &seen.id).unwrap();
+        assert_ne!(again.shown(), more.shown(), "it was asked again");
+        on_phone(&more).unwrap_err();
+        let answer = on_phone(&again).unwrap().answer.unwrap();
+        assert_eq!(answer.on_phone.as_deref(), Some("My iPhone"));
     }
 
     /// FR-033: a card an older gwt wrote stays as it was until the PM changes

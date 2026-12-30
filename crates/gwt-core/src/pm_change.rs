@@ -293,7 +293,8 @@ impl ChangeRow {
         }
     }
 
-    fn line(&self) -> String {
+    /// In one line, for a surface that draws no rows.
+    pub fn line(&self) -> String {
         match &self.before {
             Some(before) if *before != self.after => {
                 format!("{}: {before} → {}", self.label, self.after)

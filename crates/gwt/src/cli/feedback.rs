@@ -59,12 +59,13 @@ fn feedback_decision(root: &Path, id: &str, prompt: &str) -> gwt_core::Result<()
     );
     let mut materials = prompt.to_string();
     if materials.len() + footer.len() > LIMIT {
-        let mut end = LIMIT - footer.len() - "\n… [shortened]".len();
+        let shortened = format!("\n{}", gwt_core::decision_queue::SHORTENED);
+        let mut end = LIMIT - footer.len() - shortened.len();
         while !materials.is_char_boundary(end) {
             end -= 1;
         }
         materials.truncate(end);
-        materials.push_str("\n… [shortened]");
+        materials.push_str(&shortened);
     }
     materials.push_str(&footer);
     gwt_core::decision_queue::register_owner_decision(

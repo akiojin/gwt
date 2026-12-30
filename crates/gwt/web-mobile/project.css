@@ -32,6 +32,9 @@
 .choice { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: center; padding: var(--space-2) var(--space-3); font-weight: 400; text-align: left; }
 .choice small { flex-basis: 100%; color: var(--color-text-muted); }
 .pill { padding: 0 var(--space-2); border-radius: 10px; background: var(--color-accent-soft); color: var(--color-state-active); font-size: 12px; line-height: 20px; }
+.part h3 { margin: 0; color: var(--color-text-muted); font-size: 13px; font-weight: 600; }
+.card .part p { margin: 0; font-size: 14px; }
+.check-code { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .others { display: flex; flex-wrap: wrap; }
 .others button { min-height: 44px; padding: 0 var(--space-3) 0 0; font-size: 14px; }
 

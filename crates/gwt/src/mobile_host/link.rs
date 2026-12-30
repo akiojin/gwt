@@ -22,6 +22,7 @@ use super::{
         encode_answer, encode_ended, peek_connection, verify_offer, MailboxError, SeenConnections,
         Sender,
     },
+    person::PersonCheck,
     sockets::{FixedUdp, HostSockets, DEFAULT_STUN},
 };
 use crate::{
@@ -372,6 +373,7 @@ pub struct Link {
     /// for a moment, and they are nobody else's.
     closed: Mutex<HashSet<u64>>,
     authorization: Arc<RwLock<MobileAuthorization>>,
+    person: Arc<PersonCheck>,
     desk: PairingDesk,
     pairing: Mutex<Pairing>,
     /// The mailbox behind the QR code shown last.
@@ -541,6 +543,11 @@ impl Link {
         stored.phones = kept;
         stored.withdrawn.extend(withdraw(dropped));
         let authorization = Arc::new(RwLock::new(authorization));
+        let person = Arc::new(PersonCheck::new(
+            store.clone(),
+            authorization.clone(),
+            binding.coordinator_origin(),
+        ));
         let (commands, inbox) = mpsc::channel(COMMANDS);
         let link = Arc::new(Self {
             setup,
@@ -554,6 +561,7 @@ impl Link {
             preparing: Arc::default(),
             closed: Mutex::default(),
             authorization: authorization.clone(),
+            person,
             desk: PairingDesk::default(),
             pairing: Mutex::default(),
             pairing_slot: Mutex::default(),
@@ -880,6 +888,10 @@ impl Link {
     /// The device is already revoked on the ledger; take its GitHub access
     /// back too (FR-024).
     pub(super) fn release_device(&self, device_id: &str) {
+        if let Err(error) = self.person.withdraw(device_id) {
+            // It counts no more: the access it belongs to ended.
+            tracing::warn!(%error, "the passkey of a phone could not be taken off the list");
+        }
         self.withdraw_where(|phone| phone.device_id.as_deref() == Some(device_id));
     }
 
@@ -1328,7 +1340,16 @@ impl Link {
             .authorization
             .read()
             .map_err(|_| AuthorizationError::Unavailable)?;
-        Ok(super::summaries(&authority))
+        let mut summaries = super::summaries(&authority);
+        drop(authority);
+        for device in &mut summaries {
+            device.answers_in_person = self.person.has_passkey(&device.device_id);
+        }
+        Ok(summaries)
+    }
+
+    pub(super) fn person(&self) -> &Arc<PersonCheck> {
+        &self.person
     }
 
     /// End a phone's access while phone connections are off.

@@ -915,6 +915,7 @@ function linkTo(computer) {
     element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
   link.project = new ProjectScreen(element, {
     ask: ask => link.asks.ask(ask),
+    askAsPerson: (ask, asking) => link.asks.step(ask, asking),
     openTerminal: window => {
       if (!link.view) return;
       if (!window) {
@@ -1028,6 +1029,7 @@ function follow(link, connection, quiet = false) {
       return arrived(event);
     }
     if (event.kind === "mobile_ask_result") return link.asks.receive(event);
+    if (event.kind === "mobile_person") return link.asks.hear(event);
     const { computer } = link;
     if (event.kind === "computer") {
       const hostName = typeof event.name === "string" && event.name.slice(0, 64);
@@ -1035,6 +1037,7 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
+      project.takesPerson = event.person === true;
       project.offer(link.pcScreens?.filter(({ name }) => name) ?? []);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });

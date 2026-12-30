@@ -79,6 +79,7 @@ export function createPhoneConnection({ window, project }) {
     approve: requestId => act({ action: "approve", request_id: requestId }),
     refuse: requestId => act({ action: "refuse", request_id: requestId }),
     endAccess: deviceId => act({ action: "revoke", device_id: deviceId }),
+    withdrawPasskey: deviceId => act({ action: "withdraw_passkey", device_id: deviceId }),
     removeKeys: () => act({ action: "remove_keys" }),
     lookAgain: () => act({ action: "look_again" }),
     keysChecked: () => act({ action: "keys_checked" }),
