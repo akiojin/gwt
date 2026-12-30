@@ -367,6 +367,18 @@ mod tests {
         crate::account_homes::claude_said(&home, signed_in);
         assert!(is_back(&refused));
         assert!(!is_lost("claude", Some(&home)));
+
+        // One that gives no answer does not keep the work waiting for ever.
+        let later = LostSignIn {
+            since: "2026-12-27T05:00:00Z".into(),
+            ..refused
+        };
+        write("2026-12-27T06:00:00Z");
+        assert!(!is_back(&later), "not asked yet");
+        crate::account_homes::claude_said_nothing(&home);
+        assert!(is_back(&later));
+        fs::write(home.join(".claude.json"), "{}").unwrap();
+        assert!(!is_back(&later), "the files show no account");
     }
 
     #[test]

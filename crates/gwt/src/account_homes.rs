@@ -374,6 +374,27 @@ fn claude_file(home: &Path) -> Option<ClaudeFile> {
     file.is_file().then(|| (file.modified().ok(), file.len()))
 }
 
+/// The file at each home that Claude Code was asked about and gave no answer
+/// for: it is too old, or took too long. Nobody waits for it again so soon.
+static CLAUDE_SILENT: Mutex<BTreeMap<PathBuf, (ClaudeFile, Instant)>> = Mutex::new(BTreeMap::new());
+
+/// When Claude Code last gave no answer about this version of the file.
+fn claude_was_silent(home: &Path) -> Option<Instant> {
+    let file = claude_file(home)?;
+    let silent = CLAUDE_SILENT.lock().unwrap_or_else(PoisonError::into_inner);
+    silent
+        .get(home)
+        .filter(|(of, _)| *of == file)
+        .map(|(_, at)| *at)
+}
+
+fn note_claude_silence(home: &Path, file: ClaudeFile) {
+    CLAUDE_SILENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(home.to_path_buf(), (file, Instant::now()));
+}
+
 /// `None` while Claude Code was not asked about this version of the file.
 pub(crate) fn claude_file_says(home: &Path) -> Option<bool> {
     let Some(file) = claude_file(home) else {
@@ -391,13 +412,21 @@ pub(crate) fn claude_said(home: &Path, answer: &str) {
     note_claude_file(home, claude_file(home).unwrap(), &answer);
 }
 
+#[cfg(test)]
+pub(crate) fn claude_said_nothing(home: &Path) {
+    note_claude_silence(home, claude_file(home).unwrap());
+}
+
 /// Whether what Claude Code's file is needs no more asking. While it does, it
-/// is asked in the background, for whoever looks next.
+/// is asked in the background, for whoever looks next. Where Claude Code gives
+/// no answer the files decide, so that a person who signed in again is not
+/// asked for it for ever.
 pub(crate) fn claude_file_is_known(home: &Path) -> bool {
     let known = claude_file_says(home).is_some();
     if !known {
         let usual = usual_home("claude").is_some_and(|usual| usual == home);
         ask_claude_in_the_background((!usual).then_some(home), home);
+        return claude_was_silent(home).is_some() && claude_file_looks_signed_in(home);
     }
     known
 }
@@ -752,6 +781,11 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> Option
     {
         return None;
     }
+    if agent == &AgentId::ClaudeCode
+        && claude_was_silent(&asked).is_some_and(|at| at.elapsed() < CLAUDE_SAID_IS_FRESH)
+    {
+        return None;
+    }
     let output = account_cli(
         agent,
         home,
@@ -759,12 +793,19 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> Option
         "Check local CLI sign-in",
         args,
         credential_overrides,
-    )?;
+    );
     if agent != &AgentId::ClaudeCode {
-        return Some(output.success());
+        return Some(output?.success());
     }
-    let body = serde_json::from_str::<Value>(&output.stdout).ok()?;
-    let signed_in = body["loggedIn"].as_bool()?;
+    let said = output
+        .and_then(|output| serde_json::from_str::<Value>(&output.stdout).ok())
+        .and_then(|body| Some((body["loggedIn"].as_bool()?, body)));
+    let Some((signed_in, body)) = said else {
+        if let Some(file) = file {
+            note_claude_silence(&asked, file);
+        }
+        return None;
+    };
     if let Some(file) = file {
         note_claude_file(&asked, file, &body);
     }

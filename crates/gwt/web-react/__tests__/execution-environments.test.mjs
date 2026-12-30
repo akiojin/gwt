@@ -629,7 +629,7 @@ test("deleting an account says that its key or sign-in leaves this computer", as
     await click([...document.querySelectorAll("button")].filter(item => item.textContent === "Delete").at(-1));
     return document.querySelector("[data-what-goes]").textContent;
   };
-  assert.equal(await goes({}), "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it. To end it at Anthropic too, sign it out on claude.ai under Settings > Account.");
+  assert.equal(await goes({}), "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it. To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.");
   assert.equal(await goes({ key_end: "4f2a" }), "gwt deletes this key from this computer once no task uses it. It stays valid at Anthropic until you delete it there.");
 });
 

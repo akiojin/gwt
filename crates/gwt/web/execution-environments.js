@@ -349,7 +349,7 @@ export function connectionRows(view, pools, environments) {
 
 // Where a sign-in that left this computer ends for good. Only Anthropic says
 // how to end one of them (multi-account-pool-proxy FR-026).
-const ENDS_AT_ANTHROPIC = "To end it at Anthropic too, sign it out on claude.ai under Settings > Account.";
+const ENDS_AT_ANTHROPIC = "To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.";
 // Who gives out the accounts of each tool.
 const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", qwen: "Alibaba", muse: "Meta", zcode: "Z.ai" };
 
