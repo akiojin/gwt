@@ -1462,6 +1462,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* A row on its way to another place (components/MovingRows.jsx). */
 [data-moving] { position: relative; background: var(--color-surface); }
+/* Until it stands still, a press would meet whatever passes under the pointer. */
+[data-moving] { pointer-events: none; }
 [data-moving="up"] { z-index: 1; }
 /* Rows that stand on the page itself keep its ground. */
 :is(.needs-you, .notification-center) [data-moving]:not(.need-card) { background: none; }

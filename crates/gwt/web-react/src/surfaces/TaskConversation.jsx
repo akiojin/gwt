@@ -16,6 +16,7 @@ import { focusAtEnd, focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
+import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -497,6 +498,7 @@ function Conversation({ view, actions, askToStop }) {
     } else if (following.current) scrollToEnd(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
+  const press = useSteadyPress([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -504,7 +506,7 @@ function Conversation({ view, actions, askToStop }) {
   };
   return (
     <div className="task-talk__list" role="log" aria-label={`Conversation about ${view.title}`} tabIndex={0} ref={list}
-      onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
+      onClickCapture={press} onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
       {view.hasOlder ? <button type="button" className="text-button" data-action="older" disabled={view.loadingOlder} onClick={older}>
         {view.loadingOlder ? "Reading earlier messages…" : "Show earlier messages"}</button> : null}
       {view.items.map(item => <div key={item.key} data-item={item.kind}><Item item={item} several={view.several} actions={actions} /></div>)}
@@ -536,7 +538,7 @@ function Conversation({ view, actions, askToStop }) {
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
-      {view.asking.map(asking => <AgentQuestion key={asking.sessionId} asking={asking} actions={actions} />)}
+      {view.asking.map(asking => <AgentQuestion key={`${asking.sessionId} ${asking.id}`} asking={asking} actions={actions} />)}
     </div>
   );
 }

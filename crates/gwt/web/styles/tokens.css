@@ -265,7 +265,7 @@
 
 /* prefers-reduced-motion: reduce — Living Telemetry / intro fall back to static */
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root[data-theme] {
     --motion-fast: 0ms;
     --motion-medium: 0ms;
     --motion-roll: 0ms;

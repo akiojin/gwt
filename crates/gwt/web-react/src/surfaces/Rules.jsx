@@ -108,7 +108,7 @@ export function Rules({ state, scope, items, error, actions, openOther }) {
   const others = project ? (state.view?.lists ?? []).filter(list => list.scope !== "project").flatMap(list => list.items).filter(item => item.rule).length : 0;
   return <div data-rules={scope}>
     <h3 className="settings-card-title">Rules</h3>
-    <MovingRows order={items.map(({ item }) => item.id + item.rule).join()} items=".rule-group > h4, [data-rule-id], .rule-add" className="settings-card">
+    <MovingRows steady order={items.map(({ item }) => item.id + item.rule).join()} items=".rule-group > h4, [data-rule-id], .rule-add" className="settings-card">
       <Help>{project ? "What AI may do in this project." : "What AI may do in every project."} The PM and the agents follow it from their next step on. Tell the PM a rule, and it asks you here in gwt to approve it.
         {project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>

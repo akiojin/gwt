@@ -28,8 +28,11 @@ const moves = new WeakMap();
 // The rows of a list: its children, or what `items` names inside it.
 const rowsOf = (list, items) => [...(items ? list?.querySelectorAll(items) : list?.children) || []];
 
-// Where each row of a list stands now.
-export const placesOf = (list, items) => new Map(rowsOf(list, items).map(row => [row, row.getBoundingClientRect().top]));
+// Where each row of a list stands now. A list too long to move is not measured.
+export function placesOf(list, items) {
+  const rows = rowsOf(list, items);
+  return new Map(rows.length > MOST_ROWS ? [] : rows.map(row => [row, row.getBoundingClientRect().top]));
+}
 
 // Slides the rows that stand elsewhere than `before`, and lets new ones appear.
 export function slideFrom(list, before, items) {

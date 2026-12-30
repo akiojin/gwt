@@ -8,6 +8,7 @@ import { createSideList } from "../side-list.js";
 import { createStandingInstructions } from "../pm-overview.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mountIsland } from "../react/islands.js";
+import { capturePresses } from "./fixtures/pointer.mjs";
 
 const A = "aaaaaaaaaaaaaaaa";
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
@@ -148,6 +149,11 @@ test("a press in a list shows what it did, also while work goes on", async () =>
   root.querySelector("[data-side-task]").click();
   assert.equal(await slid("running", "waiting"), true, "what the person pressed");
   assert.equal(await slid("waiting", "running"), false, "one press, one movement");
+  const key = name => { const event = new window.Event("keydown", { bubbles: true }); event.key = name; root.querySelector("[data-side-task]").dispatchEvent(event); };
+  key("a");
+  assert.equal(await slid("running", "waiting"), false, "writing asks for nothing");
+  key("Enter");
+  assert.equal(await slid("waiting", "running"), true, "what the person sent with a key");
 });
 
 test("what stands under a rule that was removed takes its place, in every group", async () => {
@@ -177,6 +183,39 @@ test("what stands under a rule that was removed takes its place, in every group"
     [["Rule m", "translateY(40px)"], ["Rule g", "translateY(40px)"], [undefined, "translateY(40px)"]]);
 });
 
+for (const [way, options] of [["that slide", {}], ["that are there at once", { reduced: true }]]) {
+  test(`a double press on Remove removes one rule, with rows ${way}`, async t => {
+    const { root } = page(options), press = capturePresses(window, t), replies = createUiStateStore(null), sent = [];
+    const release = createStandingInstructions({ replies, send: message => { sent.push(message); } }).mount(root);
+    island = { unmount: release };
+    const rules = ["a", "b", "c"].map(id => ({ id, rule: "never", text: `Rule ${id}`, added_at: "2026-12-26T01:00:00Z", in_settings: true }));
+    const answer = async items => {
+      replies.update(() => ({ kind: "standing_instructions", request_id: sent.at(-1).request_id,
+        lists: [{ scope: "every_project", items }, { scope: "overall_pm", items: [] }, { scope: "project", items: [] }] }));
+      await settle();
+    };
+    const remove = async (id, detail) => {
+      press(root.querySelector(`[aria-label="Remove: Rule ${id}"]`), { detail });
+      await settle();
+    };
+    await answer(rules);
+    const read = sent.length;
+    await remove("a", 1);
+    assert.equal(sent.length, read + 1);
+    wait(0.1);
+    await answer(rules.slice(1));
+    wait(0.2);
+    await remove("b", 2);
+    assert.equal(sent.length, read + 1, "the next rule stays");
+    await remove("b", 0);
+    assert.equal(sent.length, read + 2, "a key waits for nothing");
+    await answer(rules.slice(2));
+    wait(0.5);
+    await remove("c", 1);
+    assert.equal(sent.length, read + 3, "a new press counts");
+  });
+}
+
 test("the mark of a choice starts where the one before stood", async () => {
   const { root, moves } = page();
   const store = createUiStateStore({ preference: "auto", effective: "light" });
@@ -200,4 +239,11 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
   assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.rolling__digit, \.copy-mark__done \{ animation: none; \}/);
   assert.match(css, /\.progress-ring\[data-at-once\] \.progress-ring__fill, \.op-usage-bar__fill\[data-at-once\] \{ transition: none; \}/);
   assert.match(rule(".progress-ring__fill"), /transition: stroke-dashoffset var\(--motion-slow\)/);
+});
+
+test("less motion reaches both themes, and a row on its way takes no press", () => {
+  const read = name => readFileSync(new URL(`../styles/${name}.css`, import.meta.url), "utf8");
+  // The themes name the durations on :root[data-theme], so a plain :root would lose to them.
+  assert.match(read("tokens"), /prefers-reduced-motion: reduce\) \{\s*:root\[data-theme\] \{\s*--motion-fast: 0ms;/);
+  assert.match(read("components"), /\[data-moving\] \{ pointer-events: none; \}/);
 });

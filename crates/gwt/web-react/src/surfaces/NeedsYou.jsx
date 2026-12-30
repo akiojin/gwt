@@ -253,7 +253,7 @@ export function NeedsYou({ view, actions }) {
   const cards = list => list.map(card => <Card key={card.id} card={card} busy={busy} inProject={inProject} asked={card.id === view.openDecision} actions={actions} />);
   const Title = inProject ? "h2" : "h1";
   return (
-    <MovingRows as="section" order={ORDER.map(part => needs[part].map(row => row.id).join()).join("|")} scene={needs.find.words} items={ROWS} className="needs-you" data-home aria-label={COPY.title}>
+    <MovingRows steady as="section" order={ORDER.map(part => needs[part].map(row => row.id).join()).join("|")} scene={needs.find.words} items={ROWS} className="needs-you" data-home aria-label={COPY.title}>
       <header className="needs-you__head">
         {inProject ? null : <a className="text-button" href="/">{COPY.back}</a>}
         <Title className={inProject ? "task-mark__label" : undefined}>{COPY.title}</Title>

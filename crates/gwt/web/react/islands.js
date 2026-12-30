@@ -1004,26 +1004,34 @@ module.exports = __toCommonJS(MovingRows_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_motion = require("src/hosts/motion.js");
-const ASKED_MS = 2e3;
+var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 class MovingRows extends import_react.Component {
   list = (0, import_react.createRef)();
   pressed = -Infinity;
   getSnapshotBeforeUpdate(before) {
     const { order, scene, items } = this.props, list = this.list.current;
     if (before.order === order || before.scene !== scene) return null;
-    const asked = performance.now() - this.pressed < ASKED_MS;
+    const asked = performance.now() - this.pressed < import_useSteadyPress.ASKED_MS;
     this.pressed = -Infinity;
     return (asked ? import_motion.mayMove : import_motion.mayShowChange)(list?.ownerDocument?.defaultView) ? (0, import_motion.placesOf)(list, items) : null;
   }
-  componentDidUpdate(_props, _state, places) {
+  componentDidUpdate(before, _state, places) {
+    if (this.props.steady && before.order !== this.props.order) (0, import_useSteadyPress.rowsChanged)();
     if (places) (0, import_motion.slideFrom)(this.list.current, places, this.props.items);
   }
   press = () => {
     this.pressed = performance.now();
   };
+  click = (event) => {
+    if (!this.props.steady || !(0, import_useSteadyPress.steadyPress)(event)) this.press();
+  };
+  // An answer of one's own words is sent with a key, and no button is pressed.
+  key = (event) => {
+    if (event.key === "Enter") this.press();
+  };
   render() {
-    const { order: _order, scene: _scene, items: _items, as: List = "div", ...rest } = this.props;
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, onClickCapture: this.press, onSubmitCapture: this.press, ...rest });
+    const { order: _order, scene: _scene, items: _items, steady: _steady, as: List = "div", ...rest } = this.props;
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, onClickCapture: this.click, onSubmitCapture: this.press, onKeyDownCapture: this.key, ...rest });
   }
 }
 });
@@ -2505,7 +2513,10 @@ const MOVE_MS = 260;
 const MOST_ROWS = 40;
 const moves = /* @__PURE__ */ new WeakMap();
 const rowsOf = (list, items) => [...(items ? list?.querySelectorAll(items) : list?.children) || []];
-const placesOf = (list, items) => new Map(rowsOf(list, items).map((row) => [row, row.getBoundingClientRect().top]));
+function placesOf(list, items) {
+  const rows = rowsOf(list, items);
+  return new Map(rows.length > MOST_ROWS ? [] : rows.map((row) => [row, row.getBoundingClientRect().top]));
+}
 function slideFrom(list, before, items) {
   const view = list.ownerDocument.defaultView;
   const rows = rowsOf(list, items);
@@ -3364,6 +3375,43 @@ function useSlidingMark(chosen, pseudo = "::before") {
     if (now && before && now !== before && before.isConnected) (0, import_motion.slideMark)(before, now, pseudo);
   });
   return list;
+}
+});
+
+define("src/hosts/useSteadyPress.js", (module, require) => {
+var useSteadyPress_exports = {};
+__export(useSteadyPress_exports, {
+  ASKED_MS: () => ASKED_MS,
+  rowsChanged: () => rowsChanged,
+  steadyPress: () => steadyPress,
+  useSteadyPress: () => useSteadyPress
+});
+module.exports = __toCommonJS(useSteadyPress_exports);
+var import_react = require("react");
+const ASKED_MS = 2e3;
+const TWICE_MS = 500, SAME_PLACE_PX = 24;
+const CONTROL = "button, a, summary, label, input, textarea, select";
+let last = null, changed = -Infinity;
+function meantForTheOneBefore({ clientX: x, clientY: y, detail, target }) {
+  const pressed = target.closest?.(CONTROL);
+  if (!detail || !pressed) return false;
+  const now = performance.now();
+  if (last && changed >= last.at && changed - last.at < ASKED_MS && now - changed < TWICE_MS && pressed !== last.pressed && Math.hypot(x - last.x, y - last.y) <= SAME_PLACE_PX) return true;
+  last = { at: now, x, y, pressed };
+  return false;
+}
+function steadyPress(event) {
+  if (!meantForTheOneBefore(event)) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+const rowsChanged = () => {
+  changed = performance.now();
+};
+function useSteadyPress(order) {
+  (0, import_react.useLayoutEffect)(rowsChanged, [order]);
+  return steadyPress;
 }
 });
 
@@ -7511,6 +7559,7 @@ var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
 var import_useFileDrop = require("src/hosts/useFileDrop.js");
+var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
@@ -8091,6 +8140,7 @@ function HomeConversation({ store, actions, drafts }) {
   const onDraftKeyDown = (event) => {
     if ((0, import_keys.sendsOnEnter)(event)) submit(event);
   };
+  const press = (0, import_useSteadyPress.useSteadyPress)(topics.map((topic) => topic.kind === "decision" ? topic.id : "").join(""));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-home", "data-home": true, "aria-label": COPY.conversation, ...drop, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-home__head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
@@ -8129,7 +8179,7 @@ function HomeConversation({ store, actions, drafts }) {
       ) : null
     ] }),
     view.present ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmPresent, { present: view.present }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, onClickCapture: press, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Message, { "data-home-greeting": true, avatar: view.pm.avatar, name: view.pm.name, words: view.loaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.greeting }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Loading, { label: view.greeting }), children: [
         view.guide ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__guide", children: ["github", "folder", "url"].map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-home__entry", "data-home-entry": id, onClick: () => actions.addProject(id), children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.guide[id].label }),
@@ -11624,7 +11674,7 @@ function NeedsYou({ view, actions }) {
   const { needs, busy, inProject } = view;
   const cards = (list) => list.map((card) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Card, { card, busy, inProject, asked: card.id === view.openDecision, actions }, card.id));
   const Title = inProject ? "h2" : "h1";
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { as: "section", order: ORDER.map((part) => needs[part].map((row) => row.id).join()).join("|"), scene: needs.find.words, items: ROWS, className: "needs-you", "data-home": true, "aria-label": COPY.title, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { steady: true, as: "section", order: ORDER.map((part) => needs[part].map((row) => row.id).join()).join("|"), scene: needs.find.words, items: ROWS, className: "needs-you", "data-home": true, "aria-label": COPY.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "needs-you__head", children: [
       inProject ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "text-button", href: "/", children: COPY.back }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Title, { className: inProject ? "task-mark__label" : void 0, children: COPY.title }),
@@ -17044,7 +17094,7 @@ function Rules({ state, scope, items, error, actions, openOther }) {
   const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).filter((item) => item.rule).length : 0;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-rules": scope, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Rules" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { order: items.map(({ item }) => item.id + item.rule).join(), items: ".rule-group > h4, [data-rule-id], .rule-add", className: "settings-card", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { steady: true, order: items.map(({ item }) => item.id + item.rule).join(), items: ".rule-group > h4, [data-rule-id], .rule-add", className: "settings-card", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
         project ? "What AI may do in this project." : "What AI may do in every project.",
         " The PM and the agents follow it from their next step on. Tell the PM a rule, and it asks you here in gwt to approve it.",
@@ -19235,6 +19285,7 @@ var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
 var import_useFileDrop = require("src/hosts/useFileDrop.js");
 var import_useSlidingMark = require("src/hosts/useSlidingMark.js");
+var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 var import_NeedsYou = require("src/surfaces/NeedsYou.jsx");
 var import_time_labels = require("src/surfaces/time-labels.js");
 const selectView = (view) => view;
@@ -19838,6 +19889,7 @@ function Conversation({ view, actions, askToStop }) {
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
+  const press = (0, import_useSteadyPress.useSteadyPress)([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
@@ -19850,6 +19902,7 @@ function Conversation({ view, actions, askToStop }) {
       "aria-label": `Conversation about ${view.title}`,
       tabIndex: 0,
       ref: list,
+      onClickCapture: press,
       onScroll: (event) => {
         const box = event.currentTarget;
         following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16;
@@ -19899,7 +19952,7 @@ function Conversation({ view, actions, askToStop }) {
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,
         view.answered && !view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { said: view.answered, actions }) : null,
         view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }) : null,
-        view.asking.map((asking) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentQuestion.AgentQuestion, { asking, actions }, asking.sessionId))
+        view.asking.map((asking) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AgentQuestion.AgentQuestion, { asking, actions }, `${asking.sessionId} ${asking.id}`))
       ]
     }
   );
