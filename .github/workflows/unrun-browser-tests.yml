@@ -12,17 +12,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: ime-old
-            specs: ''
-          - shard: ime-new
-            specs: ''
-          - shard: ime-first-letter
-            specs: ''
-          - shard: sign-in
-            specs: accounts-pool.spec.ts
-          - shard: ime-real
+          - shard: look-1
             specs: >-
-              terminal-input-continuity-live.spec.ts:12
+              project-supervisor-isolation.spec.ts:506 profile-env-grid.spec.ts:398:591 index-status.spec.ts:15 pm-settings-live.spec.ts:21 settings-issues-live.spec.ts:23 chrome.spec.ts:29:148 settings-autostart-live.spec.ts:91 update-drain-cta-live.spec.ts:352
+          - shard: look-2
+            specs: >-
+              exact-relaunch-live.spec.ts:1374 closed-owner-convergence-live.spec.ts issue-queue-launch-live.spec.ts:3662 pm-chat-live.spec.ts:142
+          - shard: look-3
+            specs: >-
+              pm-startup-responsiveness-live.spec.ts:18 pm-english-live.spec.ts issue-queue-launch-live.spec.ts:140:311:2701 pm-refresh-log-budget-live.spec.ts project-hub.spec.ts:13
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
     timeout-minutes: 107
@@ -83,6 +81,7 @@ jobs:
         if: ${{ !cancelled() && matrix.specs }}
         env:
           GWT_LIVE_SPEC_LIMIT_MS: '420000'
+          GWT_LIVE_SHOW_PAGE: '1'
         run: |
           dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs ${{ matrix.specs }} -- ${{ matrix.shard != 'sign-in' && '--project=chromium-dark' || '' }} --headed
         timeout-minutes: 75

@@ -27,7 +27,7 @@ function run(chosen, env, report) {
 }
 
 function* results(suite, path = []) {
-  for (const { title, line, tests } of suite.specs ?? []) for (const test of tests) yield { title: [...path, title].join(" › "), line, theme: test.projectName, status: test.status, skip: test.annotations.find(note => note.type === "skip")?.description, ms: test.results.reduce((sum, row) => sum + row.duration, 0), error: `${test.results.at(-1)?.error?.message ?? ""}\nline ${test.results.at(-1)?.error?.location?.line}` };
+  for (const { title, line, tests } of suite.specs ?? []) for (const test of tests) yield { title: [...path, title].join(" › "), line, theme: test.projectName, status: test.status, skip: test.annotations.find(note => note.type === "skip")?.description, ms: test.results.reduce((sum, row) => sum + row.duration, 0), page: test.results.at(-1)?.attachments?.find(file => file.name === "error-context")?.path, error: `${test.results.at(-1)?.error?.message ?? ""}\nline ${test.results.at(-1)?.error?.location?.line}` };
   for (const inner of suite.suites ?? []) yield* results(inner, [...path, inner.title]);
 }
 
@@ -73,6 +73,7 @@ for (const named of specs) {
     count[row.status] = (count[row.status] ?? 0) + 1;
     console.log(`${{ expected: "PASS", skipped: "SKIP", unexpected: "FAIL", flaky: "FLAKY" }[row.status]} ${row.line} ${row.theme.replace("chromium-", "")} ${(row.ms / 1000).toFixed(1)}s ${row.title.slice(0, 160)}${row.skip ? ` | ${row.skip}` : ""}`);
     if (row.status === "unexpected") console.log(plain(row.error ?? "").split("\n").filter(line => line.trim()).slice(0, 30).map(line => `    ${line.slice(0, 1800)}`).join("\n"));
+    if (row.status === "unexpected" && row.page && process.env.GWT_LIVE_SHOW_PAGE) console.log(readFileSync(row.page, "utf8").split("# Page snapshot").at(-1).split("\n").slice(0, 220).join("\n"));
   }
   if (rig) { if (trouble && existsSync(rig.at("gwt.log"))) console.log(readFileSync(rig.at("gwt.log"), "utf8").slice(-1500)); await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
 }
