@@ -129,6 +129,12 @@ function watching(rig) {
     told: words => rig.lines("typed.jsonl").filter(row => row.text === words).map(row => row.cwd),
     said: async (words, from = 0) => (await rig.all()).messages.slice(from).find(row => row.author === "pm" && !row.decision && words.test(row.text)),
     isClaimed: async () => (await rig.github()).issues.find(issue => issue.number === NUMBER).comments.some(row => /gwt-auto-improve:/.test(row.body) && /"status":\s*"active"/.test(row.body)),
+    // The last turn of the PM is over, and what was typed last had its turn.
+    pmRests() {
+      const typed = rig.lines("typed.jsonl").findLast(row => isPm(row.cwd));
+      const last = rig.lines("hooks.jsonl").findLast(row => row.session === typed?.session);
+      return last?.event === "Stop" && last.at > typed.at && Date.now() - Date.parse(last.at) > 1500 && typed;
+    },
     async asks() {
       await rig.tell(ASKED);
       await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
@@ -197,6 +203,10 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     // anyone signs in: its windows then have other ids.
     await step("an ended sign-in is one notice for each that it stops, and says what to do", async () => {
       const told = () => rig.notices().filter(row => row.category === "decision" || /reauthentication/.test(row.details));
+      // Not into the turn that the PM goes on with after the limit. It would be
+      // refused twice at once, and the question counts as an answer to the first
+      // notice, so gwt waits up to a minute until it shows the second.
+      await rig.until("the PM is through with its turn", () => rig.pmRests());
       rig.weather({ signedOut: true });
       rig.tell("How is it going?");
       await rig.until("the notices on the sign-in", () => told().length >= 2);
@@ -355,11 +365,15 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const question = await step("the agent starts and asks", () => rig.question());
     rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), in: "/.intake" } } });
     rig.answer(question);
+    // gwt closes the reviewer on its verdict, so what gwt keeps says that it took it.
+    await step("gwt takes the verdict", () => rig.until("the review has passed", () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8"))
+      .autonomous_records?.some(row => row.issue_number === NUMBER && row.review_passed), 300_000));
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.equal(second.first(isReviewer).length, 1);
     assert.deepEqual(second.starts(isAgent), [], "the agent at work met no limit");
-    const review = rig.lines("operations.jsonl").filter(row => row.operation === "scheduler.review_verdict");
-    assert.deepEqual(review.map(row => [row.ok, second.sessions(isReviewer).has(row.session)]), [[true, true]]);
+    const verdicts = file => rig.lines(file).filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [true]);
+    assert.ok(verdicts("operations.jsonl").every(row => row.ok));
   }));
 
   // The person's own "go on with the next account", at no limit at all.
@@ -390,13 +404,16 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const second = await step("the person adds a second account", () => signedInTwice(rig));
       await step("the PM makes a theme and one task", () => rig.asks());
       const question = await step("the agent starts and asks", () => rig.question());
+      // The limits come once gwt has told the PM of the agent, a minute after its
+      // last turn, and the PM has read it. A question that meets these words is
+      // gone when the machine goes down, and one asked after both accounts
+      // refused them is not taken until an account is free (#9703 solves this).
+      if (killed === "powerCut") await step("gwt has told the PM of the agent", () => rig.until("the PM is through with it", () => rig.pmRests()?.text?.startsWith("[gwt]"), 120_000));
       const soon = limitFor(100_000), late = limitFor(LONG);
-      let since = 0;
       const shown = () => rig.messages.findLast(said => said.kind === "terminal_status" && said.status === "waiting")?.detail ?? "";
       await step("it waits for the account that has room again first", async () => {
         // With its menu open, on both: the person is told all the same.
         const menu = !killed;
-        since = Date.now();
         rig.weather({ limits: { [FIRST]: { ...soon, menu }, [second.home]: { ...late, menu } } });
         rig.answer(question);
         await rig.until("the agent started on both", () => second.starts(isAgent).length === 1);
@@ -407,13 +424,6 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       });
       const HOW = "How is this project doing?";
       await step("the PM waits too, with a question it was asked", async () => {
-        // What gwt typed and the tool has not read yet is gone when the machine
-        // goes down. So this question waits until gwt's own words are through.
-        const woken = () => rig.lines("typed.jsonl").some(row => isPm(row.cwd) && row.text.startsWith("[gwt]") && Date.parse(row.at) > since);
-        if (killed === "powerCut") {
-          for (let look = 0; look < 15 && !woken(); look++) await sleep(1000);
-          if (woken()) await rig.until("the PM is refused by both", () => rig.lines("hooks.jsonl").some(row => row.event === "StopFailure" && second.sessions(isPm).has(row.session)), 60_000);
-        }
         await rig.takes(HOW);
         await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
         await sleep(3000);
