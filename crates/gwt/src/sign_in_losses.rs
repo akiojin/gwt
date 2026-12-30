@@ -85,10 +85,8 @@ fn known_tool(tool: &str) -> Option<&'static str> {
 fn written_at(tool: &str, home: &Path) -> Option<UtcTimestamp> {
     match tool {
         "claude" => {
-            let usual = gwt_core::paths::home_dir().map(|user| user.join(".claude"));
-            let own = (usual.as_deref() != Some(home)).then_some(home);
             let file_counts = crate::account_homes::claude_file_says(home) != Some(false);
-            gwt_core::usage::claude::sign_in_written_at(home, own, file_counts)
+            claude_written_at(home, file_counts)
         }
         "codex" => {
             let probe = crate::scheduler::ProviderAuthProbe {
@@ -104,6 +102,12 @@ fn written_at(tool: &str, home: &Path) -> Option<UtcTimestamp> {
         "grok" => gwt_core::usage::codex::auth_modified_at(home),
         _ => None,
     }
+}
+
+fn claude_written_at(home: &Path, file_counts: bool) -> Option<UtcTimestamp> {
+    let usual = gwt_core::paths::home_dir().map(|user| user.join(".claude"));
+    let own = (usual.as_deref() != Some(home)).then_some(home);
+    gwt_core::usage::claude::sign_in_written_at(home, own, file_counts)
 }
 
 /// The credential home `session` runs on, or `None` when what its maker says
@@ -211,9 +215,14 @@ pub fn is_back(lost: &LostSignIn) -> bool {
         return false;
     };
     let later = |time: Option<UtcTimestamp>| time.is_some_and(|time| time > since);
-    let written = later(written_at(&lost.tool, &lost.home));
-    // Claude Code also writes its file when it drops a sign-in.
-    (written && (lost.tool != "claude" || crate::account_homes::claude_file_is_known(&lost.home)))
+    // Claude Code also writes its file when it drops a sign-in, so one answer
+    // about the file decides, and while there is none nothing is back.
+    let written = match lost.tool.as_str() {
+        "claude" => crate::account_homes::claude_file_settled(&lost.home)
+            .and_then(|file_counts| claude_written_at(&lost.home, file_counts)),
+        tool => written_at(tool, &lost.home),
+    };
+    later(written)
         || read()
             .iter()
             .filter(|loss| loss.is_of(&lost.tool, &lost.home))

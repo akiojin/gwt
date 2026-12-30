@@ -409,7 +409,11 @@ pub(crate) fn claude_file_says(home: &Path) -> Option<bool> {
 #[cfg(test)]
 pub(crate) fn claude_said(home: &Path, answer: &str) {
     let answer = serde_json::from_str(answer).unwrap();
-    note_claude_file(home, claude_file(home).unwrap(), &answer);
+    let file = claude_file(home);
+    if let Some(file) = file {
+        note_claude_file(home, file, &answer);
+    }
+    note_claude_billing(home.to_path_buf(), file, &answer);
 }
 
 #[cfg(test)]
@@ -417,18 +421,19 @@ pub(crate) fn claude_said_nothing(home: &Path) {
     note_claude_silence(home, claude_file(home).unwrap());
 }
 
-/// Whether what Claude Code's file is needs no more asking. While it does, it
-/// is asked in the background, for whoever looks next. Where Claude Code gives
-/// no answer the files decide, so that a person who signed in again is not
-/// asked for it for ever.
-pub(crate) fn claude_file_is_known(home: &Path) -> bool {
-    let known = claude_file_says(home).is_some();
-    if !known {
+/// Whether the file there holds a sign-in, or `None` while that needs asking:
+/// Claude Code is asked in the background, for whoever looks next. Where it
+/// gives no answer the files decide, so that a person who signed in again is
+/// not asked for it for ever.
+pub(crate) fn claude_file_settled(home: &Path) -> Option<bool> {
+    let says = claude_file_says(home);
+    if says.is_none() {
         let usual = usual_home("claude").is_some_and(|usual| usual == home);
         ask_claude_in_the_background((!usual).then_some(home), home);
-        return claude_was_silent(home).is_some() && claude_file_looks_signed_in(home);
+        return (claude_was_silent(home).is_some() && claude_file_looks_signed_in(home))
+            .then_some(true);
     }
-    known
+    says
 }
 
 /// What the files show where Claude Code cannot be asked: it has a sign-in
@@ -569,8 +574,10 @@ fn read_json(path: &Path) -> Option<Value> {
 
 /// What `claude auth status` said about a home without a sign-in file, which
 /// is how macOS keeps one, and when. It is asked where a sign-in is looked
-/// for, never here: this is read for every waiting task.
-static CLAUDE_SAID_BILLED: Mutex<BTreeMap<PathBuf, (bool, Instant)>> = Mutex::new(BTreeMap::new());
+/// for, never here: this is read for every waiting task. An answer is about the
+/// file that was there, so it says nothing once that file is another one.
+static CLAUDE_SAID_BILLED: Mutex<BTreeMap<PathBuf, SaidBilled>> = Mutex::new(BTreeMap::new());
+type SaidBilled = (Option<ClaudeFile>, bool, Instant);
 
 /// An answer this old is asked for again before a launch goes by it.
 const CLAUDE_SAID_IS_FRESH: Duration = Duration::from_secs(60);
@@ -578,10 +585,27 @@ const CLAUDE_SAID_IS_FRESH: Duration = Duration::from_secs(60);
 const CLAUDE_ASKED_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 fn claude_said_billed(used: &Path) -> Option<(bool, Instant)> {
+    let file = claude_file(used);
     let said = CLAUDE_SAID_BILLED
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    said.get(used).copied()
+    said.get(used)
+        .filter(|(of, ..)| *of == file)
+        .map(|(_, billed, at)| (*billed, *at))
+}
+
+/// Keep how the sign-in that was there with `file` is paid for. One that is
+/// gone leaves nothing to go by.
+fn note_claude_billing(used: PathBuf, file: Option<ClaudeFile>, said: &Value) {
+    let mut all = CLAUDE_SAID_BILLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if said["loggedIn"] == true {
+        let billed = crate::setup_checks::claude_billed_by(said).is_some();
+        all.insert(used, (file, billed, Instant::now()));
+    } else {
+        all.remove(&used);
+    }
 }
 
 /// Ask Claude Code how this account is paid for, where no file says so. Run it
@@ -809,20 +833,7 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> Option
     if let Some(file) = file {
         note_claude_file(&asked, file, &body);
     }
-    if signed_in {
-        if let Some(used) = home.map(Path::to_path_buf).or_else(|| usual_home("claude")) {
-            CLAUDE_SAID_BILLED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    used,
-                    (
-                        crate::setup_checks::claude_billed_by(&body).is_some(),
-                        Instant::now(),
-                    ),
-                );
-        }
-    }
+    note_claude_billing(asked, file, &body);
     Some(signed_in)
 }
 
@@ -2278,8 +2289,18 @@ mod tests {
         assert!(!with(&[]));
         fs::write(home.path().join(".claude.json"), "{}").unwrap();
         assert!(!with(&key));
+        // The answer was about the file that was there, not about the next one.
+        fs::write(own.join(".credentials.json"), "written again").unwrap();
+        assert!(with(&key), "nobody said that this one is a plan");
+        claude_said(&own, r#"{"loggedIn":false}"#);
+        assert!(with(&key));
         fs::remove_file(own.join(".credentials.json")).unwrap();
         assert!(with(&key), "there is nothing else to sign in with");
+        // Without a file, as macOS keeps one, a sign-out ends the answer.
+        claude_said(&own, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        assert!(!with(&key));
+        claude_said(&own, r#"{"loggedIn":false}"#);
+        assert!(with(&key), "the plan is signed out");
     }
 
     #[test]
