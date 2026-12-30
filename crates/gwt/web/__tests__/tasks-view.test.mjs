@@ -15,9 +15,20 @@ test("tasks stand under their theme, and the theme with the most urgent task com
     tasks: [task(1, "queued", { position: 1 }), task(2, "active"), task(3, "needs"), task(4), task(10), task(20), task(30)],
   });
   assert.deepEqual(sections.map(section => [section.title, numbers(section.rows), section.folded]),
-    [["Theme 20", [3], false], ["Theme 10", [2, 1], false], ["Theme 30", [], true], ["No theme", [4], false]],
+    [["Theme 20", [3], false], ["Theme 10", [2, 1], false], ["Theme 30", [], true], ["Tasks without a theme", [4], false]],
     "a theme's own issue is no task, a finished theme is folded, and tasks without a theme come last");
   assert.deepEqual(filters.map(({ label, count }) => [label, count]), [["All", 4], ["Active", 2], ["Queued", 1], ["Not queued", 1], ["Finished", null]]);
+});
+
+// FR-063: a heading says what its theme is for, and a theme is no task even
+// before the themes are read.
+test("a theme's heading carries its purpose, and a marked theme is never a row", () => {
+  const { sections } = tasksView({ themes: [theme(10, [1], { purpose: "Orders arrive sooner.\nMore words." }), theme(20, [])], tasks: [task(1), task(2)] });
+  assert.deepEqual(sections.map(({ number, purpose, empty }) => [number, purpose, empty]),
+    [[10, "Orders arrive sooner.", ""], [20, "", "The PM is planning this theme. Its tasks appear here."], [null, "", ""]]);
+  const unread = tasksView({ tasks: [task(1), task(10, "backlog", { theme: true })] });
+  assert.deepEqual([numbers(unread.sections[0].rows), unread.filters[0].count], [[1], 1]);
+  assert.deepEqual(numbers(tasksView({ tasks: [task(10, "backlog", { theme: true }), task(1)], query: "x" }).list.rows), [1]);
 });
 
 // theme-management FR-020: a theme that ended keeps its tasks together, folded

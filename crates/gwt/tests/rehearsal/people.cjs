@@ -63,9 +63,8 @@ async function part(api, text, takesOver = false) {
     const now = await api.gwtd("scheduler.status");
     const words = `${path.basename(await origin(api), ".git")}: ${now.queue?.length ? "work waits" : "nothing waits"}, and I changed nothing.`;
     if (api.reports) await api.gwtd("pm.summary.set", { text: words });
-    // Only a turn that the person's own words began may record them, and not one
-    // of gwt that they were typed into.
-    if (!takesOver && !/^(\[gwt|\$gwt-pm)/.test(api.began)) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
+    // Words taken over from before stand in another session, which recorded them.
+    if (!takesOver) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
     api.question = true;
     api.say(words);
     return;

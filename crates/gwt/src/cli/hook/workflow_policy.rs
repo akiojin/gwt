@@ -553,6 +553,16 @@ fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, H
                     && normalized.ends_with(&format!("/{name}")))
         })
     });
+    let targets_audits = paths.iter().any(|path| {
+        let normalized = path.replace('\\', "/").to_lowercase();
+        normalized.contains("/.gwt/projects/") && normalized.contains("/project-state/pm-audit")
+    });
+    if targets_audits {
+        return Ok(HookOutput::pre_tool_use_permission(
+            "Nobody changes the record of an audit",
+            "This file holds what an audit of the Project Manager found and what became of it (SPEC pm/pm-evaluation-and-audit FR-023). It only grows, and gwt shows when it was changed. Read it with `pm.audit.read`; the registered PM answers a finding with `pm.audit.reply`.",
+        ));
+    }
     if !targets_trusted_state {
         return Ok(HookOutput::Silent);
     }
@@ -1906,6 +1916,9 @@ mod tests {
             "C:\\Users\\u\\.gwt\\projects\\abc123\\trusted\\0011223344556677\\verification-run.json",
             "C:/Users/u/.GWT/Projects/abc123/Trusted/0011223344556677/EXECUTION-CONTROL.JSON",
             "E:/work/repo/.GWT/Skill-State/Verification-Plan.json",
+            // What an audit of the Project Manager found.
+            "/Users/u/.gwt/projects/abc123/project-state/pm-audit.jsonl",
+            "C:\\Users\\u\\.gwt\\projects\\abc123\\Project-State\\PM-audit-head.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Write".to_string()),
