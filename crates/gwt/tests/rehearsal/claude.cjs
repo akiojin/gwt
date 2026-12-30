@@ -111,7 +111,7 @@ const spoke = (content, more = {}) => record("assistant", { message: { id: `msg_
 const heard = (content, more = {}) => record("user", { message: { role: "user", content }, ...more });
 
 // --------------------------------------------------------------------- terminal
-let typed = "", busy = false, drawn = 0, limited = null;
+let typed = "", busy = false, drawn = 0, limited = null, limitedAt = 0;
 const width = () => process.stdout.columns || 100;
 function clear() { if (drawn) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`); drawn = 0; }
 // What 2.1.358 asks at a limit in place of its input line, with credits for money.
@@ -276,7 +276,7 @@ async function turn(text) {
         busy = false; draw(); return;
       }
       spoke([{ type: "text", text: error.message }], { isApiErrorMessage: true, error: limit ? "rate_limit" : "authentication_failed", ...(limit ? {} : { apiErrorStatus: 401 }) });
-      limited = limit ?? null;
+      limited = limit ?? null; limitedAt = Date.now();
       print(limit && weather().menu ? `  ⎿  ${error.message}` : limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
       if (limit && until) setTimeout(goOn, until - Date.now()).unref();
       const cause = limit ? "rate_limit" : "authentication_failed";
@@ -309,7 +309,14 @@ function submit() {
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
 function input(chunk) {
-  if (limited && weather().menu) return log("chosen.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  if (limited && weather().menu) {
+    // The real menu (2.1.358) takes keys and drops a paste, digits and all. One
+    // can meet it in the moment before gwt has read that the menu is open. Any
+    // later one is typed into an open menu, which gwt never does.
+    const crossed = Date.now() - limitedAt < 2000;
+    const keys = crossed ? chunk.replace(/\x1b\[200~[^]*?\x1b\[201~/g, "") : chunk;
+    return log(keys ? "chosen.jsonl" : "dropped.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  }
   let text = held + chunk; held = "";
   while (text) {
     if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
