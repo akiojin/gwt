@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { buildRegistry, checkBindings, impactOf, lookupFile, verifyRegistry } from "./spec-bindings.mjs";
-import { definedCriterion } from "./validate-specs.mjs";
+import { definedCriterion } from "./spec-file.mjs";
 
 const HEADINGS = ["目的と対象範囲", "対象外", "用語", "振る舞い", "機能要件", "受け入れ基準", "非機能要件", "依存仕様", "変更履歴"];
 

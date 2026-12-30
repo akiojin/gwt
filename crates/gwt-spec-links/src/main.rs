@@ -4,16 +4,17 @@
 //! gwt-spec-links check --base <rev> [--rev <rev>] [--text-env <VAR>] [--annotate]
 //! gwt-spec-links of <file | spec ID> [--rev <rev>]
 //! gwt-spec-links similar <file>
+//! gwt-spec-links convert <file.md> ...
 //! ```
 //!
 //! `check` only tells (spec-management FR-047): it ends with 0 whatever it
 //! finds, and with 2 when a commit cannot be read.
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use gwt_spec_links::{
     change::{judge, Report},
-    id_of_path, named_in_prose, Role, Statement,
+    id_of_path, named_in_prose, spec_name, to_json, words, Role, Statement,
 };
 
 mod repository;
@@ -76,12 +77,26 @@ fn run(arguments: &[String]) -> Result<String, String> {
             let own = id_of_path(subject).unwrap_or_default();
             Ok(snapshot
                 .corpus
-                .nearest(&text, own, 5)
+                .nearest(&words(subject, &text), own, 5)
                 .iter()
                 .map(|found| format!("{:.2} {} {}\n", found.score, found.path, found.title))
                 .collect())
         }
-        _ => Err("use check, of or similar; see the head of main.rs".to_string()),
+        Some("convert") if !subject.is_empty() => {
+            let mut out = String::new();
+            for path in arguments.iter().skip(1) {
+                let text = std::fs::read_to_string(root.join(path))
+                    .map_err(|error| format!("{path}: {error}"))?;
+                let json = to_json(path, &text).map_err(|error| format!("{path}: {error}"))?;
+                let to = format!("{}.json", spec_name(path));
+                std::fs::File::create_new(root.join(&to))
+                    .and_then(|mut file| file.write_all(json.as_bytes()))
+                    .map_err(|error| format!("{to}: {error}"))?;
+                out.push_str(&format!("{to}\n"));
+            }
+            Ok(out)
+        }
+        _ => Err("use check, of, similar or convert; see the head of main.rs".to_string()),
     }
 }
 

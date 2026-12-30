@@ -1927,6 +1927,7 @@ dependencies = [
 name = "gwt-spec-links"
 version = "9.187.0"
 dependencies = [
+ "serde_json",
  "tempfile",
 ]
 

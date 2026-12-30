@@ -6,7 +6,7 @@ name: Spec version notice
 on:
   push:
     branches: [develop]
-    paths: ["specs/**.md"]
+    paths: ["specs/**.md", "specs/*/*.json"]
 
 # Each push looks at its own changes, so none is dropped; only re-runs of one
 # push wait for each other, so that each sees the notices of the one before.
