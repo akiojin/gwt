@@ -609,9 +609,10 @@ fn it_is_time_once_a_day_and_once_before_each_release() {
 #[test]
 fn a_second_audit_does_not_start_beside_the_first() {
     let Fixture { repo, .. } = &fixture();
-    let first = only_one().unwrap();
-    assert!(first.is_some());
+    let first = only_one().unwrap().unwrap();
     assert_eq!(run(repo, Why::Asked).unwrap(), Outcome::Busy);
+    // As a program holds it while gwt starts it.
+    let _copy = first.0.try_clone().unwrap();
     drop(first);
     assert_eq!(run(repo, Why::Asked).unwrap(), Outcome::NothingNew);
 }
