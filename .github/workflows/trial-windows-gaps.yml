@@ -1,0 +1,68 @@
+name: Trial of the Windows gaps
+on:
+  push:
+    branches: [bridge/trial-windows-gaps]
+permissions:
+  contents: read
+concurrency:
+  group: trial-windows-gaps
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+defaults:
+  run:
+    shell: bash
+jobs:
+  lib:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: {save-if: false, shared-key: windows-workspace}
+        continue-on-error: true
+      - run: node scripts/ci-windows-tests.mjs build default-lib
+      - run: |
+          t=scripts/trial-windows-gaps.sh
+          bash $t run-lib gwt-agent lib gwt_agent ALL
+          bash $t run-lib gwt-terminal lib gwt_terminal ALL
+          bash $t run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: managed_assets:: agent_maintenance:: pm_registry:: session_finalizer:: persistence:: account_homes:: account_switch:: project_runtime::owner:: project_runtime:: execution_environments:: index_worker:: pm_conversation:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: runtime_support:: cli::open:: cli::hook::runtime_state cli::execution_state:: agent_registry:: scheduler_worker:: monitor_duplicate_runtime:: project_work_events:: machine_settings:: first_run_setup:: setup_checks:: cli::pane:: environment_choice:: cli::diagnostics:: session_inventory:: issue_cache:: daemon_runtime:: launch_wizard:: mobile_connection:: mobile_host:: work_results:: cli::hook:: cli::daemon:: start_work:: usage_collection:: perf:: agents_migration:: themes::
+  bin:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: {save-if: false, shared-key: windows-workspace}
+        continue-on-error: true
+      - run: node scripts/ci-windows-tests.mjs build default-runtime
+      - run: |
+          t=scripts/trial-windows-gaps.sh
+          bash $t run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::native_project_picker:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::workspace_watcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: native_app embedded_server:: tests::powershell app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::managed_launch_tests:: app_runtime::tests::startup_status_tests:: app_runtime::tests::pane_control_tests:: app_runtime::tests::workspace_watcher_tests:: app_runtime::tests::window_expiry_startup_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::launch_stage_tests:: app_runtime::tests::frontend_launch_tests::
+          bash $t run-runtime gwt test runtime_tests ALL
+          bash $t run-runtime gwt test hook_contracts ALL
+          bash $t run-runtime gwt test coordination_tests ALL
+          bash $t run-runtime gwt test cli_contracts ALL
+  crates:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: {save-if: false, shared-key: windows-workspace}
+        continue-on-error: true
+      - run: |
+          for p in gwt-config gwt-records gwt-git gwt-skills gwt-docker gwt-github gwt-lanes gwt-decisions gwt-clipboard; do
+            s=$(date +%s); cargo test -p $p --no-run > b.log 2>&1; b=$(( $(date +%s) - s )); s=$(date +%s)
+            timeout 900 cargo test -p $p --no-fail-fast > out.log 2>&1; rc=$?
+            echo "GAP $p build=${b}s run=$(( $(date +%s) - s ))s rc=$rc $(grep -E '^test result' out.log | tr '\n' '|')"
+            if [ $rc -ne 0 ]; then grep -E '\.\.\. FAILED|panicked|^error' -A3 out.log | cut -c1-500 | head -60; fi
+          done
+          exit 0
