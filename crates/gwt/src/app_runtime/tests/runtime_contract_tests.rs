@@ -695,6 +695,40 @@ fn words_sent_while_gwt_types_wait_for_it() {
     );
 }
 
+/// Words that wait do not go into a question that opens meanwhile, and neither
+/// does a key that was pressed before anyone saw it.
+#[test]
+fn words_that_wait_do_not_answer_a_question() {
+    const QUESTION: &str = "\x1b[2J\x1b[HDo you want to proceed?\r\n\u{276f} 1. Yes\r\n  2. Yes, and don't ask again\r\n  3. No\r\n\r\nEnter to confirm \u{b7} Esc to cancel";
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let notice = probe.pty.reserve_input_transaction().unwrap();
+    let pane = probe.pane.clone();
+    let typing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        pane.lock().unwrap().process_bytes(QUESTION.as_bytes());
+        std::thread::sleep(Duration::from_millis(200));
+        drop(notice);
+    });
+    let before = probe.pty.ordinary_input_revision();
+    runtime.pane_send_input_to_window_events("home".into(), &id, "How is it going?\r", None);
+    runtime.terminal_input_events(&id, "\r");
+    let events = drain_browser_owner_input(&mut runtime);
+    typing.join().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::PaneSendResult { ok: false, error: Some(error), .. }
+                if error.contains("began to ask a question"))),
+        "{events:?}"
+    );
+    assert_eq!(
+        probe.pty.ordinary_input_revision(),
+        before,
+        "nothing written"
+    );
+}
+
 #[test]
 fn browser_terminal_input_discards_the_tail_when_next_worker_cannot_start() {
     let temp = tempdir().unwrap();
