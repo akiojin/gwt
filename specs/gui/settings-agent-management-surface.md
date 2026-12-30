@@ -64,7 +64,7 @@ SPEC-1921（エージェント管理）の Launch Settings 撤去 Amendment に�
 - **FR-008**: インストール／更新はツール管理だけに置く（アカウント画面には置かない）。「本体（CLI）をこの端末に入れる操作」でありアカウントの追加とは別、という説明はツール管理側に集約する。アカウントの行に出す内容は specs/usage/multi-account-pool-proxy.md が持つ。（#7007 項目45）（読み替え、2026-12-26 に明記：「アカウント画面」は、端末の設定のアカウントの一覧と読む。後継は specs/core/tools-and-accounts.md の FR-025。削除せず明記して残す）
 - **FR-009**: ツールの更新画面のタイトルは「更新 — ＜ツール名＞」の形に統一する（例：「更新 — Codex」）。（#7007 項目140 の分解単位 (f)）（読み替え、2026-12-26 に明記：ツールの更新は、別の窓ではなく、設定のツールの行の中で行う。削除せず明記して残す）
 - **FR-010**: ツール種別に ZCode を追加する（Z.ai／GLM 用の公式ハーネス。デスクトップアプリが本線で、CLI／TUI もある）。ツール管理の対象にも含める。前提の修正として、GLM Coding Plan がアカウント（契約）であり、ZCode でも Claude Code／Codex／OpenCode 等でも使える形とする（「Z.ai は専用ツールが無く、アカウントは1つ」という旧整理は置き換える）。（#7007 項目86）
-- **FR-011**: ツール種別に Qwen Code と Muse Code を追加し、種別は合計11種とする（Muse Code の詳細は specs/core/muse-code-agent-alignment.md。2026-12-09 のオーナー決定。Qwen Code と ZCode の導入と起動の詳細は specs/core/qwen-code-and-zcode-alignment.md）。Qwen は OAuth 型（Qwen Plus／Pro サブスクリプション契約者向け）と APIキー型（Alibaba Cloud Model Studio の Coding Plan）の両方の経路を持つ。アカウントプールの対象の扱いは項目92・222の確定形に従い、プール対象からは外す（specs/usage/multi-account-pool-proxy.md FR-020）。認証・課金の実態の詳細は同仕様の「資格情報の保持」が持つ。（#7007 項目87）（2026-12-29 のオーナー決定で一部置き換え：種別は 7 つとし、Qwen Code、Hermes Agent、OpenClaw、OpenCode を外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **FR-011**: ツール種別に Qwen Code と Muse Code を追加し、種別は合計11種とする（Muse Code の詳細は specs/core/muse-code-agent-alignment.md。2026-12-09 のオーナー決定。Qwen Code と ZCode の導入と起動の詳細は specs/core/qwen-code-and-zcode-alignment.md）。Qwen は OAuth 型（Qwen Plus／Pro サブスクリプション契約者向け）と APIキー型（Alibaba Cloud Model Studio の Coding Plan）の両方の経路を持つ。アカウントプールの対象の扱いは項目92・222の確定形に従い、プール対象からは外す（specs/usage/multi-account-pool-proxy.md FR-020）。認証・課金の実態の詳細は同仕様の「資格情報の保持」が持つ。（#7007 項目87）（2026-12-30 のオーナー決定で一部置き換え：種別は 7 つとし、Qwen Code、Hermes Agent、OpenClaw、OpenCode を外した。後継は specs/core/tools-and-accounts.md の FR-043）
 - **FR-012**: ZCode はセット型として扱う（他のセット型 CLI と同じく、バージョン固定を前提とする）。項目86が残した ZCode の駆動方式の未決は、本項目で解消する。（#7007 項目177）
 
 ## 受け入れ基準
@@ -83,7 +83,7 @@ SPEC-1921（エージェント管理）の Launch Settings 撤去 Amendment に�
 
 - **AC-010**: 画面名・導線ラベルが「アカウント」と「ツール管理」に切り分けられ、インストール／更新はツール管理にだけあり、アカウント画面には無い（検証方法：両画面の表示確認）（#7007 項目45）。（一部置き換え、2026-12-25 に明記：画面に「アカウント」の言葉を出さず、アカウントだけの画面も持たない。言葉は「ツール」と「実行環境」の 2 つにする（オーナー決定 2026-12-25）。後継は specs/gui/agents-and-environments-screens.md FR-001。インストールと更新がツールの側にだけあることは有効。削除せず明記して残す）
 - **AC-011**: ツールの更新画面のタイトルが「更新 — Codex」の形に統一されている（検証方法：更新画面の表示確認）（#7007 項目140 の分解単位 (f)）。（廃止、2026-12-27 に明記：ツールの更新だけの画面は無く、更新は設定のツールの行の中で行う。FR-009）
-- **AC-012**: ツール管理の一覧に ZCode、Qwen Code、Muse Code が含まれ、ツール種別が合計11種になっている（検証方法：ツール管理の一覧の表示確認）（#7007 項目86・87）。（2026-12-29 のオーナー決定で一部置き換え：種別は 7 つとし、Qwen Code、Hermes Agent、OpenClaw、OpenCode を外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **AC-012**: ツール管理の一覧に ZCode、Qwen Code、Muse Code が含まれ、ツール種別が合計11種になっている（検証方法：ツール管理の一覧の表示確認）（#7007 項目86・87）。（2026-12-30 のオーナー決定で一部置き換え：種別は 7 つとし、Qwen Code、Hermes Agent、OpenClaw、OpenCode を外した。後継は specs/core/tools-and-accounts.md の FR-043）
 - **AC-013**: ZCode がセット型として扱われ、バージョン固定を前提に管理される（検証方法：ツール管理での ZCode の表示・更新挙動の確認）（#7007 項目177）。
 
 ## 非機能要件
@@ -106,7 +106,7 @@ SPEC-1921（エージェント管理）の Launch Settings 撤去 Amendment に�
 
 ## 変更履歴
 
-- v8 r1（2026-12-29、オーナー決定 2026-12-29）：意味変更。種別を 7 つとする置き換えを明記した（FR-011・AC-012）。
+- v8 r1（2026-12-30、オーナー決定 2026-12-30）：意味変更。種別を 7 つとする置き換えを明記した（FR-011・AC-012）。
 - v6 r1（2026-12-25、#7007、#8149）：意味変更。ツールを入れる前に示すことを、FR-003 に反映した。
 - v5 r1（2026-12-25、#7007）：意味変更。「アカウント」の画面と呼び名が無くなったことを、FR-007・AC-010 に明記した。元の文面は変えていない。
 - v4 r1（2026-12-25、#5017）：意味変更。FR-004 に、npm 以外の方法で入れたツールを npm で上書きしないことを足した。
