@@ -471,13 +471,15 @@ struct PtyInputState {
     unsent_user_input: bool,
     /// A person pressed a key that can bring earlier words back into the input
     /// line, and neither sent nor cleared it since.
-    may_have_recalled: bool,
+    may_have_recalled: Arc<AtomicBool>,
     /// The last key was a backslash, which makes a new line of the next Enter.
     after_backslash: bool,
-    /// The screen asks to choose one of its numbered rows.
+    /// The screen asked to choose one of its numbered rows at the last key.
     choice_open: bool,
     /// The same in any tool, whatever marks its row, as of the last key.
     menu_open: bool,
+    /// The same for a menu without numbers.
+    points_at_a_choice: bool,
     raw_framing: RawInputFraming,
 }
 
@@ -791,10 +793,16 @@ pub struct PtyHandle {
     /// The text that gwt typed last, for the Enter after it.
     typed_text: Mutex<TypedText>,
     awaits_typed_text: AtomicBool,
-    /// Apart from `input_state`, which a protected write may hold.
+    /// Apart from `input_state`, which a protected write may hold: whoever
+    /// reads the screen must never wait for it.
     menu_open: AtomicBool,
+    choice_open: AtomicBool,
     /// Whether the lowest pointer was last seen on something to choose.
     points_at_a_choice: AtomicBool,
+    /// The one of `input_state`, for whoever reads the screen.
+    may_have_recalled: Arc<AtomicBool>,
+    /// Whether the input line showed words since then.
+    recalled_words: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -1293,12 +1301,14 @@ impl PtyHandle {
         process_group: ProcessGroup,
         #[cfg(unix)] seat: Option<crate::seat_host::SeatLink>,
     ) -> Self {
+        let input_state = PtyInputState::default();
+        let may_have_recalled = Arc::clone(&input_state.may_have_recalled);
         Self {
             master: Arc::new(Mutex::new(Some(master))),
             child: Arc::new(child),
             writer: Arc::new(Mutex::new(Some(writer))),
             ordinary_input_order: Mutex::new(()),
-            input_state: Mutex::new(PtyInputState::default()),
+            input_state: Mutex::new(input_state),
             generation_active: AtomicBool::new(true),
             startup_cursor_report_sent: AtomicBool::new(false),
             bracketed_paste: AtomicBool::new(false),
@@ -1307,7 +1317,10 @@ impl PtyHandle {
             typed_text: Mutex::default(),
             awaits_typed_text: AtomicBool::new(false),
             menu_open: AtomicBool::new(false),
+            choice_open: AtomicBool::new(false),
             points_at_a_choice: AtomicBool::new(false),
+            may_have_recalled,
+            recalled_words: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1338,9 +1351,7 @@ impl PtyHandle {
     }
 
     pub(crate) fn set_choice_open(&self, open: bool) {
-        if let Ok(mut state) = self.input_state.lock() {
-            state.choice_open = open;
-        }
+        self.choice_open.store(open, Ordering::Release);
     }
 
     pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
@@ -1362,6 +1373,26 @@ impl PtyHandle {
 
     pub(crate) fn set_menu_open(&self, open: bool) {
         self.menu_open.store(open, Ordering::Release);
+    }
+
+    /// A key means what the screen asks for when it is pressed.
+    fn note_open_menus(&self, state: &mut PtyInputState) {
+        state.menu_open = self.menu_open.load(Ordering::Acquire);
+        state.choice_open = self.choice_open.load(Ordering::Acquire);
+        state.points_at_a_choice = self.points_at_a_choice.load(Ordering::Acquire);
+    }
+
+    /// Whether a person pressed a key that can bring earlier words back.
+    pub(crate) fn may_have_recalled(&self) -> bool {
+        self.may_have_recalled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_recalled_words(&self, shown: bool) {
+        self.recalled_words.store(shown, Ordering::Release);
+    }
+
+    pub(crate) fn points_at_a_choice(&self) -> bool {
+        self.points_at_a_choice.load(Ordering::Acquire)
     }
 
     pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
@@ -1392,6 +1423,10 @@ impl PtyHandle {
             .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
         let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
             != GrokPromptReadiness::Unknown as u8;
+        // A tool can put them back after gwt found the input line empty.
+        if self.may_have_recalled() && typed.is_behind_words() {
+            return Err(refused(WORDS_WAIT));
+        }
         let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
         if typed.takes_enter(choice_is_open, rests) {
             Ok(())
@@ -1400,15 +1435,15 @@ impl PtyHandle {
         }
     }
 
-    /// A text whose Enter was refused can still stand in the input line, and
-    /// would go out with the next one. It goes away first, or `next` waits when
-    /// a person wrote there too. Returns whether `next` stands there already.
+    /// What stands in the input line would go out with `next`: a text whose Enter
+    /// was refused, or one that a tool put back when a person stopped its turn.
+    /// It goes away first if gwt typed all of it, and `next` waits otherwise.
+    /// Returns whether `next` stands there already.
     fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
         let left_behind = || {
             let keys = self.input_state.lock();
-            let (wrote, recalled) = keys.map_or((true, true), |state| {
-                (state.unsent_user_input, state.may_have_recalled)
-            });
+            let wrote = keys.map_or(true, |state| state.unsent_user_input);
+            let recalled = self.may_have_recalled() && self.recalled_words.load(Ordering::Acquire);
             self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
                 typed.left_behind(next, wrote, recalled)
             })
@@ -1695,7 +1730,7 @@ impl PtyHandle {
             false
         } else {
             accepted = true;
-            state.menu_open = self.menu_open.load(Ordering::Acquire);
+            self.note_open_menus(&mut state);
             state.accept_ordinary(data, human, framing, &pending)
         };
         drop(state);
@@ -1716,7 +1751,7 @@ impl PtyHandle {
                         details: "ordinary input changed before queue acceptance".into(),
                     });
                 }
-                state.menu_open = self.menu_open.load(Ordering::Acquire);
+                self.note_open_menus(&mut state);
                 protected = state.accept_ordinary(data, human, framing, &pending);
                 accepted = true;
                 Ok(())
@@ -2578,16 +2613,21 @@ impl PtyInputState {
             .iter()
             .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
         {
-            self.may_have_recalled = false;
+            // Enter in a menu can choose an earlier point of the conversation.
+            let chose = self.points_at_a_choice && matches!(last, [b'\r' | b'\n']);
+            self.may_have_recalled.store(chose, Ordering::Release);
         } else {
             // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y. Ctrl+V brings a
-            // picture.
+            // picture. Esc stops a turn, and its words can come back.
             let arrow = matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D']);
             // In a menu they only go through its rows.
-            self.may_have_recalled |= (arrow && !self.menu_open)
+            let recalls = ((arrow || matches!(last, [0x1b] | [0x1b, 0x1b])) && !self.menu_open)
                 || last
                     .iter()
                     .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x16 | 0x19));
+            if recalls {
+                self.may_have_recalled.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -2995,7 +3035,7 @@ impl PtyInputReservation {
                     {
                         state.last_human_input_at = Some(gwt_core::operation_deadline::now());
                     }
-                    state.menu_open = self.handle.menu_open.load(Ordering::Acquire);
+                    self.handle.note_open_menus(&mut state);
                     state.note_user_input(data);
                     drop(state);
                     mark_attempted();

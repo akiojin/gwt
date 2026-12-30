@@ -23,6 +23,7 @@ use gwt::{
         MobileHost,
     },
     mobile_project::MobileProjectRequest,
+    mobile_screen::{MobileScreenRequest, ScreenFiles},
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
     project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
@@ -506,6 +507,8 @@ pub struct Pc {
     pub other_account: Arc<AtomicBool>,
     /// While set, key presses wait here as if the terminal did not take them.
     pub held: Arc<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>,
+    /// What the PC's screens on a phone asked for, in order.
+    pub asked: Arc<Mutex<Vec<MobileScreenRequest>>>,
     /// The person's answer in the PC's own window; `None` leaves it open.
     pub window: Arc<Mutex<Option<Result<bool, String>>>>,
     _stop: Arc<tokio::sync::watch::Sender<bool>>,
@@ -517,6 +520,8 @@ impl Pc {
         let events = hub.clone();
         let held = Arc::<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>::default();
         let holding = held.clone();
+        let asked = Arc::<Mutex<Vec<MobileScreenRequest>>>::default();
+        let hearing = asked.clone();
         let transport = TransportState::new(
             hub.clone(),
             AgentCapabilityRegistry::default(),
@@ -526,6 +531,11 @@ impl Pc {
                     (&event, holding.lock().unwrap().as_mut())
                 {
                     held.push(request.clone());
+                    return;
+                }
+                if let TransportEvent::MobileProject(MobileProjectRequest::Screen(request)) = event
+                {
+                    hearing.lock().unwrap().push(*request);
                     return;
                 }
                 runtime_event(event, &events, now);
@@ -554,12 +564,19 @@ impl Pc {
             signed_out: Arc::default(),
             other_account: Arc::default(),
             held,
+            asked,
             window: Arc::new(Mutex::new(Some(Ok(true)))),
             _stop: Arc::new(stop),
         }
     }
 
     /// Turn phone connections off and on again.
+    /// Whether the PC would still carry out what a phone's screen asked.
+    pub fn still_allows(&self, request: &MobileScreenRequest) -> bool {
+        let authority = self.host.lock().unwrap().authorization().clone();
+        request.access.is_open(&authority, (self.now)())
+    }
+
     pub async fn turn_off_and_on(&self) {
         self.panel(json!({"action": "disable"})).unwrap();
         self.turn_on().await;
@@ -698,6 +715,10 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
                     },
                 )]);
             }
+        }
+        TransportEvent::MobileProject(MobileProjectRequest::ScreenFiles { reply }) => {
+            let files = ScreenFiles::new([("/", "<html>"), ("/app.js", "start();")]).unwrap();
+            reply.try_send(Arc::new(files)).unwrap();
         }
         // The program in the terminal draws itself anew.
         TransportEvent::MobileProject(MobileProjectRequest::Resize {

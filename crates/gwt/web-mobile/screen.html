@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <!-- The computer's own screens run in here, apart from the page around
+         them: the frame has no origin, no network, and no way to the keys.
+         `build.mjs` puts the script into this page. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-modules' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>gwt</title>
+    <script src="screen.js"></script>
+  </head>
+  <body></body>
+</html>
