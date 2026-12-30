@@ -1272,6 +1272,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
             }],
             autonomous_records: vec![gwt::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: gwt::AutonomousPhase::Implementing,
                 active_launch_id: None,
                 attempts: 1,

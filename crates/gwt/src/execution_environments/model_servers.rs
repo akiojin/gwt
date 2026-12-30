@@ -1,8 +1,9 @@
 //! Where a tool can work in place of its maker's service: local models, which
 //! are servers with an address of their own, and other companies whose API key
 //! the person has (tools-and-accounts FR-015 to FR-018 and FR-034,
-//! runtime-environment-model FR-035). gwt starts work with either only when
-//! the person chooses it.
+//! runtime-environment-model FR-035). gwt starts work with a local model only
+//! when the person chooses it. A key of another company takes work by itself
+//! (tools-and-accounts FR-042 and FR-043).
 //!
 //! The file keeps the address or the company, the models and the last four characters of a
 //! key. The key itself is only in the credential store of the OS, and no
@@ -18,9 +19,10 @@ use gwt_agent::{
     AgentId, LaunchConfig,
 };
 use gwt_ai::{
-    list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
+    list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress,
     EndpointProblem,
 };
+use gwt_core::usage::zai;
 use serde::{Deserialize, Serialize};
 
 use crate::github_apps::keys::SecretStore;
@@ -29,6 +31,11 @@ const SCHEMA_VERSION: u32 = 1;
 /// Tells a server from an account of a maker wherever only the id is known,
 /// also after the server is deleted.
 pub(crate) const ID_PREFIX: &str = "model-server-";
+
+/// Whether the id is that of a local model or of a key of another company.
+pub(crate) fn is_server(id: &str) -> bool {
+    id.starts_with(ID_PREFIX)
+}
 
 /// One saved server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +62,14 @@ pub struct ModelServer {
     /// gwt which does not know companies starts nothing with the key.
     #[serde(default)]
     pub formats: Vec<ApiFormat>,
+    /// The person added the key of a company, or turned it on, since gwt starts
+    /// work with such keys by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_work: bool,
+    /// When the person last did something for the key: entered it, turned it
+    /// on, or read its models. What its company refused before is over then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
 }
 
 impl ModelServer {
@@ -70,6 +85,18 @@ impl ModelServer {
     /// The company it belongs to, as far as this gwt knows it.
     pub fn other_company(&self) -> Option<OtherCompany> {
         self.company.as_deref().and_then(OtherCompany::from_id)
+    }
+
+    /// Whether gwt may start work with it by itself: a key of a company, from
+    /// when the person added it or turned it on.
+    pub fn takes_work_by_itself(&self) -> bool {
+        self.other_company().is_some() && self.takes_work
+    }
+
+    /// Whether it is a key from a gwt that used such keys only on request. An
+    /// update turns none of them on.
+    pub fn waits_to_be_turned_on(&self) -> bool {
+        self.other_company().is_some() && !self.takes_work
     }
 
     pub fn has_given_name(&self) -> bool {
@@ -104,8 +131,13 @@ impl ModelServer {
                 forms: &forms,
             },
         };
-        let model = self.model.as_deref().unwrap_or_default();
-        model_connection::connect(config, &service, key, model)
+        // Work of a level comes with the listed model that is of that level.
+        // Anything else runs on the one the person chose.
+        let asked = config.model.clone().filter(|asked| {
+            self.company.is_some() && self.models.iter().flatten().any(|listed| listed == asked)
+        });
+        let model = asked.or(self.model.clone()).unwrap_or_default();
+        model_connection::connect(config, &service, key, &model)
     }
 
     /// Why gwt does not start work with it by itself, or `None` when it can.
@@ -225,18 +257,50 @@ pub struct NewModelServer<'a> {
     pub model: Option<&'a str>,
 }
 
+/// What a server or a company offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// `None` when it lists none.
+    pub models: Option<Vec<String>>,
+    pub formats: Vec<ApiFormat>,
+}
+
 /// Looks at a server or a company without saving anything, for the choice of
 /// a model.
-pub fn look(place: Place<'_>, key: Option<&str>) -> Result<EndpointLook> {
+pub fn look(place: Place<'_>, key: Option<&str>) -> Result<Look> {
     Ok(match place {
-        Place::Address(address) => look_at_endpoint(&EndpointAddress::parse(address)?, key)?,
-        Place::Company(company) => EndpointLook {
-            models: list_company_models(&models_url(company), key.unwrap_or_default())?
-                .filter(|models| !models.is_empty()),
-            formats: Vec::new(),
-            unclear: Vec::new(),
-        },
+        Place::Address(address) => {
+            let look = look_at_endpoint(&EndpointAddress::parse(address)?, key)?;
+            Look {
+                models: look.models,
+                formats: look.formats,
+            }
+        }
+        Place::Company(company) => {
+            let key = key.unwrap_or_default();
+            Look {
+                models: list_company_models(&models_url(company), key)?
+                    .filter(|models| !models.is_empty()),
+                formats: Vec::new(),
+            }
+        }
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the address where Z.ai says what is left of a plan.
+    pub(crate) static QUOTA_URL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Where Z.ai says what is left of a plan.
+pub(crate) fn quota_url() -> String {
+    #[cfg(test)]
+    if let Some(url) = QUOTA_URL.with_borrow(Clone::clone) {
+        return url;
+    }
+    zai::QUOTA_URL.to_owned()
 }
 
 fn models_url(company: OtherCompany) -> String {
@@ -274,6 +338,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         }
     }
     let mut server = ModelServer {
+        takes_work: company.is_some(),
         id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
         name: String::new(),
         address,
@@ -282,6 +347,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         model,
         models: None,
         formats: Vec::new(),
+        changed_at: Some(now()),
     };
     server.name = given(Some(new.name)).map_or_else(|| server.own_name(), str::to_owned);
     take(&mut server, look);
@@ -311,8 +377,8 @@ pub fn list() -> Result<Vec<ModelServer>> {
 
 /// Whether work of `project` may run on `server` now. An account that is
 /// turned off starts nothing, also no earlier work. A project that uses only
-/// the accounts chosen for it sends nothing to another company
-/// (tools-and-accounts FR-021, FR-031, FR-034).
+/// the accounts chosen for it sends nothing to a company whose key is not one
+/// of them (tools-and-accounts FR-021, FR-031, FR-034).
 pub(crate) fn allowed(
     server: &ModelServer,
     project: Option<&Path>,
@@ -327,7 +393,7 @@ pub(crate) fn allowed(
     };
     let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
         .map_err(|error| format!("Could not read which accounts this project uses: {error}"))?;
-    if prefs.uses_same_accounts() {
+    if prefs.uses_sign_in(&server.id) {
         return Ok(());
     }
     Err(
@@ -363,7 +429,10 @@ pub fn refresh(keys: &dyn SecretStore, id: &str) -> Result<ModelServer> {
     let server = one(id)?;
     let key = key_of(keys, &server)?;
     let look = look(place_of(&server)?, key.as_deref())?;
-    edit(id, |server| take(server, look))
+    edit(id, |server| {
+        server.changed_at = Some(now());
+        take(server, look);
+    })
 }
 
 /// Adds or replaces the key, or removes it with `None`. The server has to
@@ -386,6 +455,7 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
         if !named {
             server.name = server.own_name();
         }
+        server.changed_at = Some(now());
         take(server, look);
     });
     if saved.is_err() {
@@ -402,6 +472,18 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
 pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
     let model = given(Some(model)).ok_or(ModelServerError::ModelName)?;
     edit(id, |server| server.model = Some(model.to_owned()))
+}
+
+/// The person turned the key of a company on.
+pub fn turn_on(id: &str) -> Result<ModelServer> {
+    edit(id, |server| {
+        server.takes_work = server.company.is_some();
+        server.changed_at = Some(now());
+    })
+}
+
+fn now() -> String {
+    gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis()
 }
 
 /// Names the server; an empty name is the one gwt gave it.
@@ -485,7 +567,7 @@ fn end_of(key: &str) -> String {
     key.chars().skip(length - 4).collect()
 }
 
-fn take(server: &mut ModelServer, look: EndpointLook) {
+fn take(server: &mut ModelServer, look: Look) {
     server.models = look.models;
     server.formats = look.formats;
 }
@@ -498,7 +580,7 @@ struct Saved {
     servers: Vec<ModelServer>,
 }
 
-fn path() -> PathBuf {
+pub(crate) fn path() -> PathBuf {
     gwt_core::paths::gwt_home().join("machine-state/model-servers.json")
 }
 

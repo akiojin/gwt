@@ -396,8 +396,17 @@ of a Claude account.
   uses with it.
 - **Add a local model** connects a model that runs on this computer or in your
   network.
-- When an account reaches its limit, gwt goes on with the next one that has room.
-  When all of them are at their limit, the work waits.
+- When an account reaches its limit, gwt goes on with the next one that has room:
+  first another account of the same tool, then the next tool in the list. When all
+  of them are at their limit, the work waits.
+- Keys of Z.ai GLM, DeepSeek and Kimi are used in the same way, from when you add
+  them. A key from an earlier gwt waits until you turn it on in the list. A tool
+  takes the tasks one of its models is strong enough for, and harder ones wait for a
+  tool that is. What a task sends goes to the company it runs on.
+- Antigravity CLI keeps one Google account at a time. **Add account** signs in to it,
+  and **Sign in with another account** in its details signs out the first one. At the
+  end of the sign-in it asks for your plan by its number. gwt offers the models that
+  account can use.
 - A project uses the same accounts as this computer, or only the ones you choose
   under **Settings → This project**. The order is always this computer's.
 - **Tools** on the same screen installs and updates the tools. gwt never installs
