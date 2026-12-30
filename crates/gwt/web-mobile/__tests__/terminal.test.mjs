@@ -42,8 +42,11 @@ await writeFile(
     focus() { this.focused = true; }
   }`,
 );
+// What the page listens to from its start.
+const page = {};
+globalThis.addEventListener = (kind, take) => (page[kind] = take);
 const { TerminalScreen } = await import(pathToFileURL(path.join(target, "terminal.js")));
-
+globalThis.addEventListener = () => {};
 const { keptWords } = await import("../project.js");
 
 const base64 = text => Buffer.from(text).toString("base64");
@@ -503,4 +506,30 @@ test("a new screen waits while the person converts, selects or reads back", asyn
     screen.receive(snapshot("a", "next"));
     assert.equal(screen.terminal.text, "next");
   }
+});
+
+test("a line sent or put away in the middle of a conversion ends it first, whole", () => {
+  const { screen, sent, write, send } = open();
+  screen.receive(project("a", "b"));
+  screen.receive(snapshot("a", "ready"));
+  screen.receive(snapshot("b", "ready"));
+  screen.show("a");
+  const { line } = screen, ended = [];
+  line.select = line.blur = () => {};
+  document.execCommand = (command, _ui, text) => {
+    if (command === "insertText") ended.push([line.value, text]);
+    return true;
+  };
+  for (const leave of [send, () => screen.show("b")]) {
+    write("日本語");
+    page.compositionupdate({ target: line });
+    leave();
+    // The field still held it all.
+    assert.deepEqual(ended.pop(), ["日本語", "日本語"]);
+    assert.equal(line.value, "");
+  }
+  assert.deepEqual(sent, [["a", "日本語\r"]]);
+  screen.show("a");
+  assert.equal(line.value, "日本語", "what was not sent is kept");
+  assert.equal(ended.length, 0);
 });

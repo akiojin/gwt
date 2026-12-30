@@ -3,6 +3,7 @@
 // used on the PC, or that a PC cannot size, is drawn at its own size and scrolls.
 
 import { Terminal } from "./vendor/xterm.mjs";
+import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
@@ -113,6 +114,7 @@ export class TerminalScreen {
     form.onsubmit = event => {
       event.preventDefault();
       if (this.justCame()) return;
+      endConversion();
       this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
       this.line.value = "";
       this.kept.lines.delete(this.shown);
@@ -396,6 +398,7 @@ export class TerminalScreen {
     this.shown = id;
     if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
+    endConversion();
     this.line.value = this.kept.lines.get(id) ?? "";
     this.line.readOnly = !id;
     this.draw();
@@ -419,6 +422,8 @@ export class TerminalScreen {
   }
 
   draw() {
+    // In the terminal itself, not in the line below it.
+    if (this.converting) endConversion();
     this.late = this.converting = this.anew = false;
     // A terminal that is drawn anew keeps the keyboard.
     const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;

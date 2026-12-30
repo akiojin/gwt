@@ -3,6 +3,7 @@
 // PC sends one `mobile_project` view and carries out every ask. This only draws
 // it and never decides what may be asked.
 
+import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
 
 const TABS = [
@@ -336,6 +337,7 @@ export class ProjectScreen {
     if (this.busy.has(name)) return;
     this.busy.add(name);
     // The person's own press shows at once.
+    endConversion();
     this.composing = false;
     this.note(name);
     this.redraw();
@@ -461,6 +463,7 @@ export class ProjectScreen {
   }
 
   write(id) {
+    endConversion();
     this.composing = false;
     this.kept.answers.set(id, "");
     this.drawQuestions();
