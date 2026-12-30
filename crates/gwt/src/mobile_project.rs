@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
-    mobile_screen::{MobileScreenRequest, ScreenFiles},
+    mobile_screen::{MobileScreenRequest, ScreenFiles, ScreenUpload},
     pm_conversation::{PmConversationMessage, PmConversationRole},
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
@@ -136,6 +136,11 @@ pub enum MobileProjectRequest {
     Ask(Box<MobileAskRequest>),
     /// What a page of the computer's own screens asks from the phone.
     Screen(Box<MobileScreenRequest>),
+    /// A file for one of those pages.
+    ScreenUpload {
+        access: MobileAccess,
+        upload: Arc<ScreenUpload>,
+    },
     /// The files those pages are made of.
     ScreenFiles {
         reply: mpsc::Sender<Arc<ScreenFiles>>,

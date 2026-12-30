@@ -195,7 +195,10 @@ pub(crate) enum PmPeriodicWakeSkip {
     DeliveryInFlight,
     HeldWake,
     NoLivePane,
+    /// Words of a person wait there, not sent.
     InputNotQuiet,
+    /// A person wrote there a moment ago, and sent or cleared it.
+    TypedLately,
     PaneBusy,
     LoopStateUnwritable,
 }
@@ -208,7 +211,8 @@ impl PmPeriodicWakeSkip {
             Self::DeliveryInFlight => Some("delivery_in_flight"),
             Self::HeldWake => Some("held_wake"),
             Self::NoLivePane => Some("no_live_pane"),
-            Self::InputNotQuiet => Some("input_not_quiet"),
+            Self::InputNotQuiet => Some(pm_registry::PM_WAKE_STALL_INPUT),
+            Self::TypedLately => Some("typed_lately"),
             Self::PaneBusy => Some("pane_busy"),
             Self::LoopStateUnwritable => Some("loop_state_unwritable"),
         }
@@ -2483,7 +2487,13 @@ impl AppRuntime {
                 revision: Some(
                     runtime
                         .quiet_input_revision(Duration::from_secs(interval_secs))
-                        .ok_or(Skip::InputNotQuiet)?,
+                        .ok_or_else(|| {
+                            if self.pane_has_unsent_user_input(&window_id) {
+                                Skip::InputNotQuiet
+                            } else {
+                                Skip::TypedLately
+                            }
+                        })?,
                 ),
             },
             None => PmPeriodicWakeInput {
@@ -2623,7 +2633,12 @@ impl AppRuntime {
             Ok(PmWakeWrite::Queued) => Vec::new(),
             Ok(PmWakeWrite::Discarded) => {
                 gwt::pm_quiet::missed(project_root);
-                self.note_pm_periodic_wake_stall(project_root, "delivery_discarded", None, now)
+                let reason = if self.pane_has_unsent_user_input(&decision.window_id) {
+                    pm_registry::PM_WAKE_STALL_INPUT
+                } else {
+                    "delivery_discarded"
+                };
+                self.note_pm_periodic_wake_stall(project_root, reason, None, now)
             }
             Ok(PmWakeWrite::Injected) => {
                 tracing::info!(
@@ -2709,11 +2724,15 @@ impl AppRuntime {
                 detail: None,
                 reported: false,
             });
+        // The PM title tells of this one reason, so it is recorded as it comes and
+        // goes.
+        let tells_of = |reason: &str| reason == pm_registry::PM_WAKE_STALL_INPUT;
+        let is_known = stall.reported && tells_of(stall.reason) == tells_of(reason);
         stall.reason = reason;
         if let Some(detail) = detail {
             stall.detail = Some(detail.to_string());
         }
-        if stall.reported {
+        if is_known {
             return Vec::new();
         }
         let interval_secs =
@@ -5720,9 +5739,21 @@ mod delivery_tests {
         tick(&mut runtime, "2026-10-10T02:00:00Z");
         assert_eq!(
             pm_registry::load_pm_wake_stall(&stall_path),
-            Some(recorded),
+            Some(recorded.clone()),
             "one stall is recorded once"
         );
+        // pm-agent FR-222: but the PM title follows the words that wait.
+        for (reason, now) in [
+            (pm_registry::PM_WAKE_STALL_INPUT, "2026-10-10T02:00:10Z"),
+            ("held_wake", "2026-10-10T02:00:20Z"),
+        ] {
+            runtime.note_pm_periodic_wake_stall(&repo, reason, None, now);
+            let again = pm_registry::load_pm_wake_stall(&stall_path).unwrap();
+            assert_eq!(
+                (again.reason, again.since),
+                (reason.into(), recorded.since.clone())
+            );
+        }
 
         pm_registry::set_pm_paused(&repo, true).unwrap();
         runtime

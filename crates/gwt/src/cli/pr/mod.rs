@@ -15,6 +15,7 @@
 pub(crate) mod ci_delivery;
 mod gh;
 pub(crate) mod head_check;
+pub(crate) mod hidden_characters;
 pub(crate) mod types;
 
 #[allow(unused_imports)]
@@ -605,6 +606,25 @@ pub(super) fn run<E: CliEnv>(
     run_with_data(env, cmd, out, &mut None)
 }
 
+/// Why an open pull request may not become Ready, for what it hides.
+fn hidden_in_pr<E: CliEnv>(
+    env: &mut E,
+    number: u64,
+    issue: Option<u64>,
+    session: Option<&str>,
+) -> std::io::Result<Option<String>> {
+    let (branch, hidden) = env.hidden_in_pr(number)?;
+    hidden_characters::refusal(
+        env.repo_path(),
+        &hidden_characters::Asked {
+            branch: &branch,
+            issue,
+            session,
+        },
+        &hidden,
+    )
+}
+
 pub(super) fn run_with_data<E: CliEnv>(
     env: &mut E,
     cmd: PrCommand,
@@ -1027,6 +1047,24 @@ pub(super) fn run_with_data<E: CliEnv>(
                                 out.push('\n');
                                 return Ok(None);
                             }
+                            let hidden = hidden_characters::read(
+                                worktree,
+                                &check.base_head,
+                                &check.remote_head,
+                            )?;
+                            let session = author_session.as_ref();
+                            if let Some(reason) = hidden_characters::refusal(
+                                worktree,
+                                &hidden_characters::Asked {
+                                    branch: &check.head_branch,
+                                    issue: session.and_then(|session| session.linked_issue_number),
+                                    session: session.map(|session| session.id.as_str()),
+                                },
+                                &hidden,
+                            )? {
+                                out.push_str(&format!("PR handoff refused: {reason}\n"));
+                                return Ok(None);
+                            }
                             if checked_head.is_none() {
                                 checked_head = Some(check.head_branch.clone());
                             }
@@ -1242,6 +1280,18 @@ pub(super) fn run_with_data<E: CliEnv>(
                 .filter(|thread| !thread.is_resolved)
                 .count();
             if let Some(reason) = ci_delivery::open_review_refusal(number, Some(open_threads)) {
+                out.push_str(&format!("PR handoff refused: {reason}\n"));
+                return Ok(2);
+            }
+            let issue = mutation_binding
+                .as_ref()
+                .map(|binding| binding.owner_number);
+            let session = mutation_binding
+                .as_ref()
+                .map(|binding| binding.session_id.as_str());
+            if let Some(reason) =
+                hidden_in_pr(env, number, issue, session).map_err(super::io_as_api_error)?
+            {
                 out.push_str(&format!("PR handoff refused: {reason}\n"));
                 return Ok(2);
             }

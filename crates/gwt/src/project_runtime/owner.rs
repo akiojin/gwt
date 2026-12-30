@@ -165,6 +165,8 @@ pub(crate) struct WindowRuntime {
     ordinary_error_detail: Option<super::runtime_events::OrdinaryAgentErrorDetail>,
     last_output_at: Option<String>,
     last_published_output_seq: u64,
+    /// Whether the GUI heard that the screen shows no draft any more.
+    told_deleted: bool,
     pub(crate) pty: Arc<PtyHandle>,
     pub(crate) incarnation: u64,
     pub(crate) pane: Arc<Mutex<Pane>>,
@@ -3423,6 +3425,7 @@ impl OwnerState {
                 ordinary_error_detail: None,
                 last_output_at: None,
                 last_published_output_seq: 0,
+                told_deleted: false,
                 pty,
                 pane,
                 output_thread: Some(output_thread),
@@ -13635,6 +13638,12 @@ impl OwnerState {
             } if self.exact(&id, incarnation).is_ok() => {
                 let previous_seq = {
                     let runtime = self.runtimes.get_mut(&id).expect("exact output pane");
+                    // agent-interruption-lifecycle FR-086: the answer to the key
+                    // came before the screen could tell.
+                    let deleted = runtime.pty.shows_deleted();
+                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted {
+                        let _ = self.events.send(OwnerEvent::Invalidated);
+                    }
                     runtime.output_bytes = runtime.output_bytes.saturating_add(data.len() as u64);
                     runtime.last_output_at =
                         Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds());
@@ -19345,6 +19354,7 @@ mod tests {
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
+            told_deleted: false,
             pty: pane.shared_pty(),
             incarnation: 1,
             pane: Arc::new(Mutex::new(pane)),
@@ -21242,6 +21252,73 @@ mod drop_tests {
         }
     }
 
+    /// agent-interruption-lifecycle FR-086: only the screen tells that Backspace
+    /// left nothing of a text that gwt typed, and the GUI asks no one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_screen_tells_the_gui_that_a_draft_is_gone() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        super::super::test_support::seed_actual_project_view(&root).unwrap();
+        let project_key = gwt_core::paths::project_scope_hash(&root).to_string();
+        let id = format!("{project_key}::deleted-draft");
+        let owner = OwnerState::start(
+            root.clone(),
+            project_key.clone(),
+            ClientHub::default(),
+            AgentCapabilityIssuer::new(
+                "http://127.0.0.1/hook".into(),
+                "ws://127.0.0.1/pane".into(),
+                "ws://127.0.0.1/pane".into(),
+                crate::agent_capability::AgentCapabilityRegistry::default(),
+            ),
+            "deleted-draft".into(),
+            gwt_core::daemon::DaemonStartIntent::Standalone,
+        );
+        // It draws its empty input line for every key.
+        let tool = "stty raw -echo; while :; do printf '\\033[2J\\033[H❯ \\r\\n────────────\\r\\n  ? for shortcuts'; dd bs=1 count=1 >/dev/null 2>&1; done";
+        let receipt = owner
+            .request(OwnerRequest {
+                project_key: project_key.clone(),
+                command: OwnerCommand::LaunchShell {
+                    id: id.clone(),
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), tool.into()],
+                    cols: 80,
+                    rows: 24,
+                },
+            })
+            .await
+            .unwrap();
+        let incarnation = receipt["incarnation"].as_u64().unwrap();
+        let pane = owner.test_probe_runtime(&id, incarnation).await.unwrap();
+        gwt_core::test_support::wait_until("the input line", || {
+            pane.pane
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains('\u{276f}')
+        });
+        let mut events = owner.subscribe();
+        let reservation = pane.pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"go on").unwrap();
+        drop(reservation);
+        pane.pty.write_input(b"\x7f").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Only a hang ends this wait; the event is the proof.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            while !matches!(events.recv().await.unwrap(), OwnerEvent::Invalidated) {}
+        })
+        .await
+        .expect("the GUI hears of it");
+        assert!(!pane.pty.has_unsent_user_input());
+        owner.shutdown().await;
+    }
+
     #[test]
     fn dropping_window_runtime_reclaims_worker_owned_pty_without_the_pane_lock() {
         let _lock = gwt_core::test_support::env_lock()
@@ -21288,6 +21365,7 @@ mod drop_tests {
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
+            told_deleted: false,
             pty: pty.clone(),
             incarnation: 1,
             pane: pane.clone(),

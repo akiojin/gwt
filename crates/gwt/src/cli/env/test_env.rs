@@ -60,6 +60,7 @@ pub struct TestEnv {
     pub linked_pr_call_log: Vec<u64>,
     pub current_pr: Option<PrStatus>,
     pub open_head_repositories: std::collections::HashMap<u64, String>,
+    pub hidden_in_change: gwt_core::hidden_text::HiddenInChange,
     pub completion_prs: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
     /// The `(PR, head SHA)` pairs that merged with every required check passed.
     pub merged_ci_passed: Vec<(u64, String)>,
@@ -145,6 +146,7 @@ impl TestEnv {
             linked_pr_call_log: Vec::new(),
             current_pr: None,
             open_head_repositories: Default::default(),
+            hidden_in_change: Default::default(),
             completion_prs: HashMap::new(),
             completion_prs_after_ready: HashMap::new(),
             merged_ci_passed: Vec::new(),
@@ -517,6 +519,19 @@ impl CliEnv for TestEnv {
         Ok(
             serde_json::json!({"number":number,"reviewed_head_sha":reviewed_head_sha,"auto_merge_enabled":true,"state":"OPEN"}),
         )
+    }
+    fn hidden_in_change(
+        &mut self,
+        _base: &str,
+        _head: &str,
+    ) -> io::Result<gwt_core::hidden_text::HiddenInChange> {
+        Ok(self.hidden_in_change.clone())
+    }
+    fn hidden_in_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<(String, gwt_core::hidden_text::HiddenInChange)> {
+        Ok((format!("work/pr-{number}"), self.hidden_in_change.clone()))
     }
     fn fetch_auto_merge_pr(
         &mut self,
