@@ -1058,7 +1058,7 @@ node() {
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
     assert!(
-        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, source-sync]")
+        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, source-sync]")
     );
     assert!(required.contains(
         "if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}"

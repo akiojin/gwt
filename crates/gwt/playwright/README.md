@@ -28,6 +28,16 @@ and #7791).
 bash scripts/run-visual-tests.sh
 ```
 
+A test that skips itself looks like one that passed, so the suite in CI fails
+when what it skips differs from `elsewhere.json`. Each test in that list has the
+check that runs it, or the reason why none does. Those under `live` need the
+real gwt; they run before every candidate and release, and here with:
+
+```bash
+cargo build -p gwt --bin gwt --bin gwtd
+node scripts/run-live-visual-tests.mjs chrome.spec.ts   # or all of them
+```
+
 Local embedded and live tests default to headless. Suites and verification
 wrappers inherit the runner’s display mode. The native-hide cases in
 `pm-terminal-rendering.spec.ts` and the native attention branch of

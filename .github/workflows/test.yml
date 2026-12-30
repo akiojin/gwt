@@ -460,10 +460,8 @@ jobs:
       # explicitly to bound PR latency. cargo test leaves binaries armed with
       # test-gh-guard; this job never runs it, so the build below produces the
       # ordinary checkout binaries the browser uses.
-      # The spec's other tests stay out of required CI: Issue #7451 runs in the
-      # Windows agent launch job, 25 switch proofs need an isolated Linux root
-      # process namespace (GWT_PLAYWRIGHT_SWITCH_POSITIVE), and the remaining
-      # 14 are unmeasured on this runner, so a flake there would stop every PR.
+      # crates/gwt/playwright/elsewhere.json says where the spec's other tests
+      # run, or why none does.
       - name: Build checkout binaries for the live Issues regression
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -540,6 +538,74 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
+  # The browser suite skips each test that needs the real gwt, so a green run
+  # said nothing about them. These run here, each file with a gwt of its own,
+  # before a candidate or a release and not before each merge to develop. Two
+  # halves, so that they end before the Rust shards do.
+  test-linux-live-gwt:
+    name: Test (Browser tests with the real gwt, ${{ matrix.half }} of 2)
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
+    needs: source-sync
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-linux-live-gwt-${{ matrix.half }}
+      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
+    runs-on: ubuntu-latest
+    # The step budgets below are the operative limits; this cap covers their sum.
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v7
+      - name: Snapshot real HOME project stores
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
+      - name: Cache Linux GTK dependency packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: linux-workspace
+        continue-on-error: true
+      - name: Build the checkout binaries
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build -p gwt --bin gwt --bin gwtd
+        timeout-minutes: 15
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+        timeout-minutes: 5
+      - name: Install Chromium
+        run: bash scripts/install-playwright-browsers.sh all
+        timeout-minutes: 18
+      - name: Run the browser tests that need the real gwt
+        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2
+        timeout-minutes: 30
+      - name: Retain what failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-tests-with-the-real-gwt-${{ matrix.half }}
+          path: crates/gwt/playwright/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
   # Keep the existing protected check while the workloads run in parallel.
   # always() makes failure, cancellation and skipped dependencies fail closed.
   test-rust-required:
@@ -549,7 +615,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     # Result and inventory aggregation needs only Bash, Git and Python.
     runs-on: ubuntu-slim
-    needs: [test, test-linux-infrastructure, test-linux-live, source-sync]
+    needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, source-sync]
     if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
     steps:
       - name: Require Rust verification
@@ -557,11 +623,13 @@ jobs:
           RUST_RESULT: ${{ needs.test.result }}
           INFRA_RESULT: ${{ needs.test-linux-infrastructure.result }}
           LIVE_RESULT: ${{ needs.test-linux-live.result }}
+          LIVE_GWT_RESULT: ${{ needs.test-linux-live-gwt.result }}
         run: |
-          echo "Rust workspace: $RUST_RESULT; Linux infrastructure: $INFRA_RESULT; Linux live browser checks: $LIVE_RESULT"
+          echo "Rust workspace: $RUST_RESULT; Linux infrastructure: $INFRA_RESULT; Linux live browser checks: $LIVE_RESULT; browser tests with the real gwt: $LIVE_GWT_RESULT"
           test "$RUST_RESULT" = success
           test "$INFRA_RESULT" = success
           test "$LIVE_RESULT" = success
+          test "$LIVE_GWT_RESULT" = success
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -1634,7 +1702,7 @@ jobs:
                 xvfb-run -a bash scripts/run-visual-tests.sh ${spec:+"$spec"} \
                   --project="chromium-$theme" --shard="$shard" --workers=1 --retries=0 --headed \
                   --output="/workspace/$evidence/browser/$name" \
-                  --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs \
+                  --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs,/workspace/crates/gwt/playwright/skips-reporter.cjs \
                 2>&1 | sed -u "s/^/[$name] /"
             ) &
             pids+=("$!")
@@ -1726,7 +1794,7 @@ jobs:
           exit 1
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure
