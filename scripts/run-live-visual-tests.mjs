@@ -77,10 +77,12 @@ const out = mkdtempSync(join(tmpdir(), "gwt-live-specs-")), wrong = [];
 let passed = 0;
 for (const file of files) {
   const from = Date.now(), report = join(out, `${file}.json`), text = readFileSync(join(tests, file), "utf8"), left = new Set(live[file]);
-  let rig, env = OWN, trouble = "";
+  let rig, env = OWN, trouble = "", ended = 0;
+  const before = wrong.length;
   try {
     if (/GWT_PLAYWRIGHT_BASE_URL/.test(text)) ({ rig, env } = await project(text));
-    if (await playwright(file, live[file], env, report) === null) trouble = `stopped after ${LIMIT / 60_000} minutes`;
+    ended = await playwright(file, live[file], env, report);
+    if (ended === null) trouble = `stopped after ${LIMIT / 60_000} minutes`;
   } catch (error) { trouble = error.message; }
   let rows = [];
   try { const read = JSON.parse(readFileSync(report, "utf8")); rows = read.suites.flatMap(suite => [...results(suite)]); trouble ||= read.errors.map(row => plain(row.message)).join("; ").slice(0, 400); } catch (error) { trouble ||= `no report: ${error.message}`; }
@@ -93,6 +95,7 @@ for (const file of files) {
     if (error) console.log(plain(error).split("\n").filter(line => line.trim()).slice(0, 30).map(line => `      ${line.slice(0, 400)}`).join("\n"));
   }
   for (const title of left) { wrong.push(`${file} › ${title}`); console.log(`  NO RESULT ${title}`); }
+  if (ended && wrong.length === before) trouble ||= `every test passed, and Playwright still ended with ${ended}`;
   if (trouble) { wrong.push(`${file}: ${trouble}`); console.log(`  ${trouble}`); if (rig) try { console.log(readFileSync(rig.at("gwt.log"), "utf8").slice(-1500)); } catch { /* it wrote none */ } }
   if (rig) { await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
 }
