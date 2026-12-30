@@ -2554,6 +2554,14 @@ fn reap_active_generation(
                         return Ok(StartupActiveGenerationReapOutcome::Unchanged)
                     }
                 }
+                // The first launch of a task is Active before its process is
+                // there, and says so by its receipt until it stands.
+                if crate::session_launch::recovery::first_launch_is_under_way(
+                    sessions_dir,
+                    &exact_session,
+                ) {
+                    return Ok(StartupActiveGenerationReapOutcome::Protected);
+                }
                 let (reason, exact_terminal) = match classify_exact_session_runtime(
                     sessions_dir,
                     &exact_session,
@@ -24083,6 +24091,56 @@ mod tests {
             .candidates
             .iter()
             .all(|candidate| candidate.worktree == dunce::canonicalize(worktree.path()).unwrap()));
+    }
+
+    /// Issue #9734: a task that starts for the first time is Active for a second
+    /// or two before its process is there. The pass that runs meanwhile closed it.
+    #[test]
+    fn a_first_launch_under_way_is_not_cleared_away() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let owner = generation_owner();
+        let session_id = "first-launch-under-way";
+        let (candidate, identity) =
+            startup_reaper_active_fixture(worktree.path(), owner, session_id);
+        let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+        let session =
+            gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
+        use crate::session_launch::recovery;
+        recovery::persist_durable_launch_recovery_with_identity(
+            &sessions_dir,
+            recovery::DurableLaunchRecoveryKind::Genesis,
+            session_id,
+            worktree.path(),
+            worktree.path(),
+            owner,
+            session.execution_binding.as_ref(),
+            Some(&session.agent_id),
+            Some(&identity),
+        )
+        .unwrap();
+        let reap = || {
+            reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
+                .unwrap()
+        };
+        assert_eq!(reap(), StartupActiveGenerationReapOutcome::Protected);
+        assert!(current_active_execution_binding_matches(
+            worktree.path(),
+            owner,
+            session_id,
+            &identity.execution_binding.identity,
+        )
+        .unwrap());
+
+        // The launch is over, and nothing runs.
+        recovery::clear_durable_launch_recovery(&sessions_dir, session_id).unwrap();
+        assert_eq!(reap(), StartupActiveGenerationReapOutcome::Reaped);
     }
 
     /// SPEC-2359 W-37 / Issue #3735: the startup coordinator terminalizes only
