@@ -31,7 +31,7 @@ afterEach(() => open.splice(0).forEach(screens => screens.dispose()));
 
 /// The frame's side of this page, with a computer that has `files` and a page
 /// in the frame that the test speaks for.
-function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } = {}) {
+function phone({ files = FILES, storage = phoneStorage([]), place = "studio", screens: known = ["issues", "task", "specs"] } = {}) {
   const { document } = parseHTML("<!doctype html><body><div id=host></div></body>");
   Object.assign(globalThis, { document, indexedDB: storage.indexedDB });
   const sent = [], opened = [], heard = [], shown = [];
@@ -49,7 +49,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } =
     return node;
   };
   const screens = new ScreenFrame(element, document.getElementById("host"), {
-    place, project: KEY, openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
+    place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
     open: address => opened.push(address),
   });
   const connection = {
@@ -82,7 +82,7 @@ test("the computer's screens run in a frame without this page's origin", async (
   const [frame] = shown;
   assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
   assert.match(frame.src, /\/screen\.html$/);
-  assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false });
+  assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false, screens: ["issues", "task", "specs"] });
 
   page({ connect: true });
   await until(() => heard.length);
@@ -155,6 +155,23 @@ test("what a page in the frame wants is looked at first", async () => {
   // One that does not stay is not started without end.
   for (let times = 0; times < 6; times++) shown.at(-1).onload();
   assert.ok(shown.length < 6, String(shown.length));
+});
+
+test("a screen that is chosen opens once the pages are there, and only one the computer shows is told of", async () => {
+  const { screens, page, heard, opened, start } = phone();
+  await start();
+  screens.choose("specs");
+  await settle();
+  assert.deepEqual(heard, []);
+  page({ started: true });
+  await until(() => heard.length);
+  screens.choose("issues");
+  await until(() => heard.length === 2);
+  assert.deepEqual(heard, [{ screen: "specs" }, { screen: "issues" }]);
+  page({ shows: "settings" });
+  page({ shows: "task" });
+  await until(() => opened.length);
+  assert.deepEqual(opened, ["shows task"]);
 });
 
 test("a phone that looks at something else for longer gets nothing more until it is back", async () => {
@@ -241,7 +258,7 @@ test("gwt's own pages start in the frame", async () => {
   const port = { postMessage: message => said.push(message) };
   begin({ source: parent, origin: "https://another.example", ports: [port], data: {} });
   assert.equal(port.onmessage, undefined, "another page's frame of it does nothing");
-  begin({ source: parent, origin: at.origin, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true } });
+  begin({ source: parent, origin: at.origin, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true, screens: ["issues", "task", "specs"] } });
   await until(() => said.length || document.querySelector('script[type="importmap"]'));
   const { imports } = JSON.parse(document.querySelector('script[type="importmap"]').textContent);
   for (const path of Object.keys(files).filter(name => /\.m?js$/.test(name))) {
@@ -261,6 +278,17 @@ test("gwt's own pages start in the frame", async () => {
   assert.equal(window.gwtPlace.search, "?issue=2");
   window.gwtPlace.assign("/p/fedcba9876543210");
   assert.deepEqual({ ...said.at(-1) }, { go: "/p/fedcba9876543210" });
+  const went = [];
+  // Chosen while gwt was still starting.
+  port.onmessage({ data: { screen: "branches" } });
+  window.gwtPhone.onOpen(screen => went.push(screen));
+  assert.deepEqual(went, ["branches"]);
+  port.onmessage({ data: { screen: "specs" } });
+  assert.deepEqual(went, ["branches", "specs"]);
   assert.equal(window.gwtPhone.mayShow("issues"), true);
+  assert.deepEqual({ ...said.at(-1) }, { shows: "issues" });
   assert.equal(window.gwtPhone.mayShow("settings"), false);
+  assert.deepEqual({ ...said.at(-1) }, { later: true });
+  assert.equal(window.gwtPhone.mayShow("needs"), false, "this page has a screen of its own for them");
+  assert.deepEqual({ ...said.at(-1) }, { questions: true });
 });
