@@ -13438,16 +13438,18 @@ const SETUP = {
   }
 };
 function ProjectEntry({ store, onAdd, onOpen }) {
-  const { shown, error, recent, setup } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const { shown, opening, error, recent, setup } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   const { title, copy } = SETUP[setup?.kind] ?? SETUP.other;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `project-picker${shown ? " visible" : ""}`, id: "project-picker", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-picker-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "project-picker-title", children: "This project is not open" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-picker-copy", children: "Open it from the list, or open another one." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "project-picker-title", children: opening ? "Opening this project…" : "This project is not open" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-picker-copy", role: "status", children: opening ? "Right after gwt starts, this can take a minute." : "Open it from the list, or open another one." }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-picker-error", id: "project-picker-error", role: "alert", hidden: !error, children: error }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "picker-section-label", children: "Recent" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-recent-list", id: "recent-project-list", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Recent, { projects: recent, onOpen }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", id: "picker-open-project", onClick: onAdd, children: "Open a project…" })
+      !opening && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "picker-section-label", children: "Recent" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-recent-list", id: "recent-project-list", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Recent, { projects: recent, onOpen }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", id: "picker-open-project", onClick: onAdd, children: "Open a project…" })
+      ] })
     ] }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `project-onboarding${setup ? " visible" : ""}`, id: "project-onboarding", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-onboarding-card", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "project-onboarding-title", id: "project-onboarding-title", children: title }),
@@ -17922,8 +17924,9 @@ function Form({ view, actions }) {
     ] }) : null,
     agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", "aria-label": "Tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks (the one with room)" }),
-      choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name }, tool.tool))
+      choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: !tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? tool.unavailable : `${tool.name} · ${tool.unavailable}` }, tool.tool))
     ] }) }) : null,
+    view.reasons.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "start-reasons", "aria-label": "Why no tool can start this work", children: view.reasons.map((reason) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: reason }, reason)) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "branch", "aria-label": "Branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Make a new one" }),
       choices.local.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On this computer", children: choices.local.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null,

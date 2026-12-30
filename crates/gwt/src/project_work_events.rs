@@ -46,6 +46,7 @@ use gwt_core::work_events_intake::{
 use gwt_core::work_events_intake::{
     ingest_work_events_content, load_work_events_intake_state, save_work_events_intake_state,
 };
+use gwt_core::work_history::EntryId;
 use gwt_core::workspace_projection::WorkspaceExecutionContainerRef;
 use sha2::{Digest, Sha256};
 
@@ -2564,6 +2565,28 @@ struct LocalGroupScan {
 /// Saves the scanned bucket snapshots when dropped.
 struct DeferredSidecar(Option<ShardBucketSnapshots>);
 
+impl DeferredSidecar {
+    /// Without what was read of the sidecar on disk, which a save does not need.
+    fn save_later(mut self) -> Self {
+        if let Some(snapshots) = self.0.as_mut() {
+            snapshots.loaded = None;
+        }
+        self
+    }
+
+    /// Whether `group` stands as it did when this was scanned.
+    fn finds_the_same(&self, group: &IntakeGroup) -> bool {
+        let snapshots = self.0.as_ref();
+        let record = snapshots.and_then(|snapshots| snapshots.pending_group.as_ref());
+        record.is_some_and(|record| record.snapshot == group.snapshot)
+    }
+
+    /// Another scan took its place.
+    fn forget(mut self) {
+        self.0 = None;
+    }
+}
+
 impl Drop for DeferredSidecar {
     fn drop(&mut self) {
         if let Some(snapshots) = self.0.take() {
@@ -2620,9 +2643,19 @@ fn validate_work_event_store_path(events_dir: &Path) -> gwt_core::Result<bool> {
     Ok(true)
 }
 
+/// What a scan found, in the order of the names in the event store.
+enum ScanPart {
+    /// The legacy log, or a shard outside of any bucket.
+    Source(WorkEventsSource),
+    /// A digest bucket: its name, its folder and its shards.
+    Bucket(String, PathBuf, Arc<ShardScan>),
+}
+
 /// The outcome of scanning one worktree's event store (#8121).
 struct WorktreeEventScan {
-    sources: Vec<WorkEventsSource>,
+    parts: Vec<ScanPart>,
+    /// What every source of the store carries.
+    container: Option<Arc<WorkspaceExecutionContainerRef>>,
     /// Set when a sidecar group record short-circuited the scan: the
     /// group's sources are unchanged, so none were materialized.
     verified: Option<GroupScanRecord>,
@@ -2635,7 +2668,88 @@ struct WorktreeEventScan {
     snapshots: ShardBucketSnapshots,
 }
 
+/// One worktree's event store as the incremental engine takes it in: a bucket
+/// that did not change brings along what was made of it before (FR-005h).
+struct IntakeGroup {
+    snapshot: String,
+    parts: Vec<ScanPart>,
+    /// See [`LocalGroupScan::verified_snapshot`].
+    verified_snapshot: bool,
+    sidecar: DeferredSidecar,
+}
+
 impl WorktreeEventScan {
+    fn source_count(&self) -> usize {
+        let count = |part: &ScanPart| match part {
+            ScanPart::Source(_) => 1,
+            ScanPart::Bucket(_, _, shards) => shards.len(),
+        };
+        self.parts.iter().map(count).sum()
+    }
+
+    /// Every source on its own.
+    fn sources(&mut self) -> Vec<WorkEventsSource> {
+        let mut sources = Vec::with_capacity(self.source_count());
+        for part in std::mem::take(&mut self.parts) {
+            match part {
+                ScanPart::Source(source) => sources.push(source),
+                ScanPart::Bucket(_, dir, shards) => sources.extend(
+                    shards
+                        .iter()
+                        .map(|shard| shard.source(&dir, self.container.clone())),
+                ),
+            }
+        }
+        sources
+    }
+
+    /// Keep what the scan found, for the next one to go by.
+    fn record_group(&mut self, snapshot: &str, source_count: usize) {
+        if let Some(facts) = self
+            .facts
+            .take()
+            .filter(|f| f.settled && (f.bucket_count > 0 || f.flat_count > 0))
+        {
+            self.snapshots.record_group(GroupScanRecord {
+                snapshot: snapshot.to_owned(),
+                source_count,
+                legacy: facts.legacy,
+                events_dir: facts.events_dir,
+                buckets_digest: facts.buckets_digest,
+            });
+        }
+    }
+
+    fn into_intake_group(mut self) -> Option<IntakeGroup> {
+        let verified = self.verified.take();
+        let verified_snapshot = verified.is_some();
+        let snapshot = match verified {
+            Some(record) => record.snapshot,
+            None => {
+                let source_count = self.source_count();
+                if source_count == 0 {
+                    self.snapshots.save();
+                    return None;
+                }
+                let parts = self.parts.iter().map(|part| match part {
+                    ScanPart::Source(source) => (source.key(), source.metadata.clone()),
+                    ScanPart::Bucket(name, _, shards) => (name.clone(), shards.digest()),
+                });
+                let parts = parts.collect::<Vec<_>>();
+                let parts = parts.iter().map(|(key, found)| (&**key, &**found));
+                let snapshot = group_snapshot("local-buckets-v1", &self.context, parts);
+                self.record_group(&snapshot, source_count);
+                snapshot
+            }
+        };
+        Some(IntakeGroup {
+            snapshot,
+            parts: self.parts,
+            verified_snapshot,
+            sidecar: DeferredSidecar(Some(self.snapshots)),
+        })
+    }
+
     fn into_group(mut self) -> Option<LocalGroupScan> {
         Some(if let Some(record) = self.verified {
             LocalGroupScan {
@@ -2648,15 +2762,15 @@ impl WorktreeEventScan {
                 _sidecar: DeferredSidecar(Some(self.snapshots)),
             }
         } else {
+            let sources = self.sources();
             #[cfg(test)]
-            MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + self.sources.len()));
-            if self.sources.is_empty() {
+            MATERIALIZED_LOCAL_SOURCES.with(|rows| rows.set(rows.get() + sources.len()));
+            if sources.is_empty() {
                 self.snapshots.save();
                 return None;
             }
             // One inventory entry owns the legacy log and every shard below its event store.
-            let sources = self
-                .sources
+            let sources = sources
                 .into_iter()
                 .map(|source| {
                     let key = source.key();
@@ -2670,18 +2784,7 @@ impl WorktreeEventScan {
                     .iter()
                     .map(|(source, key)| (key.as_str(), source.metadata.as_str())),
             );
-            if let Some(facts) = self
-                .facts
-                .filter(|f| f.settled && (f.bucket_count > 0 || f.flat_count > 0))
-            {
-                self.snapshots.record_group(GroupScanRecord {
-                    snapshot: snapshot.clone(),
-                    source_count: sources.len(),
-                    legacy: facts.legacy,
-                    events_dir: facts.events_dir,
-                    buckets_digest: facts.buckets_digest,
-                });
-            }
+            self.record_group(&snapshot, sources.len());
             LocalGroupScan {
                 name: self.group,
                 context: self.context,
@@ -2848,7 +2951,7 @@ fn worktree_event_sources(
     let mut sources = Vec::new();
     for entry in entries {
         let mut scan = scan_worktree_entry(entry, shard_snapshots_dir, None, None)?;
-        sources.append(&mut scan.sources);
+        sources.append(&mut scan.sources());
         scan.snapshots.save();
     }
     Ok(sources)
@@ -2896,7 +2999,7 @@ fn scan_recovered_events(
     events_dir: PathBuf,
     shard_snapshots_dir: &Path,
     verified: &GroupDiscoveryLookup<'_>,
-) -> gwt_core::Result<Option<LocalGroupScan>> {
+) -> gwt_core::Result<Option<IntakeGroup>> {
     scan_event_store(
         SOURCE_RECOVERED.to_owned(),
         None,
@@ -2906,7 +3009,7 @@ fn scan_recovered_events(
         Some(verified),
         None,
     )
-    .map(WorktreeEventScan::into_group)
+    .map(WorktreeEventScan::into_intake_group)
 }
 
 fn scan_event_store(
@@ -2927,7 +3030,8 @@ fn scan_event_store(
         verified_group_record(&legacy_path, &events_dir, &group, verified, &mut snapshots)
     {
         return Ok(WorktreeEventScan {
-            sources: Vec::new(),
+            parts: Vec::new(),
+            container,
             verified: Some(record),
             group,
             context,
@@ -2935,7 +3039,7 @@ fn scan_event_store(
             snapshots,
         });
     }
-    let mut sources = Vec::new();
+    let mut parts = Vec::new();
     let mut facts = GroupScanFacts {
         legacy: None,
         events_dir: None,
@@ -2948,12 +3052,12 @@ fn scan_event_store(
         Ok(metadata) => {
             let fingerprint = immutable_metadata_fingerprint(&legacy_path, &metadata)?;
             facts.legacy = Some(fingerprint.clone());
-            sources.push(WorkEventsSource {
+            parts.push(ScanPart::Source(WorkEventsSource {
                 metadata: fingerprint,
                 events_path: legacy_path,
                 kind: WorkEventsSourceKind::Legacy,
                 container: container.clone(),
-            });
+            }));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -2977,27 +3081,29 @@ fn scan_event_store(
                     continue;
                 }
                 facts.flat_count += 1;
+                let mut found = |shard: &ScannedShard| {
+                    let source = shard.source(&events_dir, container.clone());
+                    parts.push(ScanPart::Source(source));
+                };
                 match &flat_memo {
                     Some(memo) => {
                         let name = store_entry.file_name();
                         match memo.binary_search_by(|shard| (*shard.name).cmp(name.as_os_str())) {
-                            Ok(index) => {
-                                sources.push(memo[index].source(&events_dir, container.clone()));
-                            }
+                            Ok(index) => found(&memo[index]),
                             // Listed but absent from the memo: a shard that
                             // appeared without moving the directory mtime
                             // (timestamp granularity). Stat it as an unmemoised
                             // scan would; the memo is rebuilt once the mtime moves.
                             Err(_) => {
                                 if let Some(shard) = scanned_shard(&store_entry, None)? {
-                                    sources.push(shard.source(&events_dir, container.clone()));
+                                    found(&shard);
                                 }
                             }
                         }
                     }
                     None => {
                         if let Some(shard) = scanned_shard(&store_entry, None)? {
-                            sources.push(shard.source(&events_dir, container.clone()));
+                            found(&shard);
                             flat_scanned.push(shard);
                         }
                     }
@@ -3010,18 +3116,13 @@ fn scan_event_store(
                     store_entry.path().display()
                 )));
             }
-            let bucket_stamp = push_bucket_shards(
-                &mut sources,
-                &store_entry,
-                &container,
-                &mut snapshots,
-                checked_out,
-            )?;
+            let name = store_entry.file_name().to_string_lossy().into_owned();
+            let dir = store_entry.path();
+            let (bucket_stamp, shards) =
+                scan_bucket_shards(&name, &dir, &mut snapshots, checked_out)?;
             facts.settled &= bucket_stamp.settled;
-            buckets.insert(
-                store_entry.file_name().to_string_lossy().into_owned(),
-                bucket_stamp.identity,
-            );
+            buckets.insert(name.clone(), bucket_stamp.identity);
+            parts.push(ScanPart::Bucket(name, dir, shards));
         }
         if flat_memo.is_none() {
             memoize_shard_dir(&events_dir, flat_stamp, flat_scanned);
@@ -3030,7 +3131,8 @@ fn scan_event_store(
         facts.buckets_digest = shard_buckets_digest(&buckets);
     }
     Ok(WorktreeEventScan {
-        sources,
+        parts,
+        container,
         verified: None,
         group,
         context,
@@ -3039,32 +3141,29 @@ fn scan_event_store(
     })
 }
 
-/// Appends one digest bucket's shards. While the bucket's mtime is unchanged
-/// they come from the memo, with neither a listing nor a stat per shard.
-fn push_bucket_shards(
-    sources: &mut Vec<WorkEventsSource>,
-    bucket: &std::fs::DirEntry,
-    container: &Option<Arc<WorkspaceExecutionContainerRef>>,
+/// One digest bucket's shards. While the bucket's mtime is unchanged they come
+/// from the memo, with neither a listing nor a stat per shard.
+fn scan_bucket_shards(
+    bucket_name: &str,
+    bucket_dir: &Path,
     snapshots: &mut ShardBucketSnapshots,
     checked_out: Option<&CheckedOutShards>,
-) -> gwt_core::Result<ShardDirStamp> {
-    let bucket_dir = bucket.path();
-    let bucket_name = bucket.file_name().to_string_lossy().into_owned();
+) -> gwt_core::Result<(ShardDirStamp, Arc<ShardScan>)> {
     // Taken before the listing so a shard published meanwhile moves past it.
     // Stat the bucket itself: on Windows the parent listing's copy of a
     // directory's timestamps can lag behind.
-    let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(&bucket_dir)?)?;
-    let known = memoized_shard_dir(&bucket_dir, stamp, checked_out).or_else(|| {
+    let stamp = ShardDirStamp::of(&std::fs::symlink_metadata(bucket_dir)?)?;
+    let known = memoized_shard_dir(bucket_dir, stamp, checked_out).or_else(|| {
         snapshots
-            .take_bucket(&bucket_name, stamp)
+            .take_bucket(bucket_name, stamp)
             .filter(|shards| usable_scan(shards, checked_out))
-            .map(|cached| memoize_shard_dir(&bucket_dir, stamp, cached))
+            .map(|cached| memoize_shard_dir(bucket_dir, stamp, cached))
     });
     let (shards, scanned_now) = match known {
         Some(shards) => (shards, false),
         None => {
             let mut bucket_entries =
-                std::fs::read_dir(&bucket_dir)?.collect::<Result<Vec<_>, _>>()?;
+                std::fs::read_dir(bucket_dir)?.collect::<Result<Vec<_>, _>>()?;
             bucket_entries.sort_by_key(std::fs::DirEntry::file_name);
             let mut scanned = Vec::new();
             for entry in bucket_entries {
@@ -3081,16 +3180,11 @@ fn push_bucket_shards(
                     scanned.push(shard);
                 }
             }
-            (memoize_shard_dir(&bucket_dir, stamp, scanned), true)
+            (memoize_shard_dir(bucket_dir, stamp, scanned), true)
         }
     };
-    snapshots.record(bucket_name, stamp, &shards, scanned_now);
-    sources.extend(
-        shards
-            .iter()
-            .map(|shard| shard.source(&bucket_dir, container.clone())),
-    );
-    Ok(stamp)
+    snapshots.record(bucket_name.to_owned(), stamp, &shards, scanned_now);
+    Ok((stamp, shards))
 }
 
 /// Stats one listed shard, unless Git just wrote it; `None` when it was removed
@@ -3173,6 +3267,57 @@ impl ScannedShard {
     }
 }
 
+/// The shards of one directory, and what was made of them. Both stand for as
+/// long as the scan does: another scan is another value.
+#[derive(Default)]
+struct ShardScan {
+    shards: Vec<ScannedShard>,
+    digest: OnceLock<String>,
+    /// The events of all shards, and the numbering that they belong to.
+    held: Mutex<Option<(u64, Arc<[EntryId]>)>>,
+}
+
+impl From<Vec<ScannedShard>> for ShardScan {
+    fn from(shards: Vec<ScannedShard>) -> Self {
+        Self {
+            shards,
+            ..Self::default()
+        }
+    }
+}
+
+impl std::ops::Deref for ShardScan {
+    type Target = [ScannedShard];
+
+    fn deref(&self) -> &Self::Target {
+        &self.shards
+    }
+}
+
+impl ShardScan {
+    /// Equal digests mean the same names with the same metadata.
+    fn digest(&self) -> String {
+        let digest = || {
+            let mut hasher = Sha256::new();
+            for shard in &self.shards {
+                hasher.update(shard.name.as_encoded_bytes());
+                // No name holds a zero.
+                hasher.update([0, u8::from(shard.stat.is_some())]);
+                if let Some((len, modified)) = shard.stat {
+                    hasher.update(len.to_le_bytes());
+                    hasher.update(modified.as_nanos().to_le_bytes());
+                }
+            }
+            format!("{:x}", hasher.finalize())
+        };
+        self.digest.get_or_init(digest).clone()
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<(u64, Arc<[EntryId]>)>> {
+        (self.held.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// A shard directory's mtime, read before the directory is listed, and whether
 /// a scan started at that moment may be memoised under it.
 #[derive(Clone, Copy)]
@@ -3224,7 +3369,7 @@ impl ShardDirStamp {
     }
 }
 
-type ShardDirScan = (ShardDirIdentity, Arc<[ScannedShard]>);
+type ShardDirScan = (ShardDirIdentity, Arc<ShardScan>);
 
 /// Process-wide memo of shard directory scans (#8121). Shards are immutable:
 /// publishing one creates a file, which moves its directory's mtime, so an
@@ -3261,7 +3406,7 @@ fn memoized_shard_dir(
     dir: &Path,
     stamp: ShardDirStamp,
     checked_out: Option<&CheckedOutShards>,
-) -> Option<Arc<[ScannedShard]>> {
+) -> Option<Arc<ShardScan>> {
     let memo = shard_dir_memo();
     let (identity, shards) = memo.dirs.get(dir)?;
     (*identity == stamp.identity && usable_scan(shards, checked_out)).then(|| Arc::clone(shards))
@@ -3271,9 +3416,9 @@ fn memoize_shard_dir(
     dir: &Path,
     stamp: ShardDirStamp,
     mut shards: Vec<ScannedShard>,
-) -> Arc<[ScannedShard]> {
+) -> Arc<ShardScan> {
     if !stamp.settled {
-        return shards.into();
+        return Arc::new(shards.into());
     }
     let mut guard = shard_dir_memo();
     let memo = &mut *guard;
@@ -3291,7 +3436,7 @@ fn memoize_shard_dir(
             memo.names.insert(Arc::clone(&shard.name));
         }
     }
-    let shards: Arc<[ScannedShard]> = shards.into();
+    let shards = Arc::new(ShardScan::from(shards));
     memo.dirs
         .insert(dir.to_path_buf(), (stamp.identity, Arc::clone(&shards)));
     shards
@@ -3303,6 +3448,7 @@ const SHARD_BUCKET_SNAPSHOT_VERSION: u32 = 2;
 struct ShardBucketSnapshotFile<Name> {
     version: u32,
     buckets: BTreeMap<String, ShardBucketSnapshot<Name>>,
+    /// The last field: see [`group_record_at_the_end`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<GroupScanRecord>,
 }
@@ -3374,6 +3520,29 @@ fn group_header_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     Some(Sha256::digest(format!("{len}:{}", modified.as_nanos())).into())
 }
 
+/// The group record of a sidecar, which ends with it: megabytes of shards come
+/// before, and the first pass of a start asks the sidecar of every worktree
+/// (#8631). `None` where the file does not look like that.
+fn group_record_at_the_end(mut file: &std::fs::File) -> Option<GroupScanRecord> {
+    use std::io::{Read, Seek, SeekFrom};
+    const LONGER_THAN_A_RECORD: u64 = 4096;
+    let version = format!("{{\"version\":{SHARD_BUCKET_SNAPSHOT_VERSION},");
+    let mut start = vec![0; version.len()];
+    file.read_exact(&mut start).ok()?;
+    if start != version.as_bytes() {
+        return None;
+    }
+    let length = file.metadata().ok()?.len();
+    let end = SeekFrom::Start(length.saturating_sub(LONGER_THAN_A_RECORD));
+    file.seek(end).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    // Within a string the quotes would have a backslash.
+    let key = b",\"group\":";
+    let at = bytes.windows(key.len()).rposition(|found| found == key)?;
+    serde_json::from_slice(bytes[at + key.len()..].strip_suffix(b"}")?).ok()
+}
+
 /// Whether a scan of this worktree was ever kept whole. A directory is kept
 /// only once it stood still, and Git has just written those of a new worktree.
 fn was_scanned_at_rest(dir: &Path, group: &str) -> bool {
@@ -3418,9 +3587,8 @@ impl ShardBucketSnapshots {
             version: u32,
             group: Option<GroupScanRecord>,
         }
-        use std::io::Read;
-        // The group follows all bucket descriptors in the JSON file. Reuse
-        // just this header, never the result of checking the live buckets.
+        use std::io::{Read, Seek};
+        // Reuse just this header, never the result of checking the live buckets.
         type Headers = HashMap<PathBuf, ([u8; 32], GroupScanRecord)>;
         static HEADERS: OnceLock<Mutex<Headers>> = OnceLock::new();
         const MAX_HEADERS: usize = 4096;
@@ -3445,13 +3613,13 @@ impl ShardBucketSnapshots {
         }
         #[cfg(test)]
         GROUP_HEADER_READS.set(GROUP_HEADER_READS.get() + 1);
-        let mut bytes = Vec::new();
-        (&file).read_to_end(&mut bytes).ok()?;
-        let header: Header = serde_json::from_slice(&bytes).ok()?;
-        if header.version != SHARD_BUCKET_SNAPSHOT_VERSION {
-            return None;
-        }
-        let record = header.group?;
+        let record = group_record_at_the_end(&file).or_else(|| {
+            let mut bytes = Vec::new();
+            (&file).rewind().ok()?;
+            (&file).read_to_end(&mut bytes).ok()?;
+            let header: Header = serde_json::from_slice(&bytes).ok()?;
+            (header.version == SHARD_BUCKET_SNAPSHOT_VERSION).then_some(header.group?)
+        })?;
         if let Some(stamp) = before.filter(|_| identity() == before) {
             let mut cache = headers();
             if cache.len() >= MAX_HEADERS && !cache.contains_key(path) {
@@ -3507,7 +3675,7 @@ impl ShardBucketSnapshots {
         &mut self,
         bucket: String,
         stamp: ShardDirStamp,
-        shards: &Arc<[ScannedShard]>,
+        shards: &Arc<ShardScan>,
         scanned_now: bool,
     ) {
         if self.path.is_some() && stamp.settled {
@@ -3601,6 +3769,11 @@ struct WorkEventsSource {
 impl WorkEventsSource {
     fn key(&self) -> String {
         format!("{SOURCE_WORKTREE}{}", self.events_path.display())
+    }
+
+    /// The size in the metadata. `None` for one of [`CheckedOutShards`].
+    fn stat_len(&self) -> Option<u64> {
+        self.metadata.split(':').nth(1)?.parse().ok()
     }
 }
 
@@ -4089,7 +4262,7 @@ mod tests {
                     name: Arc::from(std::ffi::OsStr::new(&index.to_string())),
                     stat: Some((1, std::time::Duration::ZERO)),
                 })
-                .collect::<Arc<[_]>>()
+                .collect::<Vec<_>>()
         };
         let temp = tempfile::tempdir().unwrap();
         let identity = ShardDirStamp::of(&std::fs::metadata(temp.path()).unwrap())
@@ -4098,7 +4271,8 @@ mod tests {
         let mut insert = |dir: &str, count: usize| {
             memo.make_room(Path::new(dir), count, 3, 10);
             memo.shards += count;
-            memo.dirs.insert(dir.into(), (identity, shards(count)));
+            let scan = Arc::new(shards(count).into());
+            memo.dirs.insert(dir.into(), (identity, scan));
             (memo.dirs.len(), memo.shards)
         };
         assert_eq!(insert("a", 4), (1, 4));
@@ -4146,6 +4320,49 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(read().is_none());
         assert_eq!(reads, 1, "the second lookup must skip the sidecar body");
+    }
+
+    #[test]
+    fn a_group_record_is_read_from_the_end_of_a_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let path = temp.path().join("snapshot.json");
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let record = group_record_at_the_end(&std::fs::File::open(&path).unwrap())?;
+            Some((record.snapshot, record.source_count))
+        };
+        let identity = ShardDirStamp::of(&std::fs::metadata(temp.path()).unwrap())
+            .unwrap()
+            .identity;
+        let shards = (0..100).map(|n| (format!("{n}\",\"group\":{{}}"), 1, u128::MAX));
+        let file = |version, shards| ShardBucketSnapshotFile {
+            version,
+            buckets: BTreeMap::from([("0a".into(), ShardBucketSnapshot { identity, shards })]),
+            group: Some(GroupScanRecord {
+                snapshot: "found".into(),
+                source_count: 7,
+                legacy: Some("fingerprint".into()),
+                events_dir: Some(identity),
+                buckets_digest: "digest".into(),
+            }),
+        };
+        let written = serde_json::to_vec(&file(SHARD_BUCKET_SNAPSHOT_VERSION, shards.collect()));
+        let written = written.unwrap();
+        assert!(written.len() > 5000);
+        assert_eq!(read(&written), Some(("found".to_owned(), 7)));
+        // Nothing of the shards is looked at.
+        let mut shards_broken = written.clone();
+        shards_broken[40..written.len() - 1000].fill(b'!');
+        assert_eq!(read(&shards_broken), Some(("found".to_owned(), 7)));
+
+        assert_eq!(read(&written[..written.len() - 1]), None);
+        assert_eq!(read(b""), None);
+        let mut without = file(SHARD_BUCKET_SNAPSHOT_VERSION, Vec::new());
+        without.group = None;
+        assert_eq!(read(&serde_json::to_vec(&without).unwrap()), None);
+        let other = file(SHARD_BUCKET_SNAPSHOT_VERSION + 1, Vec::new());
+        assert_eq!(read(&serde_json::to_vec(&other).unwrap()), None);
     }
 
     /// Issue #8121: once a full scan records the group in the sidecar, the

@@ -1498,9 +1498,8 @@ where
             // text. The caller-facing `buf` keeps the raw bytes so
             // `gh auth token` and other secret-handling helpers still
             // receive the original value.
-            let stripped = super::strip_ansi::strip_ansi(piece);
-            let redacted = redact::redact_line(&stripped);
-            hub.push(ProcessLine::new(kind, spawn_id, stream, redacted));
+            let text = redact::console_text(piece);
+            hub.push(ProcessLine::new(kind, spawn_id, stream, text));
             total_lines += 1;
         }
     }
