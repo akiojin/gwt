@@ -20,9 +20,8 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { definedCriterion, parseFrontMatter, withoutFences } from "./validate-specs.mjs";
+import { bindingsOf, definedCriterion, readSpecFile, SPEC_PATH, withoutFences } from "./spec-file.mjs";
 
-const SPEC_PATH = /^specs\/([^/]+)\/([^/]+)\.md$/;
 const BIND_PATH = /^specs\/([^/]+)\/([^/]+)\.bind\.yaml$/;
 const CRITERION_KEYS = ["impl", "verify", "excluded"];
 const INVARIANT_KEYS = ["from", "to"];
@@ -185,7 +184,7 @@ function matchAll(globs, files) {
 // ------------------------------------------------------------------- model
 
 function readSpec(path, text) {
-  const parsed = parseFrontMatter(text);
+  const parsed = readSpecFile(path, text);
   if (!parsed) return null;
   const { fields, body } = parsed;
   const criteria = new Set();
@@ -205,6 +204,7 @@ function readSpec(path, text) {
     issues: (Array.isArray(fields.issues) ? fields.issues : []).map(Number).filter(Number.isInteger),
     criteria,
     invariants,
+    held: parsed.spec && bindingsOf(parsed.spec),
   };
 }
 
@@ -325,24 +325,14 @@ function readModel(root, rev) {
   }
   const errors = [];
   const bindings = [];
-  for (const path of bindPaths) {
+  const take = (spec, path, value) => {
     const report = (keyPath, message) => errors.push(`${path}: ${keyPath}: ${message}`);
-    const [, area, stem] = BIND_PATH.exec(path);
-    const parsed = parseBindingYaml(contents.get(path) ?? "");
-    if (parsed.error) {
-      report("(root)", parsed.error);
-      continue;
+    const binding = readBinding(path, value, report);
+    const { id: stem } = spec;
+    if (binding.spec !== stem) {
+      if (binding.spec !== null) report("spec", `"${binding.spec}" does not match the file name "${stem}"`);
+      return;
     }
-    const binding = readBinding(path, parsed.value, report);
-    // FR-024 / AC-014: file stem, spec key and spec file id agree.
-    const spec = specs.get(`specs/${area}/${stem}.md`);
-    if (!spec) {
-      report("spec", `no spec file specs/${area}/${stem}.md for this binding file`);
-      continue;
-    }
-    if (binding.spec !== null && binding.spec !== stem) report("spec", `"${binding.spec}" does not match the file name "${stem}"`);
-    if (spec.id !== stem) report("spec", `the spec file id "${spec.id}" does not match the file name "${stem}"`);
-    if (binding.spec !== stem || spec.id !== stem) continue;
     // FR-025 / AC-008: only IDs the spec defines.
     for (const id of Object.keys(binding.criteria)) {
       if (!spec.criteria.has(id)) {
@@ -357,6 +347,24 @@ function readModel(root, rev) {
       }
     }
     bindings.push({ path, spec, binding });
+  };
+  // A JSON spec holds its own bindings; a Markdown one has a file beside it.
+  for (const [path, spec] of specs) {
+    if (spec.held && Object.keys({ ...spec.held.criteria, ...spec.held.invariants }).length) take(spec, path, spec.held);
+  }
+  for (const path of bindPaths) {
+    const report = (keyPath, message) => errors.push(`${path}: ${keyPath}: ${message}`);
+    const [, area, stem] = BIND_PATH.exec(path);
+    const parsed = parseBindingYaml(contents.get(path) ?? "");
+    if (parsed.error) {
+      report("(root)", parsed.error);
+      continue;
+    }
+    // FR-024 / AC-014: file stem, spec key and spec file id agree.
+    const spec = specs.get(`specs/${area}/${stem}.md`);
+    if (!spec) report("spec", `no spec file specs/${area}/${stem}.md for this binding file`);
+    else if (spec.id !== stem) report("spec", `the spec file id "${spec.id}" does not match the file name "${stem}"`);
+    else take(spec, path, parsed.value);
   }
   return { sha: commit.sha, files: commit.files, specs: [...specs.values()], bindings, errors };
 }

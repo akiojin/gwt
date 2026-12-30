@@ -222,7 +222,7 @@ fn named_subject(word: &str, next: Option<&str>, known: &BTreeSet<&str>) -> Opti
             .flatten()
     };
     if let Some(at) = word.find("specs/") {
-        if let Some(id) = crate::spec::id_of_path(&word[at..]) {
+        if let Some(id) = crate::spec_file::id_of_path(&word[at..]) {
             return Some(Subject::Spec(id.to_string()));
         }
     }
