@@ -1,8 +1,8 @@
 diff --git a/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts b/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
-index 63745174c9..256df5ec02 100644
+index 63745174c9..7dc6e5837c 100644
 --- a/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
 +++ b/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
-@@ -120,6 +120,19 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
+@@ -120,6 +120,30 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
    const sent = await chunks();
    expect(sent.filter(chunk => chunk.includes(phrase))).toEqual([phrase]);
    await expect.poll(() => page.evaluate(() => window.__imeFixture.echoes.length)).toBeGreaterThan(0);
@@ -18,15 +18,26 @@ index 63745174c9..256df5ec02 100644
 +      page.keyboard.press("Enter")]);
 +  }
 +  await expect.poll(async () => (await chunks()).slice(from).join("")).toBe("日本語\r日本語\rははは\r");
++  // Nor is it sent again for the key that began it, which the page hears first.
++  const next = (await chunks()).length;
++  await Promise.all([
++    page.evaluate(() => { const until = performance.now() + 400; while (performance.now() < until); }),
++    cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 }),
++    cdp.send("Input.imeSetComposition", { text: "日本語", selectionStart: 3, selectionEnd: 3 }),
++    cdp.send("Input.insertText", { text: "日本語" }),
++    page.keyboard.press("Backspace")]);
++  await expect.poll(async () => (await chunks()).slice(next).join("")).toBe("日本語\x7f");
++  await page.waitForTimeout(200);
++  expect((await chunks()).slice(next).join("")).toBe("日本語\x7f");
 +  await cdp.detach();
    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
    const screenshot = info.outputPath("ime-commit-once.png");
    await page.screenshot({ path: screenshot });
 diff --git a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
-index 23eed337c9..739e9e4cdd 100644
+index 23eed337c9..d570ea0e92 100644
 --- a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
 +++ b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
-@@ -278,3 +278,97 @@ test("app.js takes text typed into an ended agent to its conversation before it
+@@ -278,3 +278,126 @@ test("app.js takes text typed into an ended agent to its conversation before it
    assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
    assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
  });
@@ -124,8 +135,37 @@ index 23eed337c9..739e9e4cdd 100644
 +    assert.equal(field.sent.join(""), "日本a");
 +  });
 +}
++
++// A browser tells of the key that begins a conversion before the conversion.
++// xterm then looks in a timer what that key changed in the field.
++test("a key right after a conversion on a busy page does not send the conversion again", async () => {
++  for (const [data, keyCode] of [["\x7f", 8], ["a", 65], ["\t", 9], ["\x1b[D", 37]]) {
++    const field = createField();
++    field.key("", 229);
++    field.start(); field.write("日"); field.write("日本語"); field.end();
++    field.key(data, keyCode); await field.idle();
++    assert.equal(field.sent.join(""), `日本語${data}`);
++  }
++});
++
++test("a conversion begun again after one taken back is whole, whichever timers ran between", () => {
++  const { setTimeout: later } = globalThis;
++  const timers = [];
++  globalThis.setTimeout = run => timers.push(run);
++  const run = count => { while (count-- && timers.length) timers.shift()(); };
++  try {
++    for (let before = 0; before < 5; before += 1) for (let after = 0; after < 5; after += 1) {
++      timers.length = 0;
++      const field = createField();
++      field.start(); field.write("に"); field.write(""); field.end(); run(before);
++      field.start(); field.write("日本語"); field.end(); run(after);
++      field.key("\r"); run(99);
++      assert.equal(field.sent.join(""), "日本語\r", `${before} ${after}`);
++    }
++  } finally { globalThis.setTimeout = later; }
++});
 diff --git a/crates/gwt/web/terminal-input-commit.js b/crates/gwt/web/terminal-input-commit.js
-index 8adc36f590..825eae099d 100644
+index 8adc36f590..5b71626e6f 100644
 --- a/crates/gwt/web/terminal-input-commit.js
 +++ b/crates/gwt/web/terminal-input-commit.js
 @@ -4,6 +4,10 @@
@@ -139,7 +179,7 @@ index 8adc36f590..825eae099d 100644
  
  export function createTerminalInputCommitGate({ schedule } = {}) {
    const enqueue = typeof schedule === "function"
-@@ -17,6 +21,12 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -17,6 +21,15 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
    let nextId = 1;
    /** @type {{ id: number, text: string, closed: boolean }[]} */
    let pending = [];
@@ -149,23 +189,34 @@ index 8adc36f590..825eae099d 100644
 +  /** @type {{ from: number, last: number } | null} */
 +  let unsent = null;
 +  let field = null;
++  // How much of the field a key has sent. xterm also looks in a timer what the
++  // key before the conversion changed, and would send that part again.
++  let sentByKey = 0;
  
    function retireLater(ids) {
      if (ids.length === 0) return;
-@@ -40,9 +50,36 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -40,9 +53,48 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
        }
      }
      retireLater(ids);
 +    // The timer that xterm sets now sends what no key has sent before it.
-+    const ended = unsent?.last;
++    const ended = unsent;
 +    enqueue(() => enqueue(() => sentUpTo(ended)));
 +  }
 +
-+  // The conversion that began at `last` is with the PTY, and those before it.
-+  function sentUpTo(last) {
-+    if (!unsent || last === undefined) return;
-+    if (unsent.last === last) unsent = null;
++  // The conversion that ended is with the PTY, and those before it.
++  function sentUpTo(ended) {
++    if (!unsent || !ended) return;
++    if (unsent === ended) unsent = null;
 +    else unsent.from = Math.max(unsent.from, unsent.last);
++  }
++
++  function unsentPart(text) {
++    if (!sentByKey || !text || inKeydown || inPaste) return text;
++    const written = String(field?.value ?? "");
++    const end = composing && unsent ? unsent.last : written.length;
++    const from = end - text.length;
++    return from < sentByKey && text === written.slice(from, end) ? written.slice(sentByKey, end) : text;
 +  }
 +
 +  function wholeCommit(text) {
@@ -181,7 +232,11 @@ index 8adc36f590..825eae099d 100644
 +    // ends stood, and only then the key itself.
 +    const { from } = unsent;
 +    unsent = null;
-+    return written.includes(text) ? written.slice(from) : text;
++    if (!written.includes(text)) return text;
++    const upTo = sentByKey = written.length;
++    // Every timer of xterm that saw less of the field is older than this one.
++    enqueue(() => { if (sentByKey === upTo) sentByKey = 0; });
++    return written.slice(from);
    }
  
    function attach(target) {
@@ -189,7 +244,16 @@ index 8adc36f590..825eae099d 100644
      // xterm 6 registers keydown on the textarea during capture, and it does
      // that inside terminal.open(), before this gate can attach. A second
      // capture listener on the same node therefore runs after the synchronous
-@@ -62,6 +99,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -53,6 +105,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+     };
+     const onKeydownBubble = () => {
+       inKeydown = false;
++      // Enter empties the field.
++      sentByKey = Math.min(sentByKey, (target.value ?? "").length);
+     };
+     const onPasteCapture = () => {
+       inPaste = true;
+@@ -62,6 +116,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
      };
      const onCompositionStart = () => {
        composing = true;
@@ -198,12 +262,12 @@ index 8adc36f590..825eae099d 100644
      };
      keydownRoot.addEventListener("keydown", onKeydownCapture, true);
      target.addEventListener("keydown", onKeydownBubble, false);
-@@ -80,7 +119,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -80,7 +136,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
    }
  
    function accept(data) {
 -    const text = typeof data === "string" ? data : "";
-+    const text = wholeCommit(typeof data === "string" ? data : "");
++    const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
      if (inKeydown && composing && text.length > 0) {
        pending.push({ id: nextId, text, closed: false });
        nextId += 1;
