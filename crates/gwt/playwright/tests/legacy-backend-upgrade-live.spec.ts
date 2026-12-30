@@ -19,7 +19,7 @@ import {
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const CHECK_HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-const MESSAGE = "Legacy backend settings are not migrated automatically. Register the provider again in Settings.";
+const MESSAGE = "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends.";
 
 test.describe("Retired backend upgrade (live backend)", () => {
   test.skip(!BASE, "GWT_PLAYWRIGHT_BASE_URL is not set");

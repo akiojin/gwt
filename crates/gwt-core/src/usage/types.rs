@@ -318,6 +318,15 @@ impl ProviderUsage {
         }
     }
 
+    /// Whether a limit that everything on this account shares is reached.
+    pub fn shared_limit_reached(&self) -> bool {
+        self.limit_reached
+            || self.windows.iter().any(|window| {
+                matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly)
+                    && window.used_percent >= 100.0
+            })
+    }
+
     /// The pool account id this row describes: its own, or the provider's
     /// default account for a row from before accounts were pooled.
     pub fn pool_account(&self) -> &str {

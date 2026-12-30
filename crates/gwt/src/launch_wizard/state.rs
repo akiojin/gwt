@@ -907,6 +907,16 @@ impl LaunchWizardState {
         {
             self.manual_setup_initialized = false;
         }
+        let refusal = match method {
+            LaunchWizardStartMethodKind::StartWithLastSettings => self.last_settings_refusal(),
+            LaunchWizardStartMethodKind::ContinueLastSession
+            | LaunchWizardStartMethodKind::OpenSessionPicker => self.last_session_refusal(),
+            _ => None,
+        };
+        if refusal.is_some() {
+            self.error = refusal;
+            return;
+        }
         match method {
             LaunchWizardStartMethodKind::ConfigureAndStart => {
                 if !self.manual_setup_initialized {
@@ -984,6 +994,25 @@ impl LaunchWizardState {
             self.mode = "normal".to_string();
             self.resume_session_id = None;
         }
+    }
+
+    /// Why the last session cannot go on: gwt no longer works with its tool
+    /// (tools-and-accounts FR-055). Another tool would not find it either.
+    pub(super) fn last_session_refusal(&self) -> Option<String> {
+        let (_, entry) = self.latest_quick_start_entry()?;
+        agent_id_from_key(&entry.agent_id).retired_notice()
+    }
+
+    /// The same for the settings used last.
+    pub(super) fn last_settings_refusal(&self) -> Option<String> {
+        if self.latest_quick_start_entry().is_some() {
+            return self.last_session_refusal();
+        }
+        let tool = self.previous_profiles.preferred_agent_id().or_else(|| {
+            let profile = self.previous_profiles.repo_local()?;
+            Some(profile.agent_id.as_str())
+        })?;
+        agent_id_from_key(tool).retired_notice()
     }
 
     pub(super) fn has_previous_start_settings(&self) -> bool {
@@ -1068,6 +1097,15 @@ impl LaunchWizardState {
             self.error = Some("Quick start entry is unavailable".to_string());
             return false;
         };
+        let shows_its_window =
+            mode == QuickStartLaunchMode::Resume && entry.live_window_id.is_some();
+        if let Some(notice) = agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .filter(|_| !shows_its_window)
+        {
+            self.error = Some(notice);
+            return false;
+        }
 
         self.launch_target = LaunchTargetKind::Agent;
         self.agent_id = entry.agent_id.clone();
@@ -1929,15 +1967,7 @@ impl LaunchWizardState {
                     ));
                     return;
                 };
-                let (shell, flag) = if cfg!(windows) {
-                    ("cmd", "/C")
-                } else {
-                    ("sh", "-c")
-                };
-                crate::agent_maintenance::without_cmd(
-                    shell.to_string(),
-                    vec![flag.to_string(), install_command],
-                )
+                crate::agent_maintenance::shell_command(install_command)
             }
             AgentSetupKind::Configure => (
                 agent_id.command().to_string(),
@@ -2090,6 +2120,12 @@ impl LaunchWizardState {
         &self,
         entry: &QuickStartEntry,
     ) -> bool {
+        if agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .is_some()
+        {
+            return false;
+        }
         if entry.resume_session_id.is_some() {
             self.agent_supports_resume_session_id(&entry.agent_id)
         } else {
@@ -2373,6 +2409,15 @@ impl LaunchWizardState {
             }
             QuickStartAction::FocusExistingSession | QuickStartAction::ChooseDifferent => return,
         };
+        let shows_its_window = matches!(selected_action, QuickStartAction::ReuseEntry { .. })
+            && entry.live_window_id.is_some();
+        if let Some(notice) = agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .filter(|_| !shows_its_window)
+        {
+            self.error = Some(notice);
+            return;
+        }
         self.launch_path = LaunchWizardLaunchPath::QuickStart;
         self.selected_quick_start_index = Some(selected_index);
 
@@ -4129,20 +4174,80 @@ mod tests {
         assert_eq!(state.reasoning, "high");
     }
 
+    // tools-and-accounts FR-055, AC-061.
+    #[test]
+    fn work_of_a_tool_gwt_no_longer_works_with_only_starts_anew() {
+        let notice = gwt_agent::AgentId::Hermes.retired_notice().unwrap();
+        let entry = |resume| {
+            let host = gwt_agent::LaunchRuntimeTarget::Host;
+            quick_start_entry("session-1", "hermes", resume, None, host, None)
+        };
+        let open = |entries| {
+            let context = context(branch("feature/current"), "feature/current");
+            LaunchWizardState::open_with(context, sample_agent_options(), entries)
+        };
+        let uses_it = [
+            (
+                "start_with_last_settings",
+                LaunchWizardStartMethodKind::StartWithLastSettings,
+            ),
+            (
+                "continue_last_session",
+                LaunchWizardStartMethodKind::ContinueLastSession,
+            ),
+            (
+                "open_session_picker",
+                LaunchWizardStartMethodKind::OpenSessionPicker,
+            ),
+        ];
+        for resume in [None, Some("conversation")] {
+            let state = open(vec![entry(resume)]);
+            let methods = state.view().start_methods;
+            let recommended = methods.iter().find(|method| method.recommended).unwrap();
+            assert_eq!(recommended.kind, "configure_and_start");
+            for (kind, method) in uses_it {
+                let shown = methods.iter().find(|method| method.kind == kind).unwrap();
+                assert!(!shown.enabled, "{kind}");
+                assert_eq!(shown.disabled_reason.as_ref(), Some(&notice), "{kind}");
+
+                let mut state = open(vec![entry(resume)]);
+                state.apply(LaunchWizardAction::UseStartMethod { method });
+                assert_eq!(state.error.as_ref(), Some(&notice), "{kind}");
+                assert!(state.completion.is_none(), "{kind}");
+            }
+            for mode in [QuickStartLaunchMode::Resume, QuickStartLaunchMode::StartNew] {
+                let mut state = open(vec![entry(resume)]);
+                state.apply(LaunchWizardAction::ApplyQuickStart { index: 0, mode });
+                assert_eq!(state.error.as_ref(), Some(&notice), "{mode:?}");
+                assert!(state.completion.is_none(), "{mode:?}");
+            }
+
+            // Another tool goes on, and not as the same session.
+            let mut state = open(vec![entry(resume)]);
+            state.apply(LaunchWizardAction::UseStartMethod {
+                method: LaunchWizardStartMethodKind::ConfigureAndStart,
+            });
+            assert_eq!(state.error, None);
+            let config = state.build_launch_config().expect("another tool");
+            assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
+            assert_eq!(config.predecessor_session_id, None);
+        }
+    }
+
     #[test]
     fn continue_last_session_is_unavailable_when_agent_cannot_continue_latest() {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/current"), "feature/current"),
             vec![AgentOption {
-                id: "openclaw".to_string(),
-                name: "OpenClaw".to_string(),
+                id: "muse".to_string(),
+                name: "Muse Code".to_string(),
                 available: true,
                 installed_version: Some("1.0.0".to_string()),
                 custom_agent: None,
             }],
             vec![quick_start_entry(
                 "session-1",
-                "openclaw",
+                "muse",
                 None,
                 None,
                 gwt_agent::LaunchRuntimeTarget::Host,
@@ -4183,15 +4288,15 @@ mod tests {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/current"), "feature/current"),
             vec![AgentOption {
-                id: "openclaw".to_string(),
-                name: "OpenClaw".to_string(),
+                id: "grok".to_string(),
+                name: "Grok Build".to_string(),
                 available: true,
                 installed_version: Some("1.0.0".to_string()),
                 custom_agent: None,
             }],
             vec![quick_start_entry(
                 "session-1",
-                "openclaw",
+                "grok",
                 Some("resume-1"),
                 None,
                 gwt_agent::LaunchRuntimeTarget::Host,
@@ -4215,7 +4320,7 @@ mod tests {
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.agent_id, gwt_agent::AgentId::OpenClaw);
+                    assert_eq!(config.agent_id, gwt_agent::AgentId::GrokBuild);
                     assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
                     assert_eq!(config.resume_session_id.as_deref(), Some("resume-1"));
                 }
