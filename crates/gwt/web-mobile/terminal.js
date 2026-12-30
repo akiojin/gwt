@@ -8,6 +8,7 @@ import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
+import { touchScroll } from "./touch-scroll.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
 /// here would push the first lines out of view.
@@ -54,6 +55,14 @@ const same = (a, b) => Boolean(a && b) && a.cols === b.cols && a.rows === b.rows
 const isBlank = bytes =>
   bytes.length < 256 && !new TextDecoder().decode(bytes).replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "").trim();
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
+/// A window whose program ended still has its last screen.
+const ENDED = ["stopped", "error", "interrupted"];
+/// A program with the mouse takes this many lines at a turn of the wheel.
+const WHEEL_LINES = 2;
+/// Signs that a phone draws as colored pictures, though a terminal means the
+/// plain ones. `\uFE0E` asks for those; the round one has none on a phone.
+const SIGNS = /(?!\p{Emoji_Presentation})(?=\p{Emoji})[\u2000-\u3299]\uFE0F?/gu;
+const plain = text => text.replace(/\u23FA\uFE0F?/g, "\u25CF").replace(SIGNS, sign => `${sign[0]}\uFE0E`);
 
 export class TerminalScreen {
   /// `kept` holds what is typed and not yet sent, see `keptWords`. With a
@@ -128,6 +137,15 @@ export class TerminalScreen {
       this.view,
       element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), form),
     );
+    this.latest = element("button", { type: "button", className: "latest", hidden: true }, "↓ Latest");
+    this.latest.onclick = () => {
+      this.halt();
+      this.terminal?.scrollToBottom();
+      this.view.scrollTop = this.view.scrollHeight;
+      this.moved();
+    };
+    this.view.after(this.latest);
+    this.halt = touchScroll(this.view, (by, at) => this.scroll(by, at));
     this.fit = () => this.resize();
     globalThis.addEventListener("resize", this.fit);
   }
@@ -158,7 +176,7 @@ export class TerminalScreen {
 
   type(data) {
     // A key pressed while the computer is away would arrive much later.
-    if (!this.shown || this.away) return;
+    if (!this.shown || this.away) return this.refused?.();
     // Meant for the screen that was here before this one came by itself.
     if (this.justCame()) return;
     this.keep();
@@ -179,7 +197,6 @@ export class TerminalScreen {
       setTimeout(() => this.drawLate());
     });
     terminal.onSelectionChange(() => setTimeout(() => this.drawLate()));
-    terminal.onScroll(() => setTimeout(() => this.drawLate()));
     terminal.onData(data => {
       const { forward, data: typed } = gate.accept(data);
       if (forward && !FOCUS.includes(typed)) this.type(typed);
@@ -277,7 +294,10 @@ export class TerminalScreen {
       pane.seen ||= !isBlank(bytes);
       if (event.id === this.shown) {
         if (pane.seen) this.note();
-        this.terminal?.write(bytes, () => this.follow());
+        this.terminal?.write(this.written(bytes), () => {
+          this.follow();
+          this.moved();
+        });
       } else if (this.shown && !this.picked && this.isEmpty(this.shown)) this.look();
       // Rather ask for a new snapshot than keep output without end.
       if (pane.size > KEPT_BYTES) {
@@ -320,17 +340,30 @@ export class TerminalScreen {
     return pane;
   }
 
+  /// The PM of this project is known, or it is another one now.
+  rename() {
+    this.project(this.tab);
+  }
+
   project(tab) {
     if (!tab) return;
-    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset));
+    this.tab = tab;
+    const pm = this.pmOf?.() ?? { now: null, earlier: [] };
+    const isEnded = ({ status }) => ENDED.includes(status);
+    // The screens of earlier PMs that ended are of no use to anybody.
+    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset) && !(isEnded(pane) && pm.earlier.includes(pane.id)));
     const known = new Set(this.panes.map(pane => pane.id));
     for (const id of this.content.keys()) {
       if (known.has(id)) continue;
       this.content.delete(id);
       this.kept.lines.delete(id);
     }
+    const option = pane => new Option(this.nameOf(pane), pane.id, false, pane.id === this.shown);
+    const [now, before] = [this.panes.filter(pane => !isEnded(pane)), this.panes.filter(isEnded)];
+    const isFirst = pane => pane.id === pm.now;
     this.choose.replaceChildren(
-      ...this.panes.map(pane => new Option(titleOf(pane), pane.id, false, pane.id === this.shown)),
+      ...[...now.filter(isFirst), ...now.filter(pane => !isFirst(pane))].map(option),
+      ...(before.length ? [this.element("optgroup", { label: "Not running" }, ...before.map(option))] : []),
     );
     this.choose.hidden = this.panes.length < 2;
     if (known.has(this.shown)) return;
@@ -341,6 +374,10 @@ export class TerminalScreen {
     this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+  }
+
+  nameOf(pane) {
+    return pane.id === this.pmOf?.().now ? "PM" : titleOf(pane);
   }
 
   /// The person's own choice. It stays, also while it has nothing to show.
@@ -378,7 +415,7 @@ export class TerminalScreen {
         return this.show(other.id);
       }
       const pane = this.panes.find(({ id }) => id === this.shown);
-      this.note(`${pane ? titleOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
+      this.note(`${pane ? this.nameOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
 
@@ -415,9 +452,77 @@ export class TerminalScreen {
   }
 
   isInUse() {
-    if (!this.atDesk || !this.terminal || this.anew) return false;
-    const { viewportY, baseY } = this.terminal.buffer.active;
-    return this.converting || this.terminal.hasSelection() || viewportY < baseY;
+    if (!this.terminal || this.anew) return false;
+    return this.converting || this.terminal.hasSelection() || this.isAbove();
+  }
+
+  /// Whether the person reads lines before the last ones.
+  isAbove() {
+    const active = this.terminal?.buffer.active;
+    return Boolean(active) && active.viewportY < active.baseY;
+  }
+
+  /// The last lines are in view again, or are not any more.
+  moved() {
+    this.latest.hidden = !this.isAbove();
+    this.drawLate();
+  }
+
+  /// Move what is shown by some pixels, as `touchScroll` asks. The part of a
+  /// terminal that is higher than this screen comes before the lines above it.
+  scroll(by, at) {
+    const { terminal, view } = this;
+    const height = view.querySelector(".xterm-screen")?.clientHeight;
+    if (!terminal || !height) return false;
+    const outside = () => {
+      const before = view.scrollTop;
+      view.scrollTop = before + by;
+      by -= view.scrollTop - before;
+      return view.scrollTop !== before;
+    };
+    if (by < 0 && outside()) return true;
+    const cell = height / terminal.rows;
+    this.part = Math.sign(by) === Math.sign(this.part) ? this.part + by : by;
+    const { buffer, modes } = terminal;
+    const wheel = !["none", "x10"].includes(modes.mouseTrackingMode);
+    if (wheel || buffer.active.type === "alternate") {
+      const step = cell * (wheel ? WHEEL_LINES : 1);
+      const turns = Math.trunc(this.part / step);
+      this.part -= turns * step;
+      if (turns) this.turn(turns, at);
+      return true;
+    }
+    const lines = Math.trunc(this.part / cell);
+    this.part -= lines * cell;
+    if (!lines) return true;
+    const { viewportY } = buffer.active;
+    terminal.scrollLines(lines);
+    this.moved();
+    return buffer.active.viewportY !== viewportY || (by > 0 && outside());
+  }
+
+  /// Turn the wheel of a mouse over a program that draws its own lines. The
+  /// terminal knows what this program wants to hear of it.
+  turn(times, { x, y }) {
+    const { terminal } = this;
+    if (this.away || this.justCame()) return;
+    const heard = [];
+    const listener = this.atDesk ? null : terminal.onData(data => heard.push(data));
+    if (listener) terminal.options.disableStdin = false;
+    for (let left = Math.abs(times); left; left--) {
+      terminal.element.dispatchEvent(new WheelEvent("wheel", {
+        deltaY: Math.sign(times), deltaMode: WheelEvent.DOM_DELTA_LINE, clientX: x, clientY: y, bubbles: true, cancelable: true,
+      }));
+    }
+    if (!listener) return;
+    terminal.options.disableStdin = true;
+    listener.dispose();
+    if (heard.length) this.connection.input(this.shown, heard.join(""));
+  }
+
+  /// What a program wrote, as this screen shows it.
+  written(bytes) {
+    return this.atDesk ? bytes : plain(this.words.decode(bytes, { stream: true }));
   }
 
   drawLate() {
@@ -432,8 +537,11 @@ export class TerminalScreen {
     const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;
     this.terminal?.dispose();
     this.terminal = null;
+    this.halt?.();
     this.view.replaceChildren();
-    this.followed = 0;
+    this.latest.hidden = true;
+    this.followed = this.part = 0;
+    this.words = new TextDecoder();
     if (!this.shown) return;
     const [grid, ...parts] = this.paneOf(this.shown).parts;
     const style = getComputedStyle(document.documentElement);
@@ -443,7 +551,7 @@ export class TerminalScreen {
       cursorBlink: this.atDesk,
       macOptionClickForcesSelection: true,
       allowProposedApi: true,
-      scrollback: this.atDesk ? 5000 : 1000,
+      scrollback: 5000,
       fontSize: this.fontSize(grid),
       fontFamily: style.getPropertyValue("--font-mono").trim() || "monospace",
       theme: {
@@ -453,6 +561,7 @@ export class TerminalScreen {
     });
     this.terminal.open(this.view);
     if (this.atDesk) this.listen(this.terminal);
+    this.terminal.onScroll(() => setTimeout(() => this.moved()));
     if (typing) this.focus();
     for (const part of parts) this.apply(part);
     if (this.isEmpty(this.shown)) this.look();
@@ -463,7 +572,7 @@ export class TerminalScreen {
   apply(part) {
     const terminal = this.terminal;
     if (!terminal) return;
-    if (part instanceof Uint8Array) return terminal.write(part);
+    if (part instanceof Uint8Array) return terminal.write(this.written(part));
     terminal.write("", () => {
       if (terminal !== this.terminal) return;
       terminal.resize(part.cols, part.rows);
@@ -507,6 +616,7 @@ export class TerminalScreen {
   }
 
   dispose() {
+    this.halt();
     clearTimeout(this.settling);
     clearTimeout(this.looking);
     this.looking = null;

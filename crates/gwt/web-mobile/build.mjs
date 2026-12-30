@@ -12,7 +12,7 @@ const root = path.resolve(here, "../../..");
 // At the address that never changes; `index.html` names the folder of the rest.
 const FIXED = { "manifest.webmanifest": path.join(here, "manifest.webmanifest") };
 for (const name of ["icon.png", "icon-maskable.png", "apple-touch-icon.png"]) FIXED[name] = path.join(root, "assets/icons", name);
-const OWN = ["page.css", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "project.js", "project.css", "screen-frame.js"];
+const OWN = ["page.css", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "touch-scroll.js", "project.js", "project.css", "screen-frame.js"];
 const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),

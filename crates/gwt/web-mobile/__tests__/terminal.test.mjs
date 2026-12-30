@@ -39,6 +39,7 @@ await writeFile(
     buffer = { active: { baseY: 0, viewportY: 0 } };
     onSelectionChange(done) { this.selected = done; }
     onScroll(done) { this.scrolled = done; }
+    modes = { mouseTrackingMode: "none" };
     focus() { this.focused = true; }
   }`,
 );

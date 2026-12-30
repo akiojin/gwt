@@ -19,6 +19,12 @@ pub(crate) struct SideList {
     pm: Option<SidePmState>,
 }
 
+/// Whether a PM worked in this window, also one that another took over from. An
+/// agent's window is named after its branch, and this one is the PM's alone.
+fn of_the_pm(window: &gwt::PersistedWindowState) -> bool {
+    window.linked_issue_number.is_none() && window.title == gwt::pm_registry::PM_WORKTREE_BRANCH
+}
+
 /// `asks` is whether a window that waits asks the person for something.
 fn state_of(status: WindowProcessStatus, asks: impl FnOnce() -> bool) -> SideTaskState {
     match status {
@@ -371,6 +377,11 @@ impl AppRuntime {
                 let status = status_of(&id).unwrap_or(window.status);
                 if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
+                    continue;
+                }
+                // A PM whose place another conversation took keeps its window.
+                // It is no task, and nobody has to do anything about it.
+                if of_the_pm(window) {
                     continue;
                 }
                 // The scheduler gives the place of a reviewer that is done to

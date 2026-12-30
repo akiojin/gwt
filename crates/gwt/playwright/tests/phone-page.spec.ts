@@ -275,10 +275,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(notice).toBeHidden();
 
   await turn("disconnected");
-  await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
   await line.fill("half written");
+  await expect(notice, "a short one is not spoken of").toBeHidden();
   await page.getByRole("button", { name: "Send" }).click();
+  await expect(notice, "who tries to send hears why it does not go").toBeVisible();
   await page.getByRole("button", { name: "Enter", exact: true }).click();
   expect(await typed(), "nothing is sent to a computer that is away").toEqual([]);
   await expect(line).toHaveValue("half written");
@@ -296,10 +297,12 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // A computer that is there again but sends no screen: nothing old stays.
   await page.evaluate(() => { (window as any).phone.without = "terminal_snapshot"; });
   await turn("failed");
-  await page.clock.runFor(5_000);
+  await page.clock.runFor(2_500);
+  await expect(notice).toBeHidden();
+  await page.clock.runFor(1_000);
   await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
-  await page.clock.runFor(3_500);
+  await page.clock.runFor(12_000);
   await expect(notice).toBeHidden();
   await expect(rowsText).not.toContainText("ready for you");
   await page.evaluate(() => { (window as any).phone.without = null; });
@@ -312,10 +315,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // The time starts again when the phone is looked at again.
   await page.evaluate(() => { (window as any).phone.connect = "wait"; });
   await turn("failed");
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
-  await page.clock.runFor(7_000);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.clock.runFor(7_000);
+  await expect(notice, "a person who comes back is not told at once").toBeHidden();
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
   await page.clock.runFor(1_500);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
@@ -355,29 +359,31 @@ test("a connection that breaks again and again is made anew less and less often"
   await isBack(1_000, 4);
   await lose();
   await isBack(5_500, 5);
+  await lose();
+  await isBack(15_500, 6);
 
   // A longer pause is said, and the person need not wait for it.
   await lose();
-  await page.clock.runFor(9_000);
+  await page.clock.runFor(16_000);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
   await expect(page.getByText("The connection keeps breaking.")).toBeVisible();
-  expect(await connects()).toBe(5);
+  expect(await connects()).toBe(6);
   const shot = info.outputPath("phone-pause-390.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-pause-390", { path: shot, contentType: "image/png" });
   await page.getByRole("button", { name: "Try now" }).click();
-  await isBack(100, 6);
+  await isBack(100, 7);
   // Neither does a person who comes back from another app.
   await lose();
   await page.clock.runFor(1_000);
-  expect(await connects()).toBe(6);
+  expect(await connects()).toBe(7);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await isBack(100, 7);
+  await isBack(100, 8);
 
   // One that stayed for a minute comes back at once.
   await page.clock.runFor(61_000);
   await lose();
-  await isBack(100, 8);
+  await isBack(100, 9);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
@@ -757,7 +763,14 @@ test("what waits on every computer is answered in the list, each at its own", as
   const later = of("7th").getByRole("button", { name: "Decide later" });
   const [before, asked] = [(await later.boundingBox())!.y, await at("7th", "host.asks().length")];
   await turn("6th", "disconnected");
-  await later.evaluate(button => (button as HTMLButtonElement).click());
+  await later.evaluate((button, before) => new Promise<void>(done => {
+    const look = () => {
+      if (button.getBoundingClientRect().y === before) return requestAnimationFrame(look);
+      (button as HTMLButtonElement).click();
+      done();
+    };
+    look();
+  }), before);
   expect((await later.boundingBox())!.y).not.toBe(before);
   expect(await at("7th", "host.asks().length"), "it had just moved").toBe(asked);
   await turn("6th", "connected");

@@ -522,6 +522,31 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     );
 }
 
+/// A PM whose place another conversation took keeps its window. Only that of the
+/// one at work is known by its session.
+#[test]
+fn the_window_of_an_earlier_pm_is_no_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let mut persisted = tab.workspace.persisted().clone();
+    for (id, status) in [
+        ("ended", WindowProcessStatus::Stopped),
+        ("failed", WindowProcessStatus::Error),
+    ] {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.title = gwt::pm_registry::PM_WORKTREE_BRANCH.into();
+        window.session_id = Some(format!("{id}-pm"));
+        persisted.windows.push(window);
+    }
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(ids(&list["tasks"]), ["a::agent", "b::agent"]);
+    assert_eq!(list["projects"][0]["error"], false);
+    assert_eq!(list["projects"][0]["pm_error"], false);
+}
+
 /// FR-045: a chosen mark reaches every page with the list, stays after a
 /// restart, and belongs to one open project only.
 #[test]
