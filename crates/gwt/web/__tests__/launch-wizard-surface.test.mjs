@@ -159,7 +159,7 @@ test("few short choices stand side by side and many go into a list; arrows move,
   assert.deepEqual(page.sent, [], "looking is not choosing");
   page.key(buttons[1], "Enter");
   assert.deepEqual(page.last(), { kind: "set_agent", agent_id: "codex" });
-  page.show(settings({ agent_options: ["claude", "codex", "grok", "muse", "zcode"].map(value => ({ value, label: value })) }));
+  page.show(settings({ agent_options: ["claude", "codex", "grok", "muse", "agy"].map(value => ({ value, label: value })) }));
   assert.equal(page.selected("Agent"), "claude");
   page.show(settings({ selected_agent_id: "gone" }));
   assert.equal(page.find('[role="radiogroup"][aria-label="Agent"] button').getAttribute("tabindex"), "0", "a group without a choice can still be reached");

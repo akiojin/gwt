@@ -216,14 +216,14 @@ test("installing shows what it does first, and starts only on the second press",
 
 test("a tool gwt cannot install or ask about says so", () => {
   const { find, press, sent } = fixture({ found: { ...checks(), checks: [...checks().checks,
-    { id: "zcode", state: "missing", reason: "not_installed", tool: { name: "ZCode", sign_in: "elsewhere", runs_work: false, install_page: "https://example.test/install" } },
+    { id: "other", state: "missing", reason: "not_installed", tool: { name: "Other CLI", sign_in: "terminal", runs_work: false } },
     { id: "muse", state: "unknown", reason: "no_answer", tool: { name: "Muse Code", sign_in: "in_tool", runs_work: false } },
   ] } });
-  const zcode = find('[data-setup-check="zcode"]');
-  assert.equal(zcode.querySelector("code"), null);
-  press('[data-setup-check="zcode"] [data-setup-action="plan"]');
-  assert.equal(zcode.querySelector('[data-setup-action="install"]'), null);
-  assert.equal(zcode.querySelector("code").textContent, "https://example.test/install");
+  const other = find('[data-setup-check="other"]');
+  press('[data-setup-check="other"] [data-setup-action="plan"]');
+  assert.equal(other.querySelector('[data-setup-action="install"]'), null);
+  assert.equal(other.querySelector("code"), null);
+  assert.match(other.textContent, /Install it yourself, then press Check again\./);
   assert.match(find('[data-setup-check="muse"]').textContent, /no way to tell gwt/);
   press('[data-setup-check="muse"] [data-setup-action="signIn"]');
   assert.deepEqual(sent("start_tool_sign_in"), [{ kind: "start_tool_sign_in", tool: "muse" }]);

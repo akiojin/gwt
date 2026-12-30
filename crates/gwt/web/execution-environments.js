@@ -569,7 +569,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       if (result?.success) row.help = result.message;
       return row;
     }
-    const { install: plan, needs_node: needsNode, install_page: page } = agent;
+    const { install: plan, needs_node: needsNode } = agent;
     const byHand = needsNode || !plan;
     if (shown.plan !== agent.id) {
       act("plan", row.error ? "Try again" : byHand && !needsNode ? "How to install" : "Install");
@@ -578,7 +578,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     }
     act("cancelPlan", byHand ? "Close" : "Cancel");
     if (needsNode) row.help = "It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then open this again.";
-    else if (!plan) Object.assign(row, { command: page || "", help: `Its maker offers no command that installs it. ${page ? "Install it as this page describes." : "Install it yourself."}` });
+    else if (!plan) row.help = "Its maker offers no command that installs it. Install it yourself.";
     else {
       Object.assign(row, { command: plan.command, help: planText(plan) });
       act("install", "Install now", true, busy);

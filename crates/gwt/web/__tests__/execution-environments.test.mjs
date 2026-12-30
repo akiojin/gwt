@@ -39,7 +39,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "none", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "none", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "none", "muse"),
-  descriptor("zcode", "ZCode", "ZC", "none", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -513,7 +512,7 @@ const catalog = {
     { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
     { id: "opencode", name: "OpenCode", installed: false, install: plan },
     { id: "gh", name: "GitHub Copilot", installed: false, install: plan, needs_node: true },
-    { id: "zcode", name: "ZCode", installed: false, install_page: "https://zcode.z.ai/en/docs/install" },
+    { id: "other", name: "Other CLI", installed: false },
   ],
 };
 const used = [{ id: "claude", title: "me@example.test", name: null, state: { kind: "available", label: "" }, tools: [{ id: "claude" }] }];
@@ -528,7 +527,7 @@ test("a tool's row holds its name and what can be done with it", () => {
     ["Codex", null, ["Update", "Add account"]],
     ["OpenCode", null, ["Install"]],
     ["GitHub Copilot", null, ["Install"]],
-    ["ZCode", null, ["How to install"]],
+    ["Other CLI", null, ["How to install"]],
   ]);
   assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
   assert.deepEqual(tool(toolRows(catalog, used, canAdd, { accounts: "claude" }), "claude").accounts.names.map(item => item.title), ["me@example.test"]);
@@ -543,9 +542,9 @@ test("installing says what it does first, and offers no command that would fail"
   assert.deepEqual(kinds(node), ["cancelPlan"]);
   assert.match(node.help, /needs Node\.js/);
   assert.equal(node.command, undefined);
-  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "zcode" }), "zcode");
+  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "other" }), "other");
   assert.deepEqual(kinds(byHand), ["cancelPlan"]);
-  assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
+  assert.match(byHand.help, /Install it yourself\./);
 });
 
 test("FR-039: a tool follows the choice for all tools until it has its own", () => {
