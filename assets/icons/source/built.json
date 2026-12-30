@@ -1,18 +1,21 @@
 {
   "sources": {
-    "assets/icons/source/icon.svg": "287d41bcc5af31bc113094010e59759b17dd6fa973ae01003c1df1d9342a26c3",
-    "assets/icons/source/icon-small.svg": "e4f8311a061e134719e424bfa92e10e2115b0527d36f128f535c4c3950bacae9",
-    "assets/icons/source/menubar.svg": "153e1e89919295042ac0b9115cadfb8ff33e812a62ad85845c0cac83ea0b960d",
-    "scripts/build-icons.py": "9a22baff50775fe3927f570fef0efc9b7f6a49802f785c28fe0b0592cf783558"
+    "assets/icons/source/icon.svg": "2e52e619ab81b0c3b918451b1f0c6faac03592f5ed711c008c49fdb4ec4975d9",
+    "assets/icons/source/icon-small.svg": "894a33f88c1b0c4e056bf00cf35bd2e27d11211266b9b3cc0f6c783016573d8e",
+    "assets/icons/source/menubar.svg": "f02bc433fdbe8e69737ea2d6e005cf72591fe206ed7343fbaac8e166bda6a912",
+    "scripts/build-icons.py": "e718147d8cf61696f3353f711bc5f98c3bdfb3b9582e5182b23b409587da52e2"
   },
   "files": {
-    "assets/icons/icon.png": "1bc74e9a64a49b2ce455512d959b63d01c99eea02b9afb72e71e621ba2a4f6a1",
-    "assets/icons/icon.ico": "87edecf9d80cf405f33b8b76732460f29bd363afd6dc40c380d27604d90c774f",
-    "assets/icons/icon.icns": "d8c16ee6f347257f6c03684d66d1bcc69b0511639847e0d2b5be05e1eb0513bb",
-    "assets/icons/apple-touch-icon.png": "dc48cabc6846af6b3d3253b11cb33607f0dd02cfcbd038541979ba5c662533f5",
-    "assets/icons/icon-maskable.png": "214cf012d283da7cd0c675f2e9e047c1ae2683f3d70ca3ff306f4b828a5cf55c",
-    "assets/tray/tray.png": "87d82ca4e4c5ce4a0d1ccdede90ed8743e5a3e45d67b4d3bba324387c575ebdc",
-    "assets/tray/menubar-template.png": "ffefbd1cc59dd394a41f98cb193b5155cbcf6adc4c49bbf505b154764e90b389",
-    "assets/tray/menubar-template-error.png": "2c028a4ec6df0df472939045ac7826fcf5e11b486fa32d847f1c3abd16343c0f"
+    "assets/icons/icon.png": "8bb2e2c7fadfda52ff8bc6ef1562bf53bea28c70eb897069a0772cb44a160b20",
+    "assets/icons/icon.ico": "f716a52b09fe8c1b8e503615edde7262ea1254350c5dd5d5f9fd076d38ee38ed",
+    "assets/icons/icon.icns": "9ba20684dc475dade5164c1d647bba0f2c1d6768454225a78b96126a952b750b",
+    "assets/icons/apple-touch-icon.png": "64ace0ad7f5b67c21a8bced06e74e949b4424d3a066710a24dcc6a9ecfb80407",
+    "assets/icons/icon-maskable.png": "dfe7f7144d1e1b84806bee377b6436108655cfd05b7340ac792f1910bfa3bde9",
+    "assets/tray/tray.png": "d44ead3c3d32b33e7a075e5706d0981e5043dc6a87024c848077bdea8bc4e082",
+    "assets/tray/menubar-template.png": "96c51d848602f2e9c3020b63a1bbea55cd8ee15428bcedee5e3ec2255c404152",
+    "assets/tray/menubar-template-error.png": "a3c5d1d2b6cbd6bb2f3bd2990afc98411c0a80252966207e53cb2c1064adaec3",
+    "assets/icons/gwt.icon/Assets/line.svg": "de0ef2926234a766077fd880d349e65be43e0c7c9088fa5c0f433e12eefbb592",
+    "assets/icons/gwt.icon/Assets/branch.svg": "b8bf4b827bd1379700df7a4a642b6fcefdf8ed77867ddc807d5b5480c490d06e",
+    "assets/icons/gwt.icon/icon.json": "98d49c435a0a4e636f8f23922db7d954fac77ee7ed600eb9cfe6be148b853b2c"
   }
 }

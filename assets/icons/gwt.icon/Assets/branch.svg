@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="32 32 448 448">
+  <g id="branch" fill="#8ab8ff" stroke="#8ab8ff" stroke-width="0">
+    <g fill="none" stroke-width="44">
+      <path d="M126 256H170C232 256 226 152 300 152H378"/>
+      <path d="M170 256C232 256 226 360 300 360H378"/>
+    </g>
+    <circle cx="126" cy="256" r="37"/>
+    <circle cx="378" cy="152" r="37"/>
+    <circle cx="378" cy="360" r="37"/>
+  </g>
+</svg>

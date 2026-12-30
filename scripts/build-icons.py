@@ -4,8 +4,8 @@
     python3 scripts/build-icons.py                    # draw again
     python3 scripts/build-icons.py --check <folder>   # draw elsewhere and compare
 
-- icon.svg: the icon from 48 px up. `tile` is its rounded ground and `edge` the
-  light on its rim; both are left out where the system cuts the shape itself.
+- icon.svg: the icon from 48 px up. `tile` is its rounded ground, which fills the
+  square where the system cuts the shape itself.
 - icon-small.svg: the same icon with fewer, thicker shapes, up to 32 px.
 - menubar.svg: black on nothing, for the macOS menu bar.
 
@@ -25,6 +25,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "assets/icons/source"
+DARK_GROUND = "1f1a45"
+# Apple's grid for macOS: a body of 824 px, with corners of 185.4 px, in the
+# middle of 1024 px. The body of icon.svg is 448 wide.
+MARGIN = 448 * 100 / 824
+MACOS_VIEW = f"{32 - MARGIN:.2f} {32 - MARGIN:.2f} {448 + 2 * MARGIN:.2f} {448 + 2 * MARGIN:.2f}"
 
 
 class Box(ctypes.Structure):
@@ -163,18 +168,43 @@ def viewed(svg, box):
 
 def squared(svg):
     """The whole square is ground: the phone cuts its own shape out of it."""
-    svg = once(r'<rect id="tile"[^>]*/>', '<rect width="512" height="512"/>', svg)
-    svg = once(r'<rect id="edge"[^>]*/>', "", svg)
-    return re.sub(r'<rect x="32" y="32" width="448" height="448" fill', '<rect width="512" height="512" fill', svg)
+    return once(r'<path id="tile"[^>]* fill="([^"]*)"/>', r'<rect width="512" height="512" fill="\1"/>', svg)
+
+
+def layered(icon):
+    """The Icon Composer file: macOS 26 and later draw the light, dark, clear and
+    tinted icon from it. Every effect is off, so that the icon stays flat."""
+    ground = re.search(r'id="tile"[^>]* fill="#(\w{6})"', icon).group(1)
+    color = lambda value: "srgb:" + ",".join(f"{int(value[at:at + 2], 16) / 255:.5f}" for at in (0, 2, 4)) + ",1.00000"
+    files, layers = {}, []
+    # The first layer is the one in front.
+    for name, pattern in (("line", r'  <path id="line"[^>]*/>\n'), ("branch", r'  <g id="branch".*\n  </g>\n')):
+        body = re.search(pattern, icon, re.S).group(0)
+        files[f"Assets/{name}.svg"] = f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="32 32 448 448">\n{body}</svg>\n'
+        layers.append({"glass": False, "image-name": f"{name}.svg", "name": name})
+    files["icon.json"] = json.dumps({
+        "fill-specializations": [
+            {"value": {"solid": color(ground)}},
+            {"appearance": "dark", "value": {"solid": color(DARK_GROUND)}},
+        ],
+        "groups": [{
+            "layers": layers,
+            "shadow": {"kind": "none", "opacity": 0.5},
+            "specular": False,
+            "translucency": {"enabled": False, "value": 0.5},
+        }],
+        "supported-platforms": {"squares": ["macOS"]},
+    }, indent=2) + "\n"
+    return {f"assets/icons/gwt.icon/{name}": body.encode() for name, body in files.items()}
 
 
 def with_error(svg):
     """The menu bar icon while an agent has failed: a badge with a mark cut out."""
     head, body = re.fullmatch(r"\s*(<svg[^>]*>)(.*)</svg>\s*", svg, re.S).groups()
     return (
-        f'{head}<defs><mask id="under"><rect width="512" height="512" fill="#fff"/><circle cx="392" cy="392" r="124"/></mask>'
-        '<mask id="mark"><circle cx="392" cy="392" r="100" fill="#fff"/><path d="M392 338V396" stroke="#000" stroke-width="32"/>'
-        f'<path d="M392 420V452" stroke="#000" stroke-width="32"/></mask></defs><g mask="url(#under)">{body}</g>'
+        f'{head}<defs><mask id="under"><rect width="512" height="512" fill="#fff"/><circle cx="396" cy="398" r="118"/></mask>'
+        '<mask id="mark"><circle cx="396" cy="398" r="100" fill="#fff"/><path d="M396 342V402" stroke="#000" stroke-width="32"/>'
+        f'<path d="M396 424V456" stroke="#000" stroke-width="32"/></mask></defs><g mask="url(#under)">{body}</g>'
         '<rect width="512" height="512" mask="url(#mark)"/></svg>'
     )
 
@@ -186,13 +216,12 @@ def digest(data):
 def main():
     target = Path(sys.argv[2]) if sys.argv[1:2] == ["--check"] else ROOT
     icon, small, menubar = ((SOURCE / name).read_text(encoding="utf-8") for name in ("icon.svg", "icon-small.svg", "menubar.svg"))
-    # Windows draws icons to the edge of their square, macOS leaves a margin.
+    # Windows draws icons to the edge of their square; macOS keeps a margin.
     edge = viewed(icon, "32 32 448 448")
-    framed = viewed(small, "-37 -37 586 586")
     files = {
         "assets/icons/icon.png": png(icon, 512),
         "assets/icons/icon.ico": ico([(size, png(small if size <= 32 else edge, size)) for size in (32, 16, 24, 48, 64, 256)]),
-        "assets/icons/icon.icns": icns(framed, icon),
+        "assets/icons/icon.icns": icns(small, viewed(icon, MACOS_VIEW)),
         "assets/icons/apple-touch-icon.png": png(viewed(squared(icon), "32 32 448 448"), 180, opaque=True),
         "assets/icons/icon-maskable.png": png(squared(icon), 512, opaque=True),
         "assets/tray/tray.png": png(small, 64),
@@ -200,6 +229,7 @@ def main():
         "assets/tray/menubar-template-error.png": png(with_error(menubar), 36),
     }
     sources = [SOURCE / name for name in ("icon.svg", "icon-small.svg", "menubar.svg")] + [Path(__file__).resolve()]
+    files.update(layered(icon))
     built = {
         "sources": {path.relative_to(ROOT).as_posix(): digest(path.read_bytes()) for path in sources},
         "files": {name: hashlib.sha256(body).hexdigest() for name, body in files.items()},

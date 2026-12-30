@@ -1,15 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-<defs>
-<linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#2c3a72"/><stop offset="1" stop-color="#4a2f94"/></linearGradient>
-<clipPath id="t">
-<rect width="512" height="512" rx="112"/></clipPath>
-</defs>
-<g clip-path="url(#t)">
-<rect width="512" height="512" fill="url(#bg)"/>
-<g fill="none" stroke-linecap="round" stroke-width="64">
-<path d="M96 256H128C220 256 202 128 304 128H416M96 256H128C220 256 202 384 304 384H416" stroke="#93bdff"/>
-<path d="M320 256H416" stroke="#dcc2ff"/>
-</g>
-<circle cx="104" cy="256" r="52" fill="#93bdff"/>
-</g>
+  <rect id="tile" width="512" height="512" rx="112" fill="#3a3178"/>
+  <g id="branch" fill="#8ab8ff" stroke="#8ab8ff" stroke-width="0">
+    <g fill="none" stroke-width="64">
+      <path d="M100 256H160C222 256 230 128 304 128H404"/>
+      <path d="M160 256C222 256 230 384 304 384H404"/>
+    </g>
+    <circle cx="100" cy="256" r="54"/>
+    <circle cx="404" cy="128" r="54"/>
+    <circle cx="404" cy="384" r="54"/>
+  </g>
+  <path id="line" d="M320 256H404" fill="none" stroke="#d0b0ff" stroke-width="64" stroke-linecap="round"/>
 </svg>

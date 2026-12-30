@@ -1,0 +1,77 @@
+# Taken out again before the pull request is opened: compiles the icon on a Mac
+# and draws it in every appearance.
+name: Icon trial (never merged)
+on:
+  push:
+    branches: [claude/project-thread-yit3sc]
+    paths: [.github/workflows/icon-trial.yml]
+permissions:
+  contents: read
+jobs:
+  icon:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sw_vers; xcodebuild -version; xcrun actool --version; ls /Applications | grep -i xcode
+      - name: Compile
+        run: |
+          mkdir -p out/car
+          xcrun actool assets/icons/gwt.icon --compile out/car --platform macosx --target-device mac \
+            --minimum-deployment-target 11.0 --app-icon gwt --output-partial-info-plist out/partial.plist \
+            --output-format human-readable-text --errors --warnings --notices
+          ls -la out/car; cat out/partial.plist
+          xcrun assetutil --info out/car/Assets.car > out/car.json
+      - name: Draw every appearance
+        if: always()
+        run: |
+          tool="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
+          ls -la "$tool"; "$tool" --help || true
+          for look in Default Dark ClearLight ClearDark TintedLight TintedDark; do
+            "$tool" assets/icons/gwt.icon --export-image --output-file "out/$look.png" --platform macOS --rendition "$look" --width 512 --height 512 --scale 1 || echo "no $look"
+          done
+      - name: Ask macOS for the icon of an app
+        if: always()
+        run: |
+          app() {
+            mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
+            printf '#!/bin/sh\n' > "$1/Contents/MacOS/gwt"; chmod +x "$1/Contents/MacOS/gwt"
+            cp "$3" "$1/Contents/Resources/icon.icns"
+            cat > "$1/Contents/Info.plist" <<P
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>gwt</string><key>CFBundleIconFile</key><string>icon</string>
+          $4<key>CFBundleIdentifier</key><string>$2</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string></dict></plist>
+          P
+          }
+          git fetch -q --depth 1 origin develop && git show FETCH_HEAD:assets/icons/icon.icns > out/old.icns
+          app /Applications/GwtOld.app t.gwt.old out/old.icns ""
+          app /Applications/GwtIcns.app t.gwt.icns assets/icons/icon.icns ""
+          app /Applications/GwtCar.app t.gwt.car assets/icons/icon.icns "<key>CFBundleIconName</key><string>gwt</string>"
+          cp out/car/Assets.car /Applications/GwtCar.app/Contents/Resources/
+          for a in GwtOld GwtIcns GwtCar; do /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/$a.app; done
+          sleep 5
+          cat > draw.swift <<'S'
+          import AppKit
+          for name in ["GwtOld", "GwtIcns", "GwtCar"] {
+            for (look, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+              for size in [16, 32, 128, 512] {
+                NSAppearance(named: appearance)!.performAsCurrentDrawingAppearance {
+                  let icon = NSWorkspace.shared.icon(forFile: "/Applications/\(name).app")
+                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                  NSGraphicsContext.saveGraphicsState()
+                  NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                  icon.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+                  NSGraphicsContext.restoreGraphicsState()
+                  try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "out/\(name)-\(look)-\(size).png"))
+                }
+              }
+            }
+          }
+          S
+          swift draw.swift
+          iconutil -c iconset assets/icons/icon.icns -o out/check.iconset && ls out/check.iconset
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: icon-trial
+          path: out
