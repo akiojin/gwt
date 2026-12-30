@@ -130,7 +130,7 @@ impl UsagePace {
         let window = account.windows.iter().find(|window| window.kind == kind)?;
         let resets_at = window.resets_at.filter(|resets_at| *resets_at > now)?;
         let minutes = window.length_minutes()?;
-        // Same place as in `record`: a limit nothing is used of has no track.
+        // Same place as in `record`.
         let track = self.limits.iter().find(|track| {
             let moved = resets_at.signed_duration_since(track.resets_at).abs();
             track.provider == account.provider
@@ -139,14 +139,32 @@ impl UsagePace {
                 && track.minutes == minutes
                 && moved.whole_seconds() <= i64::from(minutes)
         });
-        let Some(track) = track else {
-            let fresh = now.whole_seconds_since(at) <= span_secs(minutes) / 3;
-            return (fresh && window.used_percent <= 0.0).then_some(ExpectedUse::AtMost(0.0));
+        let pace = match track {
+            Some(track) => track.pace(window.used_percent, at, now)?,
+            // A limit nothing is used of has no track: it stood at 0 all along.
+            None if window.used_percent <= 0.0 => {
+                let start = resets_at.checked_add(-Duration::minutes(minutes.into()))?;
+                Track {
+                    provider: account.provider,
+                    account: String::new(),
+                    kind,
+                    minutes,
+                    resets_at,
+                    points: vec![Point {
+                        at: start,
+                        used: 0.0,
+                    }],
+                    identity: None,
+                }
+                .pace(0.0, at, now)?
+            }
+            None => return None,
         };
-        Some(match track.pace(window.used_percent, at, now)? {
+        Some(match pace {
             Pace::Early => ExpectedUse::Early,
-            Pace::Idle => ExpectedUse::AtMost(window.used_percent),
-            Pace::Moving { most, .. } => ExpectedUse::AtMost(most.min(100.0) as f32),
+            Pace::Idle { most } | Pace::Moving { most, .. } => {
+                ExpectedUse::AtMost(most.min(100.0) as f32)
+            }
         })
     }
 
@@ -273,13 +291,13 @@ impl Track {
             return Some(Pace::Early);
         }
         let rise = (used - before).max(0.0);
+        let times = self.resets_at.whole_seconds_since(at) as f64 / measured as f64;
+        let most = used + (rise + ROUNDING) * (1.0 + DRIFT) * times;
         // A rest says nothing of the pace after it.
         if measured >= span && rise < ROUNDING {
-            return Some(Pace::Idle);
+            return Some(Pace::Idle { most });
         }
-        let times = self.resets_at.whole_seconds_since(at) as f64 / measured as f64;
         let least = used + (rise - ROUNDING).max(0.0) * (1.0 - DRIFT) * times;
-        let most = used + (rise + ROUNDING) * (1.0 + DRIFT) * times;
         if measured < span && least < 100.0 && most >= 100.0 {
             return Some(Pace::Early);
         }
@@ -294,7 +312,7 @@ impl Track {
     fn forecast(&self, used: f32, at: UtcTimestamp, now: UtcTimestamp) -> Option<UsageForecast> {
         match self.pace(used, at, now)? {
             Pace::Early => Some(UsageForecast::Early),
-            Pace::Idle => Some(UsageForecast::Idle),
+            Pace::Idle { .. } => Some(UsageForecast::Idle),
             Pace::Moving { most, .. } if most < 100.0 => Some(UsageForecast::Lasts),
             Pace::Moving { least, .. } if least < 100.0 => Some(UsageForecast::Close),
             Pace::Moving { left_secs, .. } => {
@@ -310,8 +328,8 @@ impl Track {
 enum Pace {
     /// Not measured for long enough.
     Early,
-    /// Not used while it was measured.
-    Idle,
+    /// Not used while it was measured. Rounding can still hide a slow use.
+    Idle { most: f64 },
     /// The least and the most percent that is used by the reset, and how long
     /// until it is full.
     Moving {
@@ -620,17 +638,20 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_likely_full_is_expected_full_and_a_rest_keeps_what_is_used() {
+    fn a_limit_likely_full_is_expected_full_and_a_rest_hides_a_slow_use() {
         let (pace, _) = week(&[20.0, 45.0, 70.0]);
         assert_eq!(
             expected(&pace, &read(WindowKind::Weekly, 70.0, 7 * DAY, 3 * DAY)),
             Some(ExpectedUse::AtMost(100.0))
         );
         let (pace, _) = week(&[60.0, 80.0, 80.0, 80.0]);
-        assert_eq!(
-            expected(&pace, &read(WindowKind::Weekly, 80.0, 7 * DAY, 4 * DAY)),
-            Some(ExpectedUse::AtMost(80.0))
-        );
+        let Some(ExpectedUse::AtMost(most)) =
+            expected(&pace, &read(WindowKind::Weekly, 80.0, 7 * DAY, 4 * DAY))
+        else {
+            panic!("a rest has an expected use");
+        };
+        // Just under a point a day could be used without being seen.
+        assert!((most - 83.3).abs() < 0.1, "{most}");
     }
 
     #[test]
@@ -657,9 +678,15 @@ mod tests {
         pace.observe(&mut [early.clone()], t(2 * HOUR));
         assert_eq!(expected(&pace, &early), Some(ExpectedUse::Early));
         let unused = read(WindowKind::Weekly, 0.0, 7 * DAY, 2 * DAY);
+        let Some(ExpectedUse::AtMost(most)) = expected(&UsagePace::default(), &unused) else {
+            panic!("two unused days have an expected use");
+        };
+        assert!((most - 5.5).abs() < 0.1, "{most}");
+        // A week that has only begun says nothing, used or not.
+        let begun = read(WindowKind::Weekly, 0.0, 7 * DAY, 2 * HOUR);
         assert_eq!(
-            expected(&UsagePace::default(), &unused),
-            Some(ExpectedUse::AtMost(0.0))
+            expected(&UsagePace::default(), &begun),
+            Some(ExpectedUse::Early)
         );
         // Used, but nothing was kept of it yet.
         assert_eq!(expected(&UsagePace::default(), &good), None);

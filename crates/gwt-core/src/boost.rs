@@ -184,28 +184,19 @@ impl Boost {
         if now >= self.ends_at {
             return Ended(BoostEnd::Time);
         }
+        let identity = reading.and_then(|reading| reading.identity.as_ref());
+        if identity.is_some_and(|identity| *identity != self.identity) {
+            return Ended(BoostEnd::Account);
+        }
         if now >= self.week_resets_at {
             return Ended(BoostEnd::Reset);
         }
-        let Some(reading) = reading else {
+        let Some(reading) = reading.filter(|_| identity.is_some()) else {
             return Paused;
         };
-        let Some(identity) = &reading.identity else {
-            return Paused;
-        };
-        if *identity != self.identity {
-            return Ended(BoostEnd::Account);
-        }
-        // The reset that is reported moves by seconds, and a row of whole
-        // percents may go down by one, without the week starting over.
-        let used_percent = reading.week_percent - self.week_percent_at_start;
-        let moved = reading
-            .week_resets_at
-            .signed_duration_since(self.week_resets_at)
-            .abs();
-        if moved > Duration::hours(1) || used_percent < -1.0 {
+        let Some(used_percent) = self.used(reading) else {
             return Ended(BoostEnd::Reset);
-        }
+        };
         if reading.fullest_percent >= LIMIT_NEAR_PERCENT {
             return Ended(BoostEnd::Limit);
         }
@@ -215,9 +206,20 @@ impl Boost {
         if now.signed_duration_since(reading.at) > READING_FRESH {
             return Paused;
         }
-        Active {
-            used_percent: used_percent.max(0.0),
-        }
+        Active { used_percent }
+    }
+
+    /// How much of the week was used since the start. `None` when the week has
+    /// started over since, or was given back beyond the start.
+    fn used(&self, reading: &BoostReading) -> Option<f32> {
+        // The reset that is reported moves by seconds, and a row of whole
+        // percents may go down by one, without the week starting over.
+        let used_percent = reading.week_percent - self.week_percent_at_start;
+        let moved = reading
+            .week_resets_at
+            .signed_duration_since(self.week_resets_at)
+            .abs();
+        (moved <= Duration::hours(1) && used_percent >= -1.0).then_some(used_percent.max(0.0))
     }
 }
 
@@ -379,11 +381,14 @@ impl BoostRecord {
             .boosts
             .last_mut()
             .filter(|boost| boost.ended.is_none())?;
-        // What another person or another week used is not this boost's.
+        // What another person, another week or the time after it used is not
+        // this boost's.
+        let over = boost.ends_at.checked_add(READING_FRESH);
         let used_percent = reading
             .filter(|_| !matches!(why, BoostEnd::Reset | BoostEnd::Clock))
             .filter(|reading| reading.identity.as_ref() == Some(&boost.identity))
-            .map(|reading| (reading.week_percent - boost.week_percent_at_start).max(0.0));
+            .filter(|reading| over.is_some_and(|over| reading.at <= over))
+            .and_then(|reading| boost.used(reading));
         boost.ended = Some(EndedBoost {
             at: now,
             why,
@@ -401,10 +406,22 @@ impl BoostRecord {
         }
         let _lock = NamedFileLock::acquire(&path.with_extension("lock"), "boost")
             .map_err(io::Error::other)?;
-        let before = Self::read(path);
+        // One that this gwt cannot read may be a newer one's: it is put aside
+        // before anything is written over it, and never lost.
+        let bytes = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let kept = bytes.map(|bytes| serde_json::from_slice::<Self>(&bytes).ok());
+        let unreadable = matches!(kept, Some(None));
+        let before = kept.flatten().unwrap_or_default();
         let mut record = before.clone();
         let changed = change(&mut record)?;
         if record != before {
+            if unreadable {
+                fs::rename(path, path.with_extension("unreadable.json"))?;
+            }
             let bytes = serde_json::to_vec(&record).map_err(io::Error::from)?;
             crate::atomic_file::write_atomic(path, &bytes)?;
         }
@@ -617,6 +634,15 @@ mod tests {
             short_week.standing(t(2 * HOUR), None),
             Ended(BoostEnd::Reset)
         );
+        // Both at once: who is signed in comes first.
+        let another_person = BoostReading {
+            identity: Some("b".into()),
+            ..reading(2 * HOUR, 3.0)
+        };
+        assert_eq!(
+            short_week.standing(t(2 * HOUR), Some(&another_person)),
+            Ended(BoostEnd::Account)
+        );
     }
 
     #[test]
@@ -790,6 +816,58 @@ mod tests {
             let ended = ended.unwrap().ended.unwrap();
             assert_eq!((ended.why, ended.used_percent), (why, None));
         }
+    }
+
+    /// FR-006: gwt was closed over the end, so the first reading is a later one.
+    #[test]
+    fn what_was_used_after_the_end_is_not_counted() {
+        let next_week = |week| BoostReading {
+            week_resets_at: t(177 * HOUR),
+            ..reading(10 * HOUR, week)
+        };
+        for (now, reading, used) in [
+            (10 * HOUR, next_week(3.0), None),
+            (10 * HOUR, next_week(60.0), None),
+            (8 * HOUR, reading(8 * HOUR, 80.0), None),
+            (
+                3 * HOUR + MINUTE,
+                reading(3 * HOUR + MINUTE, 58.0),
+                Some(8.0),
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("boost.json");
+            BoostRecord::start(&path, boost()).unwrap();
+            let ended = BoostRecord::settle(&path, t(now), Some(&reading)).unwrap();
+            let ended = ended.unwrap().ended.unwrap();
+            assert_eq!((ended.why, ended.used_percent), (BoostEnd::Time, used));
+        }
+    }
+
+    /// A newer gwt can write what this one does not know.
+    #[test]
+    fn a_record_that_cannot_be_read_is_put_aside_and_not_lost() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("boost.json");
+        BoostRecord::start(&path, boost()).unwrap();
+        BoostRecord::end(&path, "boost-1", BoostEnd::Person, t(HOUR), None).unwrap();
+        let newer = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"why\":\"person\"", "\"why\":\"asleep\"");
+        fs::write(&path, &newer).unwrap();
+        assert_eq!(
+            BoostRecord::settle(&path, t(20 * HOUR), None).unwrap(),
+            None
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer, "only read");
+        let next = Boost {
+            decision_id: "decision-2".into(),
+            ..boost()
+        };
+        BoostRecord::start(&path, next).unwrap();
+        let aside = home.path().join("boost.unreadable.json");
+        assert_eq!(fs::read_to_string(aside).unwrap(), newer);
+        assert_eq!(BoostRecord::read(&path).boosts().len(), 1);
     }
 
     #[test]
