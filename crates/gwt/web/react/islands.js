@@ -19646,11 +19646,11 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
 }
 const count = (value) => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
 const PMS_TALK = {
   agreed: (other) => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
@@ -19706,7 +19706,7 @@ function recordText({ at, act, by, role, machine, with: other, own_computers: ow
   if (own) parts.push("between your computers");
   if (machine) parts.push(machine);
   if (spent) parts.push(spentText(spent));
-  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+  return { title: say(who, issue ? `#${issue}` : "", other ?? "the other side", ending), help: parts.join(" · ") };
 }
 function Record({ entries }) {
   const shown = entries.map(recordText).filter(Boolean);
@@ -19721,7 +19721,7 @@ function People({ team }) {
   });
 }
 function questionsHelp(view) {
-  if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
+  if (!view.board_shared) return "Questions to other people travel through GitHub Discussions, and the messages between agents are not shared there. Your own computers ask each other once they are connected under System.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
 function OfferActions({ offer, pending, actions }) {

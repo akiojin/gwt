@@ -26,6 +26,7 @@ use gwt_github::{issue_auto_claim::is_account, IssueClient};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    own_questions,
     people::{self, Talk, Waiting},
     record::{self, Spent},
 };
@@ -53,6 +54,13 @@ pub enum QuestionAction {
         #[serde(default)]
         issue: Option<u64>,
     },
+    AskComputer {
+        /// Another computer of this person, as `own_computers` names it.
+        computer: String,
+        text: String,
+        #[serde(default)]
+        issue: Option<u64>,
+    },
     /// Answer the question, or ask back.
     Answer { question: String, text: String },
     /// Only the side that asked ends a question.
@@ -72,6 +80,9 @@ pub struct QuestionsView {
     pub stopped: bool,
     /// `PUBLIC` when everybody can read them.
     pub visibility: Option<String>,
+    /// This person's other computers, which can be asked by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_computers: Vec<String>,
     /// Open ones that this person asked or is asked, oldest first.
     pub questions: Vec<QuestionView>,
 }
@@ -121,6 +132,9 @@ pub struct QuestionView {
     pub waits_for_this_side: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
+    /// Between two computers of this person: `from` and `to` are their names.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_computers: bool,
     /// What the answers of this side used of this person's plan. Absent for a
     /// question of this person, and while nothing is known.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,21 +222,26 @@ pub(crate) fn read(
         }
         None => people::me(root),
     };
+    let questions = open_questions(root, &board_discussions::accounts(root), me, &|account| {
+        people::talk(root, account)
+    })?;
+    let (own, own_computers) = own_questions::read(root)?;
     Ok(QuestionsView {
         schema_version: 1,
+        own_computers,
         sharing: sharing.is_some(),
         stopped: is_stopped(root),
         visibility: sharing.and_then(|sharing| sharing.visibility),
-        questions: open_questions(root, &board_discussions::accounts(root), me, &|account| {
-            people::talk(root, account)
-        })?,
+        questions: questions.into_iter().chain(own).collect(),
     })
 }
 
 /// What the PM has to look at: each question whose next word is this side's,
 /// named together with the post that made it so. Reads only this machine.
 pub fn waiting_for_the_pm(root: &Path) -> Vec<String> {
-    if !board_discussions::is_enabled(root) || is_stopped(root) {
+    if is_stopped(root)
+        || !(board_discussions::is_enabled(root) || super::configured_remote().is_some())
+    {
         return Vec::new();
     }
     let me = people::me(root);
@@ -237,6 +256,7 @@ pub fn waiting_for_the_pm(root: &Path) -> Vec<String> {
         .into_iter()
         .filter(|question| question.held.is_none() && question.waits_for_this_side)
         .filter(|question| match &question.from {
+            _ if question.own_computers => true,
             // The computer that asked goes on with the answer.
             Some(from) => !is_me(from, me.as_deref()) && question.to_this_person == Some(true),
             None => true,
@@ -372,6 +392,7 @@ pub(super) fn people(root: &Path, questions: &[QuestionView]) -> Vec<PersonView>
     let me = people::me(root);
     let mut accounts: Vec<String> = questions
         .iter()
+        .filter(|question| !question.own_computers)
         .map(|question| match &question.from {
             Some(from) if !is_me(from, me.as_deref()) => from.clone(),
             _ => question.to.clone(),
@@ -464,6 +485,7 @@ fn open_questions(
             agent_replies_left: thread.replies_left(),
             waits_for_this_side: !is_own(last, me.as_deref()),
             held: held(own, from.as_deref(), &thread.to, talk),
+            own_computers: false,
             from,
             replies,
         });
@@ -502,6 +524,15 @@ pub(crate) fn act(
     action: &QuestionAction,
     me: Option<&str>,
 ) -> Result<String, String> {
+    if is_stopped(root) {
+        return Err(
+            "the person stopped the questions between Project Managers; only they start them again, in Project settings under Team"
+                .into(),
+        );
+    }
+    if let Some(said) = own_questions::act(root, action) {
+        return said;
+    }
     match board_discussions::sharing(root) {
         None => {
             return Err(
@@ -518,12 +549,6 @@ pub(crate) fn act(
             return Err("the project has no GitHub repository".into())
         }
         Some(_) => {}
-    }
-    if is_stopped(root) {
-        return Err(
-            "the person stopped the questions between Project Managers; only they start them again, in Project settings under Team"
-                .into(),
-        );
     }
     let account = board_discussions::accounts(root);
     let session = writer.origin.session_id.clone();
@@ -546,6 +571,39 @@ pub(crate) fn act(
     Ok(id)
 }
 
+/// What `action` says, when it is not too long.
+pub(super) fn text_of(action: &QuestionAction) -> Result<&str, String> {
+    let (QuestionAction::Ask { text, .. }
+    | QuestionAction::AskComputer { text, .. }
+    | QuestionAction::Answer { text, .. }
+    | QuestionAction::Close { text, .. }) = action;
+    if text.trim().is_empty() {
+        return Err("the text is empty".into());
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(format!(
+            "the text is longer than {MAX_TEXT_CHARS} characters"
+        ));
+    }
+    Ok(text)
+}
+
+/// Whether one more question may go to `to`: `open` ones are there already, and
+/// `today` left this computer in the last 24 hours.
+pub(super) fn within_limits(open: usize, today: usize, to: &str) -> Result<(), String> {
+    if open >= OPEN_FOR_A_PERSON {
+        return Err(format!(
+            "{open} questions to {to} are still open; close one, or add to it"
+        ));
+    }
+    if today >= ASKED_IN_A_DAY {
+        return Err(format!(
+            "{today} questions left this computer in the last 24 hours; tell the person what is still open"
+        ));
+    }
+    Ok(())
+}
+
 fn write(
     root: &Path,
     writer: Writer,
@@ -554,14 +612,7 @@ fn write(
     me: Option<&str>,
     talk: &TalkWith,
 ) -> Result<BoardEntry, String> {
-    let (QuestionAction::Ask { text, .. }
-    | QuestionAction::Answer { text, .. }
-    | QuestionAction::Close { text, .. }) = action;
-    if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!(
-            "the text is longer than {MAX_TEXT_CHARS} characters"
-        ));
-    }
+    let text = text_of(action)?;
     let store = coordination::load_discussion_store(root).map_err(|error| error.to_string())?;
     let find = |id: &str| -> Result<(&BoardQuestion, &PersonThread), String> {
         let question = store
@@ -587,12 +638,8 @@ fn write(
             )),
         }
     };
-    let mut draft = BoardEntryDraft::new(
-        AuthorKind::Agent,
-        writer.name,
-        BoardEntryKind::Status,
-        text.clone(),
-    );
+    let mut draft =
+        BoardEntryDraft::new(AuthorKind::Agent, writer.name, BoardEntryKind::Status, text);
     draft.origin = writer.origin;
     // Among the agents that see the Board, this is the PM's to handle.
     draft.mentions = vec![BoardMention::new(BoardMentionTargetKind::Agent, "pm")];
@@ -624,25 +671,19 @@ fn write(
                     thread.is_some_and(|thread| thread.to.eq_ignore_ascii_case(to))
                 })
                 .count();
-            if open >= OPEN_FOR_A_PERSON {
-                return Err(format!(
-                    "{open} questions to {to} are still open; close one, or add to it"
-                ));
-            }
             let day_ago = UtcTimestamp::now() - time::Duration::days(1);
             let today = own
                 .iter()
                 .filter(|question| question.asked_at > day_ago)
                 .count();
-            if today >= ASKED_IN_A_DAY {
-                return Err(format!(
-                    "{today} questions left this computer in the last 24 hours; tell the person what is still open"
-                ));
-            }
+            within_limits(open, today, to)?;
             draft.kind = BoardEntryKind::Question;
             draft.discussion = Some(BoardDiscussionAct::AskQuestion);
             draft.related_owners = issue.iter().map(u64::to_string).collect();
             Some(to.to_string())
+        }
+        QuestionAction::AskComputer { .. } => {
+            return Err("a computer is not asked through GitHub".into())
         }
         QuestionAction::Answer { question, .. } => {
             let (asked, thread) = find(question)?;

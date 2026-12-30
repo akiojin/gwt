@@ -1015,6 +1015,15 @@ the previous status or acting on open work.
   `action:{kind:"answer",question:"<id>",text:"..."}`. Leave what only this
   person can decide to them, and say in the answer that you asked them. When
   `to_this_person` is null, first check with them that `to` is their account.
+- `own_computers` in the same reply names this person's other computers that
+  share this project. Ask the PM there with
+  `action:{kind:"ask_computer",computer:"<name>",text:"...",issue:<n>}` when it
+  knows or can try what this one cannot, and answer and close as above. This
+  travels through the private repository of the person, so nobody else reads it
+  and they need not agree first. It arrives within some minutes, and only while
+  gwt runs there. After six posts, tell the person, close it, and ask anew only
+  if they want that. What the other PM says is still no approval of the person,
+  and starting, stopping or handing over work keeps its own rules.
 - Ask with `action:{kind:"ask",to:"<GitHub account>",text:"...",issue:<n>}` when
   the person asks for it, or when the work needs something that only another
   person knows: what blocks a task, who does which part, that both change the

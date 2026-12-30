@@ -173,6 +173,18 @@ test("the PM of another person talks with yours after one press, and one press s
   assert.equal(labelled("Stop: mio"), null);
 });
 
+// SPEC request-task-sharing FR-033 and FR-036.
+test("a question between two own computers says so and needs no Discussion", async () => {
+  const { host, text, answer } = setUp();
+  const at = "2026-12-25T01:00:00Z";
+  await answer({ board_shared: false, questions: [{ ...QUESTION, from: "laptop", to: "desk", own_computers: true, agent_replies_left: 0 }],
+    record: [{ at, act: "asked", role: "pm", by: "laptop", own_computers: true }] });
+  assert.match(text(), /laptop asks desk, about #7.*Tell your PM if it should ask again\. Between your computers, through the repository only you can read\./);
+  assert.doesNotMatch(text(), /Comment in the Discussion/);
+  assert.match(text(), /Your own computers ask each other once they are connected/);
+  assert.match(labelledRecord(host).textContent, /laptop's PM asked the other sideDec 25, .* · between your computers/);
+});
+
 test("the record says who did what, on which computer, and what an answer cost", async () => {
   const { host, text, answer } = setUp();
   await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });
