@@ -370,6 +370,9 @@ pub fn prepare_agent_launch(
         environment
             .with_project_root(&worktree_path)
             .apply_to_config(&mut config);
+        if !pm_launch {
+            config.leave_out_own_memory();
+        }
         let predecessor = (config.execution_account_switch_reason.is_some()
             || matches!(
                 config.session_mode,
