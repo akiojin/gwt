@@ -348,6 +348,7 @@ pub(crate) fn read(
             });
         }
     }
+    entries.extend(super::own_questions::record(root)?);
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     entries.truncate(SHOWN);
     Ok(entries)

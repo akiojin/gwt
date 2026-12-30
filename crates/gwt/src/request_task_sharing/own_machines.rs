@@ -41,6 +41,8 @@ impl Request {
 pub struct Computer {
     pub name: String,
     pub changed_at: UtcTimestamp,
+    /// Its gwt has to be updated before the PMs can talk with each other.
+    pub older_gwt: bool,
     /// What goes on first, what ended last.
     pub requests: Vec<SharedRequest>,
     pub work: Vec<Work>,
@@ -110,12 +112,13 @@ fn place(status: TaskStatus) -> u8 {
     }
 }
 
-fn computer(machine: &MachineView, work: &[WorkView]) -> Computer {
+fn computer(machine: &MachineView, work: &[WorkView], older: bool) -> Computer {
     let mut requests: Vec<SharedRequest> = machine.tasks.iter().map(SharedRequest::from).collect();
     requests.sort_by_key(|request| place(request.status));
     Computer {
         name: machine.name.clone(),
         changed_at: machine.changed_at,
+        older_gwt: older,
         requests,
         work: work
             .iter()
@@ -272,10 +275,14 @@ fn describe(project_root: &Path) -> Reply {
             return reply;
         }
     };
+    let older = super::older_machines(&remote).unwrap_or_else(|error| {
+        tracing::warn!(%error, "which computers need an update could not be read");
+        Default::default()
+    });
     reply.computers = view
         .machines
         .iter()
-        .map(|machine| computer(machine, &view.work))
+        .map(|machine| computer(machine, &view.work, older.contains(&machine.machine)))
         .collect();
     reply.unreadable = view
         .unreadable

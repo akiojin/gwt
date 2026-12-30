@@ -65,7 +65,10 @@ function Connected({ view, pending, actions }) {
       <Press disabled={!!pending} onClick={actions.turnOff}>Turn off</Press>
     </SettingsRow>
     {computers.map(computer => <SettingsRow key={computer.name + computer.changed_at} title={computer.name} help={computerText(computer)}
-      details={<Contents {...computer} />} />)}
+      details={<>
+        {computer.older_gwt ? <Attention>{`Update gwt on ${computer.name}. Its older gwt cannot read what the PMs of your computers say to each other. Once they do, it shows nothing new from the computers that spoke.`}</Attention> : null}
+        <Contents {...computer} />
+      </>} />)}
     {unreadable.map(({ machine, reason }) => <SettingsRow key={machine} title="A computer that cannot be read" help={reason} />)}
     {computers.length + unreadable.length === 0
       ? <SettingsRow title="No other computer yet" help="Enter the same address there, with this project open. It shows up here within some minutes." /> : null}

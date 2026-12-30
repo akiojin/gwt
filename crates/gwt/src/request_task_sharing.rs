@@ -16,6 +16,7 @@
 pub mod issue_work;
 mod on_github;
 pub mod own_machines;
+mod own_questions;
 pub mod panel;
 pub mod people;
 pub mod questions;
@@ -23,7 +24,7 @@ pub mod record;
 pub mod team;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -37,7 +38,7 @@ use gwt_core::{
         TaskStore,
     },
     sharing::{
-        document::ChangeOutcome,
+        document::{ChangeOutcome, Line, SCHEMA_VERSION},
         git_mailbox::{self, GitMailbox},
         item::{Answer, Basis},
         Actor, ChangeRequest, ChangeResult, Copies, Document, Link, MachineId, Purpose, Received,
@@ -124,6 +125,9 @@ struct State {
     work: Vec<Record>,
     /// Offers of work this machine answered and the holder has not acted on.
     answers: Vec<Answer>,
+    /// What this machine's PM said to those of the others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<Line>,
     unreadable: BTreeMap<String, String>,
 }
 
@@ -199,6 +203,18 @@ fn configured_remote() -> Option<String> {
         .task_sharing
         .remote()
         .map(str::to_string)
+}
+
+/// The other machines whose gwt cannot read what the PMs say to each other.
+/// Nor can it read the rest of a machine that says such things.
+fn older_machines(remote: &str) -> Result<BTreeSet<MachineId>, SharingError> {
+    let me = git_mailbox::machine_id(&root())?;
+    let versions = GitMailbox::new(root(), remote, me).read_versions()?;
+    Ok(versions
+        .into_iter()
+        .filter(|(_, reads)| *reads < SCHEMA_VERSION)
+        .map(|(machine, _)| machine)
+        .collect())
 }
 
 fn load(project_root: &Path, remote: &str) -> Result<State, SharingError> {
@@ -540,6 +556,12 @@ fn exchange(
     issue_work::say(state, &mut document);
     document.requests = state.waiting.clone();
     document.results = state.results.clone();
+    own_questions::tell(
+        state,
+        me,
+        questions::is_stopped(project_root),
+        &mut document,
+    );
     if let Some(published) = &state.published {
         if document.says_the_same_as(published) {
             document = published.clone();

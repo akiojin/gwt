@@ -173,6 +173,18 @@ test("the PM of another person talks with yours after one press, and one press s
   assert.equal(labelled("Stop: mio"), null);
 });
 
+// SPEC request-task-sharing FR-033 and FR-036.
+test("a question between two own computers says so and needs no Discussion", async () => {
+  const { host, text, answer } = setUp();
+  const at = "2026-12-25T01:00:00Z";
+  await answer({ board_shared: false, questions: [{ ...QUESTION, from: "laptop", to: "desk", own_computers: true, agent_replies_left: 0 }],
+    record: [{ at, act: "asked", role: "pm", by: "laptop", own_computers: true }] });
+  assert.match(text(), /laptop asks desk, about #7.*Tell your PM if it should ask again\. Between your computers, through the repository only you can read\./);
+  assert.doesNotMatch(text(), /Comment in the Discussion/);
+  assert.match(text(), /Your own computers ask each other once they are connected/);
+  assert.match(labelledRecord(host).textContent, /laptop's PM asked the other sideDec 25, .* · between your computers/);
+});
+
 test("the record says who did what, on which computer, and what an answer cost", async () => {
   const { host, text, answer } = setUp();
   await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });
@@ -279,7 +291,7 @@ test("the other computers, one that cannot be read and a failed exchange are all
   await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",
     requests: [{ title: "Order the desk", goal: "A desk before May", status: "waiting", next: "The size of the room", change_waiting: true }],
     work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
-  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
+  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", older_gwt: true, requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
   assert.match(text(), /laptop1 request · 2 working on tasks · last change/);
   const [contents, ...more] = host.querySelectorAll("details");
@@ -287,6 +299,8 @@ test("the other computers, one that cannot be read and a failed exchange are all
   assert.ok(!contents.hasAttribute("open"));
   assert.match(contents.textContent, /Order the deskWaitingA desk before MayWhy it waits: The size of the roomA change asked from here/);
   assert.match(contents.textContent, /#7 Fix the loginNeeds you thereReading the log#9 Write the guideQueued$/);
+  assert.match(text(), /tablet0 requests.*Update gwt on tablet\. Its older gwt cannot read/);
+  assert.doesNotMatch(text(), /Update gwt on laptop/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);
