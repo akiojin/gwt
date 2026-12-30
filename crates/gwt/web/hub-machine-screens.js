@@ -16,8 +16,9 @@ import { createReleaseNotesWindow } from "./release-notes-window.js";
 import { createSettingsSurface } from "./settings-surface.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createUpdateCtaController, updateCheckLabel } from "./update-cta.js";
+import { say } from "./say.js";
 
-const WINDOW = Object.freeze({ id: "hub-settings", title: "Settings" });
+const WINDOW = Object.freeze({ id: "hub-settings", title: say`Settings` });
 // What gwt calls this page's list in its answers (`MACHINE_LOGS_ID`).
 const LOGS_ID = "machine-logs";
 

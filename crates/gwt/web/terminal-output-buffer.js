@@ -16,6 +16,8 @@
 // ordering, fairness, and the snapshot barrier are unchanged; small live
 // bursts never reach the threshold and keep the exact per-frame behaviour.
 
+import { say } from "./say.js";
+
 export const DEFAULT_MAX_CHARS_PER_FLUSH = 65536;
 export const DEFAULT_MAX_WINDOWS_PER_FLUSH = 8;
 export const DEFAULT_MAX_TOTAL_CHARS_PER_FLUSH = DEFAULT_MAX_CHARS_PER_FLUSH;
@@ -248,7 +250,7 @@ export function createTerminalOutputBatcher({
     // terminal shows an old screen. Recover the way a failed one does.
     setTimer(() => {
       if (staleWindows.get(windowId) !== request) return;
-      failWindow(windowId, new Error("Terminal snapshot did not arrive"));
+      failWindow(windowId, new Error(say`Terminal snapshot did not arrive`));
     }, snapshotTimeoutMs);
   }
 

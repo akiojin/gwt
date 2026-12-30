@@ -1,9 +1,11 @@
+import { say } from "./say.js";
+
 // What a person answers on a task's screen besides the conversation itself:
 // replies to what agents put on record (task-conversation-screen FR-029), and
 // the checks of a merged change that only a person makes
 // (issue-completion-settlement FR-031, FR-032).
 const OFFLINE = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
-const LOST = "The connection was lost while this was sent. Look whether it arrived before you send it again.";
+const LOST = say`The connection was lost while this was sent. Look whether it arrived before you send it again.`;
 const WAITING = new Set(["awaiting_measurement", "awaiting_verification"]);
 const keyOf = (number, check) => `${number}:${check.id}:${check.text}`;
 
@@ -61,7 +63,7 @@ export function createTaskAnswers({ send, onChange, requestsAfter = 0 }) {
       const expected = waiting.get(event?.request_id);
       if (!expected || expected.kind !== event.kind) return false;
       waiting.delete(event.request_id);
-      expected.resolve(event.error || (event.ok === false ? "It was not sent." : ""));
+      expected.resolve(event.error || (event.ok === false ? say`It was not sent.` : ""));
       return true;
     },
     // What was asked on a connection that went gets no reply any more.

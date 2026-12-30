@@ -6,6 +6,7 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { Rules } from "./Rules.jsx";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
 const LONGEST = 1000;
@@ -13,7 +14,7 @@ const day = value => new Date(value).toLocaleDateString("en-US", { month: "short
 const numbers = issues => issues.map(issue => `#${issue}`).join(", ");
 
 function source(scope, item) {
-  if (item.in_settings) return `Added ${day(item.added_at)}`;
+  if (item.in_settings) return say`Added ${day(item.added_at)}`;
   return `Said to the ${scope === "overall_pm" ? "overall PM" : "PM"} on ${day(item.added_at)}`;
 }
 
@@ -21,16 +22,16 @@ function Instruction({ scope, item, busy, phone, actions }) {
   const [asking, setAsking] = useState(false);
   const withdraw = () => { setAsking(false); actions.withdraw(scope, item.id); };
   return <SettingsRow title={item.text} help={source(scope, item)} data-standing={item.id}
-    details={asking ? <div className="settings-ask" role="group" aria-label="Withdraw this instruction?">
-      <b>Withdraw this instruction?</b>
-      <Help>{`${numbers(item.issues)} may start by itself because of it. Without it, gwt waits for your word before it starts that again.`}</Help>
+    details={asking ? <div className="settings-ask" role="group" aria-label={say`Withdraw this instruction?`}>
+      <b>{say`Withdraw this instruction?`}</b>
+      <Help>{say`${numbers(item.issues)} may start by itself because of it. Without it, gwt waits for your word before it starts that again.`}</Help>
       <div className="settings-link-row">
-        <SettingsButton onClick={() => setAsking(false)}>Keep it</SettingsButton>
-        <SettingsButton onClick={withdraw}>Withdraw</SettingsButton>
+        <SettingsButton onClick={() => setAsking(false)}>{say`Keep it`}</SettingsButton>
+        <SettingsButton onClick={withdraw}>{say`Withdraw`}</SettingsButton>
       </div>
     </div> : null}>
-    {asking || phone ? null : <SettingsButton disabled={busy} aria-label={`Withdraw: ${item.text}`}
-      onClick={() => (item.issues?.length ? setAsking(true) : withdraw())}>Withdraw</SettingsButton>}
+    {asking || phone ? null : <SettingsButton disabled={busy} aria-label={say`Withdraw: ${item.text}`}
+      onClick={() => (item.issues?.length ? setAsking(true) : withdraw())}>{say`Withdraw`}</SettingsButton>}
   </SettingsRow>;
 }
 
@@ -51,9 +52,9 @@ function Add({ scope, state, disabled, actions }) {
     adding.current = true;
     actions.add(scope, text);
   }}>
-    <textarea className="settings-input" rows={2} maxLength={LONGEST} value={text} disabled={disabled} aria-label="New standing instruction"
-      placeholder="For example: do not start new tasks on Friday evening" onChange={event => setText(event.target.value)} />
-    <button type="submit" className="wizard-button" disabled={disabled || Boolean(pending) || !text.trim()}>{pending === "add" ? "Adding…" : "Add"}</button>
+    <textarea className="settings-input" rows={2} maxLength={LONGEST} value={text} disabled={disabled} aria-label={say`New standing instruction`}
+      placeholder={say`For example: do not start new tasks on Friday evening`} onChange={event => setText(event.target.value)} />
+    <button type="submit" className="wizard-button" disabled={disabled || Boolean(pending) || !text.trim()}>{pending === "add" ? say`Adding…` : say`Add`}</button>
   </form>;
 }
 
@@ -74,15 +75,15 @@ export function StandingInstructions({ store, actions, project = false, phone = 
   <Rules state={state} scope={scope} items={all.filter(({ item }) => item.rule)} error={pressed === "rules" ? state.error : ""} phone={phone} openOther={openOther}
     actions={{ addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }} />
   <div data-standing-instructions={scope}>
-    <h3 className="settings-card-title">Standing instructions</h3>
+    <h3 className="settings-card-title">{say`Standing instructions`}</h3>
     <div className="settings-card">
       <Help>{project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on."}
         {phone ? " Those for every project are on the computer, where you also withdraw one." : project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
-          <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
-      {state.view ? null : state.error ? null : <Help role="status">Reading them…</Help>}
-      {lost ? <Help role="alert" className="settings-help settings-row-attention">The record of the instructions could not be read. Nothing is changed until it can.</Help> : null}
+          <button type="button" className="text-button" onClick={openOther}>{say`gwt settings`}</button>.</> : null}</Help>
+      {state.view ? null : state.error ? null : <Help role="status">{say`Reading them…`}</Help>}
+      {lost ? <Help role="alert" className="settings-help settings-row-attention">{say`The record of the instructions could not be read. Nothing is changed until it can.`}</Help> : null}
       {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} phone={phone} actions={{ withdraw: from("instructions", withdraw) }} />)}
-      {state.view && !items.length && !lost ? <Help>None yet. What you tell the PM to always do shows up here too.</Help> : null}
+      {state.view && !items.length && !lost ? <Help>{say`None yet. What you tell the PM to always do shows up here too.`}</Help> : null}
       <Add scope={scope} state={state} disabled={!state.view || lost} actions={{ add: from("instructions", add) }} />
       {state.error && pressed === "instructions" ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}
     </div>

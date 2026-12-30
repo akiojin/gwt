@@ -3,6 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
 
@@ -15,12 +16,12 @@ export function HubNotices({ store, onDismissError, onOpen }) {
       <p className="gwt-hub__offline" role="status" hidden={!offline}>{offline}</p>
       <p className="gwt-hub__notice" role="status" hidden={!opened}>{opened ? <>
         <span>Opened {opened.name}. </span>
-        <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key} onClick={onOpen}>Go to the project</a>
+        <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key} onClick={onOpen}>{say`Go to the project`}</a>
       </> : null}</p>
       <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
       <div className="gwt-hub__failure" hidden={!error}>
         <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
-        {error ? <button type="button" className="text-button" data-hub-action="dismiss-error" onClick={onDismissError}>Dismiss</button> : null}
+        {error ? <button type="button" className="text-button" data-hub-action="dismiss-error" onClick={onDismissError}>{say`Dismiss`}</button> : null}
       </div>
     </>
   );
@@ -35,7 +36,7 @@ function Now({ store, canChange, onChange }) {
     <div className="gwt-hub__now" data-hub-now="">
       {today.length ? (
         <p className="gwt-hub__today">
-          <span>Today</span>
+          <span>{say`Today`}</span>
           {today.map(({ kind, value, label }) => <span key={kind} data-today={kind}><b>{value}</b> {label}</span>)}
           {hours ? <span className="gwt-hub__hours" role="img" aria-label={hours.label} data-hours="">
             {hours.bars.map(({ share, label }) => <i key={label} title={label} data-used={share ? "" : undefined} style={{ height: `${share ? Math.max(12, share) : 4}%` }} />)}
@@ -44,14 +45,14 @@ function Now({ store, canChange, onChange }) {
       ) : null}
       {atOnce ? (
         <p className="gwt-hub__at-once" data-at-once="">
-          <span>Tasks at once</span>
+          <span>{say`Tasks at once`}</span>
           <span><b>{atOnce.running}</b> of {atOnce.limit}</span>
           <span className="gwt-hub__places" aria-hidden="true">
             {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} data-held={index >= atOnce.running && index < atOnce.taken ? "" : undefined} />)}
           </span>
           {atOnce.taken > atOnce.running ? <span data-held-places="">{`${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review`}</span> : null}
-          <span>{atOnce.free ? `${atOnce.free} more can start` : "No more can start now"}</span>
-          {canChange ? <button type="button" className="text-button" data-hub-action="change-at-once" onClick={onChange}>Change</button> : null}
+          <span>{atOnce.free ? say`${atOnce.free} more can start` : say`No more can start now`}</span>
+          {canChange ? <button type="button" className="text-button" data-hub-action="change-at-once" onClick={onChange}>{say`Change`}</button> : null}
         </p>
       ) : null}
     </div>
@@ -66,7 +67,7 @@ function NextTasks({ store }) {
   if (!next.length) return null;
   return (
     <section className="gwt-hub__section" aria-labelledby="gwt-hub-next-title">
-      <h2 className="gwt-hub__section-title" id="gwt-hub-next-title">Next to start</h2>
+      <h2 className="gwt-hub__section-title" id="gwt-hub-next-title">{say`Next to start`}</h2>
       <ul className="gwt-hub__list" data-hub-list="next">
         {next.map(task => (
           <li className="gwt-hub__item" key={task.id}>
@@ -94,7 +95,7 @@ const useSideRow = (side, key) => useStoreSelector(side, useMemo(() => state => 
 function OpenRow({ project, side, actions }) {
   const { key, name, health, autonomy, facts } = project;
   const known = useSideRow(side, key);
-  const screen = (view, label) => <a className="text-button" href={`${project.href}?view=${view}`} aria-label={`${label} of ${name}`}>{label}</a>;
+  const screen = (view, label) => <a className="text-button" href={`${project.href}?view=${view}`} aria-label={say`${label} of ${name}`}>{label}</a>;
   const wrong = [
     known?.trouble ? ["trouble", known.trouble] : null,
     known?.errors ? ["error", `${known.errors} ${known.errors === 1 ? "error" : "errors"}`] : null,
@@ -115,8 +116,8 @@ function OpenRow({ project, side, actions }) {
         <span data-project-autonomy={key}><ProjectAutonomy autonomy={autonomy} projectTitle={name} onSetRunning={(...how) => actions.setRunning(key, ...how)} /></span>
       </span>
       <span className="gwt-hub__screens">
-        {screen("issues", "Tasks")}{screen("project-settings", "Settings")}
-        <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>Close Project</button>
+        {screen("issues", say`Tasks`)}{screen("project-settings", say`Settings`)}
+        <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>{say`Close Project`}</button>
       </span>
     </div>
   );
@@ -129,10 +130,10 @@ function ClosedRow({ project, actions }) {
   return project.key ? <div className="gwt-hub__row" data-project-row={project.key}>
     <div className="gwt-hub__main">
       <ProjectLink project={project} />
-      {gone || opened ? <p className="gwt-hub__facts">{gone ? <span className="gwt-hub__fact" data-fact="unknown">The project was moved, renamed or deleted</span> : null}
+      {gone || opened ? <p className="gwt-hub__facts">{gone ? <span className="gwt-hub__fact" data-fact="unknown">{say`The project was moved, renamed or deleted`}</span> : null}
         {opened ? <span className="gwt-hub__fact" data-fact="at">{opened}</span> : null}</p> : null}
     </div>
-    {gone ? <span className="gwt-hub__screens"><button type="button" className="text-button" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button></span> : null}
+    {gone ? <span className="gwt-hub__screens"><button type="button" className="text-button" data-find-folder="" aria-label={say`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>{say`Open its folder…`}</button></span> : null}
   </div>
     : <span className="gwt-hub__project is-pending" aria-disabled="true">{project.name}</span>;
 }
@@ -142,7 +143,7 @@ function OrphanRow({ project, actions }) {
     <div className="gwt-hub__orphan">
       <span className="gwt-hub__project">{project.name}</span>
       <span className="gwt-hub__orphan-detail">{project.detail}</span>
-      <button type="button" className="text-button" data-orphan-retry="" disabled={!project.token || project.retried} onClick={() => actions.retry(project.token)}>Retry shutdown</button>
+      <button type="button" className="text-button" data-orphan-retry="" disabled={!project.token || project.retried} onClick={() => actions.retry(project.token)}>{say`Retry shutdown`}</button>
     </div>
   );
 }
@@ -171,24 +172,24 @@ export function HubProjects({ store, side, now, actions }) {
   return (
     <section className="gwt-hub" data-hub-projects="" data-first={first || undefined} aria-labelledby="gwt-hub-title" hidden={!shown}>
       <header className="gwt-hub__header">
-        <h1 className="gwt-hub__title" id="gwt-hub-title">Projects</h1>
-        <p className="gwt-hub__lead">The projects on this computer.</p>
+        <h1 className="gwt-hub__title" id="gwt-hub-title">{say`Projects`}</h1>
+        <p className="gwt-hub__lead">{say`The projects on this computer.`}</p>
       </header>
       <div className="gwt-hub__top" data-hub-add="">
-        <input type="search" className="gwt-hub__search" data-hub-search="" aria-label="Search projects" placeholder="Search projects…"
+        <input type="search" className="gwt-hub__search" data-hub-search="" aria-label={say`Search projects`} placeholder={say`Search projects…`}
           hidden={search === null} value={search ?? ""} onInput={event => actions.search(event.currentTarget.value)} />
-        <button type="button" className="wizard-button primary" data-hub-action="open-project" onClick={actions.openProject}>Open a project…</button>
+        <button type="button" className="wizard-button primary" data-hub-action="open-project" onClick={actions.openProject}>{say`Open a project…`}</button>
       </div>
       <Now store={now} canChange={open.total > 0} onChange={actions.changeAtOnce} />
-      <Section id="gwt-hub-orphans-title" title="Still shutting down" list="orphans" hidden={!orphans.length} items={orphans.filter(project => project.shown)} empty="No project matches."
+      <Section id="gwt-hub-orphans-title" title={say`Still shutting down`} list="orphans" hidden={!orphans.length} items={orphans.filter(project => project.shown)} empty={say`No project matches.`}
         copy="These projects were closed but did not finish shutting down. Retry to finish it." row={project => <OrphanRow project={project} actions={actions} />}>
-        <button type="button" className="text-button" data-hub-action="refresh-orphans" onClick={actions.checkOrphans}>Check again</button>
+        <button type="button" className="text-button" data-hub-action="refresh-orphans" onClick={actions.checkOrphans}>{say`Check again`}</button>
       </Section>
-      <Section id="gwt-hub-open-title" title="Open" list="open" items={open.rows} empty={open.total ? "No project matches." : "No open projects"}
-        about={open.total ? "" : "Once a project is open, its own Project Manager reads its tasks and suggests which to start first."}
+      <Section id="gwt-hub-open-title" title={say`Open`} list="open" items={open.rows} empty={open.total ? say`No project matches.` : say`No open projects`}
+        about={open.total ? "" : say`Once a project is open, its own Project Manager reads its tasks and suggests which to start first.`}
         row={project => <OpenRow project={project} side={side} actions={actions} />} />
       <NextTasks store={side} />
-      <Section id="gwt-hub-recent-title" title="Closed projects" list="recent" hidden={!closed.total} items={closed.rows} empty={closed.total ? "No project matches." : "No closed projects"}
+      <Section id="gwt-hub-recent-title" title={say`Closed projects`} list="recent" hidden={!closed.total} items={closed.rows} empty={closed.total ? say`No project matches.` : say`No closed projects`}
         row={project => <ClosedRow project={project} actions={actions} />} />
     </section>
   );

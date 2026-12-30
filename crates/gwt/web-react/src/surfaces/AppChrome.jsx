@@ -11,6 +11,7 @@ import { useMenu } from "../hosts/useMenu.js";
 import { useSheet } from "../hosts/useSheet.js";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
+import { say } from "../../../web/say.js";
 
 // The frame every page shares (Issue #7740, SPEC #7007 F-1): the header, the
 // navigation on the left, the tabs of a phone, and the footer.
@@ -178,7 +179,7 @@ function ProjectRow({ project, onFollow, ...link }) {
 function SideProjects({ store, onFollow }) {
   const projects = useStoreSelector(store, selectProjects);
   return (
-    <ul className="side-list" data-side-projects aria-label="Projects">
+    <ul className="side-list" data-side-projects aria-label={say`Projects`}>
       {projects.map(project => <li key={project.key}><ProjectRow project={project} onFollow={onFollow} data-side-project={project.key} /></li>)}
     </ul>
   );
@@ -190,7 +191,7 @@ function SideTasks({ store, onFollow }) {
   const row = task => <TaskRow key={task.id} task={task} onFollow={onFollow} />;
   return (
     <section className="side-tasks" data-side-tasks aria-labelledby="side-tasks-title">
-      <h2 className="side-heading" id="side-tasks-title">Tasks</h2>
+      <h2 className="side-heading" id="side-tasks-title">{say`Tasks`}</h2>
       {tasks.length || more.length ? (
         <MovingRows as="ul" order={tasks.map(task => task.id).join()} scene={open} className="side-list">
           {tasks.map(row)}
@@ -198,13 +199,13 @@ function SideTasks({ store, onFollow }) {
             <li>
               <button type="button" className="side-fold" data-side-more aria-expanded={open} onClick={() => setOpen(!open)}>
                 <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
-                {open ? "Show fewer" : `${more.length} more`}
+                {open ? say`Show fewer` : `${more.length} more`}
               </button>
             </li>
           ) : null}
           {open ? more.map(row) : null}
         </MovingRows>
-      ) : <p className="side-note">{loaded ? "No tasks in progress" : "Loading tasks…"}</p>}
+      ) : <p className="side-note">{loaded ? say`No tasks in progress` : say`Loading tasks…`}</p>}
     </section>
   );
 }
@@ -244,7 +245,7 @@ function SideHead({ model }) {
     <>
       <span className="app-side__logo" aria-hidden="true">g</span>
       <span className="app-head__brand">{model.brand}</span>
-      {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
+      {model.device ? <span className="app-head__device" title={say`This computer`}>{model.device}</span> : null}
     </>
   );
 }
@@ -255,7 +256,7 @@ export function AppSide({ store, side, onChoose, onFollow, theme }) {
   return (
     <aside className="workspace-tools" id="workspace-tools" aria-label={model.sideLabel} data-sheet={model.navigationOpen || ""}>
       <div className="app-side__head"><SideHead model={model} /></div>
-      <nav className="app-side__main" aria-label="Projects and tasks">
+      <nav className="app-side__main" aria-label={say`Projects and tasks`}>
         <SideMain draw={draw} side={side} onFollow={onFollow} />
       </nav>
       <div className="app-tools" role="group" aria-label={model.machineLabel}>
@@ -302,10 +303,10 @@ export function ProjectScreens({ store, onChoose }) {
       ))}
       <button type="button" className="project-screens__tab" ref={moreRef} data-project-more aria-haspopup="menu" aria-expanded={open}
         aria-controls="project-more" aria-current={current ? "page" : undefined} onClick={() => setOpen(!open)}>
-        {current ? current.label : "More"}
+        {current ? current.label : say`More`}
         <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" /></svg>
       </button>
-      <div className="project-screens__menu" id="project-more" role="menu" aria-label="More screens" hidden={!open} ref={menuRef}>
+      <div className="project-screens__menu" id="project-more" role="menu" aria-label={say`More screens`} hidden={!open} ref={menuRef}>
         {rest.map(entry => (
           <button type="button" key={entry.id} role="menuitem" data-destination={entry.id} data-surface={entry.surface}
             title={entry.title} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}><ScreenIcon name={entry.icon} />{entry.label}</button>
@@ -364,7 +365,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
           <li>
             <button type="button" className="side-row" data-switch-open onClick={() => { setOpen(false); onChoose("open"); }}>
               <ScreenIcon name="open" />
-              <span className="side-row__name">Open a project</span>
+              <span className="side-row__name">{say`Open a project`}</span>
             </button>
           </li>
         </ul>
@@ -401,7 +402,7 @@ function Sharing({ store, onChoose }) {
 }
 
 // The first thing a Tab reaches on every page; it shows only then.
-const SkipLink = () => <button type="button" className="skip-link" onClick={event => focusMain(event.currentTarget.ownerDocument)}>Skip to the page</button>;
+const SkipLink = () => <button type="button" className="skip-link" onClick={event => focusMain(event.currentTarget.ownerDocument)}>{say`Skip to the page`}</button>;
 
 // What the PM of this project does now. A press opens what can be done with it.
 function OwnPm({ store, onChoose }) {
@@ -484,9 +485,9 @@ function TaskCounts({ side, onOpen }) {
   if (!counts) return null;
   return (
     <button type="button" className="op-status-strip__tasks" data-foot-tasks aria-label={counts.label} title={counts.label} onClick={onOpen}>
-      <FootCount kind="running" mark="running" label="Running" count={counts.running} />
-      <FootCount kind="waiting" mark="waiting" label="Needs you" count={counts.waiting} alert={counts.waiting > 0} />
-      <FootCount kind="error" mark="error" label="Error" count={counts.error} alert={counts.error > 0} />
+      <FootCount kind="running" mark="running" label={say`Running`} count={counts.running} />
+      <FootCount kind="waiting" mark="waiting" label={say`Needs you`} count={counts.waiting} alert={counts.waiting > 0} />
+      <FootCount kind="error" mark="error" label={say`Error`} count={counts.error} alert={counts.error > 0} />
     </button>
   );
 }
@@ -498,7 +499,7 @@ export function AppFooter({ store, side, onChoose }) {
   const url = useStoreSelector(store, selectUrl), opensTasks = useStoreSelector(store, selectOpensTasks);
   return (
     <footer className="app-foot">
-      <div className="op-status-strip" role="status" aria-label="Operator status strip">
+      <div className="op-status-strip" role="status" aria-label={say`Operator status strip`}>
         <ServerUrl url={url} />
         <span className="op-status-strip__space" />
         {opensTasks ? <TaskCounts side={side} onOpen={() => onChoose("tasksAtWork")} /> : null}

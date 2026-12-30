@@ -5,6 +5,7 @@ import { uploadAttachmentFile } from "./attachment-upload.js";
 import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
 import { TASK_GROUPS } from "./tasks-view.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What the task itself is doing, in the words of the Tasks list. One agent at
 // work says it better, so its own state stands there until the task needs a
@@ -26,7 +27,7 @@ function stateOf(task) {
   if (failure?.held && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("stopped", "stopped");
   if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
   if (failure) return inWords("error", "error");
-  if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };
+  if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: say`Stopped` };
   if (task.position) return { state: "queued", stateLabel: `${TASK_GROUPS.queued.label} · ${task.position}` };
   return task.stuck ? inWords("stopped", "stopped") : null;
 }
@@ -65,7 +66,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     startOnHost: onStartOnHost && (() => onStartOnHost(place.read().number)),
     askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
     readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
-    moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
+    moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(say`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null, recordsRead = null;
   // What was put on record about the task on the screen, read when it is shown
@@ -135,10 +136,10 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (notes.question?.id !== question.id || notes.question.busy) return;
     const requestId = ++reads;
     const went = send({ ...(answer ? { kind: "answer_decision", answer } : { kind: "defer_decision" }), id: project, request_id: requestId, decision_id: question.id });
-    mark(went === "sent" ? { reply: answer?.replace(/^\d+\. /, ""), busy: true, status: answer ? "Sending your answer…" : null, error: null, requestId }
-      : { busy: false, status: null, error: "Not connected to gwt. Answer again when the connection is back." });
+    mark(went === "sent" ? { reply: answer?.replace(/^\d+\. /, ""), busy: true, status: answer ? say`Sending your answer…` : null, error: null, requestId }
+      : { busy: false, status: null, error: say`Not connected to gwt. Answer again when the connection is back.` });
   }
-  const DISCONNECTED = "Not connected to gwt. Try again when the connection is back.";
+  const DISCONNECTED = say`Not connected to gwt. Try again when the connection is back.`;
   // The last answer given here can be taken back; the question then waits again.
   function takeBackAnswer(said) {
     const requestId = ++reads;
@@ -150,7 +151,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const { said } = notes;
     if (event.action === "reopen" && event.id === project && said?.busy && event.request_id === said.requestId) {
       if (event.ok) answered = null;
-      notes = { ...notes, said: event.ok ? null : { ...said, busy: false, error: event.error || "The answer could not be taken back." } };
+      notes = { ...notes, said: event.ok ? null : { ...said, busy: false, error: event.error || say`The answer could not be taken back.` } };
       draw();
       readNotes();
       return true;
@@ -163,7 +164,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       // An approval has let its one step go ahead.
       notes = { ...notes, question: null, said: kind === "Approval" ? null : { id, question, answer: reply, busy: false, error: "" } };
       draw();
-    } else if (mine) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
+    } else if (mine) mark({ busy: false, status: null, error: event.error || say`The answer was not recorded.` });
     // Answered somewhere else, it is not asked here any more either.
     readNotes();
     return mine;
@@ -200,7 +201,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   function receiveQueue(event) {
     if (!queueing.asked || event.operation !== queueing.operation || !event.issue_numbers?.includes(queueing.number)) return false;
     const [held] = event.held || [];
-    queueing = { ...queueing, asked: false, error: event.error || (held ? held.working ? `Not added. ${held.machine} is working on it.` : `Not added. It is in the queue of ${held.machine}.` : "") };
+    queueing = { ...queueing, asked: false, error: event.error || (held ? held.working ? say`Not added. ${held.machine} is working on it.` : say`Not added. It is in the queue of ${held.machine}.` : "") };
     draw();
     return true;
   }

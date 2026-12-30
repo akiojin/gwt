@@ -1,6 +1,7 @@
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer } from "./react/islands.js";
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // "Start by hand" (launch-wizard FR-192): one sheet for every start a person
 // makes. What it can offer comes from gwt once it opens; the start itself is
@@ -19,10 +20,10 @@ const CLOSED = Object.freeze({ open: false,
   start: "", cancellable: false, message: "", error: "",
   // gwt keeps the start open until it runs or is called off.
   session: false, holder: null, asked: "" });
-const ONCE_HERE = "Only this start runs on this computer. The project's setting stays as it is.";
+const ONCE_HERE = say`Only this start runs on this computer. The project's setting stays as it is.`;
 const START_BY_HAND_ID = "start-by-hand";
 const ADVISORY_DELAY_MS = 280;
-const SIMILAR_KINDS = { works: "Earlier work", issues: "Task", specs: "Specification", board: "Message" };
+const SIMILAR_KINDS = { works: say`Earlier work`, issues: say`Task`, specs: say`Specification`, board: say`Message` };
 
 // A start that gwt is carrying out cannot be called off from here.
 const isLocked = state => Boolean(state.asked || state.start && !state.cancellable);
@@ -53,9 +54,9 @@ function startByHandHold(state) {
   if (form.target === "terminal") return "";
   // "Launch now" does not wait for a free place; that is what it is for.
   if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change Tasks at once in Settings.`;
-  if (form.target === "task" && !form.issue) return tasks.length ? "Choose a task." : "No task is waiting to start.";
-  if (form.target === "one_off" && !form.request.trim()) return "Write what the agent should do.";
-  if (placeUnknown(state) && !choices.loading) return "gwt does not know yet where this task runs. Try again.";
+  if (form.target === "task" && !form.issue) return tasks.length ? say`Choose a task.` : say`No task is waiting to start.`;
+  if (form.target === "one_off" && !form.request.trim()) return say`Write what the agent should do.`;
+  if (placeUnknown(state) && !choices.loading) return say`gwt does not know yet where this task runs. Try again.`;
   const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
   return reasonsWhyNone(state).length ? `${tool.unavailable}${UNDER_TOOL}` : tool?.unavailable || "";
 }
@@ -70,7 +71,7 @@ function startByHandView(state) {
     choices: known ? choices : { ...choices, local: [form.branch, ...choices.local] },
     toolNote: tool?.note || "", placeNote: fromQueue(state) && !form.docker && choices.dockerFirst ? ONCE_HERE : "",
     hold, reasons: hold.endsWith(UNDER_TOOL) ? reasonsWhyNone(state) : [],
-    starting: Boolean(state.start), locked: isLocked(state), message: state.start ? state.message || "Preparing the work…" : "",
+    starting: Boolean(state.start), locked: isLocked(state), message: state.start ? state.message || say`Preparing the work…` : "",
   };
 }
 
@@ -143,15 +144,15 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     start() {
       const current = state.read(), { form } = current;
       if (current.start || current.holder || startByHandHold(current)) return;
-      if (placeUnknown(current)) return patch({ start: "waits", cancellable: true, message: "Looking up where this task runs\u2026", error: "" });
+      if (placeUnknown(current)) return patch({ start: "waits", cancellable: true, message: say`Looking up where this task runs…`, error: "" });
       // Its end would read as the end of this one.
-      if (ending) return patch({ start: "waits", cancellable: true, message: "Calling off the start before this one\u2026", error: "" });
+      if (ending) return patch({ start: "waits", cancellable: true, message: say`Calling off the start before this one…`, error: "" });
       patch({ start: "sent", cancellable: false, message: "", error: "" });
       const sent = send({ kind: "start_by_hand", target: form.target, issue_number: form.target === "task" ? form.issue : null,
         request: form.target === "one_off" ? form.request.trim() : "", tool: form.target === "terminal" ? null : form.tool || null,
         branch: form.branch || null, docker: form.target !== "terminal" && form.docker && current.choices.docker,
         ...(fromQueue(current) ? { from_queue: true } : {}) });
-      if (sent === "unavailable") patch({ start: "", error: "gwt is not connected, so nothing was started. Try again once it is connected." });
+      if (sent === "unavailable") patch({ start: "", error: say`gwt is not connected, so nothing was started. Try again once it is connected.` });
     },
     // The session that holds the work is stopped or shown once.
     answerHolder(kind) {
@@ -159,7 +160,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       if (asked || !holder?.fingerprint || !holder.holder_window_id || holder[kind === "move_existing_pane" ? "move_available" : "stop_available"] !== true) return;
       const sent = sendAction({ kind, fingerprint: holder.fingerprint, window_id: holder.holder_window_id }, { queueIfDisconnected: false });
       if (sent === "sent") patch({ asked: kind, error: "" });
-      else patch({ error: "gwt is not connected. Try again in a moment." });
+      else patch({ error: say`gwt is not connected. Try again in a moment.` });
     },
     cancel() {
       const current = state.read();
@@ -235,13 +236,13 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       if (title !== "Start by hand") return false;
       // A sheet that closed already leaves the reason to the general one.
       if (!state.read().open) return false;
-      patch({ start: "", session: false, holder: null, error: inWords(message || "It could not be started.") });
+      patch({ start: "", session: false, holder: null, error: inWords(message || say`It could not be started.`) });
       return true;
     },
     applyAdvisory(event) {
       if (event.id !== START_BY_HAND_ID) return false;
       if (event.request_id !== advisory || !state.read().open) return true;
-      patch({ advisory: { loading: false, searched: true, results: (event.results || []).slice(0, 5).map(found => ({ kind: SIMILAR_KINDS[found.scope] || "Earlier work",
+      patch({ advisory: { loading: false, searched: true, results: (event.results || []).slice(0, 5).map(found => ({ kind: SIMILAR_KINDS[found.scope] || say`Earlier work`,
         title: found.title || "", subtitle: found.subtitle || "", opens: similarWork.opens(found), found })) } });
       return true;
     },

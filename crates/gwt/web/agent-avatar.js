@@ -3,14 +3,16 @@
 // the ledger member, never from the tool a session runs on. A member with no
 // avatar, or one this build cannot draw, shows its initial (item 20).
 
+import { say } from "./say.js";
+
 // The ids must match `AVATAR_PRESET_IDS` in crates/gwt/src/agent_names.rs.
 const AVATAR_PRESETS = Object.freeze([
-  { id: "cat", glyph: "🐱", label: "Cat" },
-  { id: "owl", glyph: "🦉", label: "Owl" },
-  { id: "bear", glyph: "🐻", label: "Bear" },
-  { id: "fox", glyph: "🦊", label: "Fox" },
-  { id: "penguin", glyph: "🐧", label: "Penguin" },
-  { id: "robot", glyph: "🤖", label: "Robot" },
+  { id: "cat", glyph: "🐱", label: say`Cat` },
+  { id: "owl", glyph: "🦉", label: say`Owl` },
+  { id: "bear", glyph: "🐻", label: say`Bear` },
+  { id: "fox", glyph: "🦊", label: say`Fox` },
+  { id: "penguin", glyph: "🐧", label: say`Penguin` },
+  { id: "robot", glyph: "🤖", label: say`Robot` },
 ].map(preset => Object.freeze(preset)));
 
 // Colors behind an initial, `AVATAR_COLOR_COUNT` in the same file.
@@ -24,12 +26,12 @@ export function agentAvatar(member) {
   const avatar = member?.avatar;
   const initial = Array.from(String(member?.name || "").trim() || "?")[0].toUpperCase();
   if (avatar?.kind === "upload" && typeof avatar.image === "string" && avatar.image.startsWith(AVATAR_IMAGE_PREFIX)) {
-    return { kind: "upload", presetId: null, glyph: initial, imageUrl: avatar.image, label: "Uploaded image" };
+    return { kind: "upload", presetId: null, glyph: initial, imageUrl: avatar.image, label: say`Uploaded image` };
   }
   const preset = avatar?.kind === "preset" ? AVATAR_PRESETS.find(item => item.id === avatar.preset_id) : null;
   if (preset) return { kind: "preset", presetId: preset.id, glyph: preset.glyph, label: preset.label };
   const color = AVATAR_COLORS.includes(avatar?.color) ? avatar.color : null;
-  return { kind: "default", presetId: null, glyph: initial, label: "Initial", ...(color && { color }) };
+  return { kind: "default", presetId: null, glyph: initial, label: say`Initial`, ...(color && { color }) };
 }
 
 // The product name of a tool, for every way its id is written; "" for one this
@@ -85,7 +87,7 @@ export const knownToolName = id => TOOL_NAMES[String(id || "").trim().toLowerCas
 // How much a session thinks, in the four words every tool shares. A record
 // holds the step of its tool, which is not shown (terminal-emulation FR-019).
 const REASONINGS = { low: ["none", "minimal", "low"], standard: ["medium", "standard"], high: ["high"], max: ["xhigh", "max", "ultra", "ultracode"] };
-const REASONING_NAMES = { low: "Low", standard: "Standard", high: "High", max: "Highest" };
+const REASONING_NAMES = { low: say`Low`, standard: say`Standard`, high: say`High`, max: say`Highest` };
 export function reasoningName(step) {
   const said = String(step || "").trim();
   const level = Object.keys(REASONINGS).find(name => REASONINGS[name].includes(said.toLowerCase()));

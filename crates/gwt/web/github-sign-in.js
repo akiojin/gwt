@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Signing in to GitHub where gwt says that it has to: in the chat, on Home and
 // in Settings (pm-conversation-home FR-035, settings-and-profiles FR-032). It
@@ -8,19 +9,19 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // `GithubSignIn`; this host owns the state and every string.
 
 const COPY = {
-  title: "Sign in to GitHub",
-  permissionTitle: "Add a permission on GitHub",
-  lead: "Follow the steps below. Your browser opens GitHub, and gwt goes on here once you are done.",
-  starting: "Opening GitHub's sign-in…",
-  checking: "Checking with GitHub…",
-  cancel: "Cancel",
-  close: "Close",
-  again: "Try again",
-  offline: "This page is not connected to gwt. Try again once it is.",
-  lost: "The connection to gwt was lost. If you had not finished on GitHub, start again.",
-  failed: "The sign-in could not be opened.",
-  signedOut: "GitHub says that you are not signed in yet.",
-  unknown: "gwt could not check it with GitHub. Check the connection of this computer, then try again.",
+  title: say`Sign in to GitHub`,
+  permissionTitle: say`Add a permission on GitHub`,
+  lead: say`Follow the steps below. Your browser opens GitHub, and gwt goes on here once you are done.`,
+  starting: say`Opening GitHub's sign-in…`,
+  checking: say`Checking with GitHub…`,
+  cancel: say`Cancel`,
+  close: say`Close`,
+  again: say`Try again`,
+  offline: say`This page is not connected to gwt. Try again once it is.`,
+  lost: say`The connection to gwt was lost. If you had not finished on GitHub, start again.`,
+  failed: say`The sign-in could not be opened.`,
+  signedOut: say`GitHub says that you are not signed in yet.`,
+  unknown: say`gwt could not check it with GitHub. Check the connection of this computer, then try again.`,
 };
 const CLOSED = Object.freeze({ phase: "", addPermission: false, login: null, error: "" });
 
@@ -37,7 +38,7 @@ function signInView({ phase, addPermission, login, error }) {
   };
 }
 
-const stillMissing = missing => `A permission is still missing: ${missing?.join(", ")}.`;
+const stillMissing = missing => say`A permission is still missing: ${missing?.join(", ")}.`;
 
 /** What a check of the setup says about the sign-in: null when all is well,
  * and undefined when it says nothing. */

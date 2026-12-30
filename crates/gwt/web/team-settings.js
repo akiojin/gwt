@@ -6,9 +6,10 @@
 
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
-const CHANGE_LOST = "The connection was lost, so this change may not have been made. Look before you repeat it.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
+const CHANGE_LOST = say`The connection was lost, so this change may not have been made. Look before you repeat it.`;
 
 /** `replies` holds gwt's latest answer; the socket only writes it there. With
  * `words`, a section keeps what a person writes in it while it is closed; it
@@ -78,9 +79,9 @@ export function sharingMark({ repository, visibility, board_shared: board, share
   if (!repository || !shared.length) return null;
   const paused = Boolean(board && (here || everywhere));
   return {
-    label: paused ? "Questions stopped" : "Shared through GitHub", paused,
-    title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && "Everybody can read it.",
-      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, "Open the Team settings"].filter(Boolean).join(" "),
+    label: paused ? say`Questions stopped` : say`Shared through GitHub`, paused,
+    title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && say`Everybody can read it.`,
+      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, say`Open the Team settings`].filter(Boolean).join(" "),
   };
 }
 

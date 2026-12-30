@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { SheetClose } from "../components/SheetClose.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectOpen = state => state.open;
 
@@ -24,9 +25,9 @@ export function HotkeyReference({ store, groups, onClose }) {
   return (
     <div className="op-hotkey-overlay" id="op-hotkey-overlay" data-open={open ? "true" : undefined} aria-hidden={open ? undefined : "true"}
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="op-hotkey-card" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabIndex={-1} ref={card}>
+      <div className="op-hotkey-card" role="dialog" aria-modal="true" aria-label={say`Keyboard shortcuts`} tabIndex={-1} ref={card}>
         <div className="op-hotkey-card__head">
-          <h2 className="op-hotkey-card__title">Keyboard shortcuts</h2>
+          <h2 className="op-hotkey-card__title">{say`Keyboard shortcuts`}</h2>
           <SheetClose onClose={onClose} />
         </div>
         {groups.map(({ title, rows }) => (

@@ -1,6 +1,8 @@
+import { say } from "../../../web/say.js";
+
 // The answers a question offers, each with what it changes when that is known.
 // The question's own screen, the chat with the PM and a task's chat share it.
-const RECOMMENDED = "Recommended";
+const RECOMMENDED = say`Recommended`;
 
 export function DecisionOptions({ options, busy, onAnswer }) {
   if (!options.length) return null;

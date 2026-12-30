@@ -1,4 +1,5 @@
 import { createIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What a computer that knew registered agents is told once (work-slots
 // FR-025), and what the overall Project Manager changes for one that worked
@@ -10,25 +11,25 @@ function linesOf({ worker_count: count, earlier_personalities: texts }) {
     ? `Tasks at once on this computer: ${count}. `
     : "";
   return [
-    "gwt picks a tool and an account for each task by itself.",
-    `${now}You can change the number in Settings, under Tasks.`,
-    "The names your agents had stay in the history, and running work goes on.",
+    say`gwt picks a tool and an account for each task by itself.`,
+    say`${now}You can change the number in Settings, under Tasks.`,
+    say`The names your agents had stay in the history, and running work goes on.`,
     ...(texts?.length
-      ? ["What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks."]
+      ? [say`What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks.`]
       : []),
   ];
 }
 
 const OVERALL_PM_LINES = [
-  "Write to it here. It passes what you say on to the Project Manager of the right project, and tells you here what comes back.",
-  "Each project keeps its own Project Manager, its settings and its conversation. Running work goes on.",
-  "It is one more agent that runs, so it uses some of your plans too.",
+  say`Write to it here. It passes what you say on to the Project Manager of the right project, and tells you here what comes back.`,
+  say`Each project keeps its own Project Manager, its settings and its conversation. Running work goes on.`,
+  say`It is one more agent that runs, so it uses some of your plans too.`,
 ];
 
 // One at a time: the next one shows once this one was read.
 function noticeOf(event) {
-  if (event.registration_notice) return { title: "You no longer register agents", lines: linesOf(event), read: "registration_notice_read" };
-  if (event.overall_pm_notice) return { title: "One Project Manager for all your projects", lines: OVERALL_PM_LINES, read: "overall_pm_notice_read" };
+  if (event.registration_notice) return { title: say`You no longer register agents`, lines: linesOf(event), read: "registration_notice_read" };
+  if (event.overall_pm_notice) return { title: say`One Project Manager for all your projects`, lines: OVERALL_PM_LINES, read: "overall_pm_notice_read" };
   return null;
 }
 

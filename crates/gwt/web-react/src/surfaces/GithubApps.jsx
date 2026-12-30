@@ -3,6 +3,7 @@ import { useId, useRef } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 // gwt's own GitHub App: setting it up, what is left of a removed one, and
 // whose name a project writes with. The host owns the state, the rules and
@@ -36,7 +37,7 @@ function Look({ copy, name }) {
     <section className="gwt-ghapp__look">
       <h3>{copy.title}</h3>
       <figure>
-        <figcaption><b>{name}</b><span>bot</span></figcaption>
+        <figcaption><b>{name}</b><span>{say`bot`}</span></figcaption>
         <p>{copy.sample}</p>
         <p className="gwt-ghapp__note">— {copy.signed}</p>
       </figure>

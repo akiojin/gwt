@@ -1,6 +1,8 @@
 // Issue #8515: times and identifiers read as product copy. A time is shown
 // relative to now with its local clock time; the exact value stays in title.
 
+import { say } from "./say.js";
+
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 
 function parts(date, timeZone) {
@@ -16,12 +18,12 @@ function dayKey(values) {
 
 export function formatObservedTime(value, { now = new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time)) return { text: "Not observed", title: "" };
+  if (!Number.isFinite(time)) return { text: say`Not observed`, title: "" };
   const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
   const relative = elapsed < MINUTE ? "just now"
-    : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago`
-      : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago`
-        : `${Math.floor(elapsed / DAY)} days ago`;
+    : elapsed < HOUR ? say`${Math.floor(elapsed / MINUTE)} min ago`
+      : elapsed < DAY ? say`${Math.floor(elapsed / HOUR)} h ago`
+        : say`${Math.floor(elapsed / DAY)} days ago`;
   return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
 
@@ -74,14 +76,14 @@ export function formatClockTime(value, { now = new Date(), timeZone } = {}) {
 // The words gwt keeps for an agent that waits without asking anybody, as a
 // person says them, or "" when they say something else (pm_limit.rs, pm_hold.rs).
 export function waitInWords(detail, options) {
-  const said = typeof detail === "string" ? detail.trim() : "", again = until => `It goes on ${formatClockTime(until, options).text}.`;
+  const said = typeof detail === "string" ? detail.trim() : "", again = until => say`It goes on ${formatClockTime(until, options).text}.`;
   const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
-  if (limit) return `The usage limit of ${limit[1][0].toUpperCase()}${limit[1].slice(1)} is reached. ${again(limit[2])}`;
-  if (said === "Resuming with another account") return "It goes on with another account.";
+  if (limit) return say`The usage limit of ${limit[1][0].toUpperCase()}${limit[1].slice(1)} is reached. ${again(limit[2])}`;
+  if (said === "Resuming with another account") return say`It goes on with another account.`;
   const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
   if (!held) return "";
   const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
-  return resets ? `Every account it can use is at its limit. ${again(resets[1])}` : `It cannot go on: ${held[1]}.${held[2] ? ` ${held[2]}` : ""}`;
+  return resets ? say`Every account it can use is at its limit. ${again(resets[1])}` : say`It cannot go on: ${held[1]}.${held[2] ? ` ${held[2]}` : ""}`;
 }
 
 // A hash or ID is shown by its first eight characters; the full value is the title.

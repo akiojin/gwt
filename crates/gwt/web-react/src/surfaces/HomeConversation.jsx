@@ -11,6 +11,7 @@ import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
+import { say } from "../../../web/say.js";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -25,69 +26,69 @@ const selectView = state => state;
 
 // Every string this surface shows.
 const COPY = {
-  conversation: "Conversation with the Project Manager",
-  you: "You",
-  replyWaiting: "Project Manager is replying",
+  conversation: say`Conversation with the Project Manager`,
+  you: say`You`,
+  replyWaiting: say`Project Manager is replying`,
   to: project => `to ${project}`,
-  asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
-  putOff: "You put this off:",
-  answerNow: "Answer now",
-  askPm: "Ask the PM about this",
-  answered: "Answered:",
-  withdrawn: "Taken back:",
-  decide: "Decide this myself",
-  decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
-  takeBack: "Take back the answer",
-  takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
-  allDecisions: "View all decisions",
+  asks: { decision: say`Needs you`, approval: say`Needs your approval`, changed: say`Changed first` },
+  putOff: say`You put this off:`,
+  answerNow: say`Answer now`,
+  askPm: say`Ask the PM about this`,
+  answered: say`Answered:`,
+  withdrawn: say`Taken back:`,
+  decide: say`Decide this myself`,
+  decideHint: say`The question waits for you again, and whoever went on without it is told to wait.`,
+  takeBack: say`Take back the answer`,
+  takeBackHint: say`The question waits for you again, and whoever went on with your answer is told to wait.`,
+  allDecisions: say`View all decisions`,
   waitingFor: label => `asked ${label}`,
-  nothingNew: count => `Checked ${count} times, nothing new`,
-  reply: "Reply to this topic",
-  replyMessage: "Reply to this message",
-  quoted: "Show the message this answers",
-  terminal: "Terminal",
-  noTerminal: "The PM is not running",
-  later: "Decide later",
-  own: "Answer in your own words",
-  openTask: number => `Open task #${number}`,
-  replyingTo: "Replying to",
-  clearReply: "Stop replying",
-  draft: "Message to the Project Manager",
-  draftNew: "Start a new topic… (name a project with @Project name)",
-  draftReply: "Write your answer…",
-  draftReplyMessage: "Write your reply…",
-  toWhom: "To",
+  nothingNew: count => say`Checked ${count} times, nothing new`,
+  reply: say`Reply to this topic`,
+  replyMessage: say`Reply to this message`,
+  quoted: say`Show the message this answers`,
+  terminal: say`Terminal`,
+  noTerminal: say`The PM is not running`,
+  later: say`Decide later`,
+  own: say`Answer in your own words`,
+  openTask: number => say`Open task #${number}`,
+  replyingTo: say`Replying to`,
+  clearReply: say`Stop replying`,
+  draft: say`Message to the Project Manager`,
+  draftNew: say`Start a new topic… (name a project with @Project name)`,
+  draftReply: say`Write your answer…`,
+  draftReplyMessage: say`Write your reply…`,
+  toWhom: say`To`,
   pmOf: project => `${project} PM`,
-  send: "Send",
-  sendReply: "Reply",
-  offline: "gwt cannot be reached, so this cannot be sent yet. What you wrote stays here and can go once it is back.",
-  adding: "The message can go once its files are added.",
-  project: "Send to project",
-  chooseProject: "Choose a project…",
-  noProject: "Open a project first. Its Project Manager reads what you write here.",
-  needProject: "Choose the project this is for, or name it with @Project name.",
-  noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
+  send: say`Send`,
+  sendReply: say`Reply`,
+  offline: say`gwt cannot be reached, so this cannot be sent yet. What you wrote stays here and can go once it is back.`,
+  adding: say`The message can go once its files are added.`,
+  project: say`Send to project`,
+  chooseProject: say`Choose a project…`,
+  noProject: say`Open a project first. Its Project Manager reads what you write here.`,
+  needProject: say`Choose the project this is for, or name it with @Project name.`,
+  noPm: project => say`No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
-    github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
-    folder: { label: "Open a folder", hint: "Use a folder on this computer as a project." },
-    url: { label: "Clone from a URL", hint: "Paste the address of a GitHub repository." },
+    github: { label: say`Import from GitHub`, hint: say`Pick a repository and it becomes a project.` },
+    folder: { label: say`Open a folder`, hint: say`Use a folder on this computer as a project.` },
+    url: { label: say`Clone from a URL`, hint: say`Paste the address of a GitHub repository.` },
   },
-  projects: "Open Projects",
-  passedTo: "Passed to",
-  openAndPass: "Open it and pass this on",
-  wrongProject: "Wrong project?",
-  change: "Change project",
-  chooseOne: "Which projects is this for?",
-  others: "Another project",
-  passOn: count => (count > 1 ? `Pass on to ${count} projects` : "Pass on"),
-  cancelMessage: "Cancel message",
+  projects: say`Open Projects`,
+  passedTo: say`Passed to`,
+  openAndPass: say`Open it and pass this on`,
+  wrongProject: say`Wrong project?`,
+  change: say`Change project`,
+  chooseOne: say`Which projects is this for?`,
+  others: say`Another project`,
+  passOn: count => (count > 1 ? say`Pass on to ${count} projects` : say`Pass on`),
+  cancelMessage: say`Cancel message`,
   cancelPassed: {
-    title: "Cancel this message?",
+    title: say`Cancel this message?`,
     body: names => `${listOf(names)} already ${names.length > 1 ? "have" : "has"} it. ${names.length > 1 ? "Their PMs are" : "Its PM is"} told to stop what was started only for this message, and to say what is already done. What is done stays done.`,
-    keep: "Keep it",
+    keep: say`Keep it`,
   },
-  report: project => `Open ${project} report`,
-  present: { next: "Then", ask: "Needs from you", updated: "Updated" },
+  report: project => say`Open ${project} report`,
+  present: { next: say`Then`, ask: say`Needs from you`, updated: say`Updated` },
 };
 // More projects than this are offered as one list instead of buttons.
 const maxRouteButtons = 3;
@@ -278,7 +279,7 @@ function Attachments({ attachments }) {
   const pictures = attachments.filter(({ preview }) => preview), others = attachments.filter(({ preview }) => !preview);
   return <>
     {pictures.length ? <Pictures pictures={pictures} /> : null}
-    {others.length ? <ul className="gwt-home__attachments" aria-label="Attachments">{others.map(({ name, id }) => <li key={id}>{name}</li>)}</ul> : null}
+    {others.length ? <ul className="gwt-home__attachments" aria-label={say`Attachments`}>{others.map(({ name, id }) => <li key={id}>{name}</li>)}</ul> : null}
   </>;
 }
 
@@ -638,7 +639,7 @@ export function HomeConversation({ store, actions, drafts }) {
             ref={draftRef}
             rows={2}
             aria-label={COPY.draft}
-            placeholder={answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
+            placeholder={answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? say`Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
             readOnly={Boolean(composer.status)}
             onPaste={event => {

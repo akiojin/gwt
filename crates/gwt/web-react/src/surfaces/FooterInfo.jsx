@@ -1,7 +1,8 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
-const PM_STATES = { starting: "Starting", running: "Running", limit: "At its limit", stopped: "Stopped", absent: "Not running" };
+const PM_STATES = { starting: say`Starting`, running: say`Running`, limit: say`At its limit`, stopped: say`Stopped`, absent: say`Not running` };
 
 // The version of gwt and the state of the Project Manager, in the bar at the
 // bottom. The check for updates stands between the two (update-cta.js).

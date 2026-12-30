@@ -9,38 +9,39 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { SettingsGeneral } from "./SettingsGeneral.jsx";
 import { SettingsBoard, SettingsMeasurement, SettingsSystem, SettingsWork } from "./SettingsMachine.jsx";
 import { SettingsProject } from "./SettingsProject.jsx";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
 
 // SPEC settings-and-profiles FR-024: the tabs of the two screens, in this order.
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
-    ["general", "General", SettingsGeneral],
+    ["general", say`General`, SettingsGeneral],
     ["pm", "PM", ({ active, mounts }) => <>
       <MountPoint mount={mounts.pmOverview} active={active} />
       <MountPoint mount={mounts.pmReview} active={active} />
       <MountPoint mount={mounts.projectManager} />
       <MountPoint mount={mounts.standingEverywhere} active={active} />
     </>],
-    ["work", "Tasks", SettingsWork],
+    ["work", say`Tasks`, SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
-    ["environment", "Environment variables", ({ active, project, actions, mounts }) => (!mounts.environmentSets ? <Help>Open a project to see and change the sets.</Help> : <>
-      {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
+    ["environment", say`Environment variables`, ({ active, project, actions, mounts }) => (!mounts.environmentSets ? <Help>{say`Open a project to see and change the sets.`}</Help> : <>
+      {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>{say`Project settings`}</SettingsLink>.</Help> : null}
       <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />
     </>)],
-    ["board", "Notifications & messages", SettingsBoard],
-    ["metrics", "Measurement", SettingsMeasurement],
-    ["system", "Phone & system", SettingsSystem],
+    ["board", say`Notifications & messages`, SettingsBoard],
+    ["metrics", say`Measurement`, SettingsMeasurement],
+    ["system", say`Phone & system`, SettingsSystem],
   ] },
   { scope: "project", screen: "project", sections: [
-    ["issues", "This project", SettingsProject],
-    ["team", "Team", ({ active, project, mounts }) => (project.root
-      ? <MountPoint className="react-island" mount={mounts.team} active={active} /> : <Help>Open a project first.</Help>)],
+    ["issues", say`This project`, SettingsProject],
+    ["team", say`Team`, ({ active, project, mounts }) => (project.root
+      ? <MountPoint className="react-island" mount={mounts.team} active={active} /> : <Help>{say`Open a project first.`}</Help>)],
   ] },
 ];
 
 // What a phone has of them (mobile-remote-access FR-055).
-const ON_PHONE = [{ scope: "project", screen: "project", sections: [["issues", "This project", SettingsProject]] }];
+const ON_PHONE = [{ scope: "project", screen: "project", sections: [["issues", say`This project`, SettingsProject]] }];
 
 function SaveStatus({ store }) {
   const { statusMessage, statusKind } = useStoreSelector(store, selectState);
@@ -51,10 +52,10 @@ function SaveStatus({ store }) {
 function Heading({ screen, project, phone, actions }) {
   const other = text => <button type="button" className="text-button" data-settings-switch="" onClick={() => actions.openScreen(screen === "project" ? "machine" : "project")}>{text}</button>;
   return <header className="settings-toolbar">
-    <h2 className="settings-heading">{screen === "project" ? "Project settings" : "gwt settings"}</h2>
+    <h2 className="settings-heading">{screen === "project" ? say`Project settings` : say`gwt settings`}</h2>
     {screen === "project"
-      ? <p className="settings-scope">These apply only to <b>{project.name}</b>. {phone ? "The rest is set on the computer." : other("gwt settings")}</p>
-      : <p className="settings-scope">These apply to every project on this computer. {project.root ? other("Project settings") : null}</p>}
+      ? <p className="settings-scope">These apply only to <b>{project.name}</b>. {phone ? "The rest is set on the computer." : other(say`gwt settings`)}</p>
+      : <p className="settings-scope">These apply to every project on this computer. {project.root ? other(say`Project settings`) : null}</p>}
   </header>;
 }
 
@@ -74,13 +75,13 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
     <div ref={root} className="settings-root" data-settings-section={target} data-settings-screen={screen} onMouseDown={actions.pressed}>
       <Heading screen={screen} project={project} phone={phone} actions={actions} />
       <div className="settings-layout">
-        {phone ? null : <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs}>
+        {phone ? null : <nav className="settings-tabs" role="tablist" aria-label={say`Settings sections`} ref={tabs}>
           {groups.map(({ scope, screen: place, sections: entries }) => (
             <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
               {entries.map(([id, text]) => (
                 <button key={id} ref={id === target ? tab : undefined} type="button" role="tab" id={tabId(id)} className={`settings-tab${id === target ? " active" : ""}`}
                   aria-selected={id === target} aria-controls={panelId(id)} data-settings-tab={id} onClick={() => actions.openSection(id)}>
-                  {text}{id === "pm" && pm === "blocked" ? <span className="settings-tab-mark" data-kind="error">Can&apos;t start</span> : null}</button>
+                  {text}{id === "pm" && pm === "blocked" ? <span className="settings-tab-mark" data-kind="error">{say`Can't start`}</span> : null}</button>
               ))}
             </div>
           ))}

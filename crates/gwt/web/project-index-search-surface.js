@@ -6,21 +6,22 @@
 import { buildIndexHealthSummary, indexSettingsProps } from "/index-settings-panel.js";
 import { mountIsland } from "/react/islands.js";
 import { createUiStateStore } from "/ui-state-store.js";
+import { say } from "./say.js";
 
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
 // of INDEX_SCOPE_IDS, which the health summary counts over.
 const INDEX_SEARCH_SCOPES = Object.freeze([
-  { id: "issues", label: "Issues" },
-  { id: "specs", label: "Specs" },
-  { id: "board", label: "Messages" },
-  { id: "discussions", label: "Discussions" },
+  { id: "issues", label: say`Issues` },
+  { id: "specs", label: say`Specs` },
+  { id: "board", label: say`Messages` },
+  { id: "discussions", label: say`Discussions` },
   // SPEC-2359 US-80: past Work (incl. completed/discarded) is searchable
   // so similar prior work can be found before starting duplicate work.
-  { id: "works", label: "Work" },
-  { id: "reports", label: "Reports" },
-  { id: "memory", label: "Memory" },
+  { id: "works", label: say`Work` },
+  { id: "reports", label: say`Reports` },
+  { id: "memory", label: say`Memory` },
   { id: "files", label: "Files" },
-  { id: "files-docs", label: "Docs" },
+  { id: "files-docs", label: say`Docs` },
 ]);
 const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
   "issues",
@@ -106,7 +107,7 @@ export function createProjectIndexSearchSurface({
       if (!requestedRebuilds.delete(`${projectRoot}\n${key}`)) continue;
       const scope = key.split(":")[0];
       const label = INDEX_SEARCH_SCOPES.find(entry => entry.id === scope)?.label || scope;
-      notify({ id: `index-ready-${key}`, level: "info", title: "Index ready", message: `${label} can be searched now.` });
+      notify({ id: `index-ready-${key}`, level: "info", title: say`Index ready`, message: say`${label} can be searched now.` });
       if (projectRoot === activeProjectTab()?.project_root) searchAgainAfterRebuild(scope);
     }
   });
@@ -452,7 +453,7 @@ export function createProjectIndexSearchSurface({
     updateIndexSearchResponse(state, {
       searching: false, answered: "", results: [], suggestions: [], unavailable,
       // Scopes without an index are named by the window itself.
-      error: unavailable.length ? "" : event.message || "The search failed.",
+      error: unavailable.length ? "" : event.message || say`The search failed.`,
     });
   }
 
@@ -464,7 +465,7 @@ export function createProjectIndexSearchSurface({
       ? `${Math.round(Math.max(0, Math.min(1, 1 - result.distance)) * 100)}% match` : "";
     return {
       scope: result.scope || "",
-      title: result.title || "Untitled",
+      title: result.title || say`Untitled`,
       subtitle: result.subtitle || "",
       match: score,
       text: result.excerpt || result.preview || "",

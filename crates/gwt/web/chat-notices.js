@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { CONNECTION_OVERLAY_GRACE_MS, LONG_OUTAGE_MS, stillLost } from "./connection-overlay.js";
 import { clockOf } from "./time-format.js";
+import { say } from "./say.js";
 
 // What is wrong with gwt as a whole, told where the person already reads: one
 // small line in the chat, and a mark on Home everywhere else
@@ -20,36 +21,36 @@ export function freeResetHint({ provider, until, now = Date.now() }) {
 const PAST_KEPT = 5;
 
 const COPY = {
-  lost: { title: "Connection to gwt was lost", text: "Reconnecting by itself. Until it is back, what you type or press here does not reach gwt. The running tasks go on.", steps: [] },
-  back: "Connected again. This page shows the current state.",
-  limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
-  signedOut: { title: "gwt is signed out of GitHub", steps: [],
-    text: "It cannot start new tasks or merge changes until you sign in again. The running tasks go on.",
-    action: { id: "github-sign-in", label: "Sign in to GitHub" } },
-  permission: missing => ({ title: "GitHub needs one more permission from you", steps: [],
-    text: `Your sign-in lacks: ${missing.join(", ")}. gwt cannot merge every change until you add it. The running tasks go on.`,
-    action: { id: "github-permission", label: "Add permission" } }),
-  install: repository => ({ title: `Install gwt's GitHub App on ${repository}`, steps: [],
-    text: "Until then, gwt's pull requests here carry your own name, and GitHub does not let you approve them.",
-    actions: [{ id: "github-app-install", label: "Install the App" }, { id: "github-app-later", label: "Not now" }] }),
-  installed: name => `gwt writes here as ${name} now. You can approve its pull requests.`,
-  appStopped: (reason, until, check) => ({ title: "gwt cannot write to GitHub", steps: [],
+  lost: { title: say`Connection to gwt was lost`, text: say`Reconnecting by itself. Until it is back, what you type or press here does not reach gwt. The running tasks go on.`, steps: [] },
+  back: say`Connected again. This page shows the current state.`,
+  limit: until => ({ title: say`GitHub's request limit is reached. New tasks start from ${until}`, text: say`The running tasks go on.`, steps: [] }),
+  signedOut: { title: say`gwt is signed out of GitHub`, steps: [],
+    text: say`It cannot start new tasks or merge changes until you sign in again. The running tasks go on.`,
+    action: { id: "github-sign-in", label: say`Sign in to GitHub` } },
+  permission: missing => ({ title: say`GitHub needs one more permission from you`, steps: [],
+    text: say`Your sign-in lacks: ${missing.join(", ")}. gwt cannot merge every change until you add it. The running tasks go on.`,
+    action: { id: "github-permission", label: say`Add permission` } }),
+  install: repository => ({ title: say`Install gwt's GitHub App on ${repository}`, steps: [],
+    text: say`Until then, gwt's pull requests here carry your own name, and GitHub does not let you approve them.`,
+    actions: [{ id: "github-app-install", label: say`Install the App` }, { id: "github-app-later", label: say`Not now` }] }),
+  installed: name => say`gwt writes here as ${name} now. You can approve its pull requests.`,
+  appStopped: (reason, until, check) => ({ title: say`gwt cannot write to GitHub`, steps: [],
     text: `${check?.asking ? "Asking GitHub… " : check ? `Asked GitHub again: ${check.error} ` : ""}${reason} gwt does not use your own login instead, so nothing is written there until the App works again. ${until ? `It tries again by itself after ${until}.` : "It tries again by itself with the next thing it writes."} The running tasks go on.`,
-    ...(check?.asking ? {} : { action: { id: "github-app-retry", label: "Try again now" } }) }),
-  appWrites: "gwt can write to GitHub again.",
-  signedIn: "gwt is signed in to GitHub again.",
+    ...(check?.asking ? {} : { action: { id: "github-app-retry", label: say`Try again now` } }) }),
+  appWrites: say`gwt can write to GitHub again.`,
+  signedIn: say`gwt is signed in to GitHub again.`,
   automaticOff: (names, all) => ({ steps: names.length > 2 && !all ? names : [],
     title: `Run automatically is off in ${all ? "every project" : names.length > 2 ? `${names.length} projects` : names.join(" and ")}`,
     text: `No task starts ${all ? "" : "there "}by itself, not even what went on before gwt was closed. To turn it on, press Start in Projects.`,
-    action: { id: "open-projects", label: "Open Projects" } }),
-  limitOver: "GitHub's request limit is over. New tasks can start.",
-  accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
+    action: { id: "open-projects", label: say`Open Projects` } }),
+  limitOver: say`GitHub's request limit is over. New tasks can start.`,
+  accountsFull: (until, hint) => ({ title: say`Every chosen account is at its limit`, steps: [],
     text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
-    action: { id: "choose-accounts", label: "Choose again" } }),
-  accountsUnusable: { title: "The chosen accounts cannot be used now", steps: [],
-    text: "This project uses only the ones chosen for it. It goes on when you choose again, or when one of them can be used.",
-    action: { id: "choose-accounts", label: "Choose again" } },
-  accountsBack: "This project has an account it can use again.",
+    action: { id: "choose-accounts", label: say`Choose again` } }),
+  accountsUnusable: { title: say`The chosen accounts cannot be used now`, steps: [],
+    text: say`This project uses only the ones chosen for it. It goes on when you choose again, or when one of them can be used.`,
+    action: { id: "choose-accounts", label: say`Choose again` } },
+  accountsBack: say`This project has an account it can use again.`,
 };
 
 

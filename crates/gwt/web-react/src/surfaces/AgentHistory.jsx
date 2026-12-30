@@ -4,6 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
 import { knownToolName, reasoningName } from "../../../web/agent-avatar.js";
+import { say } from "../../../web/say.js";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
@@ -12,19 +13,19 @@ import { knownToolName, reasoningName } from "../../../web/agent-avatar.js";
 // holds no issue, never appears there.
 const selectModel = state => state;
 
-const RESULT_LABELS = { WaitingInput: "Waiting for input" };
+const RESULT_LABELS = { WaitingInput: say`Waiting for input` };
 const REASON_LABELS = {
-  same_spec_continuation: "Same SPEC continuation",
-  queue_order: "Queue order",
-  assigned_by_you: "Assigned by you",
+  same_spec_continuation: say`Same SPEC continuation`,
+  queue_order: say`Queue order`,
+  assigned_by_you: say`Assigned by you`,
 };
-const TOOL_DEFAULT = "Tool default";
+const TOOL_DEFAULT = say`Tool default`;
 
 const pad = value => String(value).padStart(2, "0");
 // A session is remembered by the reader's own clock; the exact value stays in the title.
 export function localMinute(value) {
   const time = value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time)) return "Unknown";
+  if (!Number.isFinite(time)) return say`Unknown`;
   const at = new Date(time);
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
@@ -41,14 +42,14 @@ const issueNumberLabel = (number, otherRepository) => `#${number}${otherReposito
 
 function HistoryScope({ projectName, repository }) {
   if (!projectName) return null;
-  return <p className="roster-description" data-history-scope="">{`Project ${projectName}${repository ? ` · ${repository}` : ""}`}</p>;
+  return <p className="roster-description" data-history-scope="">{say`Project ${projectName}${repository ? ` · ${repository}` : ""}`}</p>;
 }
 
 function issueLabel(item) {
   const title = item.title ? ` ${item.title}` : "";
   if (item.issue_number) return `${issueNumberLabel(item.issue_number, item.other_repository)}${title}`;
-  if (item.role === "pm") return `Project Manager${item.title ? ` — ${item.title}` : ""}`;
-  return item.title || "No linked issue";
+  if (item.role === "pm") return say`Project Manager${item.title ? ` — ${item.title}` : ""}`;
+  return item.title || say`No linked issue`;
 }
 
 // One row per recorded session, newest first. A fact the session did not
@@ -57,15 +58,15 @@ function issueLabel(item) {
 export function historyRows(members = []) {
   return members.flatMap(member => (member.history || []).map(item => ({
     key: item.session_id,
-    agent: member.name || item.name || "Unknown agent",
+    agent: member.name || item.name || say`Unknown agent`,
     pm: item.role === "pm",
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
     environment: item.environment
-      || (item.provider ? `${knownToolName(item.provider) || item.provider} (not one of this project's tools)` : "Unknown"),
+      || (item.provider ? say`${knownToolName(item.provider) || item.provider} (not one of this project's tools)` : say`Unknown`),
     model: item.model || TOOL_DEFAULT,
     reasoning: reasoningName(item.reasoning) || TOOL_DEFAULT,
-    result: RESULT_LABELS[item.result] || item.result || "Unknown",
+    result: RESULT_LABELS[item.result] || item.result || say`Unknown`,
     startedAt: item.started_at,
   }))).sort((left, right) => (Date.parse(right.startedAt) || 0) - (Date.parse(left.startedAt) || 0));
 }
@@ -75,9 +76,9 @@ export function historyRows(members = []) {
 export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevision = null, schedule = {} } = {}) {
   const snapshot = schedule?.snapshot;
   if (schedule?.error) return { status: schedule.error, rows: [] };
-  if (!snapshot) return { status: "Plans unavailable. Refresh plans to try again.", rows: [] };
+  if (!snapshot) return { status: say`Plans unavailable. Refresh plans to try again.`, rows: [] };
   if (snapshot.roster_revision !== rosterRevision) {
-    return { status: "Members changed. Refresh plans to see the current plan.", rows: [] };
+    return { status: say`Members changed. Refresh plans to see the current plan.`, rows: [] };
   }
   const rows = members.filter(member => !pmMemberIds.includes(member.member_id)).flatMap(member =>
     (snapshot.members.find(plan => plan.agent_member_id === member.member_id)?.issues || []).map(issue => ({
@@ -85,15 +86,15 @@ export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevis
       memberId: member.member_id,
       agent: member.name,
       issueNumber: issue.issue_number,
-      reason: REASON_LABELS[issue.reason] || "Reason unavailable",
+      reason: REASON_LABELS[issue.reason] || say`Reason unavailable`,
     })));
   return { status: "", rows };
 }
 
 const WAIT_LABELS = {
-  undecided: "Nobody is assigned yet",
-  work_failed: "The last attempt failed",
-  member_gone: "The assigned member was removed",
+  undecided: say`Nobody is assigned yet`,
+  work_failed: say`The last attempt failed`,
+  member_gone: say`The assigned member was removed`,
 };
 
 // Issue #8526: queued issues that wait for a decision. The Project Manager
@@ -101,7 +102,7 @@ const WAIT_LABELS = {
 export function unassignedIssues({ members = [], pmMemberIds = [], schedule = {} } = {}) {
   return (schedule?.snapshot?.unassigned || []).map(wait => ({
     issueNumber: wait.issue_number,
-    cause: WAIT_LABELS[wait.cause] || "Waiting for an assignment",
+    cause: WAIT_LABELS[wait.cause] || say`Waiting for an assignment`,
     failure: wait.failure || "",
     since: wait.since,
     suggested: members.find(member => member.member_id === wait.recommended_member_id
@@ -113,8 +114,8 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
   const [chosen, setTarget] = useState("");
   // A member that was removed after it was chosen is no choice any more.
   const target = targets.some(member => member.member_id === chosen) ? chosen : "";
-  const reason = blockedReason || (!targets.length ? "Nobody can take this issue yet."
-    : !target ? "Choose a member to assign this issue." : undefined);
+  const reason = blockedReason || (!targets.length ? say`Nobody can take this issue yet.`
+    : !target ? say`Choose a member to assign this issue.` : undefined);
   return (
     <li data-issue-number={row.issueNumber}>
       <strong>{`#${row.issueNumber}`}</strong>
@@ -124,14 +125,14 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
         {row.suggested ? ` · Suggested: ${row.suggested}` : ""}
       </span>
       <div className="roster-plan-controls">
-        <select value={target} aria-label={`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
+        <select value={target} aria-label={say`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
           onChange={event => setTarget(event.currentTarget.value)}>
-          <option value="">Choose member</option>
+          <option value="">{say`Choose member`}</option>
           {targets.map(member => <option key={member.member_id} value={member.member_id}>{member.name}</option>)}
         </select>
         <button type="button" disabled={!!reason} aria-description={reason} title={reason}
-          aria-label={`Assign issue #${row.issueNumber}`}
-          onClick={() => onAssign(row.issueNumber, target, snapshot)}>Assign</button>
+          aria-label={say`Assign issue #${row.issueNumber}`}
+          onClick={() => onAssign(row.issueNumber, target, snapshot)}>{say`Assign`}</button>
       </div>
     </li>
   );
@@ -144,28 +145,28 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
   const history = historyRows(model.members);
   const plan = plannedAssignments(model);
   return (
-    <section className="agent-history-plans" aria-label="Agent history and plans">
+    <section className="agent-history-plans" aria-label={say`Agent history and plans`}>
       <section className="agent-history">
-        <h3>Agent history</h3>
+        <h3>{say`Agent history`}</h3>
         <HistoryScope projectName={model.projectName} repository={model.repository} />
         <p className="roster-description">
           Every session in this project, newest first, with the model and reasoning recorded when it started.
           {" "}Tool and account is the one this project uses now for the session's tool.
         </p>
         {history.length === 0 ? (
-          <p className="agent-history__empty">No sessions are recorded for this project yet.</p>
+          <p className="agent-history__empty">{say`No sessions are recorded for this project yet.`}</p>
         ) : (
           <div className="agent-history__scroll">
-            <table aria-label="Agent history">
+            <table aria-label={say`Agent history`}>
               <thead>
                 <tr>
-                  <th scope="col">Agent</th>
-                  <th scope="col">Task</th>
-                  <th scope="col">Tool and account</th>
-                  <th scope="col">Model</th>
-                  <th scope="col">Reasoning</th>
-                  <th scope="col">Result</th>
-                  <th scope="col">Started</th>
+                  <th scope="col">{say`Agent`}</th>
+                  <th scope="col">{say`Task`}</th>
+                  <th scope="col">{say`Tool and account`}</th>
+                  <th scope="col">{say`Model`}</th>
+                  <th scope="col">{say`Reasoning`}</th>
+                  <th scope="col">{say`Result`}</th>
+                  <th scope="col">{say`Started`}</th>
                 </tr>
               </thead>
               <tbody>
@@ -189,27 +190,27 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
         )}
       </section>
       <section className="agent-plans">
-        <h3>Planned assignments</h3>
-        <p className="roster-description">The issue each agent starts next, in the order of the assignment plan.</p>
+        <h3>{say`Planned assignments`}</h3>
+        <p className="roster-description">{say`The issue each agent starts next, in the order of the assignment plan.`}</p>
         <p className="roster-plan-status" role="status" hidden={!plan.status}>{plan.status}</p>
         {plan.status ? null : plan.rows.length === 0 ? (
-          <p className="agent-plans__empty">No planned assignments.</p>
+          <p className="agent-plans__empty">{say`No planned assignments.`}</p>
         ) : (
-          <ol aria-label="Planned assignments">
+          <ol aria-label={say`Planned assignments`}>
             {plan.rows.map(row => (
               <li key={row.key} data-member-id={row.memberId} data-issue-number={row.issueNumber}>
                 <strong>{`${row.agent} → `}<IssueLink number={row.issueNumber} label={`#${row.issueNumber}`} onOpenIssue={onOpenIssue} /></strong>
                 <span className="roster-plan-reason">{row.reason}</span>
-                <span className="agent-plans__badge">Planned</span>
+                <span className="agent-plans__badge">{say`Planned`}</span>
               </li>
             ))}
           </ol>
         )}
         {!plan.status && waiting.length > 0 && (
           <>
-            <h3>{`Waiting for an assignment (${waiting.length})`}</h3>
-            <p className="roster-description">The Project Manager decides who takes these. When no Project Manager is running, assign them here.</p>
-            <ol aria-label="Waiting for an assignment">
+            <h3>{say`Waiting for an assignment (${waiting.length})`}</h3>
+            <p className="roster-description">{say`The Project Manager decides who takes these. When no Project Manager is running, assign them here.`}</p>
+            <ol aria-label={say`Waiting for an assignment`}>
               {waiting.map(row => (
                 <UnassignedIssue key={`${row.issueNumber}:${row.since}`} row={row} targets={targets}
                   snapshot={model.schedule?.snapshot} blockedReason={model.assignBlockedReason} onAssign={onAssign} />
@@ -238,19 +239,19 @@ function useFocusRequest(request, scroll = false) {
 
 function ReviewRow({ target, glyph, implementers, disabled, onOpen, focus }) {
   const button = useFocusRequest(focus, true);
-  const name = target.agent_name || "Reviewer";
-  const purpose = target.issue_number ? `Review · Issue #${target.issue_number}` : "Review";
+  const name = target.agent_name || say`Reviewer`;
+  const purpose = target.issue_number ? say`Review · Issue #${target.issue_number}` : say`Review`;
   return (
     <article className="roster-row roster-review" role="listitem" data-review-session-id={target.session_id}
       data-window-id={target.window_id} data-runtime-incarnation={target.runtime_incarnation}>
       <span className="roster-avatar" aria-hidden="true">{glyph}</span>
       <div className="roster-who">
         <h3>{name}</h3>
-        <button ref={button} type="button" className="roster-purpose" title={purpose} aria-label={`Open ${name} review terminal`}
+        <button ref={button} type="button" className="roster-purpose" title={purpose} aria-label={say`Open ${name} review terminal`}
           disabled={disabled} onClick={() => onOpen(target)}>{purpose}</button>
-        <small className="roster-implementers">{implementers.length ? `Implemented by ${implementers.join(", ")}` : "Implementer unknown"}</small>
+        <small className="roster-implementers">{implementers.length ? say`Implemented by ${implementers.join(", ")}` : say`Implementer unknown`}</small>
       </div>
-      <span className="roster-state">{target.issue_number ? `Reviewing #${target.issue_number}` : "Reviewing"}</span>
+      <span className="roster-state">{target.issue_number ? say`Reviewing #${target.issue_number}` : say`Reviewing`}</span>
     </article>
   );
 }
@@ -261,9 +262,9 @@ const measured = (value, format) => Number.isFinite(value) ? format(value) : "No
 
 function MemberStats({ member, number }) {
   const stats = [
-    ["Assigned tasks", measured(member.issue_count, number)],
-    ["Merged", measured(member.landed_count, number)],
-    ["Active time", measured(member.active_seconds, hours)],
+    [say`Assigned tasks`, measured(member.issue_count, number)],
+    [say`Merged`, measured(member.landed_count, number)],
+    [say`Active time`, measured(member.active_seconds, hours)],
     ["Tokens", measured(member.tokens, number)],
   ];
   return stats.map(([label, value]) => (
@@ -271,14 +272,14 @@ function MemberStats({ member, number }) {
   ));
 }
 
-const PAST_COLUMNS = ["Agent", "Kind", "Tasks", "Period", "Posts"];
+const PAST_COLUMNS = [say`Agent`, say`Kind`, say`Tasks`, say`Period`, say`Posts`];
 
 function PastContributors({ contributors, complete, projectName, repository, date, number }) {
   const stats = [
-    ["Contributors", contributors.length],
-    ["Implementation", contributors.filter(item => item.kind === "implementation").length],
-    ["Review", contributors.filter(item => item.kind === "review").length],
-    ["Posts", contributors.every(item => Number.isFinite(item.post_count))
+    [say`Contributors`, contributors.length],
+    [say`Implementation`, contributors.filter(item => item.kind === "implementation").length],
+    [say`Review`, contributors.filter(item => item.kind === "review").length],
+    [say`Posts`, contributors.every(item => Number.isFinite(item.post_count))
       ? contributors.reduce((total, item) => total + item.post_count, 0) : null],
   ];
   return (
@@ -289,12 +290,12 @@ function PastContributors({ contributors, complete, projectName, repository, dat
         ))}
       </div>
       <HistoryScope projectName={projectName} repository={repository} />
-      <p className="roster-description">Previous contributors recorded in sessions and messages. Times are in your local time.</p>
+      <p className="roster-description">{say`Previous contributors recorded in sessions and messages. Times are in your local time.`}</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>
           {contributors.map((item, index) => {
-            const kind = { implementation: "Implementation", review: "Review" }[item.kind] || item.kind || "—";
+            const kind = { implementation: say`Implementation`, review: say`Review` }[item.kind] || item.kind || "—";
             const issues = [
               ...(item.issue_numbers || []).map(n => issueNumberLabel(n)),
               ...(item.other_repository_issue_numbers || []).map(n => issueNumberLabel(n, true)),
@@ -313,7 +314,7 @@ function PastContributors({ contributors, complete, projectName, repository, dat
         </tbody>
       </table>
       <p className="roster-past-empty" hidden={contributors.length > 0}>
-        {complete === false ? "Previous contributor data is unavailable." : "No previous contributors are recorded."}
+        {complete === false ? say`Previous contributor data is unavailable.` : say`No previous contributors are recorded.`}
       </p>
     </>
   );
@@ -324,15 +325,15 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
   const started = date(record?.started_at);
   return (
     <>
-      <h4>Current work</h4>
+      <h4>{say`Current work`}</h4>
       <ol>
         <li className="roster-now">
-          <small>Now</small>
+          <small>{say`Now`}</small>
           <button type="button" onClick={onOpen}>{current.issue_number ? `#${current.issue_number} ` : ""}{title}</button>
-          <small className="roster-current-start">{started === "—" ? "Started: not recorded" : `Started: ${started}`}</small>
+          <small className="roster-current-start">{started === "—" ? say`Started: not recorded` : say`Started: ${started}`}</small>
           <small className="roster-current-config">{recordedConfig(record)}</small>
           <small className="roster-current-role">{recordedRole(record)}</small>
-          <span>Current work</span>
+          <span>{say`Current work`}</span>
         </li>
       </ol>
     </>
@@ -341,9 +342,9 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
 
 // A time the session did not record is named, or left out where the other one tells enough.
 function historyPeriod(start, end) {
-  if (start === "—" && end === "—") return "Time not recorded";
-  if (end === "—") return `Started ${start}`;
-  return start === "—" ? `Ended ${end}` : `${start} – ${end}`;
+  if (start === "—" && end === "—") return say`Time not recorded`;
+  if (end === "—") return say`Started ${start}`;
+  return start === "—" ? say`Ended ${end}` : `${start} – ${end}`;
 }
 
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
@@ -353,9 +354,9 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
     .sort((a, b) => timestamp(b) - timestamp(a));
   return (
     <>
-      <h4>Assignment history</h4>
+      <h4>{say`Assignment history`}</h4>
       <ol>
-        {entries.length === 0 && <li>No assignment history yet.</li>}
+        {entries.length === 0 && <li>{say`No assignment history yet.`}</li>}
         {entries.map(item => (
           <li key={item.session_id}>
             <small>{historyPeriod(date(item.started_at), date(item.ended_at))}</small>
@@ -388,20 +389,20 @@ function MemberRow({ memberId, name, avatar, purpose, state, selected, focus, on
       <div className="roster-who">
         <h3>{name}</h3>
         <Work className="roster-purpose" title={purpose} {...workProps}>{purpose}</Work>
-        <div className="roster-assignments" role="group" aria-label="Project assignments" hidden={!assignments.summaries.length}>
+        <div className="roster-assignments" role="group" aria-label={say`Project assignments`} hidden={!assignments.summaries.length}>
           <ProjectAssignments {...assignments} />
         </div>
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
-        title={onWork ? "Open its task" : undefined} {...workProps}>{state}</Work>
+        title={onWork ? say`Open its task` : undefined} {...workProps}>{state}</Work>
     </article>
   );
 }
 
 function ProjectAssignments({ summaries, currentSession, onOpen }) {
   return summaries.map(summary => {
-    const project = summary.project_name || "Unknown project";
-    const title = currentSession === summary.session_id ? "Open its task" : "Select this member";
+    const project = summary.project_name || say`Unknown project`;
+    const title = currentSession === summary.session_id ? say`Open its task` : say`Select this member`;
     return (
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
         className="roster-assignment" data-assignment-project={summary.project_key}
@@ -422,20 +423,20 @@ function SelectedMember({ plans, activityUnavailable, member, number, current, c
         </section>
       )}
       <section className="roster-plans"><MemberPlans key={plans.resetKey} {...plans} /></section>
-      {activityUnavailable && <div><p className="roster-description">Activity unavailable</p></div>}
+      {activityUnavailable && <div><p className="roster-description">{say`Activity unavailable`}</p></div>}
       <section className="roster-history">
         <AssignmentHistory key={member.member_id} member={member} current={current} {...record} />
       </section>
       {current && (
         <div className="roster-actions">
-          <button key={currentKey} type="button" className="roster-open" onClick={onOpen}>Open its session</button>
+          <button key={currentKey} type="button" className="roster-open" onClick={onOpen}>{say`Open its session`}</button>
         </div>
       )}
     </>
   );
 }
 
-const TABS = [["team", "Team"], ["past", "Past"]];
+const TABS = [["team", say`Team`], ["past", say`Past`]];
 
 function HistoryTabs({ tab, onTab }) {
   const buttons = useRef({}), row = useSlidingMark('[aria-selected="true"]');
@@ -447,7 +448,7 @@ function HistoryTabs({ tab, onTab }) {
     focusElement(buttons.current[next]);
   };
   return (
-    <div className="settings-segment roster-tabs" role="tablist" aria-label="Agent history views" ref={row}>
+    <div className="settings-segment roster-tabs" role="tablist" aria-label={say`Agent history views`} ref={row}>
       {TABS.map(([id, label]) => (
         <button key={id} ref={node => { buttons.current[id] = node; }} type="button" id={`roster-tab-${id}`} data-tab={id} role="tab"
           aria-controls={`roster-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
@@ -474,23 +475,23 @@ export function AgentHistory({ tab, error, focus, pm, workers, selectedId, selec
   plansStore, catalogVersion, onTab, onSelect, onAssign, onOpenIssue, onOpenReview }) {
   const list = { selectedId, focus, onSelect };
   return (
-    <section className="agents-surface" aria-label="Agent history" data-catalog-version={catalogVersion}>
-      <header className="roster-heading"><h2>Agent history</h2><HistoryTabs tab={tab} onTab={onTab} /></header>
+    <section className="agents-surface" aria-label={say`Agent history`} data-catalog-version={catalogVersion}>
+      <header className="roster-heading"><h2>{say`Agent history`}</h2><HistoryTabs tab={tab} onTab={onTab} /></header>
       <p className="roster-error" role="status" hidden={!error}>{error}</p>
       <section className="roster-team" id="roster-team" role="tabpanel" aria-labelledby="roster-tab-team" hidden={tab !== "team"}>
         <div className="roster-split">
           <div>
-            <MemberList className="roster-fixed-pm" label="Project Manager" rows={pm} {...list} />
-            <MemberList className="roster-workers" label="Team members" rows={workers} {...list} />
-            <div className="roster-list roster-reviews" role="list" aria-label="Review windows" hidden={!reviews.length}>
+            <MemberList className="roster-fixed-pm" label={say`Project Manager`} rows={pm} {...list} />
+            <MemberList className="roster-workers" label={say`Team members`} rows={workers} {...list} />
+            <div className="roster-list roster-reviews" role="list" aria-label={say`Review windows`} hidden={!reviews.length}>
               {reviews.map(({ key, ...review }) => (
                 <ReviewRow key={key} {...review} disabled={reviewsDisabled} onOpen={onOpenReview}
                   focus={focus?.reviewKey === key ? focus : null} />
               ))}
             </div>
           </div>
-          <aside className="roster-detail" aria-label="Selected member">
-            {selected ? <SelectedMember {...selected} /> : "Nobody has worked here yet."}
+          <aside className="roster-detail" aria-label={say`Selected member`}>
+            {selected ? <SelectedMember {...selected} /> : say`Nobody has worked here yet.`}
           </aside>
         </div>
         <MemoHistoryPlans store={plansStore} onAssign={onAssign} onOpenIssue={onOpenIssue} />

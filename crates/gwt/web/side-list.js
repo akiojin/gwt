@@ -2,6 +2,7 @@ import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { projectDisplayName } from "./project-page-metadata.js";
 import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
+import { say } from "./say.js";
 
 // The projects and tasks in the navigation on the left of every page
 // (gui-full-refresh FR-009). The server sends the whole list once and then
@@ -11,7 +12,7 @@ import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from ".
 // The most pressing first. `waiting` is only what the person answers or does;
 // gwt goes on with a `paused` one by itself, or the PM looks at it. The states after it are folded.
 const STATES = Object.freeze({
-  waiting: "Needs you", error: "Error", running: "Running", paused: "Stuck", stopped: "Stopped", idle: "Idle",
+  waiting: say`Needs you`, error: say`Error`, running: say`Running`, paused: say`Stuck`, stopped: say`Stopped`, idle: say`Idle`,
 });
 const ORDER = Object.keys(STATES);
 const FOLDED_FROM = ORDER.indexOf("stopped");
@@ -79,9 +80,9 @@ function projectMarks(projects) {
 function projectRow(project, waiting, current, icon, errors) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
-  const [mark, note] = project.disconnected ? ["error", "Not connected"]
-    : project.pm_error ? ["error", "The PM stopped with an error"]
-      : project.error ? ["error", "A task has an error"]
+  const [mark, note] = project.disconnected ? ["error", say`Not connected`]
+    : project.pm_error ? ["error", say`The PM stopped with an error`]
+      : project.error ? ["error", say`A task has an error`]
         : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
     pm: project.pm_error && project.pm === "stopped" ? "error" : project.pm ?? null,

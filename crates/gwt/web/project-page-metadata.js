@@ -1,8 +1,9 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatClockTime } from "./time-format.js";
+import { say } from "./say.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
-export function projectDisplayName(project, fallback = "Untitled project") {
+export function projectDisplayName(project, fallback = say`Untitled project`) {
   const title = project?.title?.trim();
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
 }
@@ -52,12 +53,12 @@ export function monitorPresentation(status = {}) {
   } else if (state === "quota_hold") {
     state = "idle";
   }
-  let label = "Idle";
-  if (state === "error") label = "Error";
-  else if (state === "auth_required") label = "Sign-in needed";
-  else if (state === "launching" || state === "active") label = "Running";
-  else if (state === "quota_hold") label = "On hold";
-  else if (state === "disabled") label = "Off";
+  let label = say`Idle`;
+  if (state === "error") label = say`Error`;
+  else if (state === "auth_required") label = say`Sign-in needed`;
+  else if (state === "launching" || state === "active") label = say`Running`;
+  else if (state === "quota_hold") label = say`On hold`;
+  else if (state === "disabled") label = say`Off`;
   return { state, label, quotaHold: quotaHold && Object.freeze(quotaHold) };
 }
 
@@ -67,37 +68,37 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Run automatically is on";
+  let patrol = say`Run automatically is on`;
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
-    label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Stopped with the project";
+    label = effective === "stopping" ? say`Project stopping` : say`Project stopped`;
+    patrol = say`Stopped with the project`;
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Run automatically is off";
+    patrol = say`Run automatically is off`;
   } else if (pm.kind === "starting") {
     state = "pm_starting";
-    label = "PM starting";
+    label = say`PM starting`;
   } else if (pm.kind === "stopped" || pm.kind === "blocked") {
     state = `pm_${pm.kind}`;
-    label = pm.kind === "blocked" ? "PM blocked" : "PM stopped";
+    label = pm.kind === "blocked" ? say`PM blocked` : say`PM stopped`;
   } else if (pm.kind === "unavailable") {
     state = "pm_unavailable";
-    label = "PM unavailable";
+    label = say`PM unavailable`;
   } else if (pm.kind === "running") {
     if (execution?.degraded || !["running", "waiting", "selection_pending"].includes(effective)) {
       state = "unknown";
-      label = "Unknown";
-      patrol = "Project status unavailable";
+      label = say`Unknown`;
+      patrol = say`Project status unavailable`;
     } else if (effective === "waiting" || effective === "selection_pending") {
       state = effective;
-      label = effective === "waiting" ? "Waiting" : "Selection pending";
-      patrol = effective === "waiting" ? "Project waiting" : "Project selection pending";
+      label = effective === "waiting" ? say`Waiting` : say`Selection pending`;
+      patrol = effective === "waiting" ? say`Project waiting` : say`Project selection pending`;
     } else if (monitor?.enabled !== true) {
       state = "unknown";
-      label = "Unknown";
-      patrol = "Run automatically: unknown";
+      label = say`Unknown`;
+      patrol = say`Run automatically: unknown`;
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Run automatically: ${auto.label}`;
+      patrol = say`Run automatically: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";
@@ -183,7 +184,7 @@ export function createProjectPageMetadata({
   readImage = async () => null,
   scheduleFrame,
 } = {}) {
-  let name = "Project";
+  let name = say`Project`;
   const model = createUiStateStore({ running_count: 0, block_count: 0, idle_count: 0, error_count: 0, unread: false }, { scheduleFrame });
   // SPEC 5016 AC-HS1: the latest input of each source and their one derived summary.
   let inputs = { aggregate: model.read(), monitor: null, stuck: "" };
@@ -249,7 +250,7 @@ export function createProjectPageMetadata({
     picture = image;
     render();
   }
-  function setProjectName(value) { name = String(value || "Project"); render(); }
+  function setProjectName(value) { name = String(value || say`Project`); render(); }
   function reportAttention() {
     if (!project) return;
     send({

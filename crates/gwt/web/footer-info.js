@@ -1,6 +1,7 @@
 // The bar at the bottom: the version of gwt, and whether the Project Manager runs.
 import { mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // Issue #8511: once pm_status arrives it decides running, not the pane alone.
 function projectManagerFooter({ pmWindow = null, paused = false, projectStatus = null, limited = false } = {}) {
@@ -10,7 +11,7 @@ function projectManagerFooter({ pmWindow = null, paused = false, projectStatus =
   const state = known?.kind === "starting" ? "starting" : running ? limited ? "limit" : "running" : pmWindow ? "stopped" : "absent";
   return {
     state, paused: String(paused),
-    title: [known?.text || `Project Manager (${state})`, known?.patrol, paused && "Patrol paused"].filter(Boolean).join(" · "),
+    title: [known?.text || say`Project Manager (${state})`, known?.patrol, paused && say`Patrol paused`].filter(Boolean).join(" · "),
   };
 }
 

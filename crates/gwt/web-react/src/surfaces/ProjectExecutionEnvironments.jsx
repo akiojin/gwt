@@ -1,10 +1,11 @@
 import { AccountChoice } from "../components/AccountChoice.jsx";
 import { SettingsSelect } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectModel = state => state;
 
-const TITLE = "Accounts this project uses";
+const TITLE = say`Accounts this project uses`;
 const DOCKER = "Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project. "
   + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
   + "Not set keeps what this project saved earlier, or the default service.";
@@ -13,9 +14,9 @@ function entryName(entry) {
   return entry.name || entry.tool_name;
 }
 
-const OWN_SETTING = ["", "Not set"];
+const OWN_SETTING = ["", say`Not set`];
 const DOCKER_LIFECYCLES = [
-  OWN_SETTING, ["Start", "Start if needed, then launch"], ["Restart", "Restart, then launch"], ["Recreate", "Recreate, then launch"],
+  OWN_SETTING, [say`Start`, say`Start if needed, then launch`], [say`Restart`, say`Restart, then launch`], [say`Recreate`, say`Recreate, then launch`],
 ];
 
 // Issue #4777: a Docker service belongs to one project, so it is chosen on
@@ -28,7 +29,7 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
   const field = (label, value, options, disabled, change) => (
     <label className="settings-field">
       <span>{label}</span>
-      <select className="settings-select" aria-label={`${label} for ${name}`} value={value} disabled={disabled}
+      <select className="settings-select" aria-label={say`${label} for ${name}`} value={value} disabled={disabled}
         onChange={event => change(event.target.value || null)}>
         {options.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
       </select>
@@ -36,12 +37,12 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
   );
   return (
     <div className="project-environments__docker">
-      {field("Docker service", service, [
+      {field(say`Docker service`, service, [
         OWN_SETTING,
-        ...(known ? [] : [[service, `${service} (not in this project's Docker setup)`]]),
+        ...(known ? [] : [[service, say`${service} (not in this project's Docker setup)`]]),
         ...services.map(id => [id, id]),
       ], false, next => onSaveDocker(entry.environment_id, { docker_service: next }))}
-      {field("Docker lifecycle", lifecycle, DOCKER_LIFECYCLES, !service, next => onSaveDocker(entry.environment_id, {
+      {field(say`Docker lifecycle`, lifecycle, DOCKER_LIFECYCLES, !service, next => onSaveDocker(entry.environment_id, {
         docker_lifecycle_intent: next,
       }))}
     </div>
@@ -52,16 +53,16 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
 // settings.
 export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onRunOn = () => {}, onSaveDocker = () => {}, onManage = () => {} }) {
   const { loaded = false, choice = null, place = null, docker = null, later = false, error = null } = useStoreSelector(store, selectModel) || {};
-  const manage = <button type="button" className="account-choice__link" data-action="environment-manage" onClick={onManage}>Tools and accounts</button>;
+  const manage = <button type="button" className="account-choice__link" data-action="environment-manage" onClick={onManage}>{say`Tools and accounts`}</button>;
   return (
     <section className="project-environments" aria-label={TITLE} data-project-accounts>
       <h3 className="settings-card-title">{TITLE}{choice?.rows.length ? <span className="account-choice__summary">{choice.summary}</span> : null}</h3>
-      {!choice ? <p className="settings-help">{loaded ? "Open a project to choose its accounts." : "Loading accounts…"}</p>
+      {!choice ? <p className="settings-help">{loaded ? say`Open a project to choose its accounts.` : say`Loading accounts…`}</p>
         : !choice.rows.length ? <p className="settings-help">There are no accounts yet. The Project Manager and the tasks need one. Add it in {manage}.</p>
           : (
             <>
               <AccountChoice choice={choice} onChoose={onChoose} />
-              {later ? <p className="settings-help" data-later>This project was set up earlier so that accounts you add later are used here too. That ends with your next change here.</p> : null}
+              {later ? <p className="settings-help" data-later>{say`This project was set up earlier so that accounts you add later are used here too. That ends with your next change here.`}</p> : null}
               <p className="settings-help">
                 {choice.rows.some(row => row.last) ? "At least one stays checked. " : ""}
                 {choice.same ? "" : "A change applies to the next task that starts. "}
@@ -71,12 +72,12 @@ export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onRun
           )}
       {place ? (
         <>
-          <h3 className="settings-card-title">Where tasks run</h3>
+          <h3 className="settings-card-title">{say`Where tasks run`}</h3>
           <div className="settings-card">
             <div className="settings-row">
-              <div className="settings-row-text"><span className="settings-row-title">Runs on</span><span className="settings-help" data-runs-on-note="">{place.text}</span></div>
-              <SettingsSelect aria-label="Runs on" value={place.docker ? place.value : "Host"} disabled={!place.docker}
-                choices={[...(place.docker && !place.value ? [["", "Choose…"]] : []), ["Host", "This computer"], ["Docker", "Docker"]]} onChoose={onRunOn} />
+              <div className="settings-row-text"><span className="settings-row-title">{say`Runs on`}</span><span className="settings-help" data-runs-on-note="">{place.text}</span></div>
+              <SettingsSelect aria-label={say`Runs on`} value={place.docker ? place.value : "Host"} disabled={!place.docker}
+                choices={[...(place.docker && !place.value ? [["", say`Choose…`]] : []), ["Host", say`This computer`], ["Docker", "Docker"]]} onChoose={onRunOn} />
             </div>
           </div>
         </>

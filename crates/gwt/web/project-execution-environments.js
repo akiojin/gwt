@@ -1,6 +1,7 @@
 import { accountColumn, accountPools, accountRows, connectionRows, environmentRows } from "./execution-environments.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Which accounts a project uses (tools-and-accounts FR-031): the same as this
 // computer, or only the ones chosen for it. Accounts are added in one place
@@ -19,7 +20,7 @@ export function accountChoice(view, chosen, before = null) {
     const usable = row.on && !NOT_NOW.has(row.state.kind);
     return {
       id: row.id, product: [row.maker, row.product].filter(Boolean).join(" "), name: row.name, title: row.title, usable,
-      reason: !row.on ? "Turned off on this computer" : usable ? "" : row.state.label,
+      reason: !row.on ? say`Turned off on this computer` : usable ? "" : row.state.label,
       on: same ? row.on : chosen.includes(row.id),
     };
   });
@@ -38,8 +39,8 @@ export function accountChoice(view, chosen, before = null) {
     summary: same ? `Same as this computer · ${some(on.length - waiting, "account")}`
       : `${on.length} chosen${waiting ? ` · ${waiting} cannot be used now` : ""}`,
     warning: same || waiting < on.length ? ""
-      : on.length ? "None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run."
-        : "The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.",
+      : on.length ? say`None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run.`
+        : say`The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.`,
   };
 }
 
@@ -75,10 +76,10 @@ function placeOf({ runs_on: target, docker_services: services = [] }) {
   const docker = services.length > 0;
   return {
     value: target ?? "", docker,
-    text: !docker ? "This project has no Docker setup, so its tasks run on this computer."
-      : target === "Docker" ? "The tasks that gwt starts here run in this project's Docker setup."
-        : target ? "The tasks that gwt starts here run on this computer itself."
-          : "Its accounts were set up differently before. Choose one for all of them.",
+    text: !docker ? say`This project has no Docker setup, so its tasks run on this computer.`
+      : target === "Docker" ? say`The tasks that gwt starts here run in this project's Docker setup.`
+        : target ? say`The tasks that gwt starts here run on this computer itself.`
+          : say`Its accounts were set up differently before. Choose one for all of them.`,
   };
 }
 

@@ -1,3 +1,5 @@
+import { say } from "./say.js";
+
 let attachmentUploadTokenPromise = null;
 
 function attachmentUploadToken() {
@@ -89,7 +91,7 @@ function uploadOnce(file, { onProgress, signal }, uploadToken) {
             resolve(typeof xhr.response === "object" && xhr.response
               ? xhr.response : JSON.parse(xhr.responseText || xhr.response || "{}"));
           } catch (error) {
-            reject(new Error(`Invalid attachment upload response (HTTP ${xhr.status}): ${error.message}`));
+            reject(new Error(say`Invalid attachment upload response (HTTP ${xhr.status}): ${error.message}`));
           }
         };
         xhr.onerror = () => {

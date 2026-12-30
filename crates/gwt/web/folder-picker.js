@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // The system's folder dialog. One may be open for each page.
 export function createFolderPickerController({ send, onChange, onSelected }) {
@@ -37,7 +38,7 @@ export function createFolderPickerController({ send, onChange, onSelected }) {
     begin(purpose) {
       if (model.read().pending) {
         model.update(current => ({ ...current,
-          feedback: { message: "A folder picker is already open. Finish or cancel it first." },
+          feedback: { message: say`A folder picker is already open. Finish or cancel it first.` },
         }));
         return false;
       }

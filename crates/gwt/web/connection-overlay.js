@@ -9,6 +9,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
 import { clockOf } from "./time-format.js";
+import { say } from "./say.js";
 
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
@@ -26,7 +27,7 @@ const LIVE_ONLY = new Set([
 ]);
 // The screens of these say themselves that nothing was sent.
 const SAID_THERE = new Set(["start_by_hand", "restart_pm_agent", "start_overall_pm", "change_container", "run_branch_cleanup", "run_workspace_cleanup"]);
-export const NOT_SENT = "gwt is not connected, so nothing changed. Try again once it is connected.";
+export const NOT_SENT = say`gwt is not connected, so nothing changed. Try again once it is connected.`;
 
 // What to do with `message` on a lost connection: "refuse", "refuse-aloud"
 // (nobody else tells the person) or "wait".
@@ -39,9 +40,9 @@ export function whileDisconnected(message) {
 // overlay say the same.
 export const LONG_OUTAGE_MS = 60_000;
 export const stillLost = lostAt => ({
-  title: "gwt is still not connected",
-  text: `Reconnecting by itself since ${clockOf(lostAt)}. gwt may have stopped.`,
-  steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."],
+  title: say`gwt is still not connected`,
+  text: say`Reconnecting by itself since ${clockOf(lostAt)}. gwt may have stopped.`,
+  steps: [say`If gwt is closed on this computer, open it again.`, say`If it is open and this does not change, quit gwt and open it again.`],
 });
 
 export function createConnectionOverlay({

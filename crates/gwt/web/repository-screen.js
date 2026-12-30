@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // The Branches screen of a project (SPEC repository-browser-window
 // FR-077 to FR-097, SPEC 7007). Rendered by the React surface
@@ -11,9 +12,9 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // The backend knows this screen by a fixed id; it is not a backend window.
 export const REPOSITORY_SCREEN_ID = "repository-screen";
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
-const WORKTREE_GONE = "The worktree this file is in can't be read anymore. It may have been moved or cleaned up.";
-const CONNECTION_LOST = "The connection was lost before the answer came. Try again.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
+const WORKTREE_GONE = say`The worktree this file is in can't be read anymore. It may have been moved or cleaned up.`;
+const CONNECTION_LOST = say`The connection was lost before the answer came. Try again.`;
 
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, view: null,
@@ -215,8 +216,8 @@ export function createRepositoryScreen({
     },
     openFile: path => { wanted = null; readFile(path); },
     copyPath: async path => {
-      let copied = "Path copied.";
-      try { await copyText(path); } catch { copied = "The path could not be copied."; }
+      let copied = say`Path copied.`;
+      try { await copyText(path); } catch { copied = say`The path could not be copied.`; }
       if (model.read().files.path === path) patchFiles({ copied });
     },
     copyRestore: async ({ commit, restore }) => {

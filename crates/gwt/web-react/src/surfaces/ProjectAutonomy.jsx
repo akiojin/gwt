@@ -6,6 +6,7 @@ import { focusElement } from "../hosts/focus.js";
 import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
 import { SwitchWait, waitingProps } from "../components/SwitchWait.jsx";
 import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
+import { say } from "../../../web/say.js";
 
 // Issue #7728: the one project stop/start (design items 56, 179 and 191).
 // Stopping halts Issues assignment and the Project Manager patrol together;
@@ -15,27 +16,27 @@ import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 // same surface, so both show the same confirmation and send the same operation.
 
 const COPY = {
-  unknown: "Unknown",
-  running: "Running",
-  pmOnly: "Only the PM runs",
-  tasksOnly: "Running without the PM",
-  stopped: "Stopped",
+  unknown: say`Unknown`,
+  running: say`Running`,
+  pmOnly: say`Only the PM runs`,
+  tasksOnly: say`Running without the PM`,
+  stopped: say`Stopped`,
   stopPending: agents => `Stop pending · ${agents} ${agents === 1 ? "agent" : "agents"} finishing`,
-  stop: "Stop…",
-  start: "Start",
-  resume: "Keep running",
-  dialogTitle: "Stop this project?",
-  dialogBody: "New assignments and the Project Manager patrol stop now.",
-  cancel: "Cancel",
-  confirm: "Stop project",
+  stop: say`Stop…`,
+  start: say`Start`,
+  resume: say`Keep running`,
+  dialogTitle: say`Stop this project?`,
+  dialogBody: say`New assignments and the Project Manager patrol stop now.`,
+  cancel: say`Cancel`,
+  confirm: say`Stop project`,
   ways: {
-    label: "What becomes of the work",
-    finish: ["Let the agents finish first", "Each one ends the task it is on. Until then, Keep running takes the stop back."],
-    now: ["Stop everything now", "Commands that run are stopped too, and changes not recorded stay in their folders. Each task goes back to the front of the queue."],
+    label: say`What becomes of the work`,
+    finish: [say`Let the agents finish first`, say`Each one ends the task it is on. Until then, Keep running takes the stop back.`],
+    now: [say`Stop everything now`, say`Commands that run are stopped too, and changes not recorded stay in their folders. Each task goes back to the front of the queue.`],
   },
-  noticeTitle: "Run automatically?",
-  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off \"Work without asking\" in Project settings. gwt tells you this once per project.",
-  noticeConfirm: "Start",
+  noticeTitle: say`Run automatically?`,
+  noticeBody: say`From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off "Work without asking" in Project settings. gwt tells you this once per project.`,
+  noticeConfirm: say`Start`,
 };
 
 // `autonomy` carries the runtime inputs: { monitor_enabled, pm_paused, active_agents },
@@ -157,13 +158,13 @@ export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", show
   }
 
   for (const target of targets) {
-    actions.push({ kind: `force-stop-${target.issue_number}`, label: `Force stop #${target.issue_number}…`,
+    actions.push({ kind: `force-stop-${target.issue_number}`, label: say`Force stop #${target.issue_number}…`,
       run: event => { actionRef.current = event.currentTarget; setConfirming({ deadline_ms: deadline, target }); } });
   }
 
   const main = switchLabel ? actions.find(action => action.kind === (SWITCHES[view.state] ?? "start")) : null;
   const buttons = switchLabel ? actions.filter(action => action.kind.startsWith("force-stop")) : actions;
-  const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
+  const overdueWork = details.length > 0 && say`Overdue · ${details.join(", ")}`;
 
   const control = (
     <span className="project-autonomy" ref={rootRef} data-state={view.state}>
@@ -195,10 +196,10 @@ export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", show
         <div className="modal-backdrop open" {...{ [notice ? "data-project-start-dialog" : "data-project-stop-dialog"]: "" }}
           onClick={event => { if (event.target === event.currentTarget) close(); }}>
           <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={bodyId} ref={dialogRef}>
-            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle}</h2><SheetClose onClose={close} /></div>
+            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? say`Force stop this agent?` : COPY.dialogTitle}</h2><SheetClose onClose={close} /></div>
             <div className="modal-body">
               {projectTitle ? <p className="project-stop-subject">{projectTitle}</p> : null}
-              <p id={bodyId}>{notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody}</p>
+              <p id={bodyId}>{notice ? COPY.noticeBody : force ? say`Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody}</p>
               {notice || force || !(autonomy.active_agents > 0) ? null : (
                 <div className="account-choice account-choice__modes" role="radiogroup" aria-label={COPY.ways.label}>
                   {["finish", "now"].map(id => (
@@ -220,7 +221,7 @@ export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", show
               ) : (
                 <button type="button" className="wizard-button destructive" data-project-stop-confirm
                   onClick={() => { close(); setRunning(false, force ? confirming : undefined, undefined, !force && way === "now"); }}>
-                  {force ? "Force stop" : COPY.confirm}
+                  {force ? say`Force stop` : COPY.confirm}
                 </button>
               )}
             </div>

@@ -16,6 +16,7 @@
 //   value falls back to a shortened session id.
 import { createUiStateStore } from "./ui-state-store.js";
 import { usagePoolAccountId } from "./execution-environments.js";
+import { say } from "./say.js";
 
 export function createProviderUsageSurface({
   renderWorkspaceWindows,
@@ -122,7 +123,7 @@ export function createProviderUsageSurface({
     const text = String(label || "").trim();
     if (text) return text;
     const id = String(s.session_id || "");
-    return id.length > 8 ? `${id.slice(0, 8)}…` : id || "Session";
+    return id.length > 8 ? `${id.slice(0, 8)}…` : id || say`Session`;
   }
 
   // Provider-wide consumption and sessions belong to the default account only.

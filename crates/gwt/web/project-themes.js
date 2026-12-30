@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Themes host (Issue 7643, SPEC 7007 T-025). Rendered by the React surface
 // `ProjectThemes` (crates/gwt/web-react). A theme is a GitHub Issue that has
@@ -10,8 +11,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // Tasks screen, which reads `view()`; this screen is one theme. A theme the PM recorded
 // from the conversation on Home names the message it came from (Issue 7644).
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
-const INTERRUPTED = "The connection to gwt was lost before it answered. Check the theme below, and try again if nothing changed.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
+const INTERRUPTED = say`The connection to gwt was lost before it answered. Check the theme below, and try again if nothing changed.`;
 
 // The finished themes that stay in sight. Every stopped one does, because it
 // can be started again.
@@ -87,9 +88,9 @@ const INITIAL = Object.freeze({
 // What the Project Manager is told, in the person's words. It brings the
 // running work to an end, or adds what is missing.
 const TOLD = {
-  stop: ({ title, number }) => `I stopped the theme “${title}” (#${number}). Bring the work that is running under it to a clean end, and queue nothing of it.`,
-  restart: ({ title, number }) => `I started the theme “${title}” (#${number}) again. The tasks that were waiting are back in the queue.`,
-  unfinished: ({ title, number }, why) => `The theme “${title}” (#${number}) is not finished yet: ${why}\nAdd the work that is missing.`,
+  stop: ({ title, number }) => say`I stopped the theme “${title}” (#${number}). Bring the work that is running under it to a clean end, and queue nothing of it.`,
+  restart: ({ title, number }) => say`I started the theme “${title}” (#${number}) again. The tasks that were waiting are back in the queue.`,
+  unfinished: ({ title, number }, why) => say`The theme “${title}” (#${number}) is not finished yet: ${why}\nAdd the work that is missing.`,
 };
 
 export function createProjectThemes({

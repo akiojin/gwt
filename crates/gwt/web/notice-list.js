@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // The notices gwt keeps for every open project and this machine
 // (notification-toast-center FR-033 to FR-036), as one page has them. gwt
@@ -31,7 +32,7 @@ export function createNoticeList({ send }) {
 export function shownNotice(row, project) {
   return {
     id: row.id, level: row.level, category: row.category, kind: row.window_id ? "attention" : "issue-monitor",
-    surface: false, key: "", title: row.title ?? "Scheduler", genericTitle: !row.title, message: row.message,
+    surface: false, key: "", title: row.title ?? say`Scheduler`, genericTitle: !row.title, message: row.message,
     project, issueNumber: row.issue_number, count: row.count, occurrences: row.times.map(at => ({ at })),
     latestAt: row.latest_at, details: row.details, hadDetails: row.had_details, unread: row.unread,
     resolved: row.resolved, activatable: true,
@@ -65,7 +66,7 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
     together = rows.map(row => row.id);
     show({
       id: TOGETHER, level: lasts ? "error" : "warn", title: `${count} agents ${lasts ? "need a look" : "need you"}`,
-      message: "Open Notifications to see them one by one.", dismissible: true, timeoutMs: lasts ? 0 : SHOWN_MS.decision,
+      message: say`Open Notifications to see them one by one.`, dismissible: true, timeoutMs: lasts ? 0 : SHOWN_MS.decision,
     }, rows);
   };
   list.subscribe(rows => {

@@ -4,6 +4,7 @@ import { useControlExplanations } from "../hosts/useControlExplanations.js";
 import { IssueDetail } from "./IssueDetail.jsx";
 import { IssuePairs } from "./IssuePairs.jsx";
 import { TasksScreen } from "./TasksScreen.jsx";
+import { say } from "../../../web/say.js";
 
 // The Tasks tab: the list, the terminals side by side, the work without an
 // issue, and the issue that is open beside them. `view` holds what each part
@@ -33,13 +34,13 @@ export function IssueWindow({ view, actions }) {
           <div className="tasks-screen">
             {view.tasks ? <RenderGuard view={view.tasks} {...guard}><Tasks view={view.tasks} selected={view.selected} actions={actions.tasks} /></RenderGuard> : null}
           </div>
-          <div className="knowledge-list" role="list" aria-label="Terminals and other work" hidden={view.listHidden}>
+          <div className="knowledge-list" role="list" aria-label={say`Terminals and other work`} hidden={view.listHidden}>
             {view.notice ? <IssueNotice notice={view.notice} onOpen={actions.openNotice} /> : null}
             {view.pairs && !view.notice ? <RenderGuard view={view.pairs} {...guard}><Pairs pairs={view.pairs} choices={view.pairChoices} selected={view.selected} actions={actions.pairs} /></RenderGuard> : null}
             <OtherWork place={actions.placeOtherWork} />
           </div>
         </div>
-        <div ref={pane} className="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label="Task preview" tabIndex={-1}
+        <div ref={pane} className="knowledge-detail-pane modal-shell issue-preview-shell" role="dialog" aria-modal="false" aria-label={say`Task preview`} tabIndex={-1}
           hidden={view.detail?.hidden === true}
           onKeyDown={event => {
             if (event.key !== "Escape" || view.detailHidden) return;

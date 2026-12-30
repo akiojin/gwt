@@ -1,6 +1,7 @@
 import { createDetachedIslandContainer, mountIsland } from './react/islands.js';
 import { createUiStateStore } from './ui-state-store.js';
 import { createProjectOperationId } from './project-execution-policy-model.js';
+import { say } from "./say.js";
 
 // Runtime previews own close authority. Unanswered choices survive reload only
 // for read-only reconciliation; they are never replayed from browser storage.
@@ -38,7 +39,7 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
     if (send(intent) !== 'sent') {
       freshIntentId = null;
       model.update(state => ({ ...state, intent: null, unknown: false, absent: false, retrySameIntent: false,
-        error: { message: 'Project choice was not sent. Reconnect and try Close Project again.' } }));
+        error: { message: say`Project choice was not sent. Reconnect and try Close Project again.` } }));
     }
   }
   function closed(key) {

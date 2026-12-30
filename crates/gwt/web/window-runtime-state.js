@@ -5,6 +5,7 @@
 
 import { WINDOW_RUNTIME_STATES } from "./protocol-enums.js";
 import { surfaceForWindow } from "./surface-rail.js";
+import { say } from "./say.js";
 
 function capitalizeRuntimeState(state) {
   return state.charAt(0).toUpperCase() + state.slice(1);
@@ -131,9 +132,9 @@ export function windowRuntimeDescription(status, preset) {
     case "idle":
       return "Turn ended; ready for input";
     case "running":
-      return "Turn in progress, including waiting for a model response";
+      return say`Turn in progress, including waiting for a model response`;
     case "waiting":
-      return "Waiting for approval or an external condition";
+      return say`Waiting for approval or an external condition`;
     default:
       return windowRuntimeLabel(status);
   }

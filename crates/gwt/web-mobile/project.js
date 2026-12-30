@@ -5,24 +5,25 @@
 
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
+import { say } from "./say.js";
 
 const TABS = [
   ["pm", "PM"],
-  ["questions", "Needs you"],
-  ["tasks", "Tasks"],
-  ["terminal", "Terminal"],
-  ["more", "More"],
+  ["questions", say`Needs you`],
+  ["tasks", say`Tasks`],
+  ["terminal", say`Terminal`],
+  ["more", say`More`],
 ];
 const TASKS = {
-  waiting: ["Needs you", "–"],
-  error: ["Problem", "×"],
-  running: ["Working", "●"],
-  paused: ["Stuck", "‖"],
-  stopped: ["Stopped", "‖"],
-  idle: ["Ready", "○"],
+  waiting: [say`Needs you`, "–"],
+  error: [say`Problem`, "×"],
+  running: [say`Working`, "●"],
+  paused: [say`Stuck`, "‖"],
+  stopped: [say`Stopped`, "‖"],
+  idle: [say`Ready`, "○"],
 };
 /// The words for a send whose answer never came. It is never sent again by itself.
-const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
+const UNSURE = say`The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
 /// A time as the phone writes it: the hour today, the day before that.
 export function timeLabel(iso, now = new Date()) {
@@ -34,7 +35,7 @@ export function timeLabel(iso, now = new Date()) {
 }
 
 export function pmNote(pm, now) {
-  if (pm.state === "stopped") return `The PM is not running. Start it on ${THERE}.`;
+  if (pm.state === "stopped") return say`The PM is not running. Start it on ${THERE}.`;
   if (pm.state !== "limit") return "";
   const until = timeLabel(pm.until, now);
   return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
@@ -56,7 +57,7 @@ export class Asks {
   ask(ask) {
     const frame = { type: "project_ask", id: ++this.last, ask };
     if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
-      return Promise.reject(refusal("This is too long to send from here."));
+      return Promise.reject(refusal(say`This is too long to send from here.`));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
@@ -136,9 +137,9 @@ export class ProjectScreen {
     this.log = element("div", { className: "talk", tabIndex: -1 });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
-    this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
+    this.message = element("textarea", { rows: 1, ariaLabel: say`Message to the PM`, placeholder: say`Message the PM`, value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
-    this.send = element("button", { type: "submit", className: "primary" }, "Send");
+    this.send = element("button", { type: "submit", className: "primary" }, say`Send`);
     const form = element("form", { className: "typing" }, this.message, this.send);
     form.onsubmit = event => {
       event.preventDefault();
@@ -164,13 +165,13 @@ export class ProjectScreen {
     this.others = new Set();
     this.more = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
-    this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
+    this.terminal = element("section", { className: "pane", ariaLabel: say`Terminal` });
     this.panes = {
       pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.pm, this.problem, form)),
-      questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
-      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
+      questions: element("section", { className: "pane", ariaLabel: say`Needs you` }, this.questions),
+      tasks: element("section", { className: "pane", ariaLabel: say`Tasks` }, this.tasks, this.screens),
       terminal: this.terminal,
-      more: element("section", { className: "pane", ariaLabel: "More" }, this.more),
+      more: element("section", { className: "pane", ariaLabel: say`More` }, this.more),
     };
     this.tabs = TABS.map(([key, label]) => {
       const count = element("span", { className: "count", hidden: true });
@@ -179,11 +180,11 @@ export class ProjectScreen {
       return { key, tab, count };
     });
     // Whose work this is stays in sight on every screen.
-    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, "‹");
+    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: say`Your computers` }, "‹");
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.head = element("header", { className: "session-head" }, this.back, this.title);
-    this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
+    this.nav = element("nav", { className: "tabs", ariaLabel: say`Screens`, hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
   }
@@ -300,7 +301,7 @@ export class ProjectScreen {
     const { element, view } = this;
     const now = this.now();
     const messages = view.messages.map(({ pm, text, at, waits }) => {
-      const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
+      const time = [timeLabel(at, now), waits && say`The PM reads this when it is back`].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
@@ -308,7 +309,7 @@ export class ProjectScreen {
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
-    this.log.replaceChildren(...(messages.length ? messages : [this.empty("No messages yet", "Tell the PM what you want to get done.")]));
+    this.log.replaceChildren(...(messages.length ? messages : [this.empty(say`No messages yet`, say`Tell the PM what you want to get done.`)]));
     const note = pmNote(view.pm, now);
     this.pm.textContent = note;
     this.pm.hidden = !note;
@@ -360,7 +361,7 @@ export class ProjectScreen {
 
   redraw() {
     this.message.readOnly = this.busy.has("message");
-    this.send.textContent = this.busy.has("message") ? "Sending…" : "Send";
+    this.send.textContent = this.busy.has("message") ? say`Sending…` : say`Send`;
     if (!this.view) return;
     this.drawTalk();
     this.drawQuestions();
@@ -397,8 +398,8 @@ export class ProjectScreen {
     const heights = () => [...this.questions.children].map(({ offsetHeight }) => offsetHeight).join();
     const before = heights();
     const cards = shown.map(question => this.card(question));
-    if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
-    else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    if (view.problem) cards.unshift(element("p", { className: "note bad" }, say`Some questions could not be read, so this list may be incomplete.`));
+    else if (!cards.length) cards.push(this.empty(say`Nothing needs you`, say`When the PM or an agent needs your decision, it appears here.`));
     if (shown.length < all.length) cards.push(this.rest(all.length - shown.length));
     const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
@@ -421,7 +422,7 @@ export class ProjectScreen {
 
   /// The questions after the first one, until the person asks for them.
   rest(count) {
-    const button = this.element("button", { type: "button", className: "rest" }, `Show ${count} more`);
+    const button = this.element("button", { type: "button", className: "rest" }, say`Show ${count} more`);
     button.onclick = () => {
       this.unfolded = true;
       this.drawQuestions();
@@ -433,11 +434,11 @@ export class ProjectScreen {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
-    const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
+    const about = [issue && say`Task #${issue}`, timeLabel(at, this.now()), later && say`Decide later`].filter(Boolean).join(" · ");
     const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
     if (why) body.push(element("p", {}, ...this.written(why)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer) body.push(element("p", { className: "note" }, say`Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -448,7 +449,7 @@ export class ProjectScreen {
         button(
           [
             element("b", {}, ...this.written(label)),
-            ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
+            ...(recommended ? [element("span", { className: "pill" }, say`Recommended`)] : []),
             ...(effect ? [element("small", {}, ...this.written(effect))] : []),
           ],
           () => this.run(id, { ask: "choose", question: id, option }),
@@ -459,9 +460,9 @@ export class ProjectScreen {
       if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy));
       const others = [];
       if (options.length && !this.kept.answers.has(id)) {
-        others.push(button("Answer in your own words", () => this.write(id), "quiet"));
+        others.push(button(say`Answer in your own words`, () => this.write(id), "quiet"));
       }
-      if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
+      if (!later) others.push(button(say`Decide later`, () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
     }
     const card = element("article", { className: "card" }, ...body);
@@ -479,10 +480,10 @@ export class ProjectScreen {
 
   ownAnswer(id, busy) {
     const { element } = this;
-    const field = element("textarea", { rows: 2, ariaLabel: "Your answer", value: this.kept.answers.get(id) ?? "", readOnly: busy });
+    const field = element("textarea", { rows: 2, ariaLabel: say`Your answer`, value: this.kept.answers.get(id) ?? "", readOnly: busy });
     field.dataset.question = id;
     field.oninput = () => this.kept.answers.set(id, field.value);
-    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, "Send"));
+    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, say`Send`));
     form.onsubmit = event => {
       event.preventDefault();
       const text = field.value;
@@ -512,6 +513,6 @@ export class ProjectScreen {
       }
       return element("li", {}, row);
     });
-    this.tasks.replaceChildren(...(rows.length ? rows : [element("li", {}, this.empty("No tasks yet", "Tasks appear here once the PM registers them."))]));
+    this.tasks.replaceChildren(...(rows.length ? rows : [element("li", {}, this.empty(say`No tasks yet`, say`Tasks appear here once the PM registers them.`))]));
   }
 }

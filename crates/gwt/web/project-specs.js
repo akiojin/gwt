@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Specs host (SPEC specs-screen). Rendered by the React surface `ProjectSpecs`
 // (crates/gwt/web-react). The backend reads the project's spec files from Git
@@ -9,7 +10,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // spec is opened, once for the first Issue detail and, for the rules an Issue
 // takes care of, each time one is opened; never on a timer.
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
 
 function specRow(spec) {
   return {

@@ -43,15 +43,16 @@ import { createAgentTools } from "./agent-tools.js";
 import { createConfirmSheet } from "./confirm-sheet.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
+import { say } from "./say.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
 const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates", "logs"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
-const NEEDS_PROJECT = "Open a project first. This screen belongs to a project.";
+const NEEDS_PROJECT = say`Open a project first. This screen belongs to a project.`;
 
-const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
+const HEALTH_LABELS = Object.freeze({ healthy: say`Ready`, wedged: say`Wedged`, degraded: say`Unavailable` });
 // A project as the page names it. Its path never goes there.
 const entry = project => ({ key: project.project_key || null, name: projectDisplayName(project),
   href: project.project_key ? projectUrlPath(project.project_key) : null });
@@ -465,8 +466,8 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents, queued = project.autonomy?.queued_tasks;
     return [
       note?.said ? ["said", note.said] : null,
-      note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
-      note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
+      note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", say`Last message ${formatClockTime(note.at).text}`] : null,
+      note ? note.waiting === null ? ["unknown", say`Decisions unavailable`]
         : note.waiting > 0 ? ["waiting", `${note.waiting} ${note.waiting === 1 ? "needs" : "need"} you`] : null : null,
       Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
       queued > 0 ? ["queued", `${queued} queued`] : null,
@@ -485,10 +486,10 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
         ? all.filter(item => [projectDisplayName(item), item.path || ""].some(text => text.toLowerCase().includes(needle))) : all;
       return { ...state, search,
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
-          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? "Needs you" : HEALTH_LABELS[project.owner_health.state] || "Connecting",
+          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? say`Needs you` : HEALTH_LABELS[project.owner_health.state] || say`Connecting`,
             detail: project.owner_health.detail || "" } : null })) },
         closed: { total: closed.length, rows: found(closed).map(project => ({ ...entry(project), gone: Boolean(project.folder_gone),
-          opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
+          opened: Number.isFinite(Date.parse(project.opened_at)) ? say`Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
         // One the search leaves out keeps its place here: it was tried or not.
         orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
@@ -565,11 +566,11 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result" || result.kind === "project_start_refused") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
-      showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
+      showError(say`Something gwt did for the tasks failed. Open the project to see its tasks.`);
     } else if (/not a git repository/i.test(result.message)) {
-      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+      showError(say`Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.`);
     } else {
-      showError("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
+      showError(say`Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.`);
     }
   });
 

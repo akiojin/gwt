@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
+import { say } from "../../../web/say.js";
 
 const keepPress = event => event.stopPropagation();
 
@@ -14,7 +15,7 @@ function action(callback) {
 function Card({ card, createTerminalRuntime, dragType }) {
   const [dragging, setDragging] = useState(false);
   const { id, collapsed, focusesExisting } = card;
-  const toggle = collapsed ? "Expand" : "Collapse";
+  const toggle = collapsed ? say`Expand` : say`Collapse`;
   return (
     <article className={dragging ? "agent-kanban-card dragging" : "agent-kanban-card"}
       data-window-id={id} data-collapsed={String(collapsed)} draggable
@@ -36,8 +37,8 @@ function Card({ card, createTerminalRuntime, dragType }) {
             {collapsed ? "+" : "-"}
           </button>
           <button type="button" data-action="undock" className="agent-kanban-card-action"
-            title={focusesExisting ? "Focus its existing window" : "Undock"}
-            aria-label={focusesExisting ? "Focus its existing window" : "Undock agent window"}
+            title={focusesExisting ? say`Focus its existing window` : say`Undock`}
+            aria-label={focusesExisting ? say`Focus its existing window` : say`Undock agent window`}
             onClick={action(card.onUndock)}>
             {focusesExisting ? "◎" : "↗"}
           </button>
@@ -54,7 +55,7 @@ export function AgentKanban({ boardId, count, lanes, onLaunchAgent, createTermin
   return (
     <div className="agent-kanban-root" data-board-id={boardId}>
       <div className="agent-kanban-toolbar">
-        <div className="agent-kanban-heading">Agent Kanban</div>
+        <div className="agent-kanban-heading">{say`Agent Kanban`}</div>
         <div className="agent-kanban-status">{count} Agents</div>
       </div>
       <div className="agent-kanban-lanes">
@@ -73,11 +74,11 @@ export function AgentKanban({ boardId, count, lanes, onLaunchAgent, createTermin
               <div className="agent-kanban-lane-title">{title}</div>
               <span className="agent-kanban-lane-count">{cards.length}</span>
               <button type="button" className="agent-kanban-lane-add" data-action="launch-agent"
-                title="Launch Agent" aria-label={"Launch Agent in " + title}
-                onClick={action(() => onLaunchAgent?.({ boardId, laneId: id }))}>Launch Agent</button>
+                title={say`Launch Agent`} aria-label={"Launch Agent in " + title}
+                onClick={action(() => onLaunchAgent?.({ boardId, laneId: id }))}>{say`Launch Agent`}</button>
             </div>
             <div className="agent-kanban-card-stack" data-board-id={boardId} data-lane-id={id}>
-              {cards.length === 0 ? <div className="agent-kanban-empty">Drop agents here</div>
+              {cards.length === 0 ? <div className="agent-kanban-empty">{say`Drop agents here`}</div>
                 : cards.map(card => <Card key={card.id} card={card} dragType={dragType}
                     createTerminalRuntime={createTerminalRuntime} />)}
             </div>

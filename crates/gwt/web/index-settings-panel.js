@@ -1,3 +1,5 @@
+import { say } from "./say.js";
+
 
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine search scopes, in the order
 // the search offers them. Health is counted over this list, so the search and
@@ -42,7 +44,7 @@ export function buildIndexHealthSummary(status) {
       : perWorktree ? Object.keys(reported).sort().filter(hash => reported[hash]).map(hash => [hash, reported[hash]])
         : [["", reported]];
     if (cells.length === 0) {
-      summary.attentionScopes.push({ scope, label: `${scope} (status unavailable)` });
+      summary.attentionScopes.push({ scope, label: say`${scope} (status unavailable)` });
       continue;
     }
     const degraded = cells.filter(([, view]) => healthViewDegraded(view));

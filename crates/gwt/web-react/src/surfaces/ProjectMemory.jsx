@@ -3,12 +3,13 @@ import { focusElement, goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { beginning, withoutMarks } from "./plain-text.js";
+import { say } from "../../../web/say.js";
 
 // What the agents of this project learned (lessons-semantic-search FR-036 to
 // FR-041), in the settings of the project. The host is
 // crates/gwt/web/project-memory.js.
 const selectView = view => view;
-const PARTS = { Context: "When it came up", Learning: "What was learned", "Future Action": "Next time", "": "Text" };
+const PARTS = { Context: say`When it came up`, Learning: say`What was learned`, "Future Action": say`Next time`, "": say`Text` };
 const plural = count => `${count.toLocaleString("en-US")} ${count === 1 ? "entry" : "entries"}`;
 
 // An older entry can be a page long: its row shows the beginning.
@@ -27,14 +28,14 @@ function EditEntry({ edit, busy, error, actions }) {
   return (
     <form className="gwt-memory__edit" data-role="memory-edit" onSubmit={event => { event.preventDefault(); actions.save(); }}
       onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); actions.cancel(); } }}>
-      <label className="settings-field"><span>Title</span>
+      <label className="settings-field"><span>{say`Title`}</span>
         <input ref={first} type="text" className="settings-input" autoComplete="off" value={title} onInput={event => setTitle(event.currentTarget.value)} />
       </label>
       {edit.names.map((name, at) => <EditPart key={name} name={name} text={edit.parts[at]} onType={text => actions.typePart(at, text)} />)}
       {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
       <div className="gwt-memory__buttons">
-        <button type="submit" className="wizard-button primary is-compact" data-action="save-memory" disabled={busy || !title.trim()}>{busy ? "Saving…" : "Save"}</button>
-        <button type="button" className="wizard-button is-compact" data-action="cancel-memory" disabled={busy} onClick={actions.cancel}>Cancel</button>
+        <button type="submit" className="wizard-button primary is-compact" data-action="save-memory" disabled={busy || !title.trim()}>{busy ? say`Saving…` : say`Save`}</button>
+        <button type="button" className="wizard-button is-compact" data-action="cancel-memory" disabled={busy} onClick={actions.cancel}>{say`Cancel`}</button>
       </div>
     </form>
   );
@@ -55,23 +56,23 @@ function Entry({ entry, busy, returned, actions }) {
   const lead = entry.parts.find(part => part.name === "Learning") || entry.parts[0];
   const text = withoutMarks(lead?.text || ""), short = beginning(text, LONG);
   const rest = entry.parts.filter(part => part.text && (part !== lead || short !== text));
-  const title = entry.title || "Untitled";
+  const title = entry.title || say`Untitled`;
   return (
     <li data-role="memory" data-memory-id={entry.id}>
       <div className="gwt-memory__text">
         <b>{title}</b>
         {short ? <p>{short}</p> : null}
-        {rest.length ? <details><summary>More</summary>
+        {rest.length ? <details><summary>{say`More`}</summary>
           <dl>{rest.map(part => <div key={part.name}><dt>{PARTS[part.name] || part.name}</dt><dd>{withoutMarks(part.text)}</dd></div>)}</dl>
         </details> : null}
         {entry.task || entry.date ? <span className="gwt-memory__origin">
-          {entry.task ? <button type="button" className="gwt-memory__task" data-action="open-memory-task" onClick={() => actions.openTask(entry.task)}>{`Task #${entry.task}`}</button> : null}
+          {entry.task ? <button type="button" className="gwt-memory__task" data-action="open-memory-task" onClick={() => actions.openTask(entry.task)}>{say`Task #${entry.task}`}</button> : null}
           {entry.date ? <time dateTime={entry.date}>{dateLabel(entry.date)}</time> : null}
         </span> : null}
       </div>
       <div className="gwt-memory__buttons">
-        <button ref={edit} type="button" className="wizard-button is-compact" data-action="edit-memory" disabled={busy} aria-label={`Edit: ${title}`} onClick={() => actions.edit(entry)}>Edit</button>
-        <button type="button" className="wizard-button is-compact" data-action="forget-memory" disabled={busy} aria-label={`Forget: ${title}`} onClick={() => actions.forget(entry)}>Forget</button>
+        <button ref={edit} type="button" className="wizard-button is-compact" data-action="edit-memory" disabled={busy} aria-label={say`Edit: ${title}`} onClick={() => actions.edit(entry)}>{say`Edit`}</button>
+        <button type="button" className="wizard-button is-compact" data-action="forget-memory" disabled={busy} aria-label={say`Forget: ${title}`} onClick={() => actions.forget(entry)}>{say`Forget`}</button>
       </div>
     </li>
   );
@@ -82,8 +83,8 @@ function Forgotten({ item, busy, actions }) {
   useLayoutEffect(() => focusElement(undo.current), []);
   return (
     <li className="gwt-memory__gone" data-role="forgotten-memory">
-      <p role="status">Forgotten: <b>{item.title || "Untitled"}</b>. Tasks no longer read it.</p>
-      <button ref={undo} type="button" className="wizard-button is-compact" data-action="restore-memory" aria-disabled={busy || undefined} aria-label={`Undo: ${item.title || "Untitled"}`} onClick={() => { if (!busy) actions.restore(item); }}>Undo</button>
+      <p role="status">Forgotten: <b>{item.title || say`Untitled`}</b>. Tasks no longer read it.</p>
+      <button ref={undo} type="button" className="wizard-button is-compact" data-action="restore-memory" aria-disabled={busy || undefined} aria-label={`Undo: ${item.title || "Untitled"}`} onClick={() => { if (!busy) actions.restore(item); }}>{say`Undo`}</button>
     </li>
   );
 }
@@ -98,18 +99,18 @@ function List({ view, actions }) {
     {/* An entry that changed meanwhile leaves the words typed for it here. */}
     {edit && !known.has(edit.id) ? editor : null}
     {changeError && !edit ? <p className="settings-status" data-kind="error" role="alert">{changeError}</p> : null}
-    {total || forgotten.length ? <ul aria-label="Project memory">
+    {total || forgotten.length ? <ul aria-label={say`Project memory`}>
       {gone(null)}
       {entries.flatMap(entry => [
         edit?.id === entry.id ? <li key={entry.id} className="gwt-memory__editing">{editor}</li>
           : <Entry key={entry.id} entry={entry} busy={busy} returned={returned === entry.id} actions={actions} />,
         ...gone(entry.id),
       ])}
-    </ul> : <p className="settings-help">Nothing yet. Tasks add to it as they learn something.</p>}
-    {total && !matched ? <p className="settings-help" role="status">{`Nothing has every word of "${view.query.trim()}".`}</p> : null}
+    </ul> : <p className="settings-help">{say`Nothing yet. Tasks add to it as they learn something.`}</p>}
+    {total && !matched ? <p className="settings-help" role="status">{say`Nothing has every word of "${view.query.trim()}".`}</p> : null}
     {matched > entries.length ? <div className="gwt-memory__more">
-      <span>{`${entries.length} of ${plural(matched)}`}</span>
-      <button type="button" className="wizard-button is-compact" data-action="more-memory" disabled={view.loading || busy} onClick={actions.more}>Show more</button>
+      <span>{say`${entries.length} of ${plural(matched)}`}</span>
+      <button type="button" className="wizard-button is-compact" data-action="more-memory" disabled={view.loading || busy} onClick={actions.more}>{say`Show more`}</button>
     </div> : null}
   </>;
 }
@@ -129,13 +130,13 @@ export function ProjectMemory({ store, actions, first }) {
     <section ref={section} className="gwt-memory" aria-labelledby="project-memory-title">
       <h3 className="settings-card-title" id="project-memory-title">Project memory{total ? <span>{plural(total)}</span> : null}</h3>
       <div className="settings-card">
-        <p className="settings-help">What tasks learned in this project. Agents search it before similar work and add to it. It is saved on this computer.</p>
-        {total > first || view.query ? <input type="search" className="settings-input gwt-memory__find" data-role="find-memory" aria-label="Find in project memory" placeholder="Find in memory"
+        <p className="settings-help">{say`What tasks learned in this project. Agents search it before similar work and add to it. It is saved on this computer.`}</p>
+        {total > first || view.query ? <input type="search" className="settings-input gwt-memory__find" data-role="find-memory" aria-label={say`Find in project memory`} placeholder={say`Find in memory`}
           autoComplete="off" value={query} onInput={event => setQuery(event.currentTarget.value)} /> : null}
         {view.error ? <div className="gwt-memory__failed"><p className="settings-status" data-kind="error" role="alert">{view.error}</p>
-          <button type="button" className="wizard-button is-compact" data-action="retry-memory" onClick={actions.retry}>Try again</button></div>
+          <button type="button" className="wizard-button is-compact" data-action="retry-memory" onClick={actions.retry}>{say`Try again`}</button></div>
           : loaded ? <List view={view} actions={actions} />
-            : <p className="settings-help" role="status">Loading…</p>}
+            : <p className="settings-help" role="status">{say`Loading…`}</p>}
       </div>
     </section>
   );

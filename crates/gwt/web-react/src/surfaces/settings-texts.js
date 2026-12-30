@@ -1,11 +1,12 @@
 // What the settings say about the state they show.
 import { knownToolName } from "../../../web/agent-avatar.js";
 import { formatClockTime } from "../../../web/time-format.js";
+import { say } from "../../../web/say.js";
 
 // A project has no limit of its own (core/work-slots FR-008).
 export function projectCapacityNote(status) {
   const limit = status?.max_active_agents;
-  if (!Number.isInteger(limit)) return "Not known yet.";
+  if (!Number.isInteger(limit)) return say`Not known yet.`;
   return `Up to ${limit} task${limit === 1 ? "" : "s"}, the limit of this computer. All projects share it.`;
 }
 
@@ -20,13 +21,13 @@ const RETENTION_CHOICES = [
 
 export function retentionChoices(days) {
   if (RETENTION_CHOICES.some(([value]) => value === days)) return RETENTION_CHOICES;
-  return [...RETENTION_CHOICES, [days, days === 0 ? "Keep everything" : `${days} day${days === 1 ? "" : "s"}`]];
+  return [...RETENTION_CHOICES, [days, days === 0 ? say`Keep everything` : `${days} day${days === 1 ? "" : "s"}`]];
 }
 
 // While a busy computer gets fewer tasks than the setting allows, how many and
 // why (core/work-slots FR-005).
 export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity) {
-  if (loaded && workerCount === null) return "gwt shows the number once it has read every project.";
+  if (loaded && workerCount === null) return say`gwt shows the number once it has read every project.`;
   if (!lowerWhenBusy || !capacity?.measurement_complete || !Number.isInteger(workerCount)) return "";
   const elsewhere = Math.max(0, (capacity.other_live_agents || 0) - (capacity.other_pm_agents || 0));
   const now = (capacity.recommended_worker_limit || 0) + elsewhere + (capacity.own_untracked_workers || 0);
@@ -40,15 +41,15 @@ export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity
 // What one check of first-run-setup FR-015 found, and which GitHub sign-in puts
 // it right. A check that could not run never reads as something missing.
 export function setupCheckText(check) {
-  if (!check) return { text: "Not checked yet." };
+  if (!check) return { text: say`Not checked yet.` };
   const unknown = {
-    offline: "Could not check: this computer is offline.",
-    timed_out: "Could not check: it took too long.",
-  }[check.reason] || "Could not check.";
+    offline: say`Could not check: this computer is offline.`,
+    timed_out: say`Could not check: it took too long.`,
+  }[check.reason] || say`Could not check.`;
   if (check.id === "github") {
-    if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
-    if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "not_signed_in") return { text: "Not signed in. gwt cannot read tasks or merge changes until you are.", signIn: "account", attention: true };
+    if (check.state === "ready") return { text: check.account ? say`Signed in as ${check.account}.` : say`Signed in.` };
+    if (check.reason === "not_installed") return { text: say`The GitHub CLI (gh) is not installed. Install it, then check again.`, attention: true };
+    if (check.reason === "not_signed_in") return { text: say`Not signed in. gwt cannot read tasks or merge changes until you are.`, signIn: "account", attention: true };
     if (check.reason === "permission_needed") {
       return {
         text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}.`,
@@ -59,18 +60,18 @@ export function setupCheckText(check) {
   }
   if (check.id === "git") {
     if (check.state === "ready") return { text: `Changes are recorded as ${check.account} <${check.email}>.` };
-    if (check.reason === "not_installed") return { text: "Git is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
+    if (check.reason === "not_installed") return { text: say`Git is not installed. Install it, then check again.`, attention: true };
+    if (check.reason === "identity_needed") return { text: say`Git has no name or email address to record changes with.`, attention: true };
     return { text: unknown };
   }
   if (check.id === "node" || check.id === "docker") {
-    if (check.state === "ready") return { text: "Installed." };
+    if (check.state === "ready") return { text: say`Installed.` };
     if (check.reason !== "not_installed") return { text: unknown };
-    return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed."
-      : "Not installed. Only projects whose tasks run in Docker need it." };
+    return { text: check.id === "node" ? say`Not installed. Some agent tools need it to be installed.`
+      : say`Not installed. Only projects whose tasks run in Docker need it.` };
   }
   const name = knownToolName(check.id) || check.id;
-  if (check.state === "ready") return { text: `${name}: signed in` };
+  if (check.state === "ready") return { text: say`${name}: signed in` };
   return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
 }
 
@@ -81,8 +82,8 @@ export function shellChoices({ terminalShell: saved, terminalShells }) {
   const missing = Boolean(saved) && !terminalShells.includes(saved);
   return {
     missing,
-    choices: [["", "Automatic (login shell)"], ...terminalShells.map(path => [path, shellName(path)]),
-      ...(missing ? [[saved, `${shellName(saved)} (not found)`]] : [])],
+    choices: [["", say`Automatic (login shell)`], ...terminalShells.map(path => [path, shellName(path)]),
+      ...(missing ? [[saved, say`${shellName(saved)} (not found)`]] : [])],
   };
 }
 
@@ -90,26 +91,26 @@ export function shellChoices({ terminalShell: saved, terminalShells }) {
 // project that is not in its list any more, so those are only counted.
 export function assignedText({ assigned_projects: names = [], assigned_project_count: count = 0 }) {
   const shown = names.slice(0, names.length > 4 ? 3 : 4), others = Math.max(count, names.length) - shown.length;
-  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : "Not assigned to a project";
-  if (others) return `Assigned to ${shown.join(", ")} and ${others} more`;
-  return `Assigned to ${shown.join(", ")}`;
+  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : say`Not assigned to a project`;
+  if (others) return say`Assigned to ${shown.join(", ")} and ${others} more`;
+  return say`Assigned to ${shown.join(", ")}`;
 }
 
 // What keeps an update from being applied now.
 export function updateBlocker(blocker) {
   switch (blocker.kind) {
-    case "active_pane": return `Agent: ${blocker.label} (${blocker.state})`;
-    case "pending_acquire_claim": return `Task #${blocker.issue_number}, which is about to start`;
-    case "active_execution": return `A change being made in ${blocker.worktree}`;
-    case "held_verification_lease": return "A check of finished work";
-    default: return blocker.kind || "Waiting for work to finish";
+    case "active_pane": return say`Agent: ${blocker.label} (${blocker.state})`;
+    case "pending_acquire_claim": return say`Task #${blocker.issue_number}, which is about to start`;
+    case "active_execution": return say`A change being made in ${blocker.worktree}`;
+    case "held_verification_lease": return say`A check of finished work`;
+    default: return blocker.kind || say`Waiting for work to finish`;
   }
 }
 
 export function lastUpdateText(result) {
   const { text, title } = formatClockTime(result.recorded_at), at = title ? `, ${text}` : "";
-  if (result.outcome !== "failure") return `Updated from ${result.from_version} to ${result.to_version}${at}.`;
-  return `Could not update to ${result.to_version}${at}. gwt is still ${result.observed_version}.${result.message ? ` ${result.message}` : ""}`;
+  if (result.outcome !== "failure") return say`Updated from ${result.from_version} to ${result.to_version}${at}.`;
+  return say`Could not update to ${result.to_version}${at}. gwt is still ${result.observed_version}.${result.message ? ` ${result.message}` : ""}`;
 }
 
 // How long gwt can wait for a merge. The value of this project is always one
@@ -146,6 +147,6 @@ export function githubUse(budget, most = 5) {
   return {
     text: apis.map(([id, name]) => `${name}: ${points(budget[id].points_last_hour || 0)}`).join(" · "),
     held: held.length ? `gwt waits before it asks for more${until ? `, until ${formatClockTime(until).text}` : ""}.` : "",
-    uses: [...sorted.slice(0, most), ...(rest ? [["Everything else", rest]] : [])].map(([name, cost]) => ({ name, cost: points(cost) })),
+    uses: [...sorted.slice(0, most), ...(rest ? [[say`Everything else`, rest]] : [])].map(([name, cost]) => ({ name, cost: points(cost) })),
   };
 }

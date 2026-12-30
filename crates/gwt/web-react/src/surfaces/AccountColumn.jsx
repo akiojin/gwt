@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { focusElement } from "../hosts/focus.js";
 import { dragRow, rowTops, slideRows } from "../hosts/movableRows.js";
 import { UsageWindow } from "./ProviderUsage.jsx";
+import { say } from "../../../web/say.js";
 
 // Every account in the order of use, one row each (tools-and-accounts FR-020,
 // FR-021). The row itself moves: by its handle, or with the two buttons.
@@ -19,7 +20,7 @@ function RowUsage({ row, saving, onSignIn }) {
       ) : null}
       {!windows.length && usage?.credits && !usage.usingCredits ? <span>{usage.credits}</span> : null}
       {row.canSignIn ? (
-        <button type="button" className="exec-env__primary" aria-label={`Sign in to ${row.title}`} disabled={saving} onClick={() => onSignIn(row.id)}>Sign in</button>
+        <button type="button" className="exec-env__primary" aria-label={say`Sign in to ${row.title}`} disabled={saving} onClick={() => onSignIn(row.id)}>{say`Sign in`}</button>
       ) : null}
     </div>
   );
@@ -29,28 +30,28 @@ function Row({ row, several, saving, moved, handle, actions }) {
   const label = row.title;
   return (
     <li className="gwt-account" data-account={row.id} data-off={row.on ? undefined : ""} data-moved={moved ? "" : undefined} data-state={row.state.kind}>
-      {several ? <span className="gwt-account__grip" aria-hidden="true" title="Drag to move" {...handle} /> : null}
+      {several ? <span className="gwt-account__grip" aria-hidden="true" title={say`Drag to move`} {...handle} /> : null}
       <span className="gwt-env__place">{row.number}</span>
-      <button type="button" className="gwt-env__open" aria-label={`Details for ${label}`} onClick={() => actions.onOpen(row.id)}>
+      <button type="button" className="gwt-env__open" aria-label={say`Details for ${label}`} onClick={() => actions.onOpen(row.id)}>
         <span className="gwt-account__maker">{row.maker ? `${row.maker} ` : ""}<b>{row.product}</b></span>
         <span>{row.name}</span>
         {row.detail ? <span>{row.detail}</span> : null}
       </button>
       <span className="gwt-account__tools-used">
         {row.tools.length ? row.tools.map(tool => (
-          <span key={tool.id} data-missing={tool.installed ? undefined : ""} title={tool.installed ? undefined : "Not installed"}>{tool.name}</span>
-        )) : <span data-missing="">No tool can use it</span>}
+          <span key={tool.id} data-missing={tool.installed ? undefined : ""} title={tool.installed ? undefined : say`Not installed`}>{tool.name}</span>
+        )) : <span data-missing="">{say`No tool can use it`}</span>}
       </span>
       <RowUsage row={row} saving={saving} onSignIn={actions.onSignIn} />
       <span className="gwt-env__controls">
         {several ? (
           <>
-            <button type="button" data-move="up" aria-label={`Use ${label} earlier`} title="Use earlier" disabled={!row.canMoveUp} onClick={event => actions.onStep(event, row, -1)}>↑</button>
-            <button type="button" data-move="down" aria-label={`Use ${label} later`} title="Use later" disabled={!row.canMoveDown} onClick={event => actions.onStep(event, row, 1)}>↓</button>
+            <button type="button" data-move="up" aria-label={say`Use ${label} earlier`} title={say`Use earlier`} disabled={!row.canMoveUp} onClick={event => actions.onStep(event, row, -1)}>↑</button>
+            <button type="button" data-move="down" aria-label={say`Use ${label} later`} title={say`Use later`} disabled={!row.canMoveDown} onClick={event => actions.onStep(event, row, 1)}>↓</button>
           </>
         ) : null}
-        <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={row.on} aria-label={`Use ${label}`}
-          disabled={row.onlyOne || saving} title={row.onlyOne ? "Keep at least one account on" : undefined} onChange={() => actions.onUse(row.id, !row.on)} />
+        <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={row.on} aria-label={say`Use ${label}`}
+          disabled={row.onlyOne || saving} title={row.onlyOne ? say`Keep at least one account on` : undefined} onChange={() => actions.onUse(row.id, !row.on)} />
       </span>
     </li>
   );
@@ -75,7 +76,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
     const after = column.filter(item => item.id !== row.id);
     after.splice(to, 0, row);
     const number = after.filter(item => item.number).indexOf(row) + 1;
-    say(number ? `${row.title} is number ${number} now.` : `${row.title} moved.`);
+    say(number ? say`${row.title} is number ${number} now.` : `${row.title} moved.`);
     onMove(row.id, to);
   };
   // After a press another row is under the pointer. A second press at the same
@@ -108,7 +109,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
   const several = column.length > 1;
   return (
     <>
-      <ol className="gwt-env__list" aria-label="Accounts in the order the Project Manager uses them" data-several={several ? "" : undefined} ref={list}>
+      <ol className="gwt-env__list" aria-label={say`Accounts in the order the Project Manager uses them`} data-several={several ? "" : undefined} ref={list}>
         {column.map(row => (
           <Row key={row.id} row={row} several={several} saving={saving} moved={lately?.id === row.id} actions={{ onOpen, onSignIn, onUse, onStep: step }}
             handle={{ onPointerDown: event => dragRow(event, list.current, row.id, to => move(row, to)) }} />

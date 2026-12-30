@@ -1,6 +1,8 @@
 // What this page runs on. The same page serves a phone and a browser on
 // another computer, and only the words and the keyboard differ.
 
+import { say } from "./say.js";
+
 /// A mouse and a keyboard are at hand: the page is open in a browser on a
 /// computer, which is another one than the computers it connects to.
 export const atDesk = Boolean(globalThis.matchMedia?.("(hover: hover) and (pointer: fine)").matches);
@@ -18,9 +20,9 @@ export const isInstalled = () =>
 /// The first name whose sign is in the browser's own words about itself. Each
 /// browser also carries the signs of the ones after it.
 const firstOf = (names, agent) => names.find(([sign]) => sign.test(agent))?.[1];
-const BROWSERS = [[/Edg\//, "Edge"], [/OPR\//, "Opera"], [/Firefox\//, "Firefox"], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]];
-const SYSTEMS = [[/Mac OS X|Macintosh/, "Mac"], [/Windows/, "Windows"], [/CrOS/, "ChromeOS"], [/Linux|X11/, "Linux"]];
-export const browserName = agent => firstOf(BROWSERS, agent) ?? "Browser";
+const BROWSERS = [[/Edg\//, say`Edge`], [/OPR\//, say`Opera`], [/Firefox\//, say`Firefox`], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]];
+const SYSTEMS = [[/Mac OS X|Macintosh/, say`Mac`], [/Windows/, "Windows"], [/CrOS/, "ChromeOS"], [/Linux|X11/, "Linux"]];
+export const browserName = agent => firstOf(BROWSERS, agent) ?? say`Browser`;
 /// Safari erases what a page keeps after a week without use, unless the page is
 /// an app of its own.
 export const forgetsSoon = () => atDesk && browserName(navigator.userAgent) === "Safari" && !isInstalled();
@@ -33,5 +35,5 @@ export async function deviceName() {
   if (atDesk) return [browserName(agent), firstOf(SYSTEMS, agent)].filter(Boolean).join(" on ");
   const { model } =
     (await navigator.userAgentData?.getHighEntropyValues?.(["model"]).catch(() => null)) ?? {};
-  return model?.trim() || (/Android/.test(agent) ? "Android phone" : "Phone");
+  return model?.trim() || (/Android/.test(agent) ? say`Android phone` : say`Phone`);
 }

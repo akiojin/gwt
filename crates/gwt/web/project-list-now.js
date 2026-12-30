@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // What the list of projects says about all of them (project-list-screen
 // FR-009, FR-010): what this computer did today and how many tasks it runs.
@@ -26,8 +27,8 @@ function hoursOf(consumption) {
   if (!most) return null;
   const busiest = sums.indexOf(most);
   return {
-    label: `Tokens by hour. Most were used from ${clock(busiest)} to ${clock(busiest + 1)}.`,
-    bars: sums.map((sum, hour) => ({ share: Math.round(sum / most * 100), label: `${clock(hour)} to ${clock(hour + 1)}: ${AMOUNT.format(sum)} tokens` })),
+    label: say`Tokens by hour. Most were used from ${clock(busiest)} to ${clock(busiest + 1)}.`,
+    bars: sums.map((sum, hour) => ({ share: Math.round(sum / most * 100), label: say`${clock(hour)} to ${clock(hour + 1)}: ${AMOUNT.format(sum)} tokens` })),
   };
 }
 

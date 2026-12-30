@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What gwt puts into a project so that it can follow a tool there, and the
 // scripts the person has gwt start (tools-and-accounts FR-030). gwt repairs its
@@ -13,12 +14,12 @@ function problemsOf(report) {
   const problems = {};
   const add = (tool, reason) => {
     for (const id of tool ? [tool] : FOLLOWED) {
-      problems[id] ??= `gwt cannot follow this tool in this project. ${reason} Correct that, then open Tools again.`;
+      problems[id] ??= say`gwt cannot follow this tool in this project. ${reason} Correct that, then open Tools again.`;
     }
   };
   for (const { provider, path, state, error } of report.configuration_audit?.configs || []) {
-    if (state === "invalid_json") add(provider, `${path} is not valid JSON: ${error}.`);
-    else if (state === "unreadable") add(provider, `${path} cannot be read: ${error}.`);
+    if (state === "invalid_json") add(provider, say`${path} is not valid JSON: ${error}.`);
+    else if (state === "unreadable") add(provider, say`${path} cannot be read: ${error}.`);
   }
   if (report.repair_error) add(report.repair_error.tool, `${report.repair_error.message}.`);
   return problems;
@@ -62,7 +63,7 @@ export function createProjectHooks({ send, projectRoot, confirm }) {
     looked = true;
     if (!store.read().pending) ask({ kind: "get_hook_doctor", repair: true }, {});
   }
-  const NOT_SENT = "The connection was lost, so this change may not have been made. Look at the list again before you repeat it.";
+  const NOT_SENT = say`The connection was lost, so this change may not have been made. Look at the list again before you repeat it.`;
   const actions = {
     type: patch => set(patch),
     register: () => {
@@ -71,7 +72,7 @@ export function createProjectHooks({ send, projectRoot, confirm }) {
     },
     turn: (timing, script, on) => ask({ kind: "update_user_hooks", change: { action: "switch", timing, script, on } }, { changeError: NOT_SENT }),
     unregister: async (timing, script) => {
-      if (await confirm(`Stop starting "${script}"?\nNew sessions do not start it any more. The file stays.`, { title: "Remove this script", action: "Remove" })) {
+      if (await confirm(say`Stop starting "${script}"?\nNew sessions do not start it any more. The file stays.`, { title: say`Remove this script`, action: say`Remove` })) {
         ask({ kind: "update_user_hooks", change: { action: "remove", timing, script } }, { changeError: NOT_SENT });
       }
     },
@@ -81,7 +82,7 @@ export function createProjectHooks({ send, projectRoot, confirm }) {
     const state = store.read();
     if (root !== asked || !state.pending || id !== state.pending) return;
     if (!report) {
-      set({ pending: 0, changing: false, [state.changing ? "changeError" : "error"]: error || "gwt gave no answer." });
+      set({ pending: 0, changing: false, [state.changing ? "changeError" : "error"]: error || say`gwt gave no answer.` });
       return;
     }
     const scripts = report.user_hooks || {};

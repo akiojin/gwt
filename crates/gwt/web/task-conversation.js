@@ -3,6 +3,7 @@ import { createLaunchOperationId } from "./launch-pending-controller.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { notResumed } from "./task-sessions.js";
+import { say } from "./say.js";
 
 // The screen of one task: its conversation first, the raw terminal beside it.
 // The host names the task and its agents with `show`, passes every message
@@ -48,7 +49,7 @@ const EMPTY = Object.freeze({ task: null, writing: 0, reached: 0, selected: null
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
 const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
-const NOT_READ = "Not connected to gwt. The conversation is read again when the connection is back.";
+const NOT_READ = say`Not connected to gwt. The conversation is read again when the connection is back.`;
 
 const timeOf = value => { const at = Date.parse(value ?? ""); return Number.isNaN(at) ? null : at; };
 // The object already shown stands for an equal one that arrives again, so the
@@ -100,7 +101,7 @@ function outputOf(session, event) {
 
 function withHistoryReply(session, event, { older, output }) {
   const next = event.history ? withHistory(session, event.history)
-    : { ...session, error: event.error || "This conversation could not be read." };
+    : { ...session, error: event.error || say`This conversation could not be read.` };
   return { ...next, ...(older ? { loadingOlder: false } : { loading: false }), output: output ? outputOf(next, event) : next.record?.running ? null : next.output };
 }
 
@@ -109,14 +110,14 @@ function withWorkReply(session, workId, event) {
   if (!details) return session;
   const count = session.work.find(row => row.id === workId)?.steps;
   return { ...session, opened: { ...session.opened, [workId]: event.work ? { ...withSteps(details, event.work), count }
-    : { ...details, loading: false, error: event.error || "This work could not be read." } } };
+    : { ...details, loading: false, error: event.error || say`This work could not be read.` } } };
 }
 
 function withSent(session, ok, message) {
   if (!session.sending) return session;
   return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.draft ? "" : session.draft, files: [], staged: null,
     sent: [...session.sent, session.sending], stale: true }
-    : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
+    : { ...session, sending: null, sendError: message || say`The text did not reach the agent. It is kept here.` };
 }
 
 // ---- The question an agent asks with the tool of its own ----
@@ -144,13 +145,13 @@ function withAnswerReply(session, event, { answer }) {
   if (session.chosen?.id !== answer) return session;
   // The record says when the question is over; until then it stays closed.
   if (event.ok) return { ...session, stale: true, chosen: { ...session.chosen, error: "" }, draft: session.chosen.own && session.draft.trim() === session.chosen.own ? "" : session.draft };
-  return { ...session, stale: true, chosen: { ...session.chosen, busy: false, error: event.error || "The answer did not reach the agent." } };
+  return { ...session, stale: true, chosen: { ...session.chosen, busy: false, error: event.error || say`The answer did not reach the agent.` } };
 }
 
 const followUpOf = ({ task, followUps }) => followUps[task?.key] ?? NO_FOLLOW_UP;
 const withFollowUp = (current, key, change) => ({ ...current, followUps: { ...current.followUps, [key]: { ...(current.followUps[key] ?? NO_FOLLOW_UP), ...change } } });
 function withFollowUpReply(current, key, event) {
-  if (!event.created) return withFollowUp(current, key, { asked: null, error: event.message || "No new task was made." });
+  if (!event.created) return withFollowUp(current, key, { asked: null, error: event.message || say`No new task was made.` });
   return withFollowUp({ ...current, added: event.created }, key, { ...NO_FOLLOW_UP, made: { number: event.created, title: event.title || "", warning: event.message || "" } });
 }
 
@@ -234,8 +235,8 @@ function withFilesReply(session, event) {
   if (event.prompt) return { ...session, staged: { ids: session.files.map(file => file.id), prompt: event.prompt },
     sending: { ...sending, placed: true, text: withPlaces(sending.draft, event.prompt) } };
   // What was added is used up by the try, so each has to be added again.
-  return { ...withSent(session, false, event.error || "The files could not be added. Nothing was sent."),
-    files: session.files.map(file => ({ ...file, state: "failed", error: "Not sent.", uploaded: null })) };
+  return { ...withSent(session, false, event.error || say`The files could not be added. Nothing was sent.`),
+    files: session.files.map(file => ({ ...file, state: "failed", error: say`Not sent.`, uploaded: null })) };
 }
 
 // Whose conversations stand on the screen.
@@ -316,7 +317,7 @@ function taskConversationView(state) {
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, decided: task.decided ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set([...reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
-      .map(read => read.conversation?.detail).filter(Boolean), ...(written && unsupported(own) ? [`gwt cannot read ${selected.tool}'s conversation yet.`] : [])])],
+      .map(read => read.conversation?.detail).filter(Boolean), ...(written && unsupported(own) ? [say`gwt cannot read ${selected.tool}'s conversation yet.`] : [])])],
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
@@ -569,7 +570,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const { task, retrying } = state.read();
       if (!task?.failure || retrying) return;
       const sent = onRetry(task) !== "unavailable";
-      state.update(current => ({ ...current, retrying: sent, retryError: sent ? "" : "Not connected to gwt. Try again when the connection is back." }));
+      state.update(current => ({ ...current, retrying: sent, retryError: sent ? "" : say`Not connected to gwt. Try again when the connection is back.` }));
     },
     // An option goes with its number, as the queue keeps it.
     answer(_id, index) { const { question } = state.read().task ?? {}; if (question) onAnswer(question, `${index + 1}. ${question.options[index].value}`); },
@@ -582,8 +583,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     waiting.clear();
     state.update(current => ({ ...current, followUps: Object.fromEntries(Object.entries(current.followUps).map(([key, own]) => [key, own.asked === null ? own : { ...own, asked: null, error: FOLLOW_UP_LOST }])),
       sessions: Object.fromEntries(Object.entries(current.sessions).map(([id, session]) => [id, {
-      ...withSent(session, false, "The connection was lost while this was sent. Look whether it arrived before you send it again."), loading: false, loadingOlder: false,
-      chosen: session.chosen?.busy ? { ...session.chosen, busy: false, error: "The connection was lost while this was sent." } : session.chosen,
+      ...withSent(session, false, say`The connection was lost while this was sent. Look whether it arrived before you send it again.`), loading: false, loadingOlder: false,
+      chosen: session.chosen?.busy ? { ...session.chosen, busy: false, error: say`The connection was lost while this was sent.` } : session.chosen,
       opened: Object.fromEntries(Object.entries(session.opened).map(([work, details]) => [work, { ...details, loading: false, stale: details.stale || details.loading }])),
     }])) }));
   }

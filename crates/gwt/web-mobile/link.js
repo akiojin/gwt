@@ -6,6 +6,8 @@
 // challenges only when every field matches this phone's own connection. It
 // touches no page element, so that the tests can run it without a browser.
 
+import { say } from "./say.js";
+
 const API = "https://api.github.com";
 const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 const GATHER_MS = 4_000;
@@ -158,7 +160,7 @@ class Mailbox {
         referrerPolicy: "no-referrer",
         headers: {
           accept: "application/vnd.github+json",
-          authorization: `Bearer ${this.token}`,
+          authorization: say`Bearer ${this.token}`,
           "x-github-api-version": "2022-11-28",
           ...headers,
         },
@@ -228,7 +230,7 @@ class Frames {
   end() {
     if (this.closed) return;
     this.closed = true;
-    this.waiting?.reject(new LinkFailure("computer", "The computer closed the connection."));
+    this.waiting?.reject(new LinkFailure("computer", say`The computer closed the connection.`));
     this.follower?.end();
   }
 

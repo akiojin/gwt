@@ -1,9 +1,10 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
 const LOST = {
-  title: "Reconnecting...",
-  text: "Connection to the gwt server was lost. Retrying automatically. What you type or press now does not reach gwt.",
+  title: say`Reconnecting...`,
+  text: say`Connection to the gwt server was lost. Retrying automatically. What you type or press now does not reach gwt.`,
   steps: [],
 };
 

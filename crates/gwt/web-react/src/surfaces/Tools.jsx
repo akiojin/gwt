@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { CheckRow } from "./InitialSetup.jsx";
+import { say } from "../../../web/say.js";
 
 // The tools of this computer (tools-and-accounts FR-028 and FR-029): one list,
 // the same rows as in the first setup. A row is the tool's name and what can
@@ -14,21 +15,21 @@ function AutoUpdate({ model, onAutoUpdate }) {
   const kept = installed.filter(tool => tool.keep.kept);
   const chosen = installed.filter(tool => !tool.autoUpdate.refusal && !tool.keep.kept);
   const facts = [
-    ["Follow this", names(chosen.filter(tool => tool.autoUpdate.own == null))],
-    ["Always on", names(chosen.filter(tool => tool.autoUpdate.own === true))],
-    ["Always off", names(chosen.filter(tool => tool.autoUpdate.own === false))],
-    ["Not updated by gwt", names(installed.filter(tool => tool.autoUpdate.refusal && !tool.keep.kept))],
-    ["Installed more than once", names(installed.filter(tool => tool.copies?.several))],
-    ["Not its maker's installer", names(installed.filter(tool => tool.copies && !tool.copies.several))],
-    ["Version kept", kept.map(tool => `${tool.name} ${tool.keep.kept}`).join(", ")],
+    [say`Follow this`, names(chosen.filter(tool => tool.autoUpdate.own == null))],
+    [say`Always on`, names(chosen.filter(tool => tool.autoUpdate.own === true))],
+    [say`Always off`, names(chosen.filter(tool => tool.autoUpdate.own === false))],
+    [say`Not updated by gwt`, names(installed.filter(tool => tool.autoUpdate.refusal && !tool.keep.kept))],
+    [say`Installed more than once`, names(installed.filter(tool => tool.copies?.several))],
+    [say`Not its maker's installer`, names(installed.filter(tool => tool.copies && !tool.copies.several))],
+    [say`Version kept`, kept.map(tool => `${tool.name} ${tool.keep.kept}`).join(", ")],
   ].filter(([, tools]) => tools);
   return (
-    <section className="exec-env__detail" aria-label="Updates">
+    <section className="exec-env__detail" aria-label={say`Updates`}>
       <label className="settings-toggle">
         <input type="checkbox" className="settings-checkbox settings-switch" checked={model.autoUpdate} onChange={event => onAutoUpdate(event.target.checked)} />
-        <span>Update the installed tools when gwt starts</span>
+        <span>{say`Update the installed tools when gwt starts`}</span>
       </label>
-      <p className="exec-env__hint">A tool that is running then is left alone. gwt never installs one by itself. Open a tool to choose for it alone.</p>
+      <p className="exec-env__hint">{say`A tool that is running then is left alone. gwt never installs one by itself. Open a tool to choose for it alone.`}</p>
       {facts.length ? (
         <dl className="exec-env__facts gwt-tools__updates">
           {facts.map(([label, tools]) => <div key={label}><dt>{label}</dt><dd>{tools}</dd></div>)}
@@ -44,14 +45,14 @@ function ToolAutoUpdate({ model, tool, onAutoUpdate }) {
   const name = useId();
   const { own, refusal } = tool.autoUpdate;
   const ways = [
-    { value: null, title: "Same as all tools", text: model.autoUpdate ? "Now: updated when gwt starts." : "Now: not updated by itself." },
-    { value: true, title: "Update when gwt starts", text: `If ${tool.name} is running then, it is left alone.` },
-    { value: false, title: "Do not update by itself", text: "You can still update it here." },
+    { value: null, title: say`Same as all tools`, text: model.autoUpdate ? say`Now: updated when gwt starts.` : say`Now: not updated by itself.` },
+    { value: true, title: say`Update when gwt starts`, text: say`If ${tool.name} is running then, it is left alone.` },
+    { value: false, title: say`Do not update by itself`, text: say`You can still update it here.` },
   ];
   return (
     <section className="exec-env__detail" aria-labelledby={`${name}-title`}>
-      <h2 id={`${name}-title`}>Automatic updates</h2>
-      {tool.keep.kept ? <p className="exec-env__hint">{`${tool.name} is not updated while gwt keeps ${tool.keep.kept}.`}</p> : refusal ? <p className="exec-env__hint">{refusal}</p> : (
+      <h2 id={`${name}-title`}>{say`Automatic updates`}</h2>
+      {tool.keep.kept ? <p className="exec-env__hint">{say`${tool.name} is not updated while gwt keeps ${tool.keep.kept}.`}</p> : refusal ? <p className="exec-env__hint">{refusal}</p> : (
         <div className="account-choice">
           <div className="account-choice__modes" role="radiogroup" aria-labelledby={`${name}-title`}>
             {ways.map(way => (
@@ -73,14 +74,14 @@ export function Tools({ model, headingRef, actions, children = null }) {
   return (
     <>
       <div className="exec-env__header">
-        <h1 ref={headingRef} tabIndex={-1}>Tools</h1>
-        <p className="exec-env__lead">The Project Manager and the tasks run in these. One with an account is enough.</p>
+        <h1 ref={headingRef} tabIndex={-1}>{say`Tools`}</h1>
+        <p className="exec-env__lead">{say`The Project Manager and the tasks run in these. One with an account is enough.`}</p>
       </div>
       {model.toolsLoaded ? (
-        <ul className="gwt-initial__list gwt-tools" aria-label="Tools">
+        <ul className="gwt-initial__list gwt-tools" aria-label={say`Tools`}>
           {model.tools.map(row => <CheckRow key={row.id} row={row} copyLabel="Copy" actions={{ row: onTool, copy: onCopy }} />)}
         </ul>
-      ) : <p className="exec-env__hint" role="status">Loading tools…</p>}
+      ) : <p className="exec-env__hint" role="status">{say`Loading tools…`}</p>}
       {model.toolsLoaded ? <AutoUpdate model={model} onAutoUpdate={onAutoUpdate} /> : null}
       {children}
     </>
@@ -96,7 +97,7 @@ function Copies({ tool, disabled, onUseOfficial }) {
   const stays = items.filter(item => !item.official && (item.byHand || !item.removal));
   return (
     <section className="exec-env__detail gwt-tools__copies" aria-labelledby={title}>
-      <h2 id={title}>How it is installed</h2>
+      <h2 id={title}>{say`How it is installed`}</h2>
       <p>{several ? `This computer has ${items.length} copies of ${tool.name}. ${tool.keep.kept ? `gwt uses the ${tool.keep.kept} it keeps` : "gwt uses the first"}, and updates none of them until one is left.`
         : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}`}</p>
       <ul className="exec-env__places">
@@ -107,9 +108,9 @@ function Copies({ tool, disabled, onUseOfficial }) {
       {stays.map(item => (
         <p key={item.path} className="exec-env__hint">{item.byHand ? "An administrator has to remove this one. Run it in a terminal afterwards: " : "gwt cannot tell how this one was installed, so remove it yourself afterwards: "}<code>{item.byHand ? item.removal : item.path}</code></p>
       ))}
-      <details className="exec-env__more"><summary>Commands</summary><ul className="exec-env__places">{[command, ...goes.map(item => item.removal)].filter(Boolean).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>
+      <details className="exec-env__more"><summary>{say`Commands`}</summary><ul className="exec-env__places">{[command, ...goes.map(item => item.removal)].filter(Boolean).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>
       <p className="exec-env__hint">Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.{editsShell ? " A line may be added to your shell's startup file, so that new terminals find it." : ""}</p>
-      <div className="exec-env__actions"><button type="button" disabled={disabled} onClick={() => onUseOfficial(tool.id)}>Switch to the official one</button></div>
+      <div className="exec-env__actions"><button type="button" disabled={disabled} onClick={() => onUseOfficial(tool.id)}>{say`Switch to the official one`}</button></div>
     </section>
   );
 }
@@ -128,28 +129,28 @@ function KeepVersion({ tool, onVersions, onKeep }) {
   const others = (choices || []).filter(choice => choice.version !== kept || lost);
   return (
     <section className="exec-env__detail gwt-tools__keep" aria-labelledby={title}>
-      <h2 id={title}>Keep one version</h2>
+      <h2 id={title}>{say`Keep one version`}</h2>
       {refusal ? <p className="exec-env__hint">{refusal}</p> : (
         <>
-          <p>{lost ? `gwt's copy of ${kept} is gone. Choose a version again, or stop keeping one.`
-            : kept ? `Agents that gwt starts use ${kept} until you stop keeping it.`
-            : "If a new version causes trouble, go back to an earlier one and stay on it."}</p>
-          <p className="exec-env__hint">{`gwt uses a copy of its own. The ${tool.name} you installed, its settings and what you start outside gwt stay as they are, and running agents finish on the version they started with. gwt has not been tried with every earlier version.`}</p>
+          <p>{lost ? say`gwt's copy of ${kept} is gone. Choose a version again, or stop keeping one.`
+            : kept ? say`Agents that gwt starts use ${kept} until you stop keeping it.`
+            : say`If a new version causes trouble, go back to an earlier one and stay on it.`}</p>
+          <p className="exec-env__hint">{say`gwt uses a copy of its own. The ${tool.name} you installed, its settings and what you start outside gwt stay as they are, and running agents finish on the version they started with. gwt has not been tried with every earlier version.`}</p>
           {others.length ? (
             <label className="gwt-tools__versions">
-              <span>Version</span>
+              <span>{say`Version`}</span>
               <select className="settings-select" value={picked} disabled={busy} onChange={event => setPicked(event.target.value)}>
-                <option value="">Choose…</option>
+                <option value="">{say`Choose…`}</option>
                 {others.map(choice => <option key={choice.version} value={choice.version}>{choice.version}{published(choice.published)}</option>)}
               </select>
             </label>
           ) : null}
           {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
-          {reading ? <p className="exec-env__hint" role="status">Reading the versions…</p> : null}
+          {reading ? <p className="exec-env__hint" role="status">{say`Reading the versions…`}</p> : null}
           <div className="exec-env__actions">
-            {others.length ? <button type="button" disabled={busy || !picked} onClick={() => { onKeep(tool.id, picked); setPicked(""); }}>Use this version</button>
-              : reading ? null : <button type="button" disabled={busy} onClick={() => onVersions(tool.id)}>{kept ? "Choose another version" : "Choose a version"}</button>}
-            {kept ? <button type="button" disabled={busy} onClick={() => onKeep(tool.id, null)}>Stop keeping it</button> : null}
+            {others.length ? <button type="button" disabled={busy || !picked} onClick={() => { onKeep(tool.id, picked); setPicked(""); }}>{say`Use this version`}</button>
+              : reading ? null : <button type="button" disabled={busy} onClick={() => onVersions(tool.id)}>{kept ? say`Choose another version` : say`Choose a version`}</button>}
+            {kept ? <button type="button" disabled={busy} onClick={() => onKeep(tool.id, null)}>{say`Stop keeping it`}</button> : null}
           </div>
         </>
       )}
@@ -162,11 +163,11 @@ export const needsAttention = tool => Boolean(tool.installed && (tool.error
   || (tool.items.length && tool.items.every(item => item.state.kind === "signed_out"))));
 
 function versionNote({ copies, version, latest, latestError, upToDate, updateAvailable, keep }) {
-  if (updateAvailable && keep.kept) return `New version ${latest}. Not installed while you keep this one.`;
-  if (updateAvailable && copies?.several) return `New version ${latest}. Not installed while there is more than one copy.`;
-  if (updateAvailable) return `New version ${latest}`;
-  if (version && upToDate) return "Up to date";
-  return latestError || "Whether a newer one exists is not known.";
+  if (updateAvailable && keep.kept) return say`New version ${latest}. Not installed while you keep this one.`;
+  if (updateAvailable && copies?.several) return say`New version ${latest}. Not installed while there is more than one copy.`;
+  if (updateAvailable) return say`New version ${latest}`;
+  if (version && upToDate) return say`Up to date`;
+  return latestError || say`Whether a newer one exists is not known.`;
 }
 
 // The file says PreToolUse where Codex says pre_tool_use.
@@ -183,17 +184,17 @@ const Places = ({ items }) => (
 // Hooks in the open project that gwt found and does not touch.
 function LeftAlone({ name, left: { unverified, disabled } }) {
   return (
-    <section className="exec-env__detail" aria-label="Hooks gwt leaves alone" data-hooks-left="">
-      <h2>Hooks gwt leaves alone in this project</h2>
+    <section className="exec-env__detail" aria-label={say`Hooks gwt leaves alone`} data-hooks-left="">
+      <h2>{say`Hooks gwt leaves alone in this project`}</h2>
       {unverified.length ? (
         <>
-          <p className="exec-env__hint">These mention gwt but are not in a form gwt writes, so gwt does not change or remove them. If you do not use one, remove it in the file.</p>
+          <p className="exec-env__hint">{say`These mention gwt but are not in a form gwt writes, so gwt does not change or remove them. If you do not use one, remove it in the file.`}</p>
           <Places items={unverified} />
         </>
       ) : null}
       {disabled.length ? (
         <>
-          <p className="exec-env__hint">{`You turned these gwt hooks off in ${name}. They stay off, so gwt may miss part of what ${name} does.`}</p>
+          <p className="exec-env__hint">{say`You turned these gwt hooks off in ${name}. They stay off, so gwt may miss part of what ${name} does.`}</p>
           <Places items={disabled} />
         </>
       ) : null}
@@ -207,36 +208,36 @@ export function Tool({ model, tool, headingRef, actions }) {
   return (
     <>
       <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => onNavigate("tools")}>← Tools</button>
-        <h1 ref={headingRef} tabIndex={-1}>{tool?.name || "Tool"}</h1>
-        {tool?.installed ? null : <p className="exec-env__lead">{model.toolsLoaded ? "This tool is not installed." : "Loading tools…"}</p>}
+        <button type="button" className="exec-env__back" onClick={() => onNavigate("tools")}>{say`← Tools`}</button>
+        <h1 ref={headingRef} tabIndex={-1}>{tool?.name || say`Tool`}</h1>
+        {tool?.installed ? null : <p className="exec-env__lead">{model.toolsLoaded ? say`This tool is not installed.` : say`Loading tools…`}</p>}
       </div>
       {tool?.installed ? (
         <>
-          <section className="exec-env__detail" aria-label="Version">
+          <section className="exec-env__detail" aria-label={say`Version`}>
             <dl className="exec-env__facts">
-              <div><dt>Version</dt><dd>{tool.version || "Not known"}{tool.keep.kept && !tool.keep.lost ? " (kept)" : null}</dd></div>
-              <div><dt>Updates</dt><dd>{versionNote(tool)}</dd></div>
+              <div><dt>{say`Version`}</dt><dd>{tool.version || "Not known"}{tool.keep.kept && !tool.keep.lost ? " (kept)" : null}</dd></div>
+              <div><dt>{say`Updates`}</dt><dd>{versionNote(tool)}</dd></div>
             </dl>
             {tool.busy ? <p className="exec-env__hint" role="status">{`${tool.busy}…`}</p> : update ? (
-              <div className="exec-env__actions"><button type="button" disabled={update.disabled} onClick={() => onTool("update", tool.id)}>Update</button></div>
+              <div className="exec-env__actions"><button type="button" disabled={update.disabled} onClick={() => onTool("update", tool.id)}>{say`Update`}</button></div>
             ) : null}
             {tool.error ? <p className="exec-env__error" role="alert">{tool.error}</p> : null}
           </section>
           {tool.copies ? <Copies tool={tool} disabled={Boolean(tool.busy)} onUseOfficial={onUseOfficial} /> : null}
-          <section className="exec-env__detail" aria-label="Accounts it uses">
-            <h2>Accounts it uses</h2>
+          <section className="exec-env__detail" aria-label={say`Accounts it uses`}>
+            <h2>{say`Accounts it uses`}</h2>
             {tool.items.length ? (
               <ul className="gwt-env__choices gwt-account__tools">
                 {tool.items.map(item => (
                   <li key={item.id}>
                     <span><b>{item.title}</b>{item.state.label ? <span>{item.state.label}</span> : null}</span>
-                    <button type="button" aria-label={`Open ${item.title}`} onClick={() => onNavigate("detail", item.id)}>Open</button>
+                    <button type="button" aria-label={say`Open ${item.title}`} onClick={() => onNavigate("detail", item.id)}>{say`Open`}</button>
                   </li>
                 ))}
               </ul>
-            ) : <p className="exec-env__hint">None yet.</p>}
-            {tool.canAdd ? <div className="exec-env__actions"><button type="button" onClick={() => onTool("addAccount", tool.id)}>Add account</button></div> : null}
+            ) : <p className="exec-env__hint">{say`None yet.`}</p>}
+            {tool.canAdd ? <div className="exec-env__actions"><button type="button" onClick={() => onTool("addAccount", tool.id)}>{say`Add account`}</button></div> : null}
           </section>
           {tool.left ? <LeftAlone name={tool.name} left={tool.left} /> : null}
           <KeepVersion key={tool.id} tool={tool} onVersions={onVersions} onKeep={onKeep} />

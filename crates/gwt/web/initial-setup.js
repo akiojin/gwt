@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { pythonText } from "./setup-python.js";
+import { say } from "./say.js";
 
 // The first setup on one screen in two parts (first-run-setup FR-036 to
 // FR-043), for a machine that uses the overall Project Manager. Rendered by
@@ -12,37 +13,37 @@ import { pythonText } from "./setup-python.js";
 // the Project Manager or the agents: Start takes what gwt proposes.
 
 const COPY = {
-  brand: "Set up gwt",
-  title: "Get gwt ready",
-  lead: "You can start once the items on top are done and one tool has an account.",
-  checking: "Checking this computer…",
-  required: "Required",
-  requiredHint: "In this order",
-  folder: { title: "Where projects go", hint: "You can start without changing this" },
-  tools: "Tools",
-  toolsHint: "At least one. You can add more later in Settings",
-  search: "For searching",
-  searchHint: "You can start without it",
-  again: "Check again",
-  copy: "Copy",
-  addAccount: "Add account",
+  brand: say`Set up gwt`,
+  title: say`Get gwt ready`,
+  lead: say`You can start once the items on top are done and one tool has an account.`,
+  checking: say`Checking this computer…`,
+  required: say`Required`,
+  requiredHint: say`In this order`,
+  folder: { title: say`Where projects go`, hint: say`You can start without changing this` },
+  tools: say`Tools`,
+  toolsHint: say`At least one. You can add more later in Settings`,
+  search: say`For searching`,
+  searchHint: say`You can start without it`,
+  again: say`Check again`,
+  copy: say`Copy`,
+  addAccount: say`Add account`,
   accounts: n => `${n} account${n === 1 ? "" : "s"}`,
-  signedIn: "Signed in",
-  billed: { note: who => `${who} bills you for what gwt uses with this sign-in.`, use: "Use it", left: name => `your OK to pay for ${name}` },
+  signedIn: say`Signed in`,
+  billed: { note: who => say`${who} bills you for what gwt uses with this sign-in.`, use: say`Use it`, left: name => `your OK to pay for ${name}` },
   ways: {
-    question: name => `How do you use ${name}?`,
-    signIn: { label: "Sign in", note: "Uses the plan you have with its maker." },
-    apiKey: { label: "API key", note: service => `${service} bills you for what gwt uses with it.` },
+    question: name => say`How do you use ${name}?`,
+    signIn: { label: say`Sign in`, note: say`Uses the plan you have with its maker.` },
+    apiKey: { label: say`API key`, note: service => say`${service} bills you for what gwt uses with it.` },
   },
-  apiKey: { label: service => `${service} API key`, save: "Add", saving: "Checking the key…" },
-  identity: { name: "Name", email: "Email", save: "Save", saving: "Saving…" },
-  about: "The Project Manager and the tasks change files and run commands without asking each time. What they use comes from the accounts you add here.",
-  app: "gwt's GitHub App",
+  apiKey: { label: service => say`${service} API key`, save: say`Add`, saving: say`Checking the key…` },
+  identity: { name: say`Name`, email: say`Email`, save: say`Save`, saving: say`Saving…` },
+  about: say`The Project Manager and the tasks change files and run commands without asking each time. What they use comes from the accounts you add here.`,
+  app: say`gwt's GitHub App`,
   left: (count, list) => `${count} left: ${list}.`,
-  start: "Start",
-  starting: "Starting…",
-  done: "Go to Home",
-  offline: "The connection to gwt was lost. It continues when the connection is back.",
+  start: say`Start`,
+  starting: say`Starting…`,
+  done: say`Go to Home`,
+  offline: say`The connection to gwt was lost. It continues when the connection is back.`,
 };
 
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git", python: "Python" };
@@ -53,8 +54,8 @@ const isTool = id => !["github", "git", "node", "docker", "python"].includes(id)
 // What installing does, said before the person agrees to it.
 export function planText(plan) {
   return [
-    `gwt runs this command. It comes from ${plan.source}.`,
-    plan.may_edit_shell_startup ? "It may add a line to your shell's startup file, so that the tool runs by name in new terminals." : "",
+    say`gwt runs this command. It comes from ${plan.source}.`,
+    plan.may_edit_shell_startup ? say`It may add a line to your shell's startup file, so that the tool runs by name in new terminals.` : "",
   ].filter(Boolean).join(" ");
 }
 
@@ -74,7 +75,7 @@ function rowOf(state, check) {
   // press asks which of the two it is.
   const offerAccount = primary => {
     if (state.ways === id && tool?.api_key) {
-      act("cancelWays", "Cancel", false);
+      act("cancelWays", say`Cancel`, false);
       row.ways = {
         question: COPY.ways.question(row.name),
         choices: [
@@ -86,10 +87,10 @@ function rowOf(state, check) {
     else if (canAdd) act(check.state === "ready" ? "addAccount" : "signIn", COPY.addAccount, primary);
   };
   if (state.login?.target === id) {
-    row.busy = "Waiting for you";
-    row.detail = "Follow the sign-in below or in the browser it opens.";
+    row.busy = say`Waiting for you`;
+    row.detail = say`Follow the sign-in below or in the browser it opens.`;
     row.login = state.login.id;
-    act("cancelSignIn", "Cancel", false);
+    act("cancelSignIn", say`Cancel`, false);
     return row;
   }
   if (state.key?.target === id && tool?.api_key) {
@@ -98,22 +99,22 @@ function rowOf(state, check) {
     const copy = COPY.apiKey;
     row.key = refusal ? null : { label: copy.label(service), save: saving ? copy.saving : copy.save, saving: saving || !state.connected };
     row.help = refusal || "";
-    if (!saving) act("cancelKey", refusal ? "Close" : "Cancel", false);
+    if (!saving) act("cancelKey", refusal ? say`Close` : say`Cancel`, false);
     return row;
   }
   if (state.installing[id]) {
-    row.busy = "Installing";
-    row.detail = "Installing on this computer.";
+    row.busy = say`Installing`;
+    row.detail = say`Installing on this computer.`;
     return row;
   }
   if (check.state === "ready") {
     if (!isTool(id)) {
-      row.detail = id === "git" ? `Records changes as ${check.account} (${check.email})` : `Signed in as ${check.account}`;
+      row.detail = id === "git" ? say`Records changes as ${check.account} (${check.email})` : say`Signed in as ${check.account}`;
       return row;
     }
     const names = tool?.accounts?.length ? tool.accounts : [check.account || COPY.signedIn];
     row.accounts = { label: COPY.accounts(names.length), open: state.open === id, names };
-    if (tool?.runs_work === false) row.detail = "gwt does not start work with it by itself.";
+    if (tool?.runs_work === false) row.detail = say`gwt does not start work with it by itself.`;
     else if (tool?.billed_by) {
       row.detail = COPY.billed.note(tool.billed_by);
       if (state.ways !== id && waitsForOk(state, check) && !hasUsableTool(state)) act("payByUse", COPY.billed.use);
@@ -126,24 +127,24 @@ function rowOf(state, check) {
   if (reason === "not_installed" && isTool(id)) {
     const byHand = check.needs_first === "node" || !plan;
     if (state.plan !== id) {
-      act("plan", row.error ? "Try again" : byHand && !check.needs_first ? "How to install" : "Install", false);
+      act("plan", row.error ? say`Try again` : byHand && !check.needs_first ? say`How to install` : say`Install`, false);
       if (row.error && plan) {
         row.command = check.install_command || "";
-        row.help = "To install it yourself, run this in a terminal, then press Check again.";
+        row.help = say`To install it yourself, run this in a terminal, then press Check again.`;
       }
       return row;
     }
-    act("cancelInstall", byHand ? "Close" : "Cancel", false);
+    act("cancelInstall", byHand ? say`Close` : say`Cancel`, false);
     if (check.needs_first === "node") {
       row.command = check.install_command || "";
       row.help = `It needs Node.js, which is not installed. ${row.command ? "To install Node.js, run this in a terminal, then press Check again."
         : "Install Node.js as nodejs.org describes, then press Check again."}`;
     } else if (!plan) {
-      row.help = "Its maker offers no command that installs it. Install it yourself, then press Check again.";
+      row.help = say`Its maker offers no command that installs it. Install it yourself, then press Check again.`;
     } else {
       row.help = planText(plan);
       row.command = plan.command;
-      act("install", "Install now");
+      act("install", say`Install now`);
     }
   } else if (id === "python") {
     const { needs, next, command } = pythonText(check);
@@ -151,42 +152,42 @@ function rowOf(state, check) {
     row.command = command;
     row.help = next;
   } else if (reason === "not_installed") {
-    row.detail = id === "github" ? "Used for issues and for merging changes. GitHub CLI (gh) is not installed."
-      : "Used to record changes. Not installed.";
+    row.detail = id === "github" ? say`Used for issues and for merging changes. GitHub CLI (gh) is not installed.`
+      : say`Used to record changes. Not installed.`;
     row.command = check.install_command || "";
     row.help = row.command
-      ? "To install it yourself, run this in a terminal, then press Check again."
-      : id === "git" ? "Install Git with your system's package manager, then press Check again."
-        : "Install GitHub CLI (gh) as cli.github.com describes, then press Check again.";
+      ? say`To install it yourself, run this in a terminal, then press Check again.`
+      : id === "git" ? say`Install Git with your system's package manager, then press Check again.`
+        : say`Install GitHub CLI (gh) as cli.github.com describes, then press Check again.`;
   } else if (reason === "not_signed_in") {
     if (isTool(id)) offerAccount(true);
     else {
-      row.detail = "Used for issues and for merging changes";
-      act("signIn", "Sign in");
+      row.detail = say`Used for issues and for merging changes`;
+      act("signIn", say`Sign in`);
     }
   } else if (reason === "no_answer") {
-    row.detail = "Installed. It has no way to tell gwt whether it is signed in.";
-    if (tool?.sign_in === "in_tool") act("signIn", "Open to sign in", false);
+    row.detail = say`Installed. It has no way to tell gwt whether it is signed in.`;
+    if (tool?.sign_in === "in_tool") act("signIn", say`Open to sign in`, false);
   } else if (reason === "permission_needed") {
     row.detail = `${check.account ? `Signed in as ${check.account}, but a` : "A"} permission is missing`;
-    row.help = `Missing: ${(check.missing || []).join(", ")}. gwt needs it to merge changes, including changes to a project's checks.`;
-    act("addPermission", "Add permission");
+    row.help = say`Missing: ${(check.missing || []).join(", ")}. gwt needs it to merge changes, including changes to a project's checks.`;
+    act("addPermission", say`Add permission`);
   } else if (reason === "identity_needed") {
-    row.detail = "The name and email address for recording changes are not set.";
+    row.detail = say`The name and email address for recording changes are not set.`;
     row.identity = true;
   } else {
-    row.detail = reason === "offline" ? "Could not check: this computer is offline."
-      : reason === "timed_out" ? "Could not check: it took too long to answer."
-        : "Could not check.";
+    row.detail = reason === "offline" ? say`Could not check: this computer is offline.`
+      : reason === "timed_out" ? say`Could not check: it took too long to answer.`
+        : say`Could not check.`;
     if (id === "git") return row;
-    if (reason === "check_failed") act("signIn", "Sign in", false);
-    if (tool?.api_key) act("apiKey", "Use an API key", false);
+    if (reason === "check_failed") act("signIn", say`Sign in`, false);
+    if (tool?.api_key) act("apiKey", say`Use an API key`, false);
   }
   return row;
 }
 
 function sentence(items) {
-  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  return items.length < 2 ? items.join("") : say`${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
 const hasUsableTool = state => Boolean(state.checks?.some(check => runsWork(check) && !waitsForOk(state, check)));
@@ -228,7 +229,7 @@ function setupView(state) {
     optional: by("python") ? { title: COPY.search, hint: COPY.searchHint, rows: [rowOf(state, by("python"))] } : null,
     again: COPY.again,
     checking: state.checking,
-    checkingLabel: "Checking…",
+    checkingLabel: say`Checking…`,
     showAgain: checks.some(check => check.state !== "ready"),
     about: COPY.about,
     reason: !state.checks || can || state.created ? ""
@@ -395,12 +396,12 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         set({ checks: event.checks || [], canContinue: Boolean(event.can_continue), checking: false, savingIdentity: false });
         break;
       case "first_run_setup_error":
-        set({ error: event.message || "gwt could not do this.", starting: false, checking: false, savingIdentity: false, signingIn: null });
+        set({ error: event.message || say`gwt could not do this.`, starting: false, checking: false, savingIdentity: false, signingIn: null });
         break;
       case "supported_agent_maintenance":
         set(({ installing, errors }) => ({
           installing: { ...installing, [event.agent_id]: false },
-          errors: { ...errors, [event.agent_id]: event.success ? "" : event.message || "It could not be installed." },
+          errors: { ...errors, [event.agent_id]: event.success ? "" : event.message || say`It could not be installed.` },
         }));
         check();
         break;
@@ -414,10 +415,10 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
         break;
       case "execution_environment_error":
         if (state.read().key?.saving) {
-          set(({ key, errors }) => ({ key: { ...key, saving: false }, errors: { ...errors, [key.target]: event.message || "The key could not be added." } }));
+          set(({ key, errors }) => ({ key: { ...key, saving: false }, errors: { ...errors, [key.target]: event.message || say`The key could not be added.` } }));
           break;
         }
-        set(current => ({ signingIn: null, adding: false, errors: { ...current.errors, [current.signingIn]: event.message || "The account could not be added." } }));
+        set(current => ({ signingIn: null, adding: false, errors: { ...current.errors, [current.signingIn]: event.message || say`The account could not be added.` } }));
         break;
       case "pool_account_login_output":
         if (login.terminal) login.terminal.appendOutput(event.data_base64);

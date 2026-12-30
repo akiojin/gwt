@@ -1,36 +1,37 @@
 import { useEffect, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { StateIcon } from "../components/StateIcon.jsx";
+import { say } from "../../../web/say.js";
 
 // This computer's notifications (specs/gui/notification-toast-center.md FR-029
 // and FR-031, specs/core/settings-and-profiles.md FR-012): every row says what
 // it does, and quiet hours show their times next to the switch.
 const COPY = {
-  title: "Notifications on this computer",
+  title: say`Notifications on this computer`,
   status: {
-    on: "On. gwt tells you here when you are not looking at the project.",
-    undecided: "Not set up yet. Turn it on to notice a question when you are not looking at gwt.",
-    blocked: "Blocked by this browser or this computer.",
-    unavailable: "Not available in this browser.",
+    on: say`On. gwt tells you here when you are not looking at the project.`,
+    undecided: say`Not set up yet. Turn it on to notice a question when you are not looking at gwt.`,
+    blocked: say`Blocked by this browser or this computer.`,
+    unavailable: say`Not available in this browser.`,
   },
-  blockedHelp: "To allow them, open this page's site settings in the browser, or gwt under Notifications in the system settings.",
-  turnOn: "Turn on",
-  asking: "Waiting for your answer…",
-  loading: "Loading settings…",
-  open: "Choose what notifies you",
+  blockedHelp: say`To allow them, open this page's site settings in the browser, or gwt under Notifications in the system settings.`,
+  turnOn: say`Turn on`,
+  asking: say`Waiting for your answer…`,
+  loading: say`Loading settings…`,
+  open: say`Choose what notifies you`,
   rows: {
-    decision: ["Needs you", "When a question waits for you."],
-    report: ["Finished", "When an agent finishes its work."],
-    info: ["Info", "When an agent fails or is interrupted, and other news."],
-    sound: ["Sound", "Plays only for a question that waits for you."],
+    decision: [say`Needs you`, say`When a question waits for you.`],
+    report: [say`Finished`, say`When an agent finishes its work.`],
+    info: [say`Info`, say`When an agent fails or is interrupted, and other news.`],
+    sound: [say`Sound`, say`Plays only for a question that waits for you.`],
   },
-  quiet: ["Quiet hours", "Between these times, only a question that waits for you notifies you. The bell and the list still show the rest."],
-  quietDecisions: ["Hold questions back too", "Nothing notifies you between these times. Work that needs an answer waits until you look."],
-  from: "From",
-  to: "To",
-  offer: "Tell you on this computer when a question waits for you?",
-  notify: "Notify me",
-  later: "Not now",
+  quiet: [say`Quiet hours`, say`Between these times, only a question that waits for you notifies you. The bell and the list still show the rest.`],
+  quietDecisions: [say`Hold questions back too`, say`Nothing notifies you between these times. Work that needs an answer waits until you look.`],
+  from: say`From`,
+  to: say`To`,
+  offer: say`Tell you on this computer when a question waits for you?`,
+  notify: say`Notify me`,
+  later: say`Not now`,
 };
 const selectState = state => state;
 

@@ -5,6 +5,7 @@
 // here, and never becomes a part of this page.
 
 import { THERE } from "./device.js";
+import { say } from "./say.js";
 
 const NAME = "gwt-screens";
 const STORE = "files";
@@ -24,9 +25,9 @@ const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
 
 const WHY = {
-  computer: `Do this on ${THERE}.`,
-  later: `This is not on the phone yet. Do it on ${THERE}.`,
-  too_long: "This is too long for the phone.",
+  computer: say`Do this on ${THERE}.`,
+  later: say`This is not on the phone yet. Do it on ${THERE}.`,
+  too_long: say`This is too long for the phone.`,
 };
 
 const bytesFrom = text => Uint8Array.from(atob(text), character => character.charCodeAt(0));
@@ -136,7 +137,7 @@ export class ScreenFrame {
 
   close() {
     this.opened = false;
-    for (const { id } of this.sending.splice(0)) this.toldOf(id, { problem: "The connection was lost before the file arrived. Try again." });
+    for (const { id } of this.sending.splice(0)) this.toldOf(id, { problem: say`The connection was lost before the file arrived. Try again.` });
     this.arriving.events = new Parts();
     this.port?.postMessage({ closed: true });
   }
@@ -147,7 +148,7 @@ export class ScreenFrame {
     this.shown = true;
     if (!this.connection) return;
     if (this.port) this.connect();
-    else this.load().catch(() => this.connection && this.say(`The screens of ${THERE} did not arrive. Choose Tasks again.`));
+    else this.load().catch(() => this.connection && this.say(say`The screens of ${THERE} did not arrive. Choose Tasks again.`));
   }
 
   /// One of the screens, at once or when the pages are there.
@@ -200,7 +201,7 @@ export class ScreenFrame {
 
   draw(files) {
     this.loaded = files;
-    const frame = this.element("iframe", { title: `Tasks on ${THERE}` });
+    const frame = this.element("iframe", { title: say`Tasks on ${THERE}` });
     // No `allow-same-origin`: then it could read this phone's keys.
     frame.setAttribute("sandbox", "allow-scripts");
     frame.setAttribute("allow", "clipboard-write");
@@ -222,7 +223,7 @@ export class ScreenFrame {
   again() {
     this.drop();
     this.starts = [...this.starts.filter(at => Date.now() - at < AGAIN_MS), Date.now()];
-    if (this.starts.length > AGAIN_MOST) return this.say(`The screens of ${THERE} do not stay open on this phone.`);
+    if (this.starts.length > AGAIN_MOST) return this.say(say`The screens of ${THERE} do not stay open on this phone.`);
     this.draw(this.loaded);
   }
 
@@ -262,8 +263,8 @@ export class ScreenFrame {
 
   /// A page sends a file to its computer, one after the other.
   upload(id, file, name) {
-    if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: "Not connected to the computer." });
-    if (file.size > MOST_FILE) return this.toldOf(id, { problem: "A phone can send files of up to 50 MB." });
+    if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: say`Not connected to the computer.` });
+    if (file.size > MOST_FILE) return this.toldOf(id, { problem: say`A phone can send files of up to 50 MB.` });
     this.sending.push({ id, file, name: fileName(String(name)), sent: 0 });
     if (this.sending.length === 1) this.sendNext();
   }
@@ -274,7 +275,7 @@ export class ScreenFrame {
     next.number = ++this.uploads;
     const { type, size } = next.file;
     this.connection?.send({ type: "screen_upload", id: next.number, name: next.name, mime_type: type.slice(0, 200) || null, size });
-    this.sendParts(next).catch(() => this.takeBack(next.id, "This phone could not read the file."));
+    this.sendParts(next).catch(() => this.takeBack(next.id, say`This phone could not read the file.`));
   }
 
   async sendParts(next) {
@@ -304,11 +305,11 @@ export class ScreenFrame {
     if (now?.number !== number) return;
     if (written !== undefined) {
       this.toldOf(now.id, { written });
-      if (written === now.sent && written < now.file.size) this.sendParts(now).catch(() => this.takeBack(now.id, "This phone could not read the file."));
+      if (written === now.sent && written < now.file.size) this.sendParts(now).catch(() => this.takeBack(now.id, say`This phone could not read the file.`));
       return;
     }
     this.sending.shift();
-    this.toldOf(now.id, kept ? { kept } : { problem: "The computer did not take the file." });
+    this.toldOf(now.id, kept ? { kept } : { problem: say`The computer did not take the file.` });
     this.sendNext();
   }
 
@@ -330,7 +331,7 @@ export class ScreenFrame {
     else if (later) this.say(WHY.later);
     else if (questions) this.openQuestions();
     else if (typeof link === "string") this.follow(link);
-    else if (failed) this.say(`The screens of ${THERE} could not start on this phone.`);
+    else if (failed) this.say(say`The screens of ${THERE} could not start on this phone.`);
   }
 
   ask(text) {
@@ -345,7 +346,7 @@ export class ScreenFrame {
   follow(address) {
     const url = URL.canParse(address) ? new URL(address) : null;
     if (url?.protocol === "https:" && url.host === "github.com" && !url.username) this.open(url.href, "_blank", "noopener");
-    else this.say(`Open this link on ${THERE}.`);
+    else this.say(say`Open this link on ${THERE}.`);
   }
 
   /// One frame of the connection that is about the screens.

@@ -2,6 +2,7 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatObservedTime } from "./time-format.js";
+import { say } from "./say.js";
 
 // SPEC bug-report-sheet: the sheet where a person writes a report about gwt,
 // reads every character of what will be public, and follows up what was sent.
@@ -9,7 +10,7 @@ import { formatObservedTime } from "./time-format.js";
 // public text and refuses to publish one that differs from the text shown.
 
 const PREVIEW_DELAY_MS = 350;
-const DISCONNECTED = "gwt is not connected. Nothing was sent.";
+const DISCONNECTED = say`gwt is not connected. Nothing was sent.`;
 
 const NEW_REPORT = {
   reportId: null, text: "", context: null, includeError: true,
@@ -55,7 +56,7 @@ export function createBugReport({
   function readHistory() {
     unread = !request({ action: "open" }, { action: "open" });
     if (unread) {
-      model.update(current => ({ ...current, notice: { tone: "error", text: "gwt is not connected. The history cannot be read now." } }));
+      model.update(current => ({ ...current, notice: { tone: "error", text: say`gwt is not connected. The history cannot be read now.` } }));
     }
   }
 
@@ -64,7 +65,7 @@ export function createBugReport({
     const key = keyOf(state);
     if (!state.open || !state.text.trim() || state.previewKey === key) return;
     if (!request({ action: "preview", draft: draftOf(state) }, { action: "preview", key })) {
-      model.update(current => ({ ...current, problem: "gwt is not connected. The text to send cannot be prepared now." }));
+      model.update(current => ({ ...current, problem: say`gwt is not connected. The text to send cannot be prepared now.` }));
     }
   }
   function schedulePreview() {
@@ -99,7 +100,7 @@ export function createBugReport({
     }
     model.update(current => ({ ...current, detail: { id, text: null }, notice: null }));
     if (!request({ action: "show", report_id: id }, { action: "show", id })) {
-      model.update(current => ({ ...current, detail: null, notice: { tone: "error", text: "gwt is not connected. The report cannot be read now." } }));
+      model.update(current => ({ ...current, detail: null, notice: { tone: "error", text: say`gwt is not connected. The report cannot be read now.` } }));
     }
   }
 
@@ -154,7 +155,7 @@ export function createBugReport({
     const sending = lost.some(({ action }) => action === "send" || action === "resend");
     model.update(current => ({
       ...current, requests: {}, busy: null, detail: current.detail?.text ? current.detail : null,
-      ...(sending ? { view: "history", notice: { tone: "error", text: "The connection closed while the report was being sent. Its row below says whether it arrived." } } : {}),
+      ...(sending ? { view: "history", notice: { tone: "error", text: say`The connection closed while the report was being sent. Its row below says whether it arrived.` } } : {}),
     }));
     if (!state.open) return;
     readHistory();
@@ -175,7 +176,7 @@ export function createBugReport({
 
 // The state after an answer. Data only: the views follow the model.
 function answered(state, purpose, event) {
-  const failed = event.result === "failed" ? String(event.reason || "gwt could not do this.") : null;
+  const failed = event.result === "failed" ? String(event.reason || say`gwt could not do this.`) : null;
   if (purpose.action === "open") {
     return failed ? { ...state, reports: state.reports ?? [], notice: { tone: "error", text: failed } }
       : { ...state, reports: event.reports, lastError: event.last_error, automatic: event.automatic };
@@ -206,11 +207,11 @@ function withPreview(state, event) {
 
 function outcome(report, action) {
   switch (report?.state) {
-    case "sent": return { tone: "ok", text: action === "check" ? `The report arrived as #${report.issue_number}.` : `Sent as #${report.issue_number}. Thank you.` };
-    case "sending": return { tone: "info", text: "gwt is still sending the report." };
-    case "uncertain": return { tone: "error", text: "gwt could not confirm that the report arrived. Check it before you send it again." };
+    case "sent": return { tone: "ok", text: action === "check" ? say`The report arrived as #${report.issue_number}.` : say`Sent as #${report.issue_number}. Thank you.` };
+    case "sending": return { tone: "info", text: say`gwt is still sending the report.` };
+    case "uncertain": return { tone: "error", text: say`gwt could not confirm that the report arrived. Check it before you send it again.` };
     default: return action === "check"
-      ? { tone: "info", text: "The report did not arrive. Open it below to send it again." }
+      ? { tone: "info", text: say`The report did not arrive. Open it below to send it again.` }
       : { tone: "error", text: "The report was not sent. It is kept on this computer; open it below to try again." };
   }
 }
@@ -224,7 +225,7 @@ function project(state) {
     lastError: state.context ? null : state.lastError, includeError: state.includeError,
     preview: written ? state.preview : null, current, changed: state.changed, problem: state.problem, notice: state.notice,
     sendable: current && !state.busy,
-    blocked: !written ? "Write what happened to send it." : state.busy ? "Sending…" : current ? "" : state.problem ? "" : "Preparing the text to send…",
+    blocked: !written ? say`Write what happened to send it.` : state.busy ? say`Sending…` : current ? "" : state.problem ? "" : say`Preparing the text to send…`,
     automatic: state.automatic, note: AUTOMATIC_REPORTS_NOTE, detail: state.detail,
     reports: state.reports?.map(report => ({ ...report, time: formatObservedTime(report.created_at),
       outcome: report.outcome ? { ...report.outcome, time: formatObservedTime(report.outcome.checked_at) } : null })) ?? null,

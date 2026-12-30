@@ -2,6 +2,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { planText } from "./initial-setup.js";
 import { AGENT_TOOL_VIEWS } from "./agent-tools.js";
+import { say } from "./say.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -24,13 +25,13 @@ export function usagePoolAccountId(account, providers = []) {
 }
 
 const SIGN_IN = Object.freeze({
-  signed_in: Object.freeze({ kind: "signed_in", label: "Signed in" }),
-  signed_out: Object.freeze({ kind: "signed_out", label: "Not signed in" }),
-  unknown: Object.freeze({ kind: "unknown", label: "Sign-in unknown" }),
+  signed_in: Object.freeze({ kind: "signed_in", label: say`Signed in` }),
+  signed_out: Object.freeze({ kind: "signed_out", label: say`Not signed in` }),
+  unknown: Object.freeze({ kind: "unknown", label: say`Sign-in unknown` }),
 });
 
 function usageProviderName(providers, provider) {
-  return providerDescriptor(providers, provider)?.display_name || String(provider || "Unknown");
+  return providerDescriptor(providers, provider)?.display_name || String(provider || say`Unknown`);
 }
 
 function usageWindowPercent(window) {
@@ -101,17 +102,17 @@ function accountStatus(account) {
   const state = account.state || {};
   switch (state.kind) {
     case "disabled":
-      return { kind: "disabled", label: "Usage collection is off" };
+      return { kind: "disabled", label: say`Usage collection is off` };
     case "no_data":
-      return { kind: "no_data", label: "No usage data yet" };
+      return { kind: "no_data", label: say`No usage data yet` };
     case "unavailable":
-      return { kind: "unavailable", label: state.reason ? `Unavailable — ${state.reason}` : "Unavailable" };
+      return { kind: "unavailable", label: state.reason ? say`Unavailable — ${state.reason}` : say`Unavailable` };
     case "stale":
-      return { kind: "stale", label: `Last read ${Math.round((state.age_secs || 0) / 60)} min ago` };
+      return { kind: "stale", label: say`Last read ${Math.round((state.age_secs || 0) / 60)} min ago` };
     case "unknown":
-      return { kind: "unknown", label: state.reason ? `Usage unknown (${state.reason})` : "Usage unknown" };
+      return { kind: "unknown", label: state.reason ? say`Usage unknown (${state.reason})` : say`Usage unknown` };
     default:
-      return { kind: "ok", label: "Up to date" };
+      return { kind: "ok", label: say`Up to date` };
   }
 }
 
@@ -138,7 +139,7 @@ export function accountRows(snapshot, now = Date.now()) {
     const limitPending = !readable(account) && limit?.resetsAt != null && Date.parse(limit.resetsAt) > now;
     const limitReached = usageDisplayLimitReached(account) || limitPending;
     let usage = null;
-    if (credits?.active) usage = `Using credits · ${creditBalance(account.credits)}`;
+    if (credits?.active) usage = say`Using credits · ${creditBalance(account.credits)}`;
     else if (governing) usage = `${Math.round(governing.percent)}% used`;
     return {
       provider: account.provider,
@@ -290,13 +291,13 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
 
 // What a row says about whether it can be used now. The first reason wins.
 function rowState({ environment, signIn, usage }) {
-  if (!environment.installed) return { kind: "not_installed", label: "Tool not installed" };
-  if (environment.settingsProblem) return { kind: "settings", label: "Settings file needs a fix" };
-  if (signIn.kind === "signed_out") return { kind: "signed_out", label: "Sign-in needed" };
-  if (usage?.limitReached) return { kind: "limit", label: "Limit reached" };
-  if (usage?.usingCredits) return { kind: "credits", label: `Using credits · ${usage.credits}` };
+  if (!environment.installed) return { kind: "not_installed", label: say`Tool not installed` };
+  if (environment.settingsProblem) return { kind: "settings", label: say`Settings file needs a fix` };
+  if (signIn.kind === "signed_out") return { kind: "signed_out", label: say`Sign-in needed` };
+  if (usage?.limitReached) return { kind: "limit", label: say`Limit reached` };
+  if (usage?.usingCredits) return { kind: "credits", label: say`Using credits · ${usage.credits}` };
   if (!usage || !["ok", "stale"].includes(usage.status.kind)) {
-    return { kind: "unknown", label: usage ? usage.status.label : "Usage unknown" };
+    return { kind: "unknown", label: usage ? usage.status.label : say`Usage unknown` };
   }
   return { kind: "available", label: usage.status.kind === "stale" ? usage.status.label : "" };
 }
@@ -330,7 +331,7 @@ export function connectionRows(view, pools, environments) {
       const service = services.get(environment.accountId) || environment.accountName;
       return [{
         ...base, id: environment.id, account: null, name: environment.name,
-        connection: `${service} plan, set up in ${environment.via}`, signIn, usage: null,
+        connection: say`${service} plan, set up in ${environment.via}`, signIn, usage: null,
         state: rowState({ environment, signIn, usage: null }),
         deleteBlockedReason: environment.deleteBlockedReason, deleteImpact: environment.deleteImpact,
       }];
@@ -363,10 +364,10 @@ const PLAN_PAGES = {
 
 // A key that was on before the update costs no more by the update alone, until
 // the person turns it off and on (tools-and-accounts FR-053).
-const LAST_RESORT = "Tasks start here only when nothing else has room, and running ones do not move here. Turn it off and on to use it like the others";
-const LAST_RESORT_IN_THE_LIST = "Tasks use it only when nothing else has room";
+const LAST_RESORT = say`Tasks start here only when nothing else has room, and running ones do not move here. Turn it off and on to use it like the others`;
+const LAST_RESORT_IN_THE_LIST = say`Tasks use it only when nothing else has room`;
 // One that somebody signed in to outside gwt (tools-and-accounts FR-051).
-const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
+const FOUND_TEXT = say`Signed in outside gwt, so gwt uses it only after you turn it on`;
 
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
@@ -389,7 +390,7 @@ export function accountColumn(view, rows, usage = []) {
     if (!account || !row) return [];
     const named = account.given_name || null;
     const end = account.key_end || found[id];
-    const who = end ? `API key ••••${end}`
+    const who = end ? say`API key ••••${end}`
       : account.email || row.usage?.accountLabel || row.account?.signInIdentity || account.name;
     const maker = MAKERS[account.tool] || "";
     const product = account.key_end ? "API" : found[id] != null ? account.tool_name : account.service_name || account.tool_name;
@@ -422,7 +423,7 @@ export function accountColumn(view, rows, usage = []) {
 function serverRow(server, usage) {
   const { company } = server;
   if (company) {
-    const key = `API key ••••${server.key_end || ""}`;
+    const key = say`API key ••••${server.key_end || ""}`;
     const maker = company.product.startsWith(company.name) ? "" : company.name;
     return {
       ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
@@ -433,10 +434,10 @@ function serverRow(server, usage) {
   }
   const host = server.address.replace(/^https?:\/\//, "");
   const named = server.name !== host;
-  const about = [server.model, server.key_end ? `API key ••••${server.key_end}` : ""].filter(Boolean).join(" · ");
+  const about = [server.model, server.key_end ? say`API key ••••${server.key_end}` : ""].filter(Boolean).join(" · ");
   return {
-    ...serverState(server), kind: "local", maker: "", product: "Local model",
-    name: named ? server.name : host, title: `Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
+    ...serverState(server), kind: "local", maker: "", product: say`Local model`,
+    name: named ? server.name : host, title: say`Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
   };
 }
 
@@ -451,7 +452,7 @@ function serverState(server) {
   return {
     id: server.id, server,
     tools: server.tools.map(tool => ({ id: tool.tool, name: tool.name, installed: tool.installed })), usage: null,
-    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: "Used only when you choose it" },
+    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: say`Used only when you choose it` },
     canSignIn: false,
   };
 }
@@ -473,7 +474,7 @@ export function moveRequest(column, id, to) {
 }
 
 // Tools gwt's hooks do not reach run without its checks on commands.
-const NO_HOOKS = "gwt cannot stop a forbidden command in this tool.";
+const NO_HOOKS = say`gwt cannot stop a forbidden command in this tool.`;
 const hookNote = (view, tool) => view?.tools_without_hooks?.includes(tool) ? NO_HOOKS : null;
 
 // What can be added: every maker's accounts with the ways to use them, the keys
@@ -486,16 +487,16 @@ export function addChoices(view) {
       id: option.tool, maker: product.startsWith(maker) ? "" : maker, product, tool: option.tool, toolName: option.tool_name,
       note: hookNote(view, option.tool), blockedReason: option.blocked_reason || null,
       ways: [
-        { kind: option.tool === "gh" ? "token" : "sign_in", label: "Sign in" },
-        ...(option.api_key ? [{ kind: "api_key", label: "API key", service: option.api_key.service, refusal: option.api_key.refusal || null }] : []),
+        { kind: option.tool === "gh" ? "token" : "sign_in", label: say`Sign in` },
+        ...(option.api_key ? [{ kind: "api_key", label: say`API key`, service: option.api_key.service, refusal: option.api_key.refusal || null }] : []),
       ],
     };
   });
   const companies = (view?.other_companies || []).map(({ id, name, product, tools, refusal }) => ({
     id: `company:${id}`, company: id, maker: product.startsWith(name) ? "" : name, product, tool: null, toolName: tools.map(tool => tool.name).join(", "),
-    blockedReason: refusal || null, ways: [{ kind: "company", label: "API key", service: name }],
+    blockedReason: refusal || null, ways: [{ kind: "company", label: say`API key`, service: name }],
   }));
-  return view ? [...choices, ...companies, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
+  return view ? [...choices, ...companies, { id: "local", maker: "", product: say`Local model`, toolName: "", blockedReason: null, ways: [{ kind: "local", label: say`Local model` }] }] : [];
 }
 
 // The version alone, without the name and the build a tool prints with it
@@ -564,13 +565,13 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
-    if (result?.pending) return { ...row, busy: result.keep ? "Changing the version" : result.official ? "Switching to the official one" : agent.installed ? "Updating" : "Installing" };
+    if (result?.pending) return { ...row, busy: result.keep ? say`Changing the version` : result.official ? say`Switching to the official one` : agent.installed ? say`Updating` : say`Installing` };
     if (agent.installed) {
-      if (agent.update_available && !agent.kept_version && !row.copies?.several) act("update", "Update", false, busy);
+      if (agent.update_available && !agent.kept_version && !row.copies?.several) act("update", say`Update`, false, busy);
       if (accounts.length) {
         row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
       }
-      if (row.canAdd) act("addAccount", "Add account", !accounts.length);
+      if (row.canAdd) act("addAccount", say`Add account`, !accounts.length);
       // What the person still has to do, such as the terminal's own PATH.
       if (result?.success) row.help = result.message;
       return row;
@@ -578,16 +579,16 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     const { install: plan, needs_node: needsNode } = agent;
     const byHand = needsNode || !plan;
     if (shown.plan !== agent.id) {
-      act("plan", row.error ? "Try again" : byHand && !needsNode ? "How to install" : "Install");
-      if (row.error && plan) Object.assign(row, { command: plan.command, help: "To install it yourself, run this in a terminal." });
+      act("plan", row.error ? say`Try again` : byHand && !needsNode ? say`How to install` : say`Install`);
+      if (row.error && plan) Object.assign(row, { command: plan.command, help: say`To install it yourself, run this in a terminal.` });
       return row;
     }
-    act("cancelPlan", byHand ? "Close" : "Cancel");
-    if (needsNode) row.help = "It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then open this again.";
-    else if (!plan) row.help = "Its maker offers no command that installs it. Install it yourself.";
+    act("cancelPlan", byHand ? say`Close` : say`Cancel`);
+    if (needsNode) row.help = say`It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then open this again.`;
+    else if (!plan) row.help = say`Its maker offers no command that installs it. Install it yourself.`;
     else {
       Object.assign(row, { command: plan.command, help: planText(plan) });
-      act("install", "Install now", true, busy);
+      act("install", say`Install now`, true, busy);
     }
     return row;
   });
@@ -677,7 +678,7 @@ export function createExecutionEnvironments({
     afterSave = next;
     pending = true;
     model.update(state => ({ ...state, saving: true, saved: false, error: null }));
-    if (send(message) === "unavailable") applyError("The connection is unavailable. Try again when it reconnects.");
+    if (send(message) === "unavailable") applyError(say`The connection is unavailable. Try again when it reconnects.`);
   }
   // `execution_environments`: the definitions after a read or a change.
   function applyView(view) {
@@ -799,7 +800,7 @@ export function createExecutionEnvironments({
     onLook: ({ address = "", company = null, key }) => {
       model.update(state => ({ ...state, error: null, look: { address, company, checking: true, found: null, error: null } }));
       if (send({ kind: "model_server", action: { kind: "look", ...(company ? { company } : { address }), ...(key && { key }) } }) === "unavailable") {
-        applyLook({ address, company, error: "The connection is unavailable. Try again when it reconnects." });
+        applyLook({ address, company, error: say`The connection is unavailable. Try again when it reconnects.` });
       }
     },
     onForgetLook: () => { if (model.read().look) model.update(state => ({ ...state, look: null })); },
@@ -845,8 +846,8 @@ export function createExecutionEnvironments({
     loginEventModel?.update(() => null);
     if (login || pending) {
       const message = login
-        ? "The login terminal closed when the connection was lost."
-        : "The connection was lost before the request was confirmed.";
+        ? say`The login terminal closed when the connection was lost.`
+        : say`The connection was lost before the request was confirmed.`;
       login = null;
       pending = false;
       afterSave = null;

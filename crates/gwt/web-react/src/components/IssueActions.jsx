@@ -1,4 +1,5 @@
 import { closeDisclosure, disclosureMenuKey, enterDisclosureMenu } from "../hosts/disclosure.js";
+import { say } from "../../../web/say.js";
 
 // What can be done with one issue, as buttons and as the rows of its ⋯ menu.
 // `issueRowActionView` decides how each reads and whether it can be taken now.
@@ -15,7 +16,7 @@ export function IssueAction({ action, onRun, menuItem = false }) {
 
 export function IssueMenu({ number, actions, onRun }) {
   if (!actions.length) return null;
-  const more = `More actions for task #${number}`;
+  const more = say`More actions for task #${number}`;
   return <details className="knowledge-row-menu" onToggle={enterDisclosureMenu} onKeyDown={disclosureMenuKey}>
     <summary className="icon-button knowledge-row-menu-trigger" aria-label={more} title={more}>⋯</summary>
     <div className="knowledge-row-menu-list" role="menu">
@@ -30,4 +31,4 @@ export const withTaskLinks = (text, open) => text.split(/(#\d+)/).map((part, ind
 
 // The queue of another computer keeps a task until a person takes it.
 export const QueueAnyway = ({ onAdd }) => <p className="task-note">
-  <button type="button" className="task-link" data-action="queue-anyway" onClick={onAdd}>Add here anyway</button> and take the place in the queue from the other computer.</p>;
+  <button type="button" className="task-link" data-action="queue-anyway" onClick={onAdd}>{say`Add here anyway`}</button> and take the place in the queue from the other computer.</p>;

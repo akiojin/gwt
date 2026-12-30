@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What the agents of the open project learned, as a list a person reads,
 // corrects and forgets (lessons-semantic-search FR-036 to FR-041). The log is
@@ -20,7 +21,7 @@ const EMPTY = Object.freeze({
   // Counts the times something else sent the reader here.
   reveal: 0,
 });
-const NOT_SENT = "The connection was lost, so this change may not have been made. Look at the list again before you repeat it.";
+const NOT_SENT = say`The connection was lost, so this change may not have been made. Look at the list again before you repeat it.`;
 
 export function createProjectMemory({ send, projectRoot, openTask, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const store = createUiStateStore(EMPTY);

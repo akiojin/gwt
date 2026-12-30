@@ -1,15 +1,16 @@
 import { useModalDialog } from "../hosts/useModalDialog.js";
 import { Sheet } from "./Sheet.jsx";
+import { say } from "../../../web/say.js";
 
-const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
-const risks = { remote_tracking: "remote-tracking", unmerged: "Its work is not in the base branch", protected_base: "protected base (remote kept)" };
+const labels = { pending: "Queued", running: say`Running`, done: say`Done`, failed: say`Failed` };
+const risks = { remote_tracking: "remote-tracking", unmerged: say`Its work is not in the base branch`, protected_base: "protected base (remote kept)" };
 
 function mergeTargetText(target) {
   if (!target) return "";
   if (target.kind === "gone") return "upstream is gone";
-  if (target.kind === "checked") return `Its work is in ${target.reference}, and nothing in it would be lost.`;
+  if (target.kind === "checked") return say`Its work is in ${target.reference}, and nothing in it would be lost.`;
   if (target.kind === "judged_on_run") {
-    return "Checked again before anything is deleted. It stays if its work is not in the base branch or if anything would be lost.";
+    return say`Checked again before anything is deleted. It stays if its work is not in the base branch or if anything would be lost.`;
   }
   return target.reference ? `merged to ${target.reference}` : "";
 }
@@ -22,7 +23,7 @@ function resultSummary(results) {
 }
 
 const Close = ({ onCancel, primary = false }) =>
-  <button type="button" className={primary ? "wizard-button primary" : "wizard-button"} onClick={onCancel}>Close</button>;
+  <button type="button" className={primary ? "wizard-button primary" : "wizard-button"} onClick={onCancel}>{say`Close`}</button>;
 
 function Running({ model, selectedEntries, onCancel }) {
   const current = model.progress?.current;
@@ -30,9 +31,9 @@ function Running({ model, selectedEntries, onCancel }) {
   const count = Math.max(selectedEntries.length, items.length, 1);
   const branches = `${count} branch${count === 1 ? "" : "es"}`;
   const copy = current
-    ? `Cleaning ${current.index} of ${current.total}: ${current.branch}`
-    : items.length ? `Preparing cleanup queue for ${branches}.` : `Running cleanup for ${branches}.`;
-  return <Sheet title="Cleaning up branches" actions={model.connectionInterrupted && <Close onCancel={onCancel} />}>
+    ? say`Cleaning ${current.index} of ${current.total}: ${current.branch}`
+    : items.length ? say`Preparing cleanup queue for ${branches}.` : say`Running cleanup for ${branches}.`;
+  return <Sheet title={say`Cleaning up branches`} actions={model.connectionInterrupted && <Close onCancel={onCancel} />}>
     <div className={`branch-cleanup-running${current ? "" : " is-preparing"}`} role="status" aria-live="polite">{copy}</div>
     {current?.message && <div className="branch-cleanup-item-copy">{current.message}</div>}
     {items.length > 0 && <div className="branch-cleanup-progress-list" aria-live="polite">
@@ -45,7 +46,7 @@ function Running({ model, selectedEntries, onCancel }) {
         </div>;
       })}
     </div>}
-    {model.connectionInterrupted && <div className="branch-cleanup-connection-status" role="status" aria-live="polite">Reconnecting to cleanup status…</div>}
+    {model.connectionInterrupted && <div className="branch-cleanup-connection-status" role="status" aria-live="polite">{say`Reconnecting to cleanup status…`}</div>}
   </Sheet>;
 }
 
@@ -62,7 +63,7 @@ function BranchItem({ branch, execution, status, tone, copy, risks }) {
 }
 
 function Results({ model, onCancel }) {
-  return <Sheet title="Cleanup result" actions={<Close primary onCancel={onCancel} />}>
+  return <Sheet title={say`Cleanup result`} actions={<Close primary onCancel={onCancel} />}>
     <div className="branch-cleanup-results-summary">{resultSummary(model.results)}</div>
     <div className="branch-cleanup-list">
       {model.results?.map(({ branch, execution_branch, status, message }) =>
@@ -76,7 +77,7 @@ function Results({ model, onCancel }) {
 function Kept({ kept }) {
   if (!kept?.length) return null;
   return <>
-    <h3 className="branch-cleanup-kept-title">These stay</h3>
+    <h3 className="branch-cleanup-kept-title">{say`These stay`}</h3>
     <div className="branch-cleanup-list" data-cleanup-kept>
       {kept.map(({ branch, reason }) => <BranchItem key={branch} branch={branch} status="stays" tone="blocked" copy={reason} />)}
     </div>
@@ -90,30 +91,30 @@ function Confirm({ selectedEntries, model, onCancel, onSubmit,
   const protectedBase = selectedEntries.some(entry => entry.cleanup.risks?.includes("protected_base"));
   const checked = selectedEntries.some(entry => entry.cleanup.merge_target?.kind === "checked");
   if (count === 0) {
-    return <Sheet title="Nothing can be cleaned up" actions={<Close primary onCancel={onCancel} />}><Kept kept={model.kept} /></Sheet>;
+    return <Sheet title={say`Nothing can be cleaned up`} actions={<Close primary onCancel={onCancel} />}><Kept kept={model.kept} /></Sheet>;
   }
-  return <Sheet title="Clean up branches" actions={<>
-    <button type="button" className="wizard-button" onClick={onCancel}>Cancel</button>
-    <button type="button" className="wizard-button primary" onClick={onSubmit}>Run cleanup</button>
+  return <Sheet title={say`Clean up branches`} actions={<>
+    <button type="button" className="wizard-button" onClick={onCancel}>{say`Cancel`}</button>
+    <button type="button" className="wizard-button primary" onClick={onSubmit}>{say`Run cleanup`}</button>
   </>}>
     <div className="branch-cleanup-results-summary">Delete {count} selected branch{count === 1 ? "" : "es"}{checked ? (count === 1 ? " with its worktree" : ", each with its worktree") : ""}.</div>
-    {checked && <p className="branch-cleanup-item-copy">The local branch goes, and its worktree with it if it has one. The task's own records are copied first, and each one is checked again before it is deleted.</p>}
+    {checked && <p className="branch-cleanup-item-copy">{say`The local branch goes, and its worktree with it if it has one. The task's own records are copied first, and each one is checked again before it is deleted.`}</p>}
     <div className="branch-cleanup-list">
       {selectedEntries.map(({ name, cleanup }) =>
         <BranchItem key={name} branch={name} execution={cleanup.execution_branch}
           status={cleanup.availability} tone={cleanup.availability}
-          copy={mergeTargetText(cleanup.merge_target) || "Not merged"} risks={cleanup.risks?.map(risk => risks[risk] || "warning")} />)}
+          copy={mergeTargetText(cleanup.merge_target) || say`Not merged`} risks={cleanup.risks?.map(risk => risks[risk] || "warning")} />)}
     </div>
     <Kept kept={model.kept} />
     {supportsRemote && <label className="branch-cleanup-toggle-row">
       <input type="checkbox" disabled={protectedBase} checked={!protectedBase && !!model.deleteRemote}
         onChange={event => onDeleteRemoteToggle(event.target.checked)} />
-      <span>{protectedBase ? "Remote base branches are protected and won't be deleted" : "Also delete matching remote branches"}</span>
+      <span>{protectedBase ? say`Remote base branches are protected and won't be deleted` : say`Also delete matching remote branches`}</span>
     </label>}
     <label className="branch-cleanup-toggle-row">
       <input type="checkbox" checked={!!model.forceFilesystemDelete}
         onChange={event => onForceFilesystemDeleteToggle?.(event.target.checked)} />
-      <span>Force remove remaining worktree files</span>
+      <span>{say`Force remove remaining worktree files`}</span>
     </label>
   </Sheet>;
 }

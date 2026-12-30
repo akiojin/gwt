@@ -2,10 +2,12 @@
 // FR-046). The page draws it, so every format the browser knows works, and an
 // SVG stays an image: no script in it runs and nothing outside it is loaded.
 
+import { say } from "./say.js";
+
 const SIDE = 128;
 const MOST_BYTES = 10 * 1024 * 1024;
 const KINDS = ["png", "jpg", "jpeg", "svg", "webp", "gif", "ico"];
-const UNREADABLE = "This file could not be read as an image. Choose another one.";
+const UNREADABLE = say`This file could not be read as an image. Choose another one.`;
 
 const light = value => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
 

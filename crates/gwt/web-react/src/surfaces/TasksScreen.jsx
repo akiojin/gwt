@@ -11,45 +11,46 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { KeepRunning, ProjectAutonomy, useProjectRun } from "./ProjectAutonomy.jsx";
+import { say } from "../../../web/say.js";
 
 // The Tasks tab of a project (issue-window-sole-work-surface FR-059 to FR-064):
 // the switch that runs the project, the search, and every open task under its
 // theme. What to show is decided by `tasks-view.js`; one press on a row opens
 // that task.
 const COPY = {
-  title: "Tasks",
-  run: "Run automatically",
-  search: "Find by title or number",
-  searchLabel: "Find a task",
-  filters: "Filter tasks by state",
-  add: "Task",
+  title: say`Tasks`,
+  run: say`Run automatically`,
+  search: say`Find by title or number`,
+  searchLabel: say`Find a task`,
+  filters: say`Filter tasks by state`,
+  add: say`Task`,
   start: "Start by hand",
-  views: "Other views",
-  split: "Terminals side by side",
-  results: "Results",
-  terminal: "Open a terminal",
-  oneOff: "One-off tasks",
-  terminals: "Open terminals",
-  open: "Open",
-  close: "Close",
-  resume: "Resume",
-  resuming: "Resuming…",
-  putBack: "Put it back in the queue",
-  reload: "Read from GitHub again",
-  again: "Try again",
-  back: "Tasks",
-  theme: "Open theme",
-  clear: "Clear",
+  views: say`Other views`,
+  split: say`Terminals side by side`,
+  results: say`Results`,
+  terminal: say`Open a terminal`,
+  oneOff: say`One-off tasks`,
+  terminals: say`Open terminals`,
+  open: say`Open`,
+  close: say`Close`,
+  resume: say`Resume`,
+  resuming: say`Resuming…`,
+  putBack: say`Put it back in the queue`,
+  reload: say`Read from GitHub again`,
+  again: say`Try again`,
+  back: say`Tasks`,
+  theme: say`Open theme`,
+  clear: say`Clear`,
   selected: count => `${count} selected`,
-  waiting: rest => `${rest} more waiting`,
-  fewer: "Show fewer",
+  waiting: rest => say`${rest} more waiting`,
+  fewer: say`Show fewer`,
   notSorted: count => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
-  someThemes: "This repository has more open issues than one read covers, so some themes may be missing.",
-  readRest: "Read the rest",
-  readingRest: "Reading the rest…",
-  adopt: "Move them to this computer",
-  adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
-  more: rest => `Show more (${rest} left)`,
+  someThemes: say`This repository has more open issues than one read covers, so some themes may be missing.`,
+  readRest: say`Read the rest`,
+  readingRest: say`Reading the rest…`,
+  adopt: say`Move them to this computer`,
+  adoptHelp: say`Do this when it is this computer's earlier name, or that computer is gone.`,
+  more: rest => say`Show more (${rest} left)`,
 };
 
 const Chevron = ({ open }) => (
@@ -68,7 +69,7 @@ function RunBar({ run, autonomy, actions }) {
           <KeepRunning run={project} />
         </div>
         {run.githubStop ? <div className="task-run__note"><span className="task-run__waits" role="status" data-role="github-stop" data-stopped="">{run.githubStop}.</span>
-          <button type="button" className="task-link" data-action="github-stop" onClick={actions.openChat}>See why in the PM's chat</button></div> : null}
+          <button type="button" className="task-link" data-action="github-stop" onClick={actions.openChat}>{say`See why in the PM's chat`}</button></div> : null}
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">
@@ -137,7 +138,7 @@ const Row = memo(function Row({ row, current, actions }) {
     <div className="knowledge-row" role="listitem" data-issue-number={row.number} data-group={row.group} data-selected={current || undefined}>
       {row.selectable ? (
         <label className="task-pick"><input type="checkbox" data-action="queue-select" checked={row.checked} onChange={() => actions.pick(row.number)}
-          aria-label={`Select task #${row.number}`} /></label>
+          aria-label={say`Select task #${row.number}`} /></label>
       ) : null}
       <button type="button" className="knowledge-row-select" title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
         <TaskMark state={row.mark} />
@@ -178,7 +179,7 @@ function Section({ section, selected, scene, onPress, actions }) {
         {section.progress ? (
           <>
             <span className="task-tally">{section.progress.total ? <><ProgressRing percent={section.progress.percent} />
-              <span><RollingNumber value={section.progress.done} />{` of ${section.progress.total} tasks finished`}</span></> : "No tasks yet"}</span>
+              <span><RollingNumber value={section.progress.done} />{` of ${section.progress.total} tasks finished`}</span></> : say`No tasks yet`}</span>
             <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
@@ -306,7 +307,7 @@ function Asked({ asked, actions }) {
 
 function SelectionBar({ selection, actions }) {
   return (
-    <div className="issue-bulk-bar" role="toolbar" aria-label="Selected tasks">
+    <div className="issue-bulk-bar" role="toolbar" aria-label={say`Selected tasks`}>
       <b className="issue-bulk-count">{COPY.selected(selection.count)}</b>
       {selection.actions.map(action => (
         <button key={action.id} type="button" className="wizard-button is-compact" data-action={action.id} disabled={!action.enabled}
@@ -382,7 +383,7 @@ function List({ view: now, selected, actions }) {
       <LooseWork loose={view.loose} actions={actions} />
       {view.asked ? <Asked asked={view.asked} actions={actions} /> : null}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
-        <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>What is sent</button></p> : null}
+        <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>{say`What is sent`}</button></p> : null}
     </>
   );
 }

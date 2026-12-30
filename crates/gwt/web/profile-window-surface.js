@@ -8,9 +8,10 @@
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 import { createUiStateStore } from "/ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "/react/islands.js";
+import { say } from "./say.js";
 
 const PROFILE_ENV_KEY_TAKEN =
-  "Another variable in this set already has this name. Choose a different name.";
+  say`Another variable in this set already has this name. Choose a different name.`;
 
 const NO_ROWS = Object.freeze({ variables: [], notPassed: [], computer: [] });
 const EMPTY = Object.freeze({
@@ -266,7 +267,7 @@ export function createProfileWindowSurface({ send, confirm, focusWindowLocally, 
     const set = readProfileState(windowId).snapshot?.profiles?.find(profile => profile.name === name);
     const known = set?.assigned_projects || [], others = (set?.assigned_project_count || 0) - known.length;
     const users = known.length ? ` (${known.join(", ")}${others > 0 ? ` and ${others} more` : ""})` : "";
-    if (!await confirm(`Delete "${name}"?\nProjects that use it${users} will have no set assigned. Its values are gone too.`, { title: "Delete this set", action: "Delete" })) {
+    if (!await confirm(say`Delete "${name}"?\nProjects that use it${users} will have no set assigned. Its values are gone too.`, { title: say`Delete this set`, action: say`Delete` })) {
       return;
     }
     if (name === readProfileState(windowId).selectedProfile) clearSaveTimer(windowId);

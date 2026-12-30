@@ -1,4 +1,5 @@
 import { formatClockTime } from "./time-format.js";
+import { say } from "./say.js";
 
 // Why a project's PM does not answer (pm-conversation-home FR-040, FR-042):
 // one line at the end of its chat with what puts it right, and a few words
@@ -8,57 +9,57 @@ import { formatClockTime } from "./time-format.js";
 
 const COPY = {
   limit: {
-    title: until => `The PM is at its usage limit. It answers ${until}`,
+    title: until => say`The PM is at its usage limit. It answers ${until}`,
     text: "What you send is kept, and it reads it then, in the order you wrote it. Tasks at the same limit wait too; the others go on.",
-    hint: until => `You can send now. The PM reads it ${until}.`,
-    held: until => `Kept. The PM reads it ${until}.`,
+    hint: until => say`You can send now. The PM reads it ${until}.`,
+    held: until => say`Kept. The PM reads it ${until}.`,
   },
-  starting: { hint: "The PM is starting. You can send in a moment." },
+  starting: { hint: say`The PM is starting. You can send in a moment.` },
   stopped: {
-    title: "The PM is not running",
-    text: "Nobody reads what you write here until it runs. The running tasks go on.",
-    failed: "The PM could not start",
-    hint: "The PM is not running, so nothing can be sent.",
+    title: say`The PM is not running`,
+    text: say`Nobody reads what you write here until it runs. The running tasks go on.`,
+    failed: say`The PM could not start`,
+    hint: say`The PM is not running, so nothing can be sent.`,
   },
   asking: {
-    title: "The PM waits for your answer in its terminal",
-    text: "It asks for something that has to be answered there.",
-    detail: detail => `It says: ${detail}`,
-    hint: "The PM waits in its terminal. What you send now goes to what it asks there.",
+    title: say`The PM waits for your answer in its terminal`,
+    text: say`It asks for something that has to be answered there.`,
+    detail: detail => say`It says: ${detail}`,
+    hint: say`The PM waits in its terminal. What you send now goes to what it asks there.`,
   },
   signedOut: {
-    title: tool => `The PM is signed out of ${tool}`,
-    text: "Sign in again, then send a message here, and the PM goes on.",
-    hint: "The PM is signed out. Sign in again before you send.",
+    title: tool => say`The PM is signed out of ${tool}`,
+    text: say`Sign in again, then send a message here, and the PM goes on.`,
+    hint: say`The PM is signed out. Sign in again before you send.`,
   },
   noAccount: {
-    title: "The PM has no account it can go on with",
+    title: say`The PM has no account it can go on with`,
     text: detail => `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`,
-    hint: "You can send now. It is kept until the PM goes on.",
-    held: "Kept. The PM reads it once it goes on.",
+    hint: say`You can send now. It is kept until the PM goes on.`,
+    held: say`Kept. The PM reads it once it goes on.`,
   },
   overall: {
-    title: "The overall Project Manager is not running",
-    failed: "The overall Project Manager could not start",
-    text: "What you send is kept, and it reads it once it runs. The PM of each project goes on.",
-    asking: "The overall Project Manager waits for an answer in its terminal",
-    askingText: "Start it again to go on.",
-    noAccount: "The overall Project Manager has no account it can go on with",
-    hint: "You can send now. It is kept until the overall Project Manager runs.",
+    title: say`The overall Project Manager is not running`,
+    failed: say`The overall Project Manager could not start`,
+    text: say`What you send is kept, and it reads it once it runs. The PM of each project goes on.`,
+    asking: say`The overall Project Manager waits for an answer in its terminal`,
+    askingText: say`Start it again to go on.`,
+    noAccount: say`The overall Project Manager has no account it can go on with`,
+    hint: say`You can send now. It is kept until the overall Project Manager runs.`,
   },
-  heldNext: "Kept. The PM reads it next.",
-  asked: "Starting…",
+  heldNext: say`Kept. The PM reads it next.`,
+  asked: say`Starting…`,
 };
 
 const ACTIONS = {
-  start: { id: "pm-start", label: "Start the PM" },
-  again: { id: "pm-start", label: "Try again" },
-  settings: { id: "pm-settings", label: "Open PM settings" },
-  accounts: { id: "pm-accounts", label: "Open accounts" },
-  terminal: { id: "pm-terminal", label: "Open its terminal" },
-  startAgain: { id: "overall-start", label: "Start again" },
-  startOver: { id: "overall-start-over", label: "Start a new conversation" },
-  project: { id: "open-project", label: "Open the project" },
+  start: { id: "pm-start", label: say`Start the PM` },
+  again: { id: "pm-start", label: say`Try again` },
+  settings: { id: "pm-settings", label: say`Open PM settings` },
+  accounts: { id: "pm-accounts", label: say`Open accounts` },
+  terminal: { id: "pm-terminal", label: say`Open its terminal` },
+  startAgain: { id: "overall-start", label: say`Start again` },
+  startOver: { id: "overall-start-over", label: say`Start a new conversation` },
+  project: { id: "open-project", label: say`Open the project` },
 };
 
 const whenBack = limit => (limit.returns_at ? formatClockTime(limit.returns_at).text : "when the limit resets");
@@ -122,6 +123,6 @@ export function overallNotice({ pm_limit: limit, pm_hold: hold }, start = null) 
 
 function overallLimitNotice(limit) {
   const until = whenBack(limit);
-  return { notice: { id: "pm", tone: "wait", title: `The overall Project Manager is at its usage limit. It answers ${until}`,
+  return { notice: { id: "pm", tone: "wait", title: say`The overall Project Manager is at its usage limit. It answers ${until}`,
     text: COPY.limit.text, steps: [], actions: [] }, hint: COPY.limit.hint(until) };
 }

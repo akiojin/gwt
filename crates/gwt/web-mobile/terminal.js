@@ -8,6 +8,7 @@ import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
+import { say } from "./say.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
 /// here would push the first lines out of view.
@@ -32,7 +33,7 @@ const KEYS = [
   ["↑", "\x1b[A"],
   ["↓", "\x1b[B"],
   ["Enter", "\r"],
-  ["Ctrl C", "\x03"],
+  [say`Ctrl C`, "\x03"],
 ];
 
 /// A program asks its terminal about itself, and gwt on the computer answers.
@@ -81,7 +82,7 @@ export class TerminalScreen {
     // The computer is away: what is pressed waits for it.
     this.away = false;
     /// For the head of the page, which names the computer and the project.
-    this.choose = element("select", { ariaLabel: "Terminal" });
+    this.choose = element("select", { ariaLabel: say`Terminal` });
     this.choose.onchange = () => {
       this.pick(this.choose.value);
       this.use();
@@ -94,8 +95,8 @@ export class TerminalScreen {
     };
     this.line = element("textarea", {
       rows: 1,
-      placeholder: "Type here",
-      ariaLabel: "Text to send",
+      placeholder: say`Type here`,
+      ariaLabel: say`Text to send`,
       autocapitalize: "off",
       autocomplete: "off",
       spellcheck: false,
@@ -109,7 +110,7 @@ export class TerminalScreen {
       this.keep();
       this.kept.lines.set(this.shown, this.line.value);
     };
-    const send = element("button", { className: "primary", type: "submit" }, "Send");
+    const send = element("button", { className: "primary", type: "submit" }, say`Send`);
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
@@ -340,7 +341,7 @@ export class TerminalScreen {
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
     this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
-    if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+    if (!latest) this.note(say`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
   }
 
   /// The person's own choice. It stays, also while it has nothing to show.
