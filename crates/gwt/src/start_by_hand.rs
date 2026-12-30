@@ -58,7 +58,7 @@ impl StartByHandAsk {
 }
 
 /// A short name for work that belongs to no task: the first line of what a
-/// person asked for (launch-wizard FR-197). An agent cannot name it, because
+/// person asked for (launch-wizard FR-198). An agent cannot name it, because
 /// gwt keeps no record of such work that an agent may write to.
 pub(crate) fn work_name(request: &str) -> Option<String> {
     const LONGEST: usize = 60;

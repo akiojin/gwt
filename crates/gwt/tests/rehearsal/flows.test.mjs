@@ -330,7 +330,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("five agents", () => starts().length >= 5, 120_000);
       for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
     });
-    // launch-wizard FR-197: without an Issue, the request is what names it.
+    // launch-wizard FR-198: without an Issue, the request is what names it.
     await step("each has the name of what the person asked for", () => rig.until("five names", () =>
       Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {

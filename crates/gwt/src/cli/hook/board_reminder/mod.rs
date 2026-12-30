@@ -822,7 +822,7 @@ pub fn compute_plan(
     // so the PM gets its own reminder rather than a settlement notice.
     let is_resident_pm =
         crate::cli::hook::is_resident_pm_session(&session.worktree_path, Some(&session.id));
-    // launch-wizard FR-197: the Host keeps no record that this one may write.
+    // launch-wizard FR-198: the Host keeps no record that this one may write.
     let has_no_record = works_without_a_record(session);
     let emit_work_state_reminders =
         !suppress_work_state_reminders && !is_resident_pm && !has_no_record;
@@ -2757,7 +2757,7 @@ mod tests {
         assert_eq!(plan.next_reminders.last_injected_at, Some(now));
     }
 
-    /// launch-wizard FR-197: the Host refuses these writes without an Issue, so
+    /// launch-wizard FR-198: the Host refuses these writes without an Issue, so
     /// nothing asks for them.
     #[test]
     fn work_without_an_issue_is_not_asked_for_what_the_host_refuses() {
