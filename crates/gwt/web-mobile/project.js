@@ -3,6 +3,7 @@
 // PC sends one `mobile_project` view and carries out every ask. This only draws
 // it and never decides what may be asked.
 
+import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
 
 const TABS = [
@@ -209,7 +210,14 @@ export class ProjectScreen {
   open(key, shown = key) {
     const again = this.node.dataset.screen === key;
     this.mark(key);
-    for (const [name, pane] of Object.entries(this.panes)) pane.hidden = name !== shown;
+    for (const [name, pane] of Object.entries(this.panes)) {
+      if (name !== shown) endConversion(pane);
+      pane.hidden = name !== shown;
+    }
+    // Nobody writes in a question that is out of sight, so new ones wait no more.
+    // Beside other computers the questions are not in here.
+    if (shown !== "questions" && this.panes.questions.contains(this.questions)) this.composing = false;
+    if (this.view && this.missed) this.drawQuestions();
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
     if (key === "tasks") this.openTasks?.(again);
@@ -336,6 +344,7 @@ export class ProjectScreen {
     if (this.busy.has(name)) return;
     this.busy.add(name);
     // The person's own press shows at once.
+    for (const part of [this.message, this.questions]) endConversion(part);
     this.composing = false;
     this.note(name);
     this.redraw();
@@ -461,6 +470,7 @@ export class ProjectScreen {
   }
 
   write(id) {
+    endConversion(this.questions);
     this.composing = false;
     this.kept.answers.set(id, "");
     this.drawQuestions();
