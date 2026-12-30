@@ -43,6 +43,7 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+mod rule_gate;
 pub use mobile::MobileCommand;
 pub use {
     feedback::user_report,

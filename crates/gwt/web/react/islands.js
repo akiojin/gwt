@@ -1233,6 +1233,45 @@ function RollingNumber({ value }) {
 }
 });
 
+define("src/components/RuleMark.jsx", (module, require) => {
+var RuleMark_exports = {};
+__export(RuleMark_exports, {
+  RULE_KINDS: () => RULE_KINDS,
+  RULE_WORDS: () => RULE_WORDS,
+  RuleMark: () => RuleMark,
+  RuleStops: () => RuleStops
+});
+module.exports = __toCommonJS(RuleMark_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+const line = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round" };
+const SHAPES = {
+  never: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { ...line, cx: "8", cy: "8", r: "6" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { ...line, d: "M3.8 3.8l8.4 8.4" })
+  ] }),
+  ask_first: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { ...line, d: "M8 2.4c3.4 0 6 2.2 6 5.1s-2.6 5.1-6 5.1c-.7 0-1.4-.1-2-.3L2.9 13.6l.9-2.6C2.7 10.1 2 8.9 2 7.5c0-2.9 2.6-5.1 6-5.1z" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { ...line, d: "M8 5.2v2.9m0 1.8v.1" })
+  ] }),
+  go_ahead: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { ...line, d: "M3 4l4 4-4 4m5.5-8l4 4-4 4" })
+};
+const RULE_KINDS = ["never", "ask_first", "go_ahead"];
+const RULE_WORDS = {
+  never: { title: "Never", says: "AI does not do these, and looks for no way around them." },
+  ask_first: { title: "Ask first", says: "AI leaves the step undone until you answer." },
+  go_ahead: { title: "Go ahead", says: "AI does these without asking and tells you afterwards. Never, Ask first and what gwt itself asks you to approve win over it." }
+};
+function RuleMark({ kind }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rule-mark", "data-rule": kind, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: SHAPES[kind] }) });
+}
+function RuleStops({ words, freed = false }) {
+  return words.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "rule-stops", children: [
+    freed ? "gwt no longer stops AI before it can: " : "gwt stops AI before it can: ",
+    words.join(", ")
+  ] }) : null;
+}
+});
+
 define("src/components/SessionFacts.jsx", (module, require) => {
 var SessionFacts_exports = {};
 __export(SessionFacts_exports, {
@@ -11255,6 +11294,7 @@ module.exports = __toCommonJS(NeedsYou_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
+var import_RuleMark = require("src/components/RuleMark.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
@@ -11299,6 +11339,9 @@ const COPY = {
   where: "Where",
   when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
+  whereBothFit: "Where both fit",
+  holdsFor: "Holds for",
+  youSaid: "You said",
   openTask: (number) => `Open task #${number}`
 };
 const SHOWN_CHANGES = 3;
@@ -11339,6 +11382,23 @@ function Changes({ changes: { list, place }, all }) {
     ] }) : null
   ] }, id));
 }
+const RuleLine = ({ rule: { kind, text }, gone = false }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "rule-line", "data-rule": kind, "data-gone": gone || void 0, children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleMark, { kind }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: import_RuleMark.RULE_WORDS[kind].title }),
+    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("s", { children: text }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: text })
+  ] })
+] });
+function RuleAsked({ rule: { old, now, ends, stops, freed, beside, holdsFor, said } }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "rule-asked", "data-rule-asked": now.kind, children: [
+    old ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleLine, { rule: old, gone: true }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleLine, { rule: now, gone: ends }),
+    ends ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "rule-asked__says", children: import_RuleMark.RULE_WORDS[now.kind].says }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: stops }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: freed, freed: true }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: [...beside ? [{ label: COPY.whereBothFit, value: beside }] : [], { label: COPY.holdsFor, value: holdsFor }, { label: COPY.youSaid, value: said }] })
+  ] });
+}
 function Head({ row, mark, note, actions }) {
   const inside = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     mark,
@@ -11368,6 +11428,7 @@ function Answer({ card, busy, onAsk, actions }) {
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-card__body", children: [
     card.deferred && !card.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "need-pill", children: COPY.deferred }) : null,
+    card.rule ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleAsked, { rule: card.rule }) : null,
     card.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: card.lead }) : null,
     card.changes?.times > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: COPY.times(card.changes.times) }) : null,
     card.changes ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { changes: card.changes, all: open }) : null,
@@ -16747,6 +16808,198 @@ function RouteNotFound({ homeHref, chooseHref, folder = null, ...ways }) {
 }
 });
 
+define("src/surfaces/Rules.jsx", (module, require) => {
+var Rules_exports = {};
+__export(Rules_exports, {
+  Rules: () => Rules
+});
+module.exports = __toCommonJS(Rules_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_RuleMark = require("src/components/RuleMark.jsx");
+var import_SettingsRow = require("src/components/SettingsRow.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
+const LONGEST = 300;
+const CHOICES = import_RuleMark.RULE_KINDS.map((kind) => [kind, import_RuleMark.RULE_WORDS[kind].title]);
+const EXAMPLES = {
+  never: "For example: push to main without a pull request",
+  ask_first: "For example: anything that costs money, is published or cannot be undone",
+  go_ahead: "For example: fixes that pass every check"
+};
+const day = (value) => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+function RuleForm({ kind: first, text: before = "", stops = [], label, submit, busy, disabled, onSubmit, onCancel, clear }) {
+  const [kind, setKind] = (0, import_react.useState)(first);
+  const [text, setText] = (0, import_react.useState)(before);
+  const [held, setHeld] = (0, import_react.useState)(() => stops.map((stop) => stop.operation));
+  (0, import_react.useEffect)(() => {
+    if (clear) setText("");
+  }, [clear]);
+  const holds = kind !== "go_ahead";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "rule-form", onSubmit: (event) => {
+    event.preventDefault();
+    if (!text.trim() || busy) return;
+    onSubmit({ text: text.replace(/\s+/g, " ").trim(), rule: kind, stops: holds ? held : [] });
+  }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSegment, { label: "What kind of rule", choices: CHOICES, value: kind, disabled, onChoose: setKind }),
+    onCancel && kind === first ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: import_RuleMark.RULE_WORDS[kind].says }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "textarea",
+      {
+        className: "settings-input",
+        rows: 2,
+        maxLength: LONGEST,
+        value: text,
+        disabled,
+        "aria-label": label,
+        autoFocus: Boolean(onCancel),
+        placeholder: EXAMPLES[kind],
+        onChange: (event) => setText(event.target.value)
+      }
+    ),
+    holds && stops.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "rule-form__stops", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: "gwt stops AI before it can" }),
+      stops.map((stop) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          "input",
+          {
+            type: "checkbox",
+            className: "settings-checkbox",
+            checked: held.includes(stop.operation),
+            onChange: (event) => setHeld(event.target.checked ? [...held, stop.operation] : held.filter((one) => one !== stop.operation))
+          }
+        ),
+        " ",
+        stop.words
+      ] }, stop.operation))
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-link-row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: disabled || busy || !text.trim(), children: busy ? submit.busy : submit.label }),
+      onCancel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: onCancel, children: "Cancel" }) : null
+    ] })
+  ] });
+}
+function useSaved(state, action, done) {
+  const saving = (0, import_react.useRef)(false);
+  const { pending, error } = state;
+  (0, import_react.useEffect)(() => {
+    if (saving.current && pending !== action) {
+      saving.current = false;
+      if (!error) done();
+    }
+  }, [pending, error]);
+  return () => {
+    saving.current = true;
+  };
+}
+function Rule({ scope, item, state, actions }) {
+  const [changing, setChanging] = (0, import_react.useState)(false);
+  const save = useSaved(state, "change_rule", () => setChanging(false));
+  const busy = Boolean(state.pending);
+  if (changing) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "rule-edit", "data-rule-id": item.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    RuleForm,
+    {
+      kind: item.rule,
+      text: item.text,
+      stops: item.stops,
+      label: `Change: ${item.text}`,
+      submit: { label: "Save", busy: "Saving…" },
+      busy,
+      onCancel: () => setChanging(false),
+      onSubmit: (change) => {
+        save();
+        actions.changeRule(scope, item.id, change);
+      }
+    }
+  ) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: item.text,
+      help: `${item.in_settings ? "Added" : "You approved it on"} ${day(item.added_at)}`,
+      "data-rule-id": item.id,
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: (item.stops ?? []).map((stop) => stop.words) }),
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", disabled: busy, "aria-label": `Change: ${item.text}`, onClick: () => setChanging(true), children: "Change" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", disabled: busy, "aria-label": `Remove: ${item.text}`, onClick: () => actions.removeRule(scope, item.id), children: "Remove" })
+      ]
+    }
+  );
+}
+function Add({ scope, state, disabled, actions }) {
+  const [added, setAdded] = (0, import_react.useState)(0);
+  const save = useSaved(state, "add_rule", () => setAdded((count) => count + 1));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "rule-add", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    RuleForm,
+    {
+      kind: "ask_first",
+      label: "New rule",
+      submit: { label: "Add rule", busy: state.pending === "add_rule" ? "Adding…" : "Add rule" },
+      busy: Boolean(state.pending),
+      disabled,
+      clear: added,
+      onSubmit: ({ text, rule }) => {
+        save();
+        actions.addRule(scope, text, rule);
+      }
+    }
+  ) });
+}
+function Unread({ list, busy, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask rule-unread", role: "alert", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: list.missing ? "The record of your rules and standing instructions is missing." : "gwt cannot read the record of your rules and standing instructions." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+      list.missing ? "There were rules in it." : null,
+      " Until gwt can read it, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the earlier rules and instructions is in use then, so add them again.",
+      list.missing ? null : " The old file stays next to it."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: list.file }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-link-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: busy, onClick: () => actions.startAnew(list.scope), children: "Start a new record" }) })
+  ] });
+}
+const PutAside = ({ list }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "rule-aside", "data-rules-aside": list.scope, children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `You started a new record${list.scope === "every_project" ? " for every project" : ""}. The rules and instructions from before are not in use until you add them again. The old record is in this file, and this note goes when the file does.` }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: list.put_aside }) })
+] });
+function Rules({ state, scope, items, error, actions, openOther }) {
+  const project = scope === "project";
+  const unread = (state.view?.lists ?? []).filter((list) => list.unreadable && list.scope !== "overall_pm");
+  const lost = unread.some((list) => list.scope === scope);
+  const aside = (state.view?.lists ?? []).filter((list) => list.put_aside && !list.unreadable && list.scope === scope);
+  const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).filter((item) => item.rule).length : 0;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-rules": scope, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Rules" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+        project ? "What AI may do in this project." : "What AI may do in every project.",
+        " The PM and the agents follow it from their next step on. Tell the PM a rule, and it asks you here in gwt to approve it.",
+        project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          " ",
+          others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openOther, children: "gwt settings" }),
+          "."
+        ] }) : null
+      ] }),
+      unread.map((list) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unread, { list, busy: Boolean(state.pending), actions }, list.scope)),
+      aside.map((list) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PutAside, { list }, list.scope)),
+      import_RuleMark.RULE_KINDS.map((kind) => {
+        const rows = items.filter(({ item }) => item.rule === kind);
+        return rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "rule-group", "data-rule-group": kind, "aria-label": import_RuleMark.RULE_WORDS[kind].title, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleMark, { kind }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: import_RuleMark.RULE_WORDS[kind].title }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: import_RuleMark.RULE_WORDS[kind].says })
+          ] }),
+          rows.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rule, { ...entry, state, actions }, entry.item.id))
+        ] }, kind) : null;
+      }),
+      state.view && !items.length && !lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Add, { scope, state, disabled: !state.view || lost, actions }),
+      error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: error }) : null
+    ] })
+  ] });
+}
+});
+
 define("src/surfaces/SearchWindow.jsx", (module, require) => {
 var SearchWindow_exports = {};
 __export(SearchWindow_exports, {
@@ -18379,6 +18632,7 @@ var import_react = require("react");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_Rules = require("src/surfaces/Rules.jsx");
 const selectState = (state) => state;
 const LONGEST = 1e3;
 const day = (value) => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -18455,27 +18709,47 @@ function StandingInstructions({ store, actions, project = false, openOther }) {
   const state = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   const scope = project ? "project" : "every_project";
   const lists = state.view?.lists.filter((list) => list.scope === "project" === project) ?? [];
-  const items = lists.flatMap((list) => list.items.map((item) => ({ scope: list.scope, item }))).sort((left, right) => right.item.added_at.localeCompare(left.item.added_at));
+  const all = lists.flatMap((list) => list.items.map((item) => ({ scope: list.scope, item }))).sort((left, right) => right.item.added_at.localeCompare(left.item.added_at));
+  const items = all.filter(({ item }) => !item.rule);
   const lost = lists.some((list) => list.unreadable);
-  const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).length : 0;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-standing-instructions": scope, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Standing instructions" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
-        project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on.",
-        project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-          " ",
-          others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in ",
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openOther, children: "gwt settings" }),
-          "."
-        ] }) : null
-      ] }),
-      state.view ? null : state.error ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading them…" }),
-      lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", className: "settings-help settings-row-attention", children: "The record of the instructions could not be read. Nothing is changed until it can." }) : null,
-      items.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Instruction, { ...entry, busy: Boolean(state.pending), actions }, entry.item.id)),
-      state.view && !items.length && !lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet. What you tell the PM to always do shows up here too." }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Add, { scope, state, disabled: !state.view || lost, actions }),
-      state.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: state.error }) : null
+  const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).filter((item) => !item.rule).length : 0;
+  const [pressed, setPressed] = (0, import_react.useState)("instructions");
+  const from = (card, does) => (...args) => {
+    setPressed(card);
+    does(...args);
+  };
+  const { add, withdraw, addRule, changeRule, startAnew } = actions;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_Rules.Rules,
+      {
+        state,
+        scope,
+        items: all.filter(({ item }) => item.rule),
+        error: pressed === "rules" ? state.error : "",
+        openOther,
+        actions: { addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-standing-instructions": scope, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Standing instructions" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+          project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on.",
+          project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            " ",
+            others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in ",
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openOther, children: "gwt settings" }),
+            "."
+          ] }) : null
+        ] }),
+        state.view ? null : state.error ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Reading them…" }),
+        lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "alert", className: "settings-help settings-row-attention", children: "The record of the instructions could not be read. Nothing is changed until it can." }) : null,
+        items.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Instruction, { ...entry, busy: Boolean(state.pending), actions: { withdraw: from("instructions", withdraw) } }, entry.item.id)),
+        state.view && !items.length && !lost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet. What you tell the PM to always do shows up here too." }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Add, { scope, state, disabled: !state.view || lost, actions: { add: from("instructions", add) } }),
+        state.error && pressed === "instructions" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: state.error }) : null
+      ] })
     ] })
   ] });
 }

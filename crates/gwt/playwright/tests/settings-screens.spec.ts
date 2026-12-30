@@ -83,7 +83,10 @@ test.describe("Machine settings", () => {
       const standing = (scope: string, items: any[]) => ({ scope, items });
       const said = (id: string, text: string, more = {}) => ({ id, text, added_at: "2026-12-25T01:00:00Z", in_settings: false, ...more });
       const instructions: any = [
-        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true })]),
+        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true }),
+          said("r1", "Anything that costs money, is published or cannot be undone", { rule: "ask_first" }),
+          said("r2", "Close a pull request that somebody else opened", { rule: "never", stops: [{ operation: "pr.close", words: "close a pull request" }] }),
+          said("r3", "Everything else", { rule: "go_ahead", in_settings: true })]),
         standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
         standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
       ];
@@ -124,9 +127,11 @@ test.describe("Machine settings", () => {
             { project_key: "00000000000000dd", name: "Docs", state: "blocked", detail: "the saved conversation cannot be resumed",
               next_step: "Use Restart Project Manager in Settings, under PM, to retry." },
           ] }),
-        standing_instructions: ({ request_id, action, scope, text, id }) => {
+        standing_instructions: ({ request_id, action, scope, text, id, rule }) => {
           const list = instructions.find((one: any) => one.scope === scope);
           if (action === "add") list.items.unshift(said(`s${list.items.length + 10}`, text, { in_settings: true }));
+          if (action === "add_rule") list.items.unshift(said(`r${list.items.length + 10}`, text, { in_settings: true, rule }));
+          if (action === "change_rule") Object.assign(list.items.find((one: any) => one.id === id), { id: `${id}-new`, text, rule, stops: [], in_settings: true });
           if (action === "withdraw") list.items = list.items.filter((one: any) => one.id !== id);
           return { kind: "standing_instructions", request_id, lists: structuredClone(instructions) };
         },
@@ -602,6 +607,38 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
     await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
     await expect(own).toContainText("None yet");
+  });
+
+  // settings-and-profiles FR-047.
+  test("the rules for what AI may do are added, changed and removed on the PM tab", async ({ page }, info) => {
+    await openSettingsTab(page, "pm");
+    const rules = page.locator('[data-rules="every_project"]');
+    const group = (kind: string) => rules.locator(`[data-rule-group="${kind}"]`);
+    await expect(group("never")).toContainText("gwt stops AI before it can: close a pull request");
+    await expect(rules).not.toContainText("Report in Japanese.");
+    await rules.getByRole("button", { name: "Change: Close a pull request that somebody else opened", exact: true }).click();
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rules.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `the rules fit at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-pm-rules-${width}.png`) });
+    }
+    const form = rules.locator(".rule-edit");
+    await expect(form.getByRole("checkbox")).toBeChecked();
+    await form.getByRole("button", { name: "Ask first", exact: true }).click();
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(group("never")).toHaveCount(0);
+    await expect(group("ask_first")).toContainText("Close a pull request that somebody else opened");
+    await rules.getByLabel("New rule").fill("Push to main");
+    await rules.locator(".rule-add").getByRole("button", { name: "Never", exact: true }).click();
+    await rules.getByRole("button", { name: "Add rule", exact: true }).click();
+    await expect(group("never")).toContainText("Push to main");
+    await expect(rules.getByLabel("New rule")).toHaveValue("");
+    await rules.getByRole("button", { name: "Remove: Push to main", exact: true }).click();
+    await expect(group("never")).toHaveCount(0);
+
+    await openSettingsTab(page, "issues");
+    await expect(page.locator('[data-rules="project"]')).toContainText("3 more for every project are in gwt settings");
   });
 
   // docker-devcontainer-ui AC-031, AC-032.

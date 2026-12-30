@@ -61,20 +61,39 @@ function changesOf(item) {
   };
 }
 
+const RULE_ASKS = { add: "Add this rule?", change: "Change this rule?", end: "Remove this rule?" };
+const HOLDS_FOR = { project: "The PM and the agents of this project", every_project: "The PMs and agents of every project" };
+
+// A rule about what AI may do, with the one it takes the place of. gwt's own
+// words for what it holds back come with the card's rows.
+function ruleOf({ rule: asked, changed }) {
+  if (!asked) return null;
+  const old = asked.replaces?.rule ?? null, now = asked.rule ?? null;
+  const row = name => (changed?.changes[0]?.rows ?? []).find(({ label }) => label === name)?.after;
+  const held = row("gwt stops AI before it can"), freed = row("gwt no longer stops AI before it can");
+  return {
+    asks: RULE_ASKS[now ? (old ? "change" : "add") : "end"],
+    old: now && old ? { kind: old.kind, text: old.text } : null,
+    now: { kind: (now ?? old).kind, text: (now ?? old).text }, ends: !now,
+    stops: now && held ? [held] : [], freed: freed ? [freed] : [], beside: row("Where both fit"), holdsFor: HOLDS_FOR[asked.scope], said: asked.original,
+  };
+}
+
 export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
-  const changes = changesOf(item);
+  const rule = ruleOf(item);
+  const changes = rule ? null : changesOf(item);
   const happened = !changes && item.result && item.result !== item.question ? item.result : null;
-  const lead = changes ? changes.lead : item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
+  const lead = rule ? "" : changes ? changes.lead : item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
   return {
-    id, issue, project, projectKey, question: item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
-    kind: changed ? "Changed first" : item.confirms ? "Approval" : "Decision",
+    id, issue, project, projectKey, rule, question: rule ? rule.asks : item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
+    kind: changed ? "Changed first" : item.confirms ? "Approval" : rule ? "Rule" : "Decision",
     changed, changes,
     balance: facts(balanceOf(item)),
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([
       ...[earlierFact(item)].filter(Boolean),
-      ["What happened", happened === lead ? null : happened],
+      ["What happened", rule || happened === lead ? null : happened],
       ...(changes ? [changes.record] : []),
       ["Recommended", recommendation(item)],
       ["Impact", item.impact],

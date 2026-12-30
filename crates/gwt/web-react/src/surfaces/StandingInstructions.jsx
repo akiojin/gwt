@@ -1,9 +1,11 @@
-// What the Project Managers always follow (settings-and-profiles FR-040): for
-// every project in gwt settings, for one project in its own settings.
+// What the Project Managers always follow, under the rules for all of AI
+// (settings-and-profiles FR-040): for every project in gwt settings, for one
+// project in its own settings.
 import { useEffect, useRef, useState } from "react";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { Rules } from "./Rules.jsx";
 
 const selectState = state => state;
 const LONGEST = 1000;
@@ -59,11 +61,19 @@ export function StandingInstructions({ store, actions, project = false, openOthe
   const state = useStoreSelector(store, selectState);
   const scope = project ? "project" : "every_project";
   const lists = state.view?.lists.filter(list => (list.scope === "project") === project) ?? [];
-  const items = lists.flatMap(list => list.items.map(item => ({ scope: list.scope, item })))
+  const all = lists.flatMap(list => list.items.map(item => ({ scope: list.scope, item })))
     .sort((left, right) => right.item.added_at.localeCompare(left.item.added_at));
+  const items = all.filter(({ item }) => !item.rule);
   const lost = lists.some(list => list.unreadable);
-  const others = project ? (state.view?.lists ?? []).filter(list => list.scope !== "project").flatMap(list => list.items).length : 0;
-  return <div data-standing-instructions={scope}>
+  const others = project ? (state.view?.lists ?? []).filter(list => list.scope !== "project").flatMap(list => list.items).filter(item => !item.rule).length : 0;
+  // A refusal stands in the card of what was pressed.
+  const [pressed, setPressed] = useState("instructions");
+  const from = (card, does) => (...args) => { setPressed(card); does(...args); };
+  const { add, withdraw, addRule, changeRule, startAnew } = actions;
+  return <>
+  <Rules state={state} scope={scope} items={all.filter(({ item }) => item.rule)} error={pressed === "rules" ? state.error : ""} openOther={openOther}
+    actions={{ addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }} />
+  <div data-standing-instructions={scope}>
     <h3 className="settings-card-title">Standing instructions</h3>
     <div className="settings-card">
       <Help>{project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on."}
@@ -71,10 +81,11 @@ export function StandingInstructions({ store, actions, project = false, openOthe
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
       {state.view ? null : state.error ? null : <Help role="status">Reading them…</Help>}
       {lost ? <Help role="alert" className="settings-help settings-row-attention">The record of the instructions could not be read. Nothing is changed until it can.</Help> : null}
-      {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} actions={actions} />)}
+      {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} actions={{ withdraw: from("instructions", withdraw) }} />)}
       {state.view && !items.length && !lost ? <Help>None yet. What you tell the PM to always do shows up here too.</Help> : null}
-      <Add scope={scope} state={state} disabled={!state.view || lost} actions={actions} />
-      {state.error ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}
+      <Add scope={scope} state={state} disabled={!state.view || lost} actions={{ add: from("instructions", add) }} />
+      {state.error && pressed === "instructions" ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}
     </div>
-  </div>;
+  </div>
+  </>;
 }

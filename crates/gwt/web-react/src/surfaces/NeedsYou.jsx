@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
+import { RULE_WORDS, RuleMark, RuleStops } from "../components/RuleMark.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { isComposing, sendsOnEnter } from "../hosts/keys.js";
@@ -48,6 +49,9 @@ const COPY = {
   where: "Where",
   when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
+  whereBothFit: "Where both fit",
+  holdsFor: "Holds for",
+  youSaid: "You said",
   openTask: number => `Open task #${number}`,
 };
 
@@ -81,6 +85,27 @@ function Changes({ changes: { list, place }, all }) {
   ));
 }
 
+const RuleLine = ({ rule: { kind, text }, gone = false }) => (
+  <div className="rule-line" data-rule={kind} data-gone={gone || undefined}>
+    <RuleMark kind={kind} />
+    <p><b>{RULE_WORDS[kind].title}</b>{gone ? <s>{text}</s> : <span>{text}</span>}</p>
+  </div>
+);
+
+// The rule as it will be followed, word for word, and what the user said.
+function RuleAsked({ rule: { old, now, ends, stops, freed, beside, holdsFor, said } }) {
+  return (
+    <div className="rule-asked" data-rule-asked={now.kind}>
+      {old ? <RuleLine rule={old} gone /> : null}
+      <RuleLine rule={now} gone={ends} />
+      {ends ? null : <p className="rule-asked__says">{RULE_WORDS[now.kind].says}</p>}
+      <RuleStops words={stops} />
+      <RuleStops words={freed} freed />
+      <Facts facts={[...(beside ? [{ label: COPY.whereBothFit, value: beside }] : []), { label: COPY.holdsFor, value: holdsFor }, { label: COPY.youSaid, value: said }]} />
+    </div>
+  );
+}
+
 // The line a card or a closed row starts with. It opens the task while there is one.
 function Head({ row, mark, note, actions }) {
   const inside = <>
@@ -108,6 +133,7 @@ export function Answer({ card, busy, onAsk, actions }) {
   return (
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
+      {card.rule ? <RuleAsked rule={card.rule} /> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
       {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}
       {card.changes ? <Changes changes={card.changes} all={open} /> : null}
