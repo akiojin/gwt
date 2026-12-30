@@ -168,14 +168,15 @@ fn frontend_scheduler_events_use_snake_case_wire_shape() {
         }
     ));
 
+    // The settings' own test looks for this text, so that both mean the same.
     let event: FrontendEvent = serde_json::from_str(
-        r#"{"kind":"set_issue_monitor_delivery_limits","merge_wait_minutes":180}"#,
+        r#"{"kind":"set_issue_monitor_delivery_limits","merge_wait_minutes":1440}"#,
     )
     .expect("delivery limits event");
     assert!(matches!(
         event,
         FrontendEvent::SetSchedulerDeliveryLimits { change }
-            if change.merge_wait_minutes == Some(180) && change.fix_rounds.is_none()
+            if change.merge_wait_minutes == Some(1440) && change.fix_rounds.is_none()
     ));
 
     let event: FrontendEvent = serde_json::from_str(
