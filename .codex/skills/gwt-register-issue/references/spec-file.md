@@ -120,20 +120,22 @@ branch, then run it before the push:
 
 ## When two branches changed one spec
 
-Start the merge or the rebase as usual, and where a spec file conflicts, run
-`spec.merge` instead of editing the conflict:
+Take the shared branch in with a merge: a rebase brings the commits one by one,
+and a later one is not told of a number that changed in an earlier one. Where a
+spec file conflicts, run `spec.merge` instead of editing the conflict:
 
 1. Without parameters, and before any other edit of those specs, it writes
-   every spec that both sides changed. What only
-   one side changed is taken, and the versions of this branch go above those
-   of the shared one.
+   every spec that both sides changed. What only one side changed is taken, and
+   the versions of `ours` go above those of `shared`. `sides` tells which commit
+   is which: `shared` is the one that has more of what has landed, so it can be
+   the branch you are on.
 2. An entry that both sides changed is in `left`, with both texts, and its file
    is not written. Read both. Run it again with `spec` and `choices`:
    `{"FR-012":{"text":"<a text that keeps what both mean>"}}`, or `"ours"` or
    `"shared"` when one of them holds what the other says.
-3. `renumbered` names the new rules of this branch whose number the shared
-   branch took. Change the number in the code and texts under `named_in` that
-   mean the rule of this branch.
+3. `renumbered` names the new rules of `ours` whose number `shared` took.
+   Change the number in the code and texts under `named_in` that mean the rule
+   of `ours`; the others may name a rule of another spec.
 4. `git add -A` the spec files and go on with the merge.
 
 ## Headings

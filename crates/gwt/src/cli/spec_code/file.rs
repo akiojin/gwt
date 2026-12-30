@@ -348,6 +348,8 @@ struct Sides {
     base: String,
     ours: String,
     shared: String,
+    /// What Git calls the last two.
+    names: [&'static str; 2],
 }
 
 fn sides(root: &Path) -> Result<Sides, String> {
@@ -359,10 +361,17 @@ fn sides(root: &Path) -> Result<Sides, String> {
     if let Some(shared) = commit("MERGE_HEAD") {
         let base = git(root, &["merge-base", &head, &shared])
             .ok_or("the two branches have no commit in common")?;
+        // A branch that others are brought into may have what landed, and the
+        // one that comes in not: the numbers of that one move then.
+        let (ours, shared, names) = match has_more_that_landed(root, &head, &shared) {
+            true => (shared, head, ["MERGE_HEAD", "HEAD"]),
+            false => (head, shared, ["HEAD", "MERGE_HEAD"]),
+        };
         return Ok(Sides {
             base: base.trim().to_string(),
-            ours: head,
+            ours,
             shared,
+            names,
         });
     }
     // A commit that is put onto the shared branch.
@@ -372,13 +381,30 @@ fn sides(root: &Path) -> Result<Sides, String> {
                 base,
                 ours,
                 shared: head,
+                names: [name, "HEAD"],
             });
         }
     }
     Err("no merge, rebase or cherry-pick is under way here".to_string())
 }
 
-/// The names of the specifications a side changed since the base.
+/// Whether `one` has commits of the shared branch that `other` does not have,
+/// and `other` none that `one` lacks.
+fn has_more_that_landed(root: &Path, one: &str, other: &str) -> bool {
+    let Some(branch) = gwt_git::known_integration_base_branch(root) else {
+        return false;
+    };
+    let landed = |side: &str| {
+        let found = git(root, &["merge-base", side, &format!("origin/{branch}")])?;
+        Some(found.trim().to_string())
+    };
+    landed(one).zip(landed(other)).is_some_and(|(one, other)| {
+        one != other && git(root, &["merge-base", "--is-ancestor", &other, &one]).is_some()
+    })
+}
+
+/// The names of the specifications a side changed since the base, also where
+/// it changed only the binding file of one.
 fn changed(root: &Path, base: &str, side: &str) -> Result<Vec<String>, String> {
     let listed = git(
         root,
@@ -396,8 +422,10 @@ fn changed(root: &Path, base: &str, side: &str) -> Result<Vec<String>, String> {
     .ok_or("git could not compare the two branches")?;
     let mut names: Vec<String> = listed
         .split('\0')
-        .filter(|path| id_of_path(path).is_some())
-        .map(|path| spec_name(path).to_string())
+        .filter_map(|path| match path.strip_suffix(".bind.yaml") {
+            Some(name) => Some(name.to_string()),
+            None => id_of_path(path).map(|_| spec_name(path).to_string()),
+        })
         .collect();
     names.dedup();
     Ok(names)
@@ -438,9 +466,11 @@ fn merge(
             _ => by_hand.push(name),
         }
     }
+    let [ours, shared] = sides.names;
     let mut out = json!({
+        "sides": { "ours": ours, "shared": shared },
         "specs": merged,
-        "next": "Where `left` is not empty, nothing is written: read both sides, and run this again with `spec` and `choices`, as in {\"FR-001\": \"ours\"}, \"shared\", or {\"text\": \"…\"} for a text that keeps what both mean. Where `renumbered` is not empty, change the number in the places of `named_in` that mean the rule of this branch. Then `git add -A` the files.",
+        "next": "Where `left` is not empty, nothing is written: read both sides, and run this again with `spec` and `choices`, as in {\"FR-001\": \"ours\"}, \"shared\", or {\"text\": \"…\"} for a text that keeps what both mean. Where `renumbered` is not empty, change the number in the places of `named_in` that mean the rule of `ours`. Then `git add -A` the files.",
     });
     if !by_hand.is_empty() {
         out["by_hand"] = json!({
@@ -485,7 +515,10 @@ fn merge_one(
     }
     if !result.renumbered.is_empty() {
         out["renumbered"] = json!(result.renumbered);
-        out["named_in"] = json!(named_in(root, sides, &path, result.renumbered.keys()));
+        let mut places = named_in(root, sides, &path, result.renumbered.keys());
+        let own = result.doubtful.iter();
+        places.extend(own.map(|place| format!("{path}: {place}")));
+        out["named_in"] = json!(places);
     }
     Ok(out)
 }
@@ -792,6 +825,71 @@ mod tests {
         assert_eq!(rules[1]["text"], "二を直す。");
     }
 
+    /// A number that has landed keeps its rule, whichever side is checked out:
+    /// the branch that others are brought into may have it already.
+    #[test]
+    fn a_number_that_landed_stays_whichever_side_is_checked_out() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = project(folder.path());
+        git(&root, &["branch", "work"]);
+        let new = json!([{ "section": "機能要件", "text": "先に入った三つ目。" }]);
+        change(&root, "seat", new);
+        commit(&root, "landed first");
+        git(&root, &["remote", "add", "origin", "."]);
+        git(&root, &["fetch", "-q", "origin", "develop"]);
+        git(&root, &["checkout", "-q", "work"]);
+        let new = json!([{ "section": "機能要件", "text": "枝の決まりはこれ。" }]);
+        change(&root, "seat", new);
+        commit(&root, "work");
+        // Several branches are brought together on one that has develop.
+        git(&root, &["checkout", "-qb", "together", "develop"]);
+        std::fs::write(root.join("other.rs"), "\n").unwrap();
+        commit(&root, "another branch");
+        merge_of(&root, "work");
+
+        let done = answer(&root, bring(None, &[])).unwrap();
+        assert_eq!(
+            done["specs"][0]["renumbered"],
+            json!({ "FR-003": "FR-004" })
+        );
+        assert_eq!(
+            done["sides"],
+            json!({ "ours": "MERGE_HEAD", "shared": "HEAD" })
+        );
+        assert_eq!(rule(&root, "FR-003"), "先に入った三つ目。");
+        assert_eq!(rule(&root, "FR-004"), "枝の決まりはこれ。");
+    }
+
+    /// The binding file is a part of a Markdown specification: a branch that
+    /// changed only that is not left out once the other side is JSON.
+    #[test]
+    fn a_binding_alone_goes_into_the_json() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = project(folder.path());
+        let markdown = "---\nid: old\ntitle: 前の形\narea: core\nversion: 1\nrevision: 1\nstatus: current\ndepends_on: []\nissues: []\nsupersedes_issues: []\n---\n\n## 機能要件\n\n- **FR-001**: 一。\n\n## 変更履歴\n\n- v1 r1（2026-12-01）：初版。\n";
+        std::fs::write(root.join("specs/core/old.md"), markdown).unwrap();
+        let bindings = root.join("specs/core/old.bind.yaml");
+        let bind = "spec: old\ncriteria:\n  FR-001:\n    impl:\n      - src/old.rs\n";
+        std::fs::write(&bindings, bind).unwrap();
+        commit(&root, "markdown");
+        git(&root, &["checkout", "-qb", "work"]);
+        std::fs::write(&bindings, format!("{bind}      - src/new.rs\n")).unwrap();
+        commit(&root, "work");
+        git(&root, &["checkout", "-q", "develop"]);
+        let specs = vec!["old".to_string()];
+        answer(&root, SpecFileCommand::Convert { specs }).unwrap();
+        commit(&root, "json");
+        git(&root, &["checkout", "-q", "work"]);
+        begin_merge(&root);
+
+        let done = answer(&root, bring(None, &[])).unwrap();
+        assert_eq!(done["specs"][0]["path"], "specs/core/old.json");
+        assert!(!bindings.exists());
+        let (_, spec) = open(&root, "old").unwrap();
+        let rules = &spec["sections"][0]["entries"];
+        assert_eq!(rules[0]["impl"], json!(["src/old.rs", "src/new.rs"]));
+    }
+
     fn bring(spec: Option<&str>, choices: &[(&str, Choice)]) -> SpecFileCommand {
         SpecFileCommand::Merge {
             spec: spec.map(str::to_string),
@@ -804,8 +902,12 @@ mod tests {
 
     /// Leaves the merge open, as a conflict does.
     fn begin_merge(root: &Path) {
+        merge_of(root, "develop");
+    }
+
+    fn merge_of(root: &Path, branch: &str) {
         gwt_core::process::hidden_command("git")
-            .args(["merge", "--no-commit", "--no-ff", "develop"])
+            .args(["merge", "--no-commit", "--no-ff", branch])
             .current_dir(root)
             .output()
             .expect("git runs");

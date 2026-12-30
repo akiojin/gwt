@@ -44,6 +44,9 @@ pub struct Merged {
     /// New rules of the branch whose number the shared branch took meanwhile,
     /// with the number each has now.
     pub renumbered: BTreeMap<String, String>,
+    /// Places in what the branch wrote that still name such a number, because
+    /// it may be the one of another specification.
+    pub doubtful: Vec<String>,
     pub version: u64,
     pub revision: u64,
 }
@@ -54,14 +57,16 @@ pub fn merge(
     shared: &Value,
     choices: &BTreeMap<String, Choice>,
 ) -> Result<Merged, String> {
-    let (mut base, mut ours) = (base.clone(), ours.clone());
-    let renumbered = renumber(&base, &mut ours, shared);
-    let (version, revision) = raise(&mut base, &mut ours, shared)?;
-    let base = &base;
+    let (mut base, mut ours, mut shared) = (base.clone(), ours.clone(), shared.clone());
+    let (renumbered, doubtful) = renumber(&base, &mut ours, &shared);
+    let (version, revision) = raise(&mut base, &mut ours, &shared)?;
+    one_place([&mut base, &mut ours, &mut shared]);
+    let (base, shared) = (&base, &shared);
     let mut merging = Merging {
         choices,
         used: BTreeSet::new(),
         left: Vec::new(),
+        named: BTreeMap::new(),
     };
     let mut spec = Map::new();
     for key in ["id", "title", "area", "status"] {
@@ -110,15 +115,75 @@ pub fn merge(
         text,
         left: merging.left,
         renumbered,
+        doubtful,
         version,
         revision,
     })
+}
+
+/// Puts each rule under one heading in all three, the one a side moved it to,
+/// so that a move here and a change there are about one entry.
+fn one_place(three: [&mut Value; 3]) {
+    let places = three.each_ref().map(|spec| {
+        let mut places: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for section in sections(spec) {
+            for entry in entries(section.get("entries")) {
+                if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                    let twice = places.contains_key(id);
+                    let heading = section["heading"].as_str().unwrap_or_default();
+                    places.insert(id.to_string(), (!twice).then(|| heading.to_string()));
+                }
+            }
+        }
+        places
+    });
+    let [base, ours, shared] = &places;
+    let to: BTreeMap<&String, &String> = ours
+        .iter()
+        .filter_map(|(id, own)| {
+            let (own, there) = (own.as_ref()?, shared.get(id)?.as_ref()?);
+            let start = match base.get(id) {
+                Some(place) => place.as_ref()?,
+                None => own,
+            };
+            Some((id, if there == start { own } else { there }))
+        })
+        .collect();
+    for (spec, places) in three.into_iter().zip(&places) {
+        let Some(sections) = spec.get_mut("sections").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (&id, &heading) in &to {
+            if places
+                .get(id)
+                .is_none_or(|place| place.as_ref() == Some(heading))
+            {
+                continue;
+            }
+            let entry = sections.iter_mut().find_map(|section| {
+                let list = section.get_mut("entries")?.as_array_mut()?;
+                let at = list.iter().position(|entry| entry["id"] == id.as_str())?;
+                Some(list.remove(at))
+            });
+            let list = sections
+                .iter_mut()
+                .find(|section| section["heading"] == heading.as_str())
+                .and_then(|section| section.get_mut("entries")?.as_array_mut());
+            match list {
+                Some(list) => list.extend(entry),
+                None => sections.push(json!({ "heading": heading, "entries": [entry] })),
+            }
+        }
+    }
 }
 
 struct Merging<'a> {
     choices: &'a BTreeMap<String, Choice>,
     used: BTreeSet<String>,
     left: Vec<Left>,
+    /// How many entries without a number have a name, so that each is chosen
+    /// on its own: tables often begin with the same line.
+    named: BTreeMap<String, usize>,
 }
 
 impl Merging<'_> {
@@ -142,7 +207,7 @@ impl Merging<'_> {
             return match choice {
                 Choice::Ours => ours,
                 Choice::Shared => shared,
-                Choice::Text(text) => match ours.or(shared) {
+                Choice::Text(text) => match beside_the_text(base, ours, shared) {
                     Some(Value::Object(mut entry)) => {
                         let place = ["text", "item", "group"]
                             .into_iter()
@@ -186,7 +251,15 @@ impl Merging<'_> {
             .iter()
             .filter_map(|key| {
                 let named = match key.strip_prefix(UNNUMBERED) {
-                    Some(text) => format!("{heading}: {}", start(text)),
+                    Some(text) => {
+                        let name = format!("{heading}: {}", start(text));
+                        let count = self.named.entry(name.clone()).or_default();
+                        *count += 1;
+                        match *count {
+                            1 => name,
+                            count => format!("{name} ({count})"),
+                        }
+                    }
                     None => key.clone(),
                 };
                 let mut three = [of(&base, key), of(&ours, key), of(&shared, key)];
@@ -196,6 +269,28 @@ impl Merging<'_> {
             })
             .collect()
     }
+}
+
+/// What an entry says beside its text, from the side that changed it, so that a
+/// text chosen for a rule does not bring one back that a side retired.
+fn beside_the_text(
+    base: Option<Value>,
+    ours: Option<Value>,
+    shared: Option<Value>,
+) -> Option<Value> {
+    let (Some(Value::Object(ours)), Some(Value::Object(shared))) = (&ours, &shared) else {
+        return ours.or(shared);
+    };
+    let base = base.unwrap_or_default();
+    let keys: BTreeSet<&String> = ours.keys().chain(shared.keys()).collect();
+    let taken = keys.into_iter().filter_map(|key| {
+        let side = match ours.get(key) == base.get(key) {
+            true => shared,
+            false => ours,
+        };
+        Some((key.clone(), side.get(key)?.clone()))
+    });
+    Some(Value::Object(taken.collect()))
 }
 
 /// How the key of an entry without a number begins.
@@ -499,7 +594,14 @@ pub(crate) fn next_number<'a>(kind: &str, used: impl Iterator<Item = &'a String>
 /// Gives each new rule of the branch whose number the shared branch took
 /// meanwhile the next free one, also where the branch names it. One that the
 /// shared branch has under another number gets that number.
-fn renumber(base: &Value, ours: &mut Value, shared: &Value) -> BTreeMap<String, String> {
+///
+/// Only what the branch wrote can mean its new rules: in an entry that stands
+/// as in `base` the same number is one of another specification.
+fn renumber(
+    base: &Value,
+    ours: &mut Value,
+    shared: &Value,
+) -> (BTreeMap<String, String>, Vec<String>) {
     let (before, own, theirs) = (rules(base), rules(ours), rules(shared));
     let mut used: BTreeSet<String> = before.keys().chain(own.keys()).cloned().collect();
     used.extend(theirs.keys().cloned());
@@ -515,7 +617,7 @@ fn renumber(base: &Value, ours: &mut Value, shared: &Value) -> BTreeMap<String, 
         }
         if let Some(there) = unnamed(id, rule).and_then(|words| landed.remove(&words)) {
             given.insert(id.clone(), there.clone());
-        } else if !theirs.contains_key(id) {
+        } else if theirs.get(id).is_none_or(|there| one_rule(rule, there)) {
             continue;
         } else if let Some((kind, ..)) = split(id) {
             let free = next_number(kind, used.iter());
@@ -523,11 +625,49 @@ fn renumber(base: &Value, ours: &mut Value, shared: &Value) -> BTreeMap<String, 
             given.insert(id.clone(), free);
         }
     }
+    let mut doubtful = Vec::new();
     if !given.is_empty() {
         let own = ours["id"].as_str().unwrap_or_default().to_string();
-        rename(ours, &own, &given);
+        let of = |spec: &Value| {
+            let lists = sections(spec).iter().map(|section| section.get("entries"));
+            lists.chain([spec.get("intro")]).flat_map(entries).collect()
+        };
+        let before: Vec<Value> = of(base);
+        let mut lists: Vec<&mut Value> = Vec::new();
+        if let Some(spec) = ours.as_object_mut() {
+            for (key, value) in spec.iter_mut() {
+                match key.as_str() {
+                    "intro" => lists.push(value),
+                    "sections" => lists.extend(
+                        value
+                            .as_array_mut()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|section| section.get_mut("entries")),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        for list in lists {
+            for entry in list.as_array_mut().into_iter().flatten() {
+                let whole = entries(Some(&json!([entry])));
+                if !before.contains(&whole[0]) {
+                    // In one piece, so that a name and its number are together.
+                    *entry = whole[0].clone();
+                    rename(entry, &own, &given, &mut doubtful);
+                }
+            }
+        }
     }
-    given
+    (given, doubtful)
+}
+
+/// Whether two new rules with one number are one rule that a side changed
+/// after it reached the other, and not two rules.
+fn one_rule(ours: &Value, shared: &Value) -> bool {
+    let text = |rule: &Value| joined(rule.get("text")).unwrap_or_default();
+    alike(&text(ours), &text(shared)) >= 0.6
 }
 
 /// The kind of a rule and its text, with every number in it left out.
@@ -538,18 +678,40 @@ fn unnamed(id: &str, rule: &Value) -> Option<String> {
     (words.chars().count() >= 10).then(|| format!("{kind} {words}"))
 }
 
-fn rename(value: &mut Value, own: &str, given: &BTreeMap<String, String>) {
+fn rename(
+    value: &mut Value,
+    own: &str,
+    given: &BTreeMap<String, String>,
+    doubtful: &mut Vec<String>,
+) {
     match value {
-        Value::String(text) => *text = renamed(text, own, given),
-        Value::Array(items) => items.iter_mut().for_each(|item| rename(item, own, given)),
-        Value::Object(map) => map.values_mut().for_each(|item| rename(item, own, given)),
+        Value::String(text) => *text = renamed(text, own, given, doubtful),
+        Value::Array(items) => {
+            for item in items {
+                rename(item, own, given, doubtful);
+            }
+        }
+        Value::Object(map) => {
+            // The files a rule is bound to are no text that names rules.
+            let texts = map
+                .iter_mut()
+                .filter(|(key, _)| !matches!(key.as_str(), "impl" | "verify"));
+            for (_, item) in texts {
+                rename(item, own, given, doubtful);
+            }
+        }
         _ => {}
     }
 }
 
 /// A text with each number of `given` changed, all at once. A number behind
-/// the name of another specification stays.
-fn renamed(text: &str, own: &str, given: &BTreeMap<String, String>) -> String {
+/// the name of another specification stays, and is told in `doubtful`.
+fn renamed(
+    text: &str,
+    own: &str,
+    given: &BTreeMap<String, String>,
+    doubtful: &mut Vec<String>,
+) -> String {
     let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/');
     let mut out = String::new();
     let mut rest = text;
@@ -560,17 +722,33 @@ fn renamed(text: &str, own: &str, given: &BTreeMap<String, String>) -> String {
             .unwrap_or(rest.len());
         let (word, more) = rest.split_at(end);
         if part(first) {
-            out.push_str(match given.get(word) {
-                Some(new) if !other => new,
-                _ => word,
-            });
+            // `FR-001/FR-002` and `FR-001.` name numbers too.
+            for piece in word.split_inclusive(['/', '.']) {
+                let id = piece.trim_end_matches(['/', '.']);
+                // `other-spec/FR-001` is in one word.
+                other |= is_name(id) && id != own;
+                match given.get(id) {
+                    Some(new) if !other => {
+                        out.push_str(new);
+                        out.push_str(&piece[id.len()..]);
+                    }
+                    found => {
+                        if found.is_some() {
+                            let shown = out.chars().count().saturating_sub(30);
+                            let before: String = out.chars().skip(shown).collect();
+                            doubtful.push(format!("{before}{id}"));
+                        }
+                        out.push_str(piece);
+                    }
+                }
+            }
             let same = id_of_path(word).unwrap_or(word) == own;
-            other = !same && (is_name(word) || (other && split(word).is_some()));
+            let numbers = word.split(['/', '.']).any(|id| split(id).is_some());
+            other = !same && (is_name(word) || (other && numbers));
         } else {
             out.push_str(word);
-            // `other-spec FR-001, FR-002` goes on over what joins the numbers.
-            let joins = [' ', ',', '、', '〜', '`', '・'];
-            other = other && word.chars().all(|c| joins.contains(&c));
+            // `other-spec の FR-001、FR-002` goes on over what joins them.
+            other = other && word.chars().all(|c| " ,、〜`・の（()「」*".contains(c));
         }
         rest = more;
     }
