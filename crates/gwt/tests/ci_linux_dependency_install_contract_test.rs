@@ -330,15 +330,6 @@ fn the_archive_cache_falls_back_to_a_prefix_when_the_hash_changes() {
             })
             .trim()
             .to_string();
-        // Issue #6080: a complete offline package set is tied to its exact
-        // runner image. Prefix fallback would mix different dpkg baselines.
-        if key.starts_with("gwt-apt-offline-gtk-") {
-            assert!(key.contains("runner.arch"));
-            assert!(key.contains("steps.apt-image.outputs.version"));
-            assert!(!cache_body.contains("restore-keys:"));
-            assert!(workflow_text.contains("GWT_APT_OFFLINE_CACHE=1"));
-            continue;
-        }
         // The stable half of the key: everything before the content hash.
         let prefix = key.split("${{ hashFiles").next().unwrap_or("").to_string();
         assert!(
@@ -396,7 +387,7 @@ mod wrapper {
     /// Issue #4268: the apt drop-in `scripts/ci-apt.sh` writes before it
     /// fetches. It lives in here rather than beside the other constants
     /// because only the harness reads it, and a module-level constant no
-    /// Windows target uses fails `Clippy (Windows)` on its dead-code lint.
+    /// Windows target uses fails the Clippy of the Windows code.
     const ACQUIRE_CONF: &str = "99-gwt-ci-apt-acquire";
 
     use gwt_core::process::{resolved_command, ProcessPlanRequest};

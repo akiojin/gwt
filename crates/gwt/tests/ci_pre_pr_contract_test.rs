@@ -122,9 +122,13 @@ fn pr_coverage_and_lint_run_independently_under_stable_check_names() {
     let lint = workflow("lint.yml");
     assert!(lint["jobs"].get("coverage").is_none());
     let caller = workflow("coverage-ci.yml");
-    for event in ["push", "pull_request", "merge_group"] {
-        assert!(caller["on"].get(event).is_some());
-    }
+    // FR-030: it stops a change into develop, and runs nowhere else.
+    let events: Vec<_> = caller["on"].as_mapping().unwrap().keys().collect();
+    assert_eq!(events, ["pull_request", "merge_group"]);
+    assert_eq!(
+        serde_yaml::to_string(&caller["on"]["pull_request"]["branches"]).unwrap(),
+        "- develop\n"
+    );
     assert_eq!(
         caller["jobs"]["coverage"]["uses"],
         "./.github/workflows/coverage.yml"
@@ -211,11 +215,6 @@ fn coverage_is_measured_and_enforced_by_one_job() {
     for step in &steps[measure..=position("Enforce coverage floor (domain crates @ 80%)")] {
         assert!(step.get("if").is_none() && step.get("continue-on-error").is_none());
     }
-    // A cache published from a failing tree would hand it to every branch.
-    assert!(
-        position("Enforce coverage floor (domain crates @ 80%)")
-            < position("Save instrumented workspace")
-    );
 }
 
 #[test]
@@ -285,28 +284,6 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
         }),
         "coverage workspace tests invoke cargo fmt --version"
     );
-    let cache = steps
-        .iter()
-        .find(|s| {
-            s["uses"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("Swatinem/rust-cache@"))
-        })
-        .unwrap();
-    assert_eq!(cache["with"]["workspaces"], ". -> target/llvm-cov-target");
-    assert_eq!(
-        cache["with"]["cache-workspace-crates"].as_bool(),
-        Some(true)
-    );
-    assert_eq!(cache["with"]["key"], "coverage-instrumented-workspace-v2");
-    let saves = cache["with"]["save-if"].as_str().unwrap();
-    assert!(saves.contains("github.ref == 'refs/heads/develop'"));
-    assert!(saves.contains("github.event_name == 'schedule'"));
-    assert!(saves.contains("github.event_name == 'workflow_dispatch'"));
-    assert!(cache["if"]
-        .as_str()
-        .unwrap()
-        .contains("steps.cache-mode.outputs.rolling != 'true'"));
     let restore = steps
         .iter()
         .find(|s| s["id"] == "instrumented-cache")
@@ -327,18 +304,55 @@ fn coverage_caches_instrumented_builds_and_runs_the_full_inventory_with_nextest(
         restore_inputs["env"]["COVERAGE_CACHE_RESTORED"],
         "${{ steps.instrumented-cache.outputs.cache-matched-key }}"
     );
-    let save = steps
-        .iter()
-        .find(|s| s["uses"] == "actions/cache/save@v6")
+    // FR-030: a pull request only restores; coverage-cache.yml publishes, from
+    // develop, the same build under the same key and paths.
+    assert!(!steps.iter().any(|s| s["uses"] == "actions/cache/save@v6"));
+    let warm = workflow("coverage-cache.yml");
+    assert_eq!(warm["env"], coverage["env"]);
+    let warm_steps = warm["jobs"]["warm-coverage"]["steps"]
+        .as_sequence()
         .unwrap();
+    let warm_step = |name: &str| warm_steps.iter().position(|s| s["name"] == name).unwrap();
+    assert_eq!(
+        warm_steps[warm_step("Restore instrumented workspace")]["with"],
+        restore["with"]
+    );
+    let build = warm_step("Build the instrumented tests");
+    assert_eq!(
+        warm_steps[build]["run"].as_str().unwrap(),
+        "cargo llvm-cov nextest --no-report --workspace --all-features -E 'none()' --no-tests=pass"
+    );
+    let save = warm_step("Save instrumented workspace");
+    assert!(build < warm_step("Capture verified coverage inputs") && build < save);
+    let save = &warm_steps[save];
+    assert_eq!(save["uses"], "actions/cache/save@v6");
     assert_eq!(
         save["with"]["key"],
         "${{ steps.instrumented-cache.outputs.cache-primary-key }}"
     );
     assert_eq!(save["with"]["path"], restore["with"]["path"]);
-    let guard = save["if"].as_str().unwrap();
-    assert!(guard.contains("steps.cache-source.outputs.cacheable == 'true'"));
-    assert!(guard.contains("github.ref == 'refs/heads/develop'"));
+    assert!(save["if"]
+        .as_str()
+        .unwrap()
+        .contains("steps.cache-source.outputs.cacheable == 'true'"));
+    for tool in ["dtolnay/rust-toolchain@", "taiki-e/install-action@"] {
+        let used = |steps: &[Value]| -> Vec<Value> {
+            steps
+                .iter()
+                .filter(|s| {
+                    s["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with(tool))
+                })
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            used(warm_steps),
+            used(steps),
+            "{tool}: another compiler or runner"
+        );
+    }
     assert!(steps
         .iter()
         .any(|s| s["with"]["tool"].as_str() == Some("cargo-nextest@0.9.146")));
