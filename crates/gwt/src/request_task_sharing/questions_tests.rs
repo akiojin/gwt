@@ -278,6 +278,8 @@ fn a_question_goes_directly_once_the_two_people_agreed() {
     assert_eq!(on_github(), 1);
     let waiting = direct_talk::next(root, &mio).unwrap().unwrap();
     assert_eq!(waiting.id.to_string(), question);
+    let turns = || waiting_for_the_pm(root).len();
+    assert_eq!(turns(), 0);
     direct_talk::arrived(root, &mio, waiting.id).unwrap();
 
     let theirs = Post {
@@ -300,6 +302,15 @@ fn a_question_goes_directly_once_the_two_people_agreed() {
     assert!(matches!(act(answer(&question, "8080")), Ok(Said::Sent(_))));
     let shown = &read(root, || Some("sota".into())).unwrap().questions[0];
     assert_eq!(shown.replies[1].direct, Some(Way::Waiting));
+
+    // The PM hears that nobody there answers what was not taken.
+    let Ok(Said::Sent(another)) = act(ask("mio")) else {
+        panic!("it needs no press");
+    };
+    assert_eq!(turns(), 0);
+    let another = uuid::Uuid::parse_str(&another).unwrap();
+    direct_talk::refused(root, &mio, another).unwrap();
+    assert_eq!(turns(), 1);
 
     // It ends where it began, also when nobody can be reached there.
     agreement::take_back(root, "mio", &mio.computer).unwrap();

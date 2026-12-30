@@ -181,7 +181,7 @@ async fn a_post_that_the_other_side_cannot_take_does_not_hold_up_the_next() {
     let Some(store::Whose::Mine { way, .. }) = whose(&more.to_string()) else {
         panic!("it is of this side");
     };
-    assert_eq!(way, store::Way::Dropped);
+    assert_eq!(way, store::Way::Refused);
 }
 
 #[tokio::test]

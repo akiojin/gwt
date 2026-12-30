@@ -52,7 +52,8 @@ const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cac
 // What arrived says nothing, so that nobody takes it for read.
 const DELIVERY = {
   waiting: " It has not arrived yet. gwt sends it when both computers are on.",
-  dropped: " It did not arrive, and is not sent any more.",
+  dropped: " Its arrival was not confirmed, and it is not sent any more.",
+  refused: " The other computer did not take it, and it is not sent again.",
 };
 
 export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false, direct = null }) {

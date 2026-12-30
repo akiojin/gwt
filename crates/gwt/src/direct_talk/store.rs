@@ -67,6 +67,9 @@ impl PartialEq for Other {
     }
 }
 
+/// Goes in place of the words of a closing post that waited at a stop.
+const CLOSED: &str = "The question was closed.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Way {
@@ -74,9 +77,10 @@ pub enum Way {
     /// Written here, and not confirmed by the other computer.
     Waiting,
     Arrived,
-    /// It will not be sent any more: the person stopped, the key is gone, or
-    /// the other computer refused it.
+    /// It will not be sent any more: the person stopped, or the key is gone.
     Dropped,
+    /// The other computer did not take it.
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,8 +89,18 @@ struct Kept {
     post: Post,
     with: Other,
     way: Way,
+    /// It was sent, so it can be there although nobody confirmed it.
+    #[serde(default)]
+    left: bool,
     /// By the clock of this computer.
     at: UtcTimestamp,
+}
+
+impl Kept {
+    /// A question of this side that the other one does not have.
+    fn never_there(&self) -> bool {
+        self.post.asks() && (self.way == Way::Refused || self.way == Way::Dropped && !self.left)
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -164,22 +178,21 @@ impl Saved {
             .any(|kept| kept.post.ending.is_some())
     }
 
-    /// Nothing that waits, and that `is` meant, leaves any more. Only the end
-    /// of a question the other side has still goes once it may: it would stay
-    /// open there, and count, for ever.
+    /// Nothing that waits, and that `is` meant, leaves any more. Only that a
+    /// question has ended still goes once it may, without the words: it would
+    /// stay open on the other side, and count, for ever.
     fn drop_waiting(&mut self, is: impl Fn(&Kept) -> bool) {
         let mut never_there = Vec::new();
         for kept in &mut self.posts {
-            if kept.way == Way::Dropped && kept.post.asks() {
-                never_there.push(kept.post.id);
-            }
-            let ends_one_there =
-                kept.post.ending.is_some() && !never_there.contains(&kept.post.question);
-            if kept.way == Way::Waiting && is(kept) && !ends_one_there {
-                kept.way = Way::Dropped;
-                if kept.post.asks() {
-                    never_there.push(kept.post.id);
+            if kept.way == Way::Waiting && is(kept) {
+                if kept.post.ending.is_some() && !never_there.contains(&kept.post.question) {
+                    kept.post.text = CLOSED.into();
+                } else {
+                    kept.way = Way::Dropped;
                 }
+            }
+            if kept.never_there() {
+                never_there.push(kept.post.id);
             }
         }
     }
@@ -278,6 +291,7 @@ pub fn hear(
                 post: post.clone(),
                 with: other.clone(),
                 way: Way::Received,
+                left: false,
                 at: now,
             });
         }
@@ -304,12 +318,13 @@ pub fn say(root: &Path, other: &Other, entry: BoardEntry) -> io::Result<()> {
     change(root, |saved| -> io::Result<()> {
         saved.forget_old(entry.created_at);
         let asked = saved.find(post.question);
-        let never_there = asked.is_some_and(|asked| asked.way == Way::Dropped);
-        if never_there && post.ending.is_none() {
+        let ended = asked.is_some_and(|asked| matches!(asked.way, Way::Dropped | Way::Refused));
+        if ended && post.ending.is_none() {
             return Err(io::Error::other(
-                "the question never arrived and is not sent any more; close it, and ask anew",
+                "the question is not sent any more; close it, and ask anew",
             ));
         }
+        let never_there = asked.is_some_and(Kept::never_there);
         saved.posts.push(Kept {
             post,
             with: other.clone(),
@@ -319,6 +334,7 @@ pub fn say(root: &Path, other: &Other, entry: BoardEntry) -> io::Result<()> {
             } else {
                 Way::Waiting
             },
+            left: false,
             at: entry.created_at,
         });
         Ok(())
@@ -334,6 +350,20 @@ pub fn next(root: &Path, other: &Other) -> io::Result<Option<Post>> {
     Ok(posts
         .find(|kept| kept.with == *other && kept.way == Way::Waiting)
         .map(|kept| kept.post))
+}
+
+/// `id` goes to `other` now. Written first, so that an end in between does not
+/// take it for one that never left.
+pub fn leaves(root: &Path, other: &Other, id: Uuid) -> io::Result<()> {
+    let is = |kept: &Kept| kept.post.id == id && kept.with == *other;
+    if load(root)?.posts.iter().any(|kept| is(kept) && kept.left) {
+        return Ok(());
+    }
+    change(root, |saved| {
+        let kept = saved.posts.iter_mut().find(|kept| is(kept));
+        kept.into_iter().for_each(|kept| kept.left = true);
+        Ok(())
+    })
 }
 
 pub fn arrived(root: &Path, other: &Other, id: Uuid) -> Result<(), HearError> {
@@ -359,7 +389,7 @@ pub fn refused(root: &Path, other: &Other, id: Uuid) -> io::Result<()> {
             .iter_mut()
             .filter(|kept| kept.with == *other && kept.way == Way::Waiting)
             .filter(|kept| kept.post.id == id || kept.post.question == id)
-            .for_each(|kept| kept.way = Way::Dropped);
+            .for_each(|kept| kept.way = Way::Refused);
         Ok(())
     })
 }

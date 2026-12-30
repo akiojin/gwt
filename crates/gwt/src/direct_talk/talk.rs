@@ -96,6 +96,9 @@ async fn pass(connection: &mut Connection, between: &Between) -> End {
         match (&sent, store::next(between.root(), &between.other)) {
             (_, Err(error)) => return error.into(),
             (None, Ok(Some(post))) => {
+                if let Err(error) = store::leaves(between.root(), &between.other, post.id) {
+                    return error.into();
+                }
                 sent = Some((post.id, Instant::now()));
                 last_word = Instant::now();
                 if let Err(error) = connection.send(Frame::Said { post }.write()) {

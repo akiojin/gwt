@@ -146,6 +146,7 @@ fn a_repeated_post_is_confirmed_and_kept_once_also_when_the_board_missed_it() {
             post: asked.clone(),
             with: sota.mio.clone(),
             way: Way::Received,
+            left: false,
             at: UtcTimestamp::now(),
         });
         Ok(())
@@ -298,6 +299,9 @@ fn the_end_of_a_question_goes_also_after_a_stop() {
     sota.writes("never mind", Some(asked), ending).unwrap();
     drop_waiting(sota.root(), "mio", None).unwrap();
     assert_eq!(sota.waits(), Some(end));
+    let post = next(sota.root(), &sota.mio).unwrap().unwrap();
+    assert_eq!((post.text.as_str(), post.ending), (CLOSED, ending));
+    assert_eq!(sota.on_board(end).unwrap().body, "never mind");
     arrived(sota.root(), &sota.mio, end).unwrap();
     assert_eq!(sota.waits(), None, "the other side never had that one");
 }
@@ -312,6 +316,23 @@ fn a_question_that_never_arrived_can_only_end_and_only_here() {
     let end = sota.writes("never mind", Some(asked), ending).unwrap();
     assert_eq!(sota.waits(), None);
     assert!(sota.on_board(end).is_some());
+}
+
+/// The stop can come between the question and the word that confirms it.
+#[test]
+fn a_question_that_was_sent_and_not_confirmed_is_closed_there_too() {
+    let sota = Sota::new();
+    let asked = sota.says("which port?", None);
+    leaves(sota.root(), &sota.mio, asked).unwrap();
+    drop_waiting(sota.root(), "mio", None).unwrap();
+    assert_eq!(sota.waits(), None);
+    assert!(sota.writes("hello?", Some(asked), None).is_err());
+    let ending = Some(QuestionEnding::Withdrawn);
+    let end = sota.writes("never mind", Some(asked), ending).unwrap();
+    assert_eq!(sota.waits(), Some(end));
+    // It is not there after all.
+    refused(sota.root(), &sota.mio, end).unwrap();
+    assert_eq!(sota.waits(), None);
 }
 
 #[test]

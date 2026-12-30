@@ -1076,8 +1076,10 @@ the previous status or acting on open work.
   computers and nothing of it is on GitHub. Copy nothing of it into an Issue, a
   pull request or the Board. `waiting` has not arrived yet, and gwt sends it
   once both computers are on, so do not write it again. `dropped` is not sent
-  any more: tell this person once. Only they turn direct talk on or off, in
-  Project settings under Team.
+  any more: tell this person once. `refused` was not taken by the other
+  computer, and nobody answers it: close the question, and ask anew if it is
+  still needed. Only the person turns direct talk on or off, in Project settings
+  under Team.
 - Ask with `action:{kind:"ask",to:"<GitHub account>",text:"...",issue:<n>}` when
   the person asks for it, or when the work needs something that only another
   person knows: what blocks a task, who does which part, that both change the

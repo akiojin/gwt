@@ -225,8 +225,10 @@ test("a direct question says that it is not on GitHub, and what did not arrive",
   await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "waiting", agent_replies_left: 0, replies: [reply] }],
     record: [{ at: reply.at, act: "direct_agreed", role: "person", with: "mio" }] });
   assert.match(text(), /Tell your PM if it should ask again\. It goes directly, not through GitHub\. It has not arrived yet\./);
-  assert.match(text(), /did not arrive, and is not sent any more/);
+  assert.match(text(), /arrival was not confirmed, and it is not sent any more/);
   assert.match(text(), /You let the PMs talk directly with mio's computer/);
+  await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "refused" }] });
+  assert.match(text(), /The other computer did not take it, and it is not sent again\./);
 });
 
 // SPEC team-work-on-github FR-043 and FR-046.

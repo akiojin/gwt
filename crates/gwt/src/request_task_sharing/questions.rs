@@ -233,9 +233,10 @@ pub(crate) fn last_stop(root: &Path) -> io::Result<Option<UtcTimestamp>> {
 fn write_stop(path: PathBuf, stopped: bool) -> io::Result<()> {
     if stopped {
         std::fs::create_dir_all(path.parent().expect("the folder of the stop"))?;
-        gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n")?;
+        // First, so that no end in between leaves a stop without its time.
         let now = UtcTimestamp::now().to_rfc3339_nanos();
-        return gwt_core::atomic_file::write_atomic(&last_stop_file(&path), now.as_bytes());
+        gwt_core::atomic_file::write_atomic(&last_stop_file(&path), now.as_bytes())?;
+        return gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n");
     }
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -590,8 +591,8 @@ fn open_questions(
         return Ok(shown);
     }
     let me = me();
-    let direct = direct_talk::whose(root).map_err(|error| error.to_string())?;
-    let way = |id: &str| match direct(id)? {
+    let whose = direct_talk::whose(root).map_err(|error| error.to_string())?;
+    let way = |id: &str| match whose(id)? {
         Whose::Mine { way, .. } => Some(way),
         Whose::Theirs { .. } => Some(Way::Received),
     };
@@ -632,10 +633,13 @@ fn open_questions(
                 });
             }
         }
-        let last = replies
+        let direct = way(&question.entry_id);
+        let (last, last_way) = replies
             .iter()
             .rfind(|reply| !reply.held)
-            .map_or(from.as_deref(), |reply| reply.from.as_deref());
+            .map_or((from.as_deref(), direct), |reply| {
+                (reply.from.as_deref(), reply.direct)
+            });
         shown.push(QuestionView {
             spent: spent.get(&asked.id).copied(),
             id: asked.id,
@@ -645,10 +649,11 @@ fn open_questions(
             asked_at: question.asked_at,
             text: asked.body,
             agent_replies_left: thread.replies_left(),
-            waits_for_this_side: !is_own(last, me.as_deref()),
+            // Nobody answers what the other computer did not take.
+            waits_for_this_side: !is_own(last, me.as_deref()) || last_way == Some(Way::Refused),
             held: held(own, from.as_deref(), &thread.to, talk),
             own_computers: false,
-            direct: way(&question.entry_id),
+            direct,
             from,
             replies,
         });

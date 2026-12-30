@@ -201,7 +201,9 @@ impl Project {
             let store = project_store(root).join("project-state/direct-letters");
             let letters = LetterBox::new(store, &remote);
             // What is left of the ones that were read is of no use.
-            letters.empty().map_err(io::Error::other)?;
+            if let Err(error) = letters.empty() {
+                tracing::warn!(%error, "the letters could not be cleared");
+            }
             let line = Line::new(
                 root.to_path_buf(),
                 here.account.clone(),
