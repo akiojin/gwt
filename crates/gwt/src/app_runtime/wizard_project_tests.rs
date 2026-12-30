@@ -373,3 +373,24 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
         assert_eq!(configured(saved_skip, None), (false, true, false));
     }
 }
+
+/// tools-and-accounts FR-055: a tool gwt no longer works with is no choice,
+/// also where the project saved nothing else and the computer has no other.
+#[test]
+fn an_issue_launch_never_names_a_retired_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let sessions = temp.path().join("sessions");
+    gwt::agent_names::read_project_roster(&repo, &sessions).unwrap();
+    configure_owner_fixture_tools(&repo, &["hermes"]);
+    let (_, tools) = super::wizard::issue_plan_tools(&repo, 42, &[], false);
+    let shown: Vec<_> = tools
+        .iter()
+        .map(|tool| (tool.tool.as_deref(), tool.unavailable_reason.as_deref()))
+        .collect();
+    let none = "This project has no tool to start with. Look in Tools and accounts.";
+    assert_eq!(shown, [(None, Some(none))]);
+}

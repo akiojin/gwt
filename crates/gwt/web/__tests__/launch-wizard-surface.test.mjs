@@ -159,7 +159,7 @@ test("few short choices stand side by side and many go into a list; arrows move,
   assert.deepEqual(page.sent, [], "looking is not choosing");
   page.key(buttons[1], "Enter");
   assert.deepEqual(page.last(), { kind: "set_agent", agent_id: "codex" });
-  page.show(settings({ agent_options: ["claude", "codex", "grok", "muse", "qwen"].map(value => ({ value, label: value })) }));
+  page.show(settings({ agent_options: ["claude", "codex", "grok", "muse", "agy"].map(value => ({ value, label: value })) }));
   assert.equal(page.selected("Agent"), "claude");
   page.show(settings({ selected_agent_id: "gone" }));
   assert.equal(page.find('[role="radiogroup"][aria-label="Agent"] button').getAttribute("tabindex"), "0", "a group without a choice can still be reached");
@@ -480,12 +480,12 @@ test("Hermes offers what its own settings hold, and anything else can be written
 
 test("tools without a list of models take its name, and a shell has no agent settings", async () => {
   const page = await launchWizardHarness();
-  for (const [tool, hint] of [["grok", /Grok model id/], ["muse", /muse-wonder/], ["qwen", /Qwen Code/]]) {
+  for (const [tool, hint] of [["grok", /Grok model id/], ["muse", /muse-wonder/]]) {
     page.show(settings({ selected_agent_id: tool }));
     assert.match(page.find('[aria-label="Model"]').getAttribute("placeholder"), hint);
   }
-  await page.settle('[aria-label="Model"]', "qwen-max");
-  assert.deepEqual(page.last(), { kind: "set_model", model: "qwen-max" });
+  await page.settle('[aria-label="Model"]', "muse-wonder-1.0");
+  assert.deepEqual(page.last(), { kind: "set_model", model: "muse-wonder-1.0" });
   page.show(settings({ show_opencode_options: true, selected_agent_id: "opencode" }));
   assert.match(page.body(), /OpenCode options/);
   page.show(settings({ show_agent_settings: false, selected_launch_target: "shell", show_linked_issue: true, linked_issue_number: 42 }));

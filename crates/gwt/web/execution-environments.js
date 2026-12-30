@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { planText } from "./initial-setup.js";
+import { AGENT_TOOL_VIEWS } from "./agent-tools.js";
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -273,7 +274,7 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
       accountId: environment.account_id,
       installed: Boolean(environment.tool_installed),
       toolVersion: agent?.installed_version?.trim() || null,
-      updateAvailable: Boolean(agent?.update_available),
+      updateAvailable: Boolean(agent?.update_available && !agent.kept_version),
       availability,
       account,
       runtime: environment.runtime || {},
@@ -351,7 +352,7 @@ export function connectionRows(view, pools, environments) {
 // how to end one of them (multi-account-pool-proxy FR-026).
 const ENDS_AT_ANTHROPIC = "To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.";
 // Who gives out the accounts of each tool.
-const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", qwen: "Alibaba", muse: "Meta", zcode: "Z.ai" };
+const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", muse: "Meta" };
 
 // The maker's own page of what is left and what it costs. Only addresses the
 // makers name themselves; the others have none here.
@@ -517,6 +518,38 @@ export function toolVersion(value) {
 // and what can be done with it. `tools` is the state of `supported-agents.js`,
 // `column` the rows of `accountColumn`; the row has the shape the first setup
 // draws (`InitialSetup.jsx`).
+// How a tool is updated by itself (FR-039): its own choice, or null for the
+// one for all tools. Without `refusal` there is something to choose.
+function autoUpdateOf(tools, agent) {
+  const drafts = tools.toolAutoUpdateDrafts || {};
+  const own = (agent.id in drafts ? drafts[agent.id] : agent.auto_update) ?? null;
+  return { own, on: own ?? tools.autoUpdateDraft ?? tools.autoUpdate ?? false, refusal: agent.auto_update_refusal || null };
+}
+
+// Which version the agents gwt starts use (FR-040). `kept` is the one kept,
+// `lost` says that gwt's copy of it is gone.
+function versionOf(tools, agent) {
+  const kept = agent.kept_version || null;
+  const { pending = false, versions = null, error = null } = tools.versionsByAgent?.[agent.id] || {};
+  return { kept, lost: Boolean(kept) && toolVersion(agent.installed_version) !== kept, refusal: agent.keep_refusal || null, reading: pending, choices: pending ? null : versions, error };
+}
+
+// The copies of a tool that did not come from its maker's own way, or beside
+// it (FR-041). null when the official one is alone, as it should be. `updates`
+// says that gwt goes on updating the one that is there.
+function copiesOf(agent) {
+  const copies = agent.copies || [];
+  if (!copies.length) return null;
+  return {
+    several: copies.length > 1, command: agent.install?.command || "", source: agent.install?.source || "", editsShell: Boolean(agent.install?.may_edit_shell_startup),
+    updates: copies.length === 1 && copies[0].by === "npm" && !agent.auto_update_refusal,
+    items: copies.map(copy => ({
+      path: copy.path, official: copy.official, version: toolVersion(copy.version) || "does not run",
+      way: copy.official ? "its maker's installer" : copy.by || "not known", removal: copy.removal || "", byHand: Boolean(copy.by_hand),
+    })),
+  };
+}
+
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
@@ -531,11 +564,12 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       error: result && !result.pending && result.success === false ? result.message
         : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
       left: (agent.installed && left[agent.id]) || null,
+      autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };
     const act = (kind, label, primary = false, disabled = false) => row.actions.push({ kind, label, primary, disabled });
-    if (result?.pending) return { ...row, busy: agent.installed ? "Updating" : "Installing" };
+    if (result?.pending) return { ...row, busy: result.keep ? "Changing the version" : result.official ? "Switching to the official one" : agent.installed ? "Updating" : "Installing" };
     if (agent.installed) {
-      if (agent.update_available) act("update", "Update", false, busy);
+      if (agent.update_available && !agent.kept_version && !row.copies?.several) act("update", "Update", false, busy);
       if (accounts.length) {
         row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
       }
@@ -544,7 +578,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       if (result?.success) row.help = result.message;
       return row;
     }
-    const { install: plan, needs_node: needsNode, install_page: page } = agent;
+    const { install: plan, needs_node: needsNode } = agent;
     const byHand = needsNode || !plan;
     if (shown.plan !== agent.id) {
       act("plan", row.error ? "Try again" : byHand && !needsNode ? "How to install" : "Install");
@@ -553,7 +587,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     }
     act("cancelPlan", byHand ? "Close" : "Cancel");
     if (needsNode) row.help = "It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then open this again.";
-    else if (!plan) Object.assign(row, { command: page || "", help: `Its maker offers no command that installs it. ${page ? "Install it as this page describes." : "Install it yourself."}` });
+    else if (!plan) row.help = "Its maker offers no command that installs it. Install it yourself.";
     else {
       Object.assign(row, { command: plan.command, help: planText(plan) });
       act("install", "Install now", true, busy);
@@ -562,7 +596,8 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
   });
 }
 
-const VIEWS = new Set(["environments", "detail", "add", "tools", "tool"]);
+const TOOL_VIEWS = ["tools", "tool", ...AGENT_TOOL_VIEWS];
+const VIEWS = new Set(["environments", "detail", "add", ...TOOL_VIEWS]);
 // Links from before sign-ins and environments became one list.
 const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detail" };
 
@@ -572,7 +607,7 @@ const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detai
 // catalog stay owned by their models. This host only derives rows.
 export function createExecutionEnvironments({
   document, projectUrl = null, taskUrl = null, usageModel, supportedAgents, getAccountUsage,
-  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, send = () => {}, scheduleFrame,
+  toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, agentTools = null, send = () => {}, scheduleFrame,
 }) {
   let definitions = null;
   let login = null;
@@ -628,8 +663,9 @@ export function createExecutionEnvironments({
     if (!VIEWS.has(name)) return;
     closeLogin(false);
     afterSave = null;
-    if (name === "tools" || name === "tool") {
-      if (!["tools", "tool"].includes(model.read().view.name)) {
+    if (AGENT_TOOL_VIEWS.includes(name)) agentTools?.request();
+    if (TOOL_VIEWS.includes(name)) {
+      if (!TOOL_VIEWS.includes(model.read().view.name)) {
         shown = {};
         send({ kind: "list_supported_agents" });
         projectHooks?.check();
@@ -637,7 +673,7 @@ export function createExecutionEnvironments({
     }
     model.update(state => ({
       ...state, ...derive(), error: null, saved: false, look: null,
-      view: { name, key: name === "environments" || name === "tools" ? null : key },
+      view: { name, key: ["detail", "add", "tool"].includes(name) ? key : null },
     }));
   }
   function request(message, next = null) {
@@ -730,7 +766,7 @@ export function createExecutionEnvironments({
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));
   const island = mountIsland("execution-environments", container, {
-    store: model, getAccountUsage, onNavigate: open, toolActions, onSetUsageCollection,
+    store: model, getAccountUsage, onNavigate: open, toolActions, onSetUsageCollection, agentTools: agentTools?.view,
     onTool: (kind, id) => {
       if (kind === "accounts") shown = { accounts: shown.accounts === id ? null : id };
       else if (kind === "plan") shown = { plan: id };
@@ -745,7 +781,10 @@ export function createExecutionEnvironments({
       refresh();
     },
     onCopy: text => document.defaultView.navigator.clipboard?.writeText(text),
-    onAutoUpdate: enabled => supportedAgents.send({ kind: "set_agent_auto_update", enabled }),
+    onVersions: id => supportedAgents.send({ kind: "list_agent_versions", agent_id: id }),
+    onUseOfficial: id => supportedAgents.send({ kind: "use_official_agent", agent_id: id }),
+    onKeep: (id, version) => supportedAgents.send({ kind: "keep_agent_version", agent_id: id, version }),
+    onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
     onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
@@ -802,6 +841,10 @@ export function createExecutionEnvironments({
   function refreshVisibleAccounts() {
     if (!container.hidden && !pending && model.read().view.name === "environments") reload();
   }
+  // An answer that was on its way when the connection dropped never comes.
+  function reconnected() {
+    if (AGENT_TOOL_VIEWS.includes(model.read().view.name)) agentTools?.request();
+  }
   function connectionLost() {
     loginEventModel?.update(() => null);
     if (login || pending) {
@@ -816,5 +859,5 @@ export function createExecutionEnvironments({
       model.update(state => ({ ...state, login: null, saving: false, error: message, look: null }));
     }
   }
-  return { element: container, open, reload, refreshVisibleAccounts, closeLogin, connectionLost, dispose };
+  return { element: container, open, reload, refreshVisibleAccounts, closeLogin, reconnected, connectionLost, dispose };
 }
