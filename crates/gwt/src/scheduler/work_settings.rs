@@ -75,6 +75,9 @@ pub struct IssueWorkSettings {
     pub tool: Option<String>,
     pub level_decided: bool,
     pub reasoning_decided: bool,
+    /// The tool whose usage limit stopped this work, while that limit holds.
+    #[serde(skip)]
+    pub left_at_limit: Option<String>,
 }
 
 /// The settings of one Issue as its screen shows them, with who decided them.
@@ -182,6 +185,7 @@ impl SchedulerPrefs {
             tool: record.and_then(|record| record.tool.clone()),
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
+            left_at_limit: None,
         }
     }
 

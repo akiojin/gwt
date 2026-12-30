@@ -129,6 +129,7 @@ fn targets_in_managed_block(content: &str) -> Vec<ManagedAssetTarget> {
         .filter_map(|line| match line {
             ".claude/skills/gwt-*" => Some(ManagedAssetTarget::ClaudeCode),
             ".codex/skills/gwt-*" => Some(ManagedAssetTarget::Codex),
+            ".agents/plugins/gwt/" => Some(ManagedAssetTarget::Antigravity),
             // Any target adds this one; Hermes adds nothing else.
             ".gwt/*" => Some(ManagedAssetTarget::Hermes),
             _ => None,
@@ -266,6 +267,9 @@ fn exclude_patterns_for_targets(targets: &[ManagedAssetTarget]) -> Vec<String> {
     }
     if targets.contains(&ManagedAssetTarget::Codex) {
         push_unique(&mut patterns, ".codex/skills/gwt-*");
+    }
+    if targets.contains(&ManagedAssetTarget::Antigravity) {
+        push_unique(&mut patterns, ".agents/plugins/gwt/");
     }
     // OpenCode / OpenClaw / Hermes need no additional pattern: their agent
     // homes (`.gwt/opencode/`, `.gwt/openclaw/`, `.gwt/hermes/`) are

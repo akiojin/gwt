@@ -73,7 +73,7 @@ issues:
 - **AC-005**: プロジェクトの無いページから、実行環境の取得、サインイン、順番の変更が通り、プロジェクトの一覧の変更は通らない。（FR-006）
 - **AC-006**: PM の名前を変えても、PM の役割と Level 3 が残る。（FR-009）（2026-12-25 のオーナー決定で置き換え：エージェントの登録をなくした。後継は specs/core/work-slots.md の FR-002。削除せず明記して残す）
 - **AC-007**: 作業中の担当、最後の 1 人、PM を外す依頼は、裏側も断る。（FR-010）（2026-12-25 のオーナー決定で置き換え：エージェントの登録をなくした。後継は specs/core/work-slots.md の FR-001。削除せず明記して残す）
-- **AC-008**: GitHub Copilot と Antigravity には FR-013 の知らせが出て、Claude Code、Codex、Hermes Agent には出ない。（FR-013）
+- **AC-008**: GitHub Copilot と Qwen Code には FR-013 の知らせが出て、Claude Code、Codex、Antigravity CLI、Hermes Agent には出ない。（FR-013）
 
 ## 非機能要件
 

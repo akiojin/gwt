@@ -6,7 +6,7 @@ import { LaterProjects } from "./ExecutionEnvironmentForms.jsx";
 // it is used there. Every choice comes from the backend; one that is not
 // available stays visible, disabled, with its reason.
 
-// tools-and-accounts FR-034: neither is ever used without a choice.
+// tools-and-accounts FR-034: a local model is never used without a choice.
 export const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
 const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
 
@@ -38,10 +38,10 @@ function Key({ label, required = true, hint, onChange }) {
 }
 
 // What the server answered: its models, and the tools that can use it.
-export function ModelPicker({ id, models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
+export function ModelPicker({ id, label = "Model", models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
   return (
     <label className="exec-env__field">
-      <span>Model</span>
+      <span>{label}</span>
       {models?.length ? (
         <select name="model" value={value} required onChange={event => onChange(event.target.value)}>
           <option value="">Choose a model</option>
@@ -60,6 +60,22 @@ export function ServerTools({ tools }) {
   return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
+// What a person who adds a key has to know (tools-and-accounts FR-043).
+const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
+
+// How gwt uses the key of another company (tools-and-accounts FR-042 and
+// FR-046): with which model, and where the work goes.
+export function CompanyUse({ service, startsWith = [] }) {
+  const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
+  return (
+    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks ${startsWith.length > 1 ? "these models are" : "it is"} strong enough for. The Project Manager does not use this account. ${sent}`
+      : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
+  );
+}
+
+// gwt picks the model of its own work by how strong it is.
+export const BY_HAND = "Model when you start an agent yourself";
+
 export const unlistedBy = service => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
 
 // The key of another company: gwt knows the address, so it asks for none.
@@ -71,7 +87,6 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const check = event => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
   return (
     <>
-      <p>{`${service} bills you for what gwt uses with it, or takes it from the plan the key belongs to.`}</p>
       <Key label={`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); onForgetLook(); }} />
       <div className="exec-env__actions">
         <button type="button" disabled={!typed || look?.checking} onClick={check}>{look?.checking ? "Checking…" : "Check the key"}</button>
@@ -80,11 +95,12 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
       {look?.error ? <p className="exec-env__error" role="alert">{look.error}</p> : null}
       {found ? (
         <>
-          <ModelPicker id={`${id}-model`} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
+          <ModelPicker id={`${id}-model`} label={BY_HAND} models={found.models} value={model} onChange={setModel} unlisted={unlistedBy(service)} />
           <ServerTools tools={found.tools} />
+          {found.starts_with?.length ? <p className="exec-env__hint">{USED_BY_ITSELF}</p> : null}
+          <CompanyUse service={service} startsWith={found.starts_with} />
         </>
       ) : null}
-      <p className="exec-env__hint">{CHOSEN_ONLY}</p>
     </>
   );
 }
@@ -164,14 +180,14 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
               : way.kind === "token" ? <CopilotTokenFields />
                 : way.kind === "api_key" ? (
                   <>
-                    <p>{`${way.service} bills you for what gwt uses with it.`}</p>
+                    <p>{USED_BY_ITSELF}</p>
                     <Key label={`${way.service} API key`} hint={KEEPS_KEY} />
                   </>
                 ) : way.kind === "company" ? (
                   <CompanyFields company={choice.company} service={way.service} look={model.look} onLook={actions.onLook} onForgetLook={actions.onForgetLook} />
                 ) : <LocalFields look={model.look} onLook={actions.onLook} onForgetLook={actions.onForgetLook} />}
           {choice.note ? <p className="exec-env__hint">{choice.note}</p> : null}
-          {looks ? null : <LaterProjects projects={model.laterProjects || []} />}
+          {way.kind === "local" ? null : <LaterProjects projects={model.laterProjects || []} />}
           {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
           <div className="exec-env__actions">
             <button type="button" onClick={() => actions.onNavigate("environments")}>Cancel</button>
