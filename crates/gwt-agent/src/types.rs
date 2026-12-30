@@ -842,7 +842,7 @@ mod tests {
                 "{route:?}"
             );
             assert_eq!(
-                route.install_shell_command().as_deref(),
+                route.install_shell_command_on(false).as_deref(),
                 install_command,
                 "{route:?}"
             );
