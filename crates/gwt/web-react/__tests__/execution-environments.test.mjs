@@ -790,6 +790,19 @@ test("FR-041: what goes is named before the switch to the official copy, and not
   assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
 });
 
+test("an update that failed while gwt started keeps its reason on the page", async () => {
+  const failed = { ...agents[1], available_version: "0.180.0", update_failure: "gwt could not update it by itself. npm stopped with status 7." };
+  const at = async more => (await mountTools({}, { name: "tool", key: "codex" }, { autoUpdate: true, agents: [{ ...failed, ...more }] })).document;
+  const document = await at({});
+  assert.equal(document.querySelector('[aria-label="Version"] [role="alert"]').textContent, failed.update_failure);
+  assert.ok([...document.querySelectorAll('[aria-label="Version"] button')].some(button => button.textContent === "Update" && !button.disabled));
+  // There the person decides first, or has turned automatic updates off.
+  const copy = path => ({ path, official: false, version: "0.164.0", by: "npm" });
+  for (const more of [{ kept_version: "0.164.0" }, { copies: [copy("/a/codex"), copy("/b/codex")] }, { auto_update: false }]) {
+    assert.doesNotMatch((await at(more)).body.textContent, /could not update it by itself/);
+  }
+});
+
 test("a tool's details never call an unknown version up to date", async () => {
   const extra = { agents: [{ ...agents[0], update_check_error: "The npm registry did not answer." }] };
   const { document, model, click, button } = await mountTools({}, { name: "tool", key: "claude" }, extra);

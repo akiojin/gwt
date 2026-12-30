@@ -643,6 +643,7 @@ pub fn use_official_copy(agent_id: &str, config_path: &Path, cwd: &Path) -> Main
         after_version: None,
         success: false,
         message: String::new(),
+        not_out_yet: false,
     };
     let environment = match host_environment(config_path) {
         Ok(environment) => environment,
@@ -1295,6 +1296,27 @@ printf '%s' \"{from}\""
         assert!(result.message.contains("busy"), "{}", result.message);
         assert_eq!(machine.copies().len(), 2);
         assert!(has_several_copies("codex", &machine.config));
+    }
+
+    /// The npm registry can name a version before the maker's installer has it.
+    #[test]
+    fn a_version_the_installer_does_not_have_yet_is_nothing_to_put_right() {
+        let machine = Machine::new("npm");
+        assert!(machine.switch().success);
+        machine.program("tools/npm", "printf '\"3.0.0\"\\n'");
+        let update = || {
+            crate::agent_maintenance::run_maintenance(
+                "codex",
+                MaintenanceAction::Update,
+                &machine.config,
+                machine.root.path(),
+            )
+        };
+        let result = update();
+        assert!(!result.success && result.not_out_yet, "{}", result.message);
+        machine.maker_sends("exit 7", "$1");
+        let result = update();
+        assert!(!result.success && !result.not_out_yet, "{}", result.message);
     }
 
     #[test]

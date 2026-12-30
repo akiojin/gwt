@@ -3579,6 +3579,9 @@ pub struct SupportedAgentView {
     pub available_version: Option<String>,
     pub update_check_error: Option<String>,
     pub update_available: bool,
+    /// Why the automatic update to `available_version` failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_failure: Option<String>,
     pub up_to_date: bool,
     /// What was chosen for this tool alone; without it the tool follows the
     /// choice for all tools (tools-and-accounts FR-039).
