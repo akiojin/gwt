@@ -144,6 +144,7 @@ pub(super) fn collect(
         .chain(operations(project_root, from)?)
         .chain(reports(project_root)?)
         .chain(replies(project_root)?)
+        .chain(handed_on(project_root)?)
         .filter(|entry| entry.at.is_some_and(|at| at > from && at <= until))
         .collect();
     records.sort_by_key(|entry| entry.at);
@@ -293,8 +294,21 @@ fn told(instruction: &UserInstruction) -> Option<Entry> {
     } else {
         instruction.actions.join(" / ")
     };
+    // Only this line of a standing one reaches the conversations after it. That
+    // of a rule the user approved on a card.
+    let kept = if instruction.kind == UserInstructionKind::Standing
+        && instruction.rule.is_none()
+        && instruction.summary.trim() != instruction.original.trim()
+    {
+        format!(
+            "\nKept as a standing instruction, which every later conversation reads as: {}",
+            clipped(&instruction.summary, DETAIL_CHARS)
+        )
+    } else {
+        String::new()
+    };
     let text = format!(
-        "The user said: {}\nThe Project Manager answered: {}\nWhat it did: {}",
+        "The user said: {}{kept}\nThe Project Manager answered: {}\nWhat it did: {}",
         clipped(&instruction.original, TEXT_CHARS),
         clipped(&instruction.answer, TEXT_CHARS),
         clipped(&done, TEXT_CHARS),
@@ -401,6 +415,35 @@ fn replies(project_root: &Path) -> io::Result<Vec<Entry>> {
                 )
                 .by_pm(true),
             )
+        })
+        .collect())
+}
+
+/// What one conversation of the Project Manager told the next: the way on which
+/// something it made up itself becomes a rule.
+fn handed_on(project_root: &Path) -> io::Result<Vec<Entry>> {
+    let Some(session) = crate::pm_evaluation::registered_session(project_root)? else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::conversation_move::notes_handed_on(session)
+        .into_iter()
+        .map(|(at, notes)| {
+            let text: Vec<_> = [
+                ("Decided", notes.decisions),
+                ("Disputed", notes.disputes),
+                ("Not finished", notes.unfinished),
+            ]
+            .into_iter()
+            .filter(|(_, written)| !written.trim().is_empty())
+            .map(|(part, written)| format!("{part}: {}", clipped(&written, TEXT_CHARS)))
+            .collect();
+            Entry::new(
+                Some(at),
+                "What the Project Manager told its next conversation",
+                &text.join("\n"),
+                3 * TEXT_CHARS,
+            )
+            .by_pm(true)
         })
         .collect())
 }

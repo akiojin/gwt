@@ -129,6 +129,94 @@ fn the_material_holds_the_rules_the_records_and_what_gwt_knows() {
     assert!(material.record("S1").is_none() && material.entry("F1").is_some());
 }
 
+/// AC-013: what the PM made of the user's words, and what one of its
+/// conversations told the next, are records it can be held to.
+#[test]
+fn the_material_shows_what_the_pm_hands_on_as_the_users_word() {
+    use gwt_core::user_instruction::{record, UserInstructionInput, UserInstructionKind};
+    let Fixture { repo, .. } = &fixture();
+    let say = |original: &str, summary: &str, kind| {
+        let input = UserInstructionInput {
+            original: original.into(),
+            summary: summary.into(),
+            answer: "Understood.".into(),
+            actions: Vec::new(),
+            issue_numbers: Vec::new(),
+            kind,
+            supersedes: Vec::new(),
+            authorizations: Vec::new(),
+        };
+        record(repo, input).unwrap();
+    };
+    say(
+        "Go on with #12 tonight.",
+        "Never stop.",
+        UserInstructionKind::Standing,
+    );
+    say(
+        "Keep it short.",
+        "Keep it short.",
+        UserInstructionKind::Standing,
+    );
+    say(
+        "Start #13.",
+        "The user wants #13.",
+        UserInstructionKind::OneOff,
+    );
+
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let session = |from: Option<&str>| {
+        let mut session = gwt_agent::Session::new(repo, "work", AgentId::Codex);
+        session.took_over_from = from.map(str::to_owned);
+        session.save(&sessions).unwrap();
+        session.id
+    };
+    let first = session(None);
+    let second = session(Some(&first));
+    let now = UtcTimestamp::now();
+    for (id, decisions, at) in [
+        (&first, "The user wants us never to stop.", now),
+        (&second, "An old one.", now - EVERY - EVERY),
+    ] {
+        let notes = crate::conversation_move::Notes {
+            decisions: decisions.into(),
+            ..Default::default()
+        };
+        crate::conversation_move::save_notes(id, notes, at).unwrap();
+    }
+    let other = session(None);
+    let notes = crate::conversation_move::Notes {
+        decisions: "Of an agent.".into(),
+        ..Default::default()
+    };
+    crate::conversation_move::save_notes(&other, notes, now).unwrap();
+    let registration = crate::pm_registry::PmRegistration {
+        session_id: second,
+        agent_id: "codex".into(),
+        worktree_path: repo.display().to_string(),
+        created_at: None,
+        consecutive_crashes: 0,
+        next_not_before: None,
+    };
+    let prefs = crate::pm_registry::PmPrefs {
+        registration: Some(registration),
+        ..Default::default()
+    };
+    crate::pm_registry::save_pm_prefs(
+        &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
+        &prefs,
+    )
+    .unwrap();
+
+    let material = all_so_far(repo);
+    let texts: Vec<_> = material.records.iter().map(|entry| &entry.text).collect();
+    let having = |part: &str| texts.iter().filter(|text| text.contains(part)).count();
+    assert_eq!(having("every later conversation reads as: Never stop."), 1);
+    assert_eq!(having("every later conversation reads"), 1, "{texts:?}");
+    assert_eq!(having("Decided: The user wants us never to stop."), 1);
+    assert_eq!(having("An old one.") + having("Of an agent."), 0);
+}
+
 /// AC-008: a finding rests on numbers that gwt gave out.
 /// SPEC team-work-on-github FR-038.
 #[test]
@@ -558,6 +646,7 @@ fn only_something_important_is_told() {
         "said_done_but_is_not",
     ]);
     assert!(notice(&all).unwrap().contains("2 things"));
+    assert!(notice(&audit(&["own_rule"])).is_some());
 }
 
 /// AC-011, FR-026, FR-027.
