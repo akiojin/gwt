@@ -376,6 +376,28 @@ const LIBRARY_STEP: &str = "Run the Windows launch, terminal and file tests";
 const RUNTIME_STEP: &str = "Run the Windows start, restore, update and hook tests";
 const OTHER_CRATES_STEP: &str =
     "Run the tests of the worktree, settings, skill, record and container crates";
+/// Taking one of these away needs a reason in the spec, like adding one.
+const LIBRARY_FILTERS: &str =
+    "home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: \
+    launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: \
+    pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: \
+    persistence:: account_homes:: account_switch:: project_runtime:: \
+    project_work_events:: execution_environments:: environment_choice:: index_worker:: \
+    pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: \
+    cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: \
+    docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: \
+    setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: \
+    usage_collection::";
+const RUNTIME_FILTERS: &str =
+    "update_front_door app_runtime::settings_update:: app_runtime::launch \
+    app_runtime::pty_io:: app_runtime::persist_dispatcher:: \
+    app_runtime::terminal_convergence:: app_runtime::first_run_setup:: \
+    app_runtime::execution_environments:: app_runtime::project_tabs:: \
+    app_runtime::tests::agent_maintenance_tests:: \
+    app_runtime::tests::terminal_lifecycle_tests:: \
+    app_runtime::tests::restore_launch_tests:: \
+    app_runtime::tests::project_navigation_tests:: \
+    app_runtime::tests::workspace_watcher_tests::";
 const AFTER_BUILD: &str = "${{ !cancelled() && steps.build.outcome == 'success' }}";
 
 /// A module-wide filter must fail when tests disappear or are ignored, but a
@@ -846,29 +868,30 @@ fn the_required_python_job_gates_the_real_model_search_route_budget() {
 fn the_required_windows_check_starts_updates_and_replaces_files() {
     let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
     let required = &workflow["jobs"]["test-windows-required"];
-    for (job, step, filters_of, crates) in [
+    for (job, step, (filters_of, expected), crates) in [
         (
             "test-windows-rust-lib",
             LIBRARY_STEP,
-            "gwt lib gwt ",
+            ("gwt lib gwt ", LIBRARY_FILTERS),
             &["gwt-agent lib", "gwt-terminal lib"][..],
         ),
         (
             "test-windows-rust-lib",
             OTHER_CRATES_STEP,
-            "",
+            ("", ""),
             &[
                 "gwt-git",
                 "gwt-config",
                 "gwt-skills",
                 "gwt-records",
                 "gwt-docker",
+                "gwt-github",
             ][..],
         ),
         (
             "test-windows-rust",
             RUNTIME_STEP,
-            "gwt bin gwt ",
+            ("gwt bin gwt ", RUNTIME_FILTERS),
             &["gwt test hook_contracts"][..],
         ),
     ] {
@@ -900,6 +923,7 @@ fn the_required_windows_check_starts_updates_and_replaces_files() {
             .lines()
             .next()
             .unwrap();
+        assert_eq!(filters, expected, "{job}: a filter came or went");
         for filter in filters.split_whitespace() {
             let module = filter.trim_end_matches("::").replace("::", "/");
             let src = repo_root().join("crates/gwt/src").join(&module);
