@@ -2737,7 +2737,12 @@ mod tests {
             // Two readings of the Windows clock in a row may be the same.
             let answered = Instant::now();
             state.mark_turn_completed(answered);
-            state.record_input(1, wake.0, wake.1, answered + Duration::from_millis(1));
+            state.record_input(
+                1,
+                wake.0,
+                wake.1,
+                answered + std::time::Duration::from_millis(1),
+            );
             assert_eq!(state.input.submitted.as_deref(), Some("wake"));
         }
         let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);
