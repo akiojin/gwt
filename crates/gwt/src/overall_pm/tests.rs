@@ -1051,8 +1051,46 @@ fn the_theme_of_an_answer_can_be_recorded_after_it() {
     let prompt = deliver().remove(0).1;
     begin_turn(&fixture.pm("a"), "pm-a", &prompt).unwrap();
     answer(&fixture.pm("a"), "pm-a", "Planned.");
-    conversation::note_theme(&fixture.key("a"), 7).unwrap();
+    conversation::note_theme(&fixture.key("a"), 7, "Plan the release").unwrap();
     assert_eq!(message(&id).sent_to[0].theme, Some(7));
+}
+
+#[test]
+fn a_theme_shows_beside_the_message_that_asked_for_it() {
+    let fixture = Fixture::on(&["a"]);
+    let theme = |id: &str| message(id).sent_to[0].theme;
+    let send = |text: &str| {
+        let id = fixture.said(text);
+        conversation::forward(Vec::new(), vec![fixture.to("a")], |_| false).unwrap();
+        (id, deliver().remove(0).1)
+    };
+    let note = |theme: u64, original: &str| {
+        conversation::note_theme(&fixture.key("a"), theme, original).unwrap()
+    };
+    let (first, first_prompt) = send("Plan the release");
+    begin_turn(&fixture.pm("a"), "pm-a", &first_prompt).unwrap();
+    let (second, second_prompt) = send("Add a search");
+    begin_turn(&fixture.pm("a"), "pm-a", &second_prompt).unwrap();
+
+    // Two in one turn.
+    note(7, "Plan the release");
+    assert_eq!((theme(&first), theme(&second)), (Some(7), None));
+    note(8, "Add a search");
+    assert_eq!((theme(&first), theme(&second)), (Some(7), Some(8)));
+
+    // One that waited for its theme until a later turn.
+    answer(&fixture.pm("a"), "pm-a", "Both are planned.");
+    let (third, third_prompt) = send("Pick a color");
+    begin_turn(&fixture.pm("a"), "pm-a", &third_prompt).unwrap();
+    note(9, "Plan the release");
+    assert_eq!((theme(&first), theme(&third)), (Some(9), None));
+
+    // Words typed to the PM itself stand beside no message of Home.
+    note(10, "Rename it");
+    assert_eq!(theme(&third), None);
+    // A provider can join several into one.
+    note(11, "Pick a color\nand hurry");
+    assert_eq!((theme(&second), theme(&third)), (Some(8), Some(11)));
 }
 
 #[test]

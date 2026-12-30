@@ -835,6 +835,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::OwnMachines { request, .. } => {
             FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
         }
+        FrontendEvent::PmReview { request, .. } => {
+            FrontendUserActionLog::new("pm_review", "settings").mode(request.name())
+        }
         FrontendEvent::StandingInstructions { request, .. } => {
             FrontendUserActionLog::new("standing_instructions", "settings").mode(request.name())
         }

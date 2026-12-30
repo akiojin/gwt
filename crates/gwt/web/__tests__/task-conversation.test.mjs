@@ -590,7 +590,7 @@ test("the theme and what the agent runs on stand under the name of the task", ()
   const themes = [];
   const page = screen(task([agent("a", { facts: [["Kind", "Design"], ["Level", "Level 2"], ["Context left", "61%"], ["Branch", "work/7"]] })], { theme: { number: 3, title: "Panels" } }),
     { terminalActions: { openTheme: number => themes.push(number) } });
-  assert.deepEqual(page.text(".task-talk__glance > *"), ["Panels", "Level 2", "Design", "61% context left"]);
+  assert.deepEqual(page.text(".task-talk__glance > *"), ["ThemePanels›", "Level 2", "Design", "61% context left"]);
   page.click('[data-action="open-theme"]');
   assert.deepEqual(themes, [3]);
   page.model.show(task([agent("a")]));

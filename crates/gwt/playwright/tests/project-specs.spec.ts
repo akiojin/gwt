@@ -178,8 +178,8 @@ test.describe("Specs", () => {
       await expect(detail.locator("[data-spec-progress]")).toContainText("Met 1");
       const met = detail.locator('[data-spec-item="FR-001"]');
       await expect(met).toContainText("Met");
-      await expect(met.getByRole("button", { name: "Open Issue #9101" })).toBeVisible();
-      await expect(detail.locator('[data-spec-item="FR-HUXN-12"]')).toContainText("More than one Issue");
+      await expect(met.getByRole("button", { name: "Open task #9101" })).toBeVisible();
+      await expect(detail.locator('[data-spec-item="FR-HUXN-12"]')).toContainText("More than one task");
       await expect(detail.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/example/repo/blob/develop/specs/gui/specs-screen.md");
       expect(await fits(detail), `the spec does not scroll sideways at ${width}px`).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
