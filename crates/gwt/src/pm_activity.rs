@@ -205,24 +205,24 @@ mod tests {
 
         assert!(record_operation(&path, "resident-pm", "pr.ready", 2000).unwrap());
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
-        assert_eq!(for_window(&prefs, Some("worker"), Some(1000), false), None);
+        assert_eq!(for_window(&prefs, Some("worker"), Some(1000), None), None);
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), Some(1000), false),
+            for_window(&prefs, Some("resident-pm"), Some(1000), None),
             Some(PmActivity::DrivingPr)
         );
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), Some(3000), false),
+            for_window(&prefs, Some("resident-pm"), Some(3000), None),
             Some(PmActivity::Starting)
         );
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), None, false),
+            for_window(&prefs, Some("resident-pm"), None, None),
             Some(PmActivity::Starting)
         );
 
         pm_registry::try_register_pm(&path, registration("successor-pm"), |_| false).unwrap();
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
         assert_eq!(
-            for_window(&prefs, Some("successor-pm"), Some(1000), false),
+            for_window(&prefs, Some("successor-pm"), Some(1000), None),
             Some(PmActivity::Starting)
         );
     }
