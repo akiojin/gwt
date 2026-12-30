@@ -388,6 +388,9 @@ pub enum TransportEvent {
 const LOSSY_HIGH_WATER: usize = 256;
 const DRAIN_LOW_WATER: usize = 32;
 const LOSSLESS_HARD_CAP: usize = 8192;
+/// What a waiting `pane.name` hears when the capability of its call is not, or
+/// not yet, the current one.
+pub const AGENT_CAPABILITY_REFUSAL: &str = "Agent capability is missing, stale, or unavailable";
 pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1008,
     reason: "execution binding is no longer current",
@@ -3564,12 +3567,7 @@ async fn send_agent_fence_close<S>(
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
-    refuse_pending_agent_names(
-        sender,
-        pending_names,
-        "Agent capability is missing, stale, or unavailable",
-    )
-    .await;
+    refuse_pending_agent_names(sender, pending_names, AGENT_CAPABILITY_REFUSAL).await;
     send_agent_close_frame(sender, close_frame).await;
 }
 

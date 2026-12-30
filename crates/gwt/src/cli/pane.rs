@@ -47,6 +47,8 @@ const PROJECT_ROOT_ENV: &str = "GWT_PROJECT_ROOT";
 /// ordinary stall into a hard failure (#3510). The budget covers the stall
 /// instead, and the idle case is unaffected because it never waits.
 const BACKEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+const NAME_ASKED_AGAIN: usize = 3;
+const NAME_ASKED_AGAIN_AFTER: Duration = Duration::from_millis(300);
 /// Wait for explicit process-exit confirmation; window removal only accepts
 /// teardown and therefore cannot establish a completed peer close.
 const PANE_CLOSE_RESULT_DEADLINE: Duration = BACKEND_RESPONSE_TIMEOUT;
@@ -829,7 +831,24 @@ fn is_live_pm_send_target(window: &PersistedWindowState) -> bool {
         })
 }
 
+/// The first call of a new agent can cross the moment its launch becomes the
+/// current one: gwt took it in before and looks at it after. It asks again, and
+/// gwt decides on every call anew. The name is given once.
 async fn name_pane(ws_url: &str, candidate: &str) -> Result<String, String> {
+    let refusal = format!(
+        "pane.name refused: {}",
+        crate::project_transport::AGENT_CAPABILITY_REFUSAL
+    );
+    for _ in 0..NAME_ASKED_AGAIN {
+        match name_pane_once(ws_url, candidate).await {
+            Err(error) if error == refusal => tokio::time::sleep(NAME_ASKED_AGAIN_AFTER).await,
+            result => return result,
+        }
+    }
+    name_pane_once(ws_url, candidate).await
+}
+
+async fn name_pane_once(ws_url: &str, candidate: &str) -> Result<String, String> {
     tokio::time::timeout(BACKEND_RESPONSE_TIMEOUT, async {
         let mut socket = connect_pane_websocket(ws_url).await?;
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -3079,6 +3098,58 @@ mod tests {
             assert!(error.contains("process identity changed"), "{error}");
             server.await.unwrap();
         });
+    }
+
+    /// agent-interruption-lifecycle FR-088: only a call that crossed the start of
+    /// its agent is asked again, and not for ever.
+    #[test]
+    fn a_name_that_crossed_the_start_of_the_agent_is_asked_for_again() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "test-token");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ask = |refusals: usize, why: &'static str| {
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let seen = calls.clone();
+                let server = tokio::spawn(async move {
+                    loop {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                        let request = next_frontend_json(&mut socket).await;
+                        assert_eq!(request["candidate"], "Aster");
+                        let refused =
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refusals;
+                        let mut answer = json!({"kind": "pane_name_result", "ok": !refused, "request_id": request["request_id"]});
+                        if refused {
+                            answer["error"] = json!(why);
+                        } else {
+                            answer["agent_name"] = json!("Aster");
+                        }
+                        let answer = Message::Text(answer.to_string().into());
+                        socket.send(answer).await.unwrap();
+                    }
+                });
+                let url = format!("ws://{address}/internal/pane-ws");
+                let result = name_pane(&url, "Aster").await;
+                server.abort();
+                (result, calls.load(std::sync::atomic::Ordering::SeqCst))
+            })
+        };
+        let crossed = crate::project_transport::AGENT_CAPABILITY_REFUSAL;
+        assert_eq!(ask(1, crossed), (Ok("Aster\n".into()), 2));
+        let (result, calls) = ask(9, crossed);
+        assert!(result.unwrap_err().contains(crossed));
+        assert_eq!(calls, 1 + NAME_ASKED_AGAIN);
+        let (result, calls) = ask(9, "the name is not a word");
+        assert!(result.unwrap_err().contains("not a word"));
+        assert_eq!(calls, 1);
     }
 
     #[test]

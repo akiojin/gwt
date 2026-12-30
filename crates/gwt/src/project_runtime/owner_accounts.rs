@@ -14,7 +14,8 @@ pub(crate) struct InputCapture {
     pub bytes: Vec<u8>,
     pub typed: bool,
     pub started: Instant,
-    /// Some of it may have reached the agent, even if the write failed.
+    /// The agent may have it, even if the write failed. What only stands in the
+    /// input line does not count: gwt takes that away before it types again.
     pub began: bool,
 }
 
@@ -2976,6 +2977,31 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(notices(&mut told), [super::REPLAY_IN_DOUBT]);
+
+        // The limit of this account opens between the words and Enter. The agent
+        // did not get them, so they wait for the next account, and come there once.
+        again(&mut state);
+        state.replay_account_input("pane", 1);
+        let screen = state.runtimes["pane"].pane.clone();
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        loop {
+            let mut pane = screen.lock().unwrap();
+            if pane.screen().contents().contains(QUESTION) {
+                pane.process_bytes(b"\x1b[2J\x1b[HWhat do you want to do?\r\n\r\n\xe2\x9d\xaf 1. Stop and wait for limit to reset\r\n  2. Upgrade your plan\r\n\r\nEnter to confirm");
+                break;
+            }
+            drop(pane);
+            assert!(Instant::now() < deadline, "the terminal shows the words");
+            std::thread::yield_now();
+        }
+        assert!(!written(&mut state), "Enter is not for the menu");
+        assert_eq!(waits(&state).as_deref(), Some(QUESTION));
+        assert_eq!(notices(&mut told), Vec::<String>::new());
+        screen.lock().unwrap().process_bytes(b"\x1b[2J\x1b[H");
+        state.replay_account_input("pane", 1);
+        assert!(written(&mut state));
+        assert_eq!(waits(&state), None, "it is given once");
 
         // The pane itself is not there yet.
         again(&mut state);
