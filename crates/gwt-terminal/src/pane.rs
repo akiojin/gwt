@@ -1698,6 +1698,8 @@ mod tests {
             ("!!", "次!!"),
             ("!!", "次"),
             ("\x1b[200~a\nb\n\x1b[201~", "[Pasted text #1 +2 lines]"),
+            ("\x1b[A", "earlier words"),
+            ("\x1bOA", "earlier words"),
         ] {
             pane.process_bytes(draw(&input_line("次")).as_bytes());
             pty.write_input(keys.as_bytes()).unwrap();

@@ -70,13 +70,14 @@ impl TypedText {
     }
 
     /// What this text means for `next`, if gwt did not press Enter for it and it
-    /// waits in the input line. `person_wrote` tells of words that a person typed
-    /// and did not send, which the screen may not show yet.
-    pub(crate) fn left_behind(&self, next: &[u8], person_wrote: bool) -> LeftBehind {
+    /// waits in the input line. `wrote` tells of words that a person typed and
+    /// did not send, which the screen may not show yet, and `recalled` of a key
+    /// that can bring earlier words back.
+    pub(crate) fn left_behind(&self, next: &[u8], wrote: bool, recalled: bool) -> LeftBehind {
         let waits = self.at == Some(0) && self.closed && !self.menu;
-        if self.entered || !(waits || (person_wrote && self.has_words)) {
+        if self.entered || !(waits || (self.has_words && (wrote || recalled))) {
             LeftBehind::Nothing
-        } else if person_wrote || !self.alone {
+        } else if wrote || !waits || !self.alone {
             LeftBehind::Mixed
         } else if self.whole == Self::new(next).whole {
             LeftBehind::Same
@@ -439,7 +440,8 @@ mod tests {
     /// agent-interruption-lifecycle FR-083: only what gwt typed goes away.
     #[test]
     fn only_a_text_that_stands_alone_makes_room() {
-        let left = |text: &str, screen: &str| typed(text, &[screen]).left_behind(b"next", false);
+        let left =
+            |text: &str, screen: &str| typed(text, &[screen]).left_behind(b"next", false, false);
         for (text, screen) in [
             ("Go on.", "❯ Go on.\n────"),
             ("👍🏽 two\nlines", "❯ 👍 two\n  lines\n────"),
@@ -492,13 +494,30 @@ mod tests {
             ("❯ \n────", LeftBehind::Nothing),
         ] {
             let typed = typed("Go on.", &[screen]);
-            assert_eq!(typed.left_behind(b"next", true), means, "{screen}");
+            assert_eq!(typed.left_behind(b"next", true, false), means, "{screen}");
         }
         let mut waits = typed("Go on.", &["❯ Go on.\n────"]);
-        assert_eq!(waits.left_behind(b"Go on.", false), LeftBehind::Same);
-        assert_eq!(waits.left_behind(b"Go on?", false), LeftBehind::Other(6));
+        assert_eq!(waits.left_behind(b"Go on.", false, false), LeftBehind::Same);
+        assert_eq!(
+            waits.left_behind(b"Go on?", false, false),
+            LeftBehind::Other(6)
+        );
+        // The arrows chose from a menu, and the text is what it was.
+        assert_eq!(
+            waits.left_behind(b"next", false, true),
+            LeftBehind::Other(6)
+        );
         waits.enter();
-        assert_eq!(waits.left_behind(b"next", true), LeftBehind::Nothing);
+        assert_eq!(waits.left_behind(b"next", true, true), LeftBehind::Nothing);
+        // They can bring an earlier text back in its place.
+        for (screen, means) in [
+            ("❯ earlier words\n────", LeftBehind::Mixed),
+            ("› earlier words\n\n  gpt-6 · 82% left", LeftBehind::Mixed),
+            ("❯ \n────", LeftBehind::Nothing),
+        ] {
+            let typed = typed("Go on.", &[screen]);
+            assert_eq!(typed.left_behind(b"next", false, true), means, "{screen}");
+        }
     }
 
     #[test]

@@ -469,6 +469,9 @@ struct PtyInputState {
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// A person pressed a key that can bring earlier words back into the input
+    /// line, and neither sent nor cleared it since.
+    may_have_recalled: bool,
     /// The screen asks to choose one of its numbered rows.
     choice_open: bool,
     raw_framing: RawInputFraming,
@@ -1398,9 +1401,12 @@ impl PtyHandle {
     /// a person wrote there too. Returns whether `next` stands there already.
     fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
         let left_behind = || {
-            let person_wrote = self.has_unsent_user_input();
+            let keys = self.input_state.lock();
+            let (wrote, recalled) = keys.map_or((true, true), |state| {
+                (state.unsent_user_input, state.may_have_recalled)
+            });
             self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
-                typed.left_behind(next, person_wrote)
+                typed.left_behind(next, wrote, recalled)
             })
         };
         if next.is_empty() || is_submit(next) {
@@ -2551,7 +2557,20 @@ impl PtyInputState {
                 typed = at + 1;
             }
         }
-        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, &data[typed..]);
+        let last = &data[typed..];
+        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, last);
+        if last
+            .iter()
+            .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
+        {
+            self.may_have_recalled = false;
+        } else {
+            // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y.
+            self.may_have_recalled |= matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D'])
+                || last
+                    .iter()
+                    .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x19));
+        }
     }
 }
 
