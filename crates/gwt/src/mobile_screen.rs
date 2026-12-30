@@ -75,6 +75,8 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadTaskNotes { .. } | F::LoadTaskTokens { .. } | F::LoadStartByHand { .. }
         | F::LoadStartNote { .. } | F::LoadMergedChecks { .. } | F::GetRepositoryLabels { .. }
         | F::ListScheduler => Reach::Read,
+        // This Start would also let the agents work without asking.
+        F::SetProjectAutonomy { automatic: true, .. } => Reach::Computer,
         F::StopWindow { .. } | F::AddTask { .. } | F::PaneSendInput { .. } | F::AnswerAgentQuestion { .. }
         | F::EditIssue { .. } | F::ReplyToTaskNote { .. } | F::StartByHand { .. } | F::SaveStartNote { .. }
         | F::ReportMergedCheck { .. } | F::AddFollowUpTask { .. } | F::StopTask { .. }
@@ -491,10 +493,14 @@ impl ScreenLane {
     }
 
     /// The phone wants the files, unless it has the ones named `have`.
-    pub(crate) fn ask_files(&mut self, have: Option<String>) -> MobileProjectRequest {
+    /// `None` while the last ones are still on their way.
+    pub(crate) fn ask_files(&mut self, have: Option<String>) -> Option<MobileProjectRequest> {
+        if self.files.is_some() || !self.file_parts.is_empty() {
+            return None;
+        }
         let (reply, files) = mpsc::channel(1);
         self.files = Some((files, have));
-        MobileProjectRequest::ScreenFiles { reply }
+        Some(MobileProjectRequest::ScreenFiles { reply })
     }
 
     fn push_files(&mut self, files: &ScreenFiles, have: Option<&str>) {
@@ -627,6 +633,14 @@ mod tests {
                 Reach::Computer,
             ),
             (json!({"kind": "apply_update_restart_now"}), Reach::Computer),
+            (
+                json!({"kind": "set_project_autonomy", "running": true}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "set_project_autonomy", "running": true, "automatic": true}),
+                Reach::Computer,
+            ),
             // It loads a Session by a name that no project is checked against.
             (
                 json!({"kind": "resume_workspace_agent", "session_id": "a"}),

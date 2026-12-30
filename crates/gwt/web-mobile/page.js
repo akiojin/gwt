@@ -926,6 +926,7 @@ function linkTo(computer) {
       link.view.focus();
     },
     openTasks: () => showScreens(link),
+    leaveTasks: () => link.screens?.away(),
     leave: showComputers,
     kept: words,
     atDesk,

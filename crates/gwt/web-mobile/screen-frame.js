@@ -13,6 +13,7 @@ const PART_CHARS = 3_500;
 const MOST_PACKED = 4 * 1024 * 1024;
 const MOST_TEXT = 32 * 1024 * 1024;
 const FILES_MS = 60_000;
+const AWAY_MS = 30_000;
 /// How often the pages may start anew by themselves before they are left alone.
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
@@ -124,14 +125,22 @@ export class ScreenFrame {
 
   /// The person looks at the computer's screens.
   show() {
+    clearTimeout(this.leaving);
     this.shown = true;
     if (!this.connection) return;
     if (this.port) this.connect();
     else this.load().catch(() => this.connection && this.say(`The screens of ${THERE} did not arrive. Choose Tasks again.`));
   }
 
+  /// They look at something else, often only for a moment.
+  away(after = AWAY_MS) {
+    clearTimeout(this.leaving);
+    if (this.shown) this.leaving = setTimeout(() => this.rest(), after);
+  }
+
   /// They look at something else for longer, so the computer sends nothing.
   rest() {
+    clearTimeout(this.leaving);
     this.shown = false;
     this.connection?.send({ type: "screen", on: false });
     this.close();

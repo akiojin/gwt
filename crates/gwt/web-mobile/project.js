@@ -104,8 +104,8 @@ export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers.
-  constructor(element, { ask, openTerminal, openTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, openTasks, leave, atDesk, kept, now });
+  constructor(element, { ask, openTerminal, openTasks, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, openTasks, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -203,6 +203,7 @@ export class ProjectScreen {
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
     if (key === "tasks") this.openTasks?.();
+    else this.leaveTasks?.();
   }
 
   /// The computer's own screen takes the place of the short list.

@@ -1480,16 +1480,8 @@ impl ClientHub {
         client_id: String,
         project: gwt_core::repo_hash::ProjectKey,
     ) -> Arc<ClientQueue> {
-        let queue = self.register_operation(client_id.clone(), ClientScope::Project(project));
-        if let Some(registration) = self
-            .clients
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(&client_id)
-        {
-            registration.phone_screen = true;
-        }
-        queue
+        // In one step: an event between two would pass as a page's own.
+        self.register_client(client_id, true, false, true, ClientScope::Project(project))
     }
 
     /// Remember the size a Project browser sent for one of its panes. While a
@@ -1747,6 +1739,17 @@ impl ClientHub {
         browser: bool,
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
+        self.register_client(client_id, receives_broadcasts, browser, false, scope)
+    }
+
+    fn register_client(
+        &self,
+        client_id: String,
+        receives_broadcasts: bool,
+        browser: bool,
+        phone_screen: bool,
+        scope: ClientScope,
+    ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
         if let (true, true, ClientScope::Project(key)) =
             (browser, self.notice_signals.is_some(), &scope)
@@ -1766,7 +1769,7 @@ impl ClientHub {
                     queue: queue.clone(),
                     receives_broadcasts,
                     browser,
-                    phone_screen: false,
+                    phone_screen,
                     scope,
                 },
             );
