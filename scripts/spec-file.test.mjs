@@ -122,6 +122,16 @@ test("going from Markdown to JSON is compared rule by rule and word by word (AC-
   assert.deepEqual(change(markdown(BODY), formatSpec(dropped)), ["criterion-gone", "version-raise"]);
   assert.deepEqual(change(markdown(BODY), SAMPLE.replace("前の決まり。", "前の別の決まり。")), ["version-raise"]);
   assert.deepEqual(change(markdown(BODY, 2), SAMPLE), []);
+  // A number that Markdown did not read as a rule was there before all the same.
+  const quoted = (body) => body.replace("\n## 機能要件\n\n", "\n## 機能要件\n\n- **FR-008** 前の書き方。\n- **FR-008**: 前の書き方。\n");
+  const twice = spec();
+  const rule = { id: "FR-008", text: "前の書き方。" };
+  twice.sections.find(({ heading }) => heading === "機能要件").entries.unshift(rule, { ...rule, text: "直した書き方。" });
+  assert.deepEqual(change(markdown(quoted(BODY)), formatSpec(twice)), ["version-raise"]);
+  assert.deepEqual(change(markdown(BODY), formatSpec(twice)), ["criterion-twice", "version-raise"]);
+  // The specs it names became JSON with it.
+  assert.ok(BODY.includes("specs/core/other.md"));
+  assert.deepEqual(change(markdown(BODY), SAMPLE.replaceAll("specs/core/other.md", "specs/core/other.json")), []);
 });
 
 test("one specification has one file, and a binding alone raises no version", (t) => {

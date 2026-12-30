@@ -176,9 +176,12 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
     );
     for required in [
         // pr-ci-throughput FR-026: a develop pull request runs every case
-        // once, in two halves; every other run covers both themes.
-        "'dark:1/2 dark:2/2' || 'dark:1/1 light:1/1'",
+        // once, in two halves, and the colours of the light theme beside
+        // them; every other run covers both themes.
+        "'dark:1/2 dark:2/2 light:1/1:usable-by-everyone.spec.ts' || 'dark:1/1 light:1/1'",
         "for run in $BROWSER_RUNS; do",
+        "IFS=: read -r theme shard spec <<<\"$run\"",
+        "run-visual-tests.sh ${spec:+\"$spec\"} \\",
         "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 --headed",
         "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$name.json\"",
         "--output=\"/workspace/$evidence/browser/$name\"",
@@ -193,6 +196,17 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
     let join = step.find("wait \"$pid\"").unwrap();
     let verdict = step.find("a.equal(r.status, \"passed\")").unwrap();
     assert!(launch < join && join < verdict);
+    // The run that only measures colours must measure them: the named spec
+    // compares every text it finds with its ground, in the theme of the run.
+    let spec = std::fs::read_to_string(
+        repo_root().join("crates/gwt/playwright/tests/usable-by-everyone.spec.ts"),
+    )
+    .expect("the colours are measured by this spec");
+    let rules =
+        std::fs::read_to_string(repo_root().join("crates/gwt/playwright/tests/_helpers/usable.ts"))
+            .expect("the rules the spec asks about");
+    assert!(spec.contains("await problemsOf(page)"));
+    assert!(rules.contains("ratio < (large ? 3 : 4.5)"));
     // The artifact keeps the combined report the visual review reads.
     assert!(step.contains("/report.json`, JSON.stringify(total)"));
 }

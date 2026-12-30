@@ -1,6 +1,6 @@
 // spec-validate: one fixture tree per rule, mutated from a spec that passes.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -143,7 +143,15 @@ test("the base is where the branch left it, and a deleted or renamed spec is rep
   const names = () => validateSpecs(root, [], "main").problems.map((problem) => problem.split(": ").slice(0, 2).join(" "));
   assert.deepEqual(names(), ["specs/core/alpha.md version-raise", "specs/core/gamma.md criterion-place"]);
   assert.deepEqual(validateSpecs(root).problems, []);
+  write("specs/core/delta.md", spec({ id: "delta", sections: { 機能要件: "- **FR-001**: a\n- **FR-001**: b" } }));
+  assert.ok(names().includes("specs/core/delta.md criterion-twice"), "a spec that is not in Git yet is compared too");
+  rmSync(join(root, "specs/core/delta.md"));
   renameSync(join(root, "specs/core/beta.md"), join(root, "specs/core/moved.md"));
   assert.ok(names().includes("specs/core/beta.md spec-gone"));
   assert.throws(() => validateSpecs(root, [], "no-such-rev"));
+});
+
+test("--base without a commit is refused, not taken as no base", () => {
+  const { status, stderr } = spawnSync(process.execPath, [join(import.meta.dirname, "validate-specs.mjs"), "--base"], { encoding: "utf8" });
+  assert.equal(status, 2, stderr);
 });
