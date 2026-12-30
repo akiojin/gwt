@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use crate::{
     seat_host::SeatHostLaunch,
-    submit::{TypedText, ENTER_IS_NOT_FOR_THE_TEXT},
+    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
     TerminalError,
 };
 
@@ -469,6 +469,9 @@ struct PtyInputState {
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// A person pressed a key that can bring earlier words back into the input
+    /// line, and neither sent nor cleared it since.
+    may_have_recalled: bool,
     /// The screen asks to choose one of its numbered rows.
     choice_open: bool,
     raw_framing: RawInputFraming,
@@ -786,6 +789,8 @@ pub struct PtyHandle {
     awaits_typed_text: AtomicBool,
     /// Apart from `input_state`, which a protected write may hold.
     menu_open: AtomicBool,
+    /// Whether the lowest pointer was last seen on something to choose.
+    points_at_a_choice: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -1298,6 +1303,7 @@ impl PtyHandle {
             typed_text: Mutex::default(),
             awaits_typed_text: AtomicBool::new(false),
             menu_open: AtomicBool::new(false),
+            points_at_a_choice: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1354,6 +1360,10 @@ impl PtyHandle {
         self.menu_open.store(open, Ordering::Release);
     }
 
+    pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
+        self.points_at_a_choice.store(choice, Ordering::Release);
+    }
+
     /// Whether what gwt types next is for the input line and not for a menu.
     /// A person may choose anything, also what costs money. gwt never does.
     pub fn ensure_not_for_a_menu(&self, data: &[u8]) -> Result<(), TerminalError> {
@@ -1378,11 +1388,62 @@ impl PtyHandle {
             .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
         let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
             != GrokPromptReadiness::Unknown as u8;
+        let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
         if typed.takes_enter(choice_is_open, rests) {
             Ok(())
         } else {
             Err(refused(ENTER_IS_NOT_FOR_THE_TEXT))
         }
+    }
+
+    /// A text whose Enter was refused can still stand in the input line, and
+    /// would go out with the next one. It goes away first, or `next` waits when
+    /// a person wrote there too. Returns whether `next` stands there already.
+    fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
+        let left_behind = || {
+            let keys = self.input_state.lock();
+            let (wrote, recalled) = keys.map_or((true, true), |state| {
+                (state.unsent_user_input, state.may_have_recalled)
+            });
+            self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
+                typed.left_behind(next, wrote, recalled)
+            })
+        };
+        if next.is_empty() || is_submit(next) {
+            return Ok(false);
+        }
+        self.ensure_not_for_a_menu(next)?;
+        let words_wait = || {
+            Err(TerminalError::PtyIoError {
+                details: WORDS_WAIT.into(),
+            })
+        };
+        let length = match left_behind() {
+            LeftBehind::Nothing => return Ok(false),
+            LeftBehind::Same => return Ok(true),
+            LeftBehind::Mixed => return words_wait(),
+            LeftBehind::Other(length) => length,
+        };
+        {
+            let mut writer = self
+                .writer
+                .lock()
+                .map_err(|error| TerminalError::PtyIoError {
+                    details: format!("lock poisoned: {error}"),
+                })?;
+            let Some(writer) = writer.as_mut() else {
+                return Ok(false);
+            };
+            PtyHandle::write_with_locked_writer(&mut **writer, &vec![0x7f; length], 0)?;
+        }
+        let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
+        while std::time::Instant::now() < until {
+            if left_behind() == LeftBehind::Nothing {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        words_wait()
     }
 
     /// Note what gwt is about to type, at the moment it is typed.
@@ -2487,7 +2548,33 @@ impl PtyInputState {
         if self.choice_open && matches!(data, [b'0'..=b'9']) {
             return;
         }
-        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, data);
+        // No break inside a paste submits it.
+        let mut framing = self.raw_framing;
+        let mut typed = 0;
+        for at in 0..data.len() {
+            let was_pasted = framing.paste;
+            framing.observe(&data[at..=at]);
+            if was_pasted || framing.paste {
+                self.unsent_user_input =
+                    next_unsent_user_input(self.unsent_user_input, &data[typed..at]);
+                self.unsent_user_input |= was_pasted && framing.prefix == 0 && framing.paste;
+                typed = at + 1;
+            }
+        }
+        let last = &data[typed..];
+        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, last);
+        if last
+            .iter()
+            .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
+        {
+            self.may_have_recalled = false;
+        } else {
+            // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y.
+            self.may_have_recalled |= matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D'])
+                || last
+                    .iter()
+                    .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x19));
+        }
     }
 }
 
@@ -2666,6 +2753,9 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
 /// Why nothing is typed for a person who has to agree to spend usage credits.
 pub const CREDITS_ARE_ASKED_FOR: &str = "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt";
 
+/// How long a tool may take to draw that a text is gone.
+const LEFT_TEXT_GOES_WITHIN: Duration = Duration::from_secs(1);
+
 /// Why gwt types nothing while the screen takes the keys for a choice.
 pub const A_CHOICE_IS_OPEN: &str =
     "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
@@ -2763,6 +2853,7 @@ impl PtyInputReservation {
 
     pub fn write_input(&self, data: &[u8]) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = self.handle.make_room_for(data)?;
         if !self.handle.generation_active.load(Ordering::Acquire) {
             return Err(TerminalError::PtyIoError {
                 details: "PTY input generation is no longer active".to_string(),
@@ -2785,6 +2876,9 @@ impl PtyInputReservation {
         })?;
         self.handle.ensure_prompt_input_ready()?;
         self.handle.ensure_not_for_a_menu(data)?;
+        if is_there {
+            return Ok(());
+        }
         self.handle.note_typed(data);
         PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
     }
@@ -2813,6 +2907,7 @@ impl PtyInputReservation {
         ) -> Result<(), TerminalError>,
     ) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = by_gwt && self.handle.make_room_for(data)?;
         let mut writer = self
             .handle
             .writer
@@ -2838,6 +2933,10 @@ impl PtyInputReservation {
             self.handle.ensure_prompt_input_ready()?;
             if by_gwt {
                 self.handle.ensure_not_for_a_menu(data)?;
+                if is_there {
+                    mark_attempted();
+                    return Ok(());
+                }
                 self.handle.note_typed(data);
             }
             mark_attempted();
@@ -4696,6 +4795,34 @@ mod tests {
         handle.write_input(b"\x1b[<0;10;4M").unwrap();
         assert!(handle.ordinary_input_revision() > seen, "a click counts");
         handle.kill().unwrap();
+    }
+
+    #[test]
+    fn a_paste_is_unsent_whatever_its_breaks() {
+        let unsent = |chunks: &[&[u8]]| {
+            let mut state = PtyInputState::default();
+            for data in chunks {
+                let mut framing = state.raw_framing;
+                framing.observe(data);
+                state.accept_ordinary(data, true, framing, &Arc::from(*data));
+            }
+            state.unsent_user_input
+        };
+        for chunks in [
+            &[b"\x1b[200~a\nb\n\x1b[201~".as_slice()][..],
+            &[b"\x1b[200~a\r", b"b\r\x1b[201~"],
+            &[b"\x1b[20", b"0~a\r", b"\x1b[20", b"1~"],
+        ] {
+            assert!(unsent(chunks), "{chunks:?}");
+            assert!(!unsent(&[chunks, &[b"\r"]].concat()), "{chunks:?} sent");
+            assert!(
+                !unsent(&[chunks, &[b"\x15"]].concat()),
+                "{chunks:?} cleared"
+            );
+        }
+        assert!(!unsent(&[b"\x1b[200~a\x1b[201~\r"]));
+        assert!(!unsent(&[b"\x1b[200~\x1b[201~"]));
+        assert!(!unsent(&[b"\x1b[A"]));
     }
 
     #[test]

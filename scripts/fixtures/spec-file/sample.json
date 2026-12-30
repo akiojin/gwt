@@ -1,0 +1,203 @@
+{
+  "id": "sample",
+  "title": "見本 — \"引用\"と: 記号",
+  "area": "core",
+  "version": 3,
+  "revision": 2,
+  "status": "current",
+  "depends_on": [
+    "other"
+  ],
+  "issues": [
+    8153
+  ],
+  "supersedes_issues": [],
+  "intro": [
+    {
+      "text": "# 見本"
+    },
+    {
+      "text": [
+        "> 注記：1文目。",
+        "2文目。\n",
+        ">\n",
+        "> 次の段。"
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "heading": "目的と対象範囲",
+      "entries": [
+        {
+          "text": [
+            "「引用の中。」も文の終わり。",
+            "続き（かっこの中。）",
+            "も切る。`code。`も切る。\n",
+            "改行の後。"
+          ]
+        }
+      ]
+    },
+    {
+      "heading": "対象外",
+      "entries": [
+        {
+          "item": "番号の無い項目。"
+        },
+        {
+          "item": [
+            "子を持つ項目\n",
+            "- 子1\n",
+            "- 子2"
+          ]
+        },
+        {
+          "text": "項目の後の段落。"
+        }
+      ]
+    },
+    {
+      "heading": "用語",
+      "entries": []
+    },
+    {
+      "heading": "振る舞い",
+      "entries": [
+        {
+          "text": [
+            "```rust\n",
+            "let a = 1;\n",
+            "\n",
+            "let b = \"\\\\\";\n",
+            "```"
+          ]
+        }
+      ]
+    },
+    {
+      "heading": "機能要件",
+      "entries": [
+        {
+          "group": "見出し3"
+        },
+        {
+          "id": "FR-001",
+          "title": "題",
+          "source": "原典 US-1",
+          "text": "する。"
+        },
+        {
+          "id": "FR-002",
+          "text": [
+            "複数の行。\n",
+            "- 子。\n",
+            "\n",
+            "  深い行。"
+          ],
+          "impl": [
+            "src/**"
+          ]
+        },
+        {
+          "id": "FR-003",
+          "status": "retired",
+          "replaced_by": [
+            "FR-002",
+            "other FR-010"
+          ],
+          "text": "前の決まり。"
+        },
+        {
+          "id": "FR-004",
+          "status": "retired",
+          "text": "（廃止済み、2026-12-30：理由。）"
+        },
+        {
+          "id": "FR-005",
+          "status": "unused",
+          "text": "誤って振った番号。"
+        },
+        {
+          "id": "FR-006",
+          "status": "retired",
+          "replaced_by": [
+            "other FR-002"
+          ],
+          "text": [
+            "廃止済み。",
+            "後継は specs/core/other.md FR-002。"
+          ]
+        },
+        {
+          "id": "FR-007",
+          "title": "廃止済み",
+          "status": "retired",
+          "text": "題が言う。"
+        }
+      ]
+    },
+    {
+      "heading": "受け入れ基準",
+      "entries": [
+        {
+          "id": "AC-001",
+          "text": "できる（検証方法：試験）。",
+          "verify": [
+            "tests/*.rs"
+          ]
+        },
+        {
+          "id": "AC-3431-RD1",
+          "text": "もとの番号。",
+          "excluded": "画面で見る"
+        }
+      ]
+    },
+    {
+      "heading": "非機能要件",
+      "entries": [
+        {
+          "text": "なし"
+        }
+      ]
+    },
+    {
+      "heading": "不変条件",
+      "entries": [
+        {
+          "id": "INV-1",
+          "text": "変わらない。",
+          "from": [
+            "a/**"
+          ],
+          "to": [
+            "b/**"
+          ]
+        }
+      ]
+    },
+    {
+      "heading": "依存仕様",
+      "entries": [
+        {
+          "item": "other：使う物。"
+        }
+      ]
+    },
+    {
+      "heading": "変更履歴",
+      "entries": [
+        {
+          "version": 3,
+          "revision": 2,
+          "text": "（2026-12-30、#8153）：表現のみ。"
+        },
+        {
+          "version": 1,
+          "text": "（2026-12-01）：初版。"
+        }
+      ]
+    }
+  ]
+}
