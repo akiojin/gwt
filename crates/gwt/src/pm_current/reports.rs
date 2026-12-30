@@ -531,9 +531,8 @@ pub fn waiting_queue(repo: &Path) -> Option<WaitingQueue> {
 /// bridged by the next call. Returns the stamps of what is bridged, `None`
 /// when the next call has to try again.
 fn sync_decisions(repo: &Path) -> Option<Vec<SourceStamp>> {
-    static BRIDGED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, (i64, Vec<SourceStamp>)>>,
-    > = std::sync::OnceLock::new();
+    type Bridged = std::collections::HashMap<PathBuf, (i64, Vec<SourceStamp>)>;
+    static BRIDGED: std::sync::OnceLock<std::sync::Mutex<Bridged>> = std::sync::OnceLock::new();
     // An old report is taken back by its age, so each day it is asked anew.
     let day = gwt_core::timestamp::UtcTimestamp::now().timestamp() / (24 * 60 * 60);
     let bridged = BRIDGED.get_or_init(Default::default);
