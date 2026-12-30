@@ -986,14 +986,8 @@ impl AppRuntime {
             tool = tool.display_name,
             "the Project Manager waits until its tool is installed"
         );
-        let route = tool.distribution;
-        let by_hand = route
-            .install_shell_command()
-            .or_else(|| {
-                route
-                    .npm_package()
-                    .map(|package| format!("npm install -g {package}"))
-            })
+        let by_hand = tool
+            .official_install_command()
             .map(|command| format!(" Or run `{command}` and choose Try again."))
             .unwrap_or_default();
         Self::record_pm_start_block(

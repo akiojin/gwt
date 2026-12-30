@@ -2,7 +2,7 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -2534,13 +2534,13 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Functional Requirements
 
-- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.
+- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.
+- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.
+- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.
+- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **FR-005**: The provider-event hook adapter must normalize OpenCode, OpenClaw, and Hermes Agent native hook event names into the existing canonical gwt events without duplicating runtime-state, workflow-policy, Board reminder, or skill stop-check logic.
 
@@ -3215,7 +3215,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Functional requirements
 
-- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。
+- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。（2026-12-29 追記：起動ごとに版を選ぶ画面は戻していない。不具合の時にツールの版を 1 つに固定する決まりは、tools-and-accounts の FR-040 にある。）
 
 - **FR-1921-L2** bunx / npx 経由の起動経路と、それを案内する診断文言（`launch_errors.rs`）を削除する。
 
@@ -3339,9 +3339,9 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Success Criteria
 
-- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.
+- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.
+- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **SC-003**: Focused agent launch, Launch Wizard, settings-local, and provider-event adapter tests pass, and broad build/test/clippy verification remains clean.
 
@@ -3857,3 +3857,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v8 r1（2026-12-29、#1921）：意味変更。Antigravity CLI にも、gwt が作った作業フォルダーだけを、その回の起動に限って信頼させることにした（FR-253、AC-1921-253）。
 - v9 r1（2026-12-30、#1921）：意味変更。更新するツールが無い起動では、版を確かめた所で PM と担当の開始を通すことにした（FR-256、AC-1921-256）。
 - v10 r1（2026-12-29、#7007）：意味変更。始まった後に担当が自分の道具で質問して待つ間を Waiting と出し、「Needs you」に数えることにした（FR-255、AC-1921-255）。Running のままで、待っている事に気付けなかった。
+- v11 r1（2026-12-30、オーナー決定 2026-12-25）：意味変更。Hermes Agent、OpenClaw、OpenCode を候補に出す決まりを廃止とした。FR-1921-L1 に、版の固定（specs/core/tools-and-accounts.md の FR-040）への案内を足した。

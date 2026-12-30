@@ -135,6 +135,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SchedulerProfilesSet { .. } | F::SetSchedulerMaxActiveAgents { .. }
         | F::SetSchedulerDeliveryLimits { .. } | F::SchedulerQueueAdopt { .. }
         | F::SchedulerConfigureIssue { .. } | F::SchedulerConfigureProfile | F::MaintainSupportedAgent { .. }
+        | F::KeepAgentVersion { .. } | F::UseOfficialAgent { .. }
         | F::SetAgentAutoUpdate { .. } | F::AddCustomAgentFromPreset { .. } | F::UpdateCustomAgent { .. }
         | F::DeleteCustomAgent { .. } | F::TestBackendConnection { .. } | F::AddAgentBackend { .. }
         | F::UpdateAgentBackend { .. } | F::DeleteAgentBackend { .. } | F::TestAgentBackendConnection { .. }
@@ -159,7 +160,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::GetProjectBaseBranch | F::ListProjectPictures | F::GetSchedulerProfiles
         | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. } | F::GetExecutionEnvironments
         | F::GetProjectEnvironmentSet | F::OpenScheduler | F::GetUpdateRestartImpact { .. }
-        | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
+        | F::ListAgentVersions { .. } | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
         | F::ListAgentBackends { .. } | F::GetSystemSettings | F::GetBoardAuthStatus
         | F::GetProjectBoardConfig { .. } | F::GetMachineSettings | F::GetAutostartStatus
         | F::SaveUiTrace { .. } => Reach::Quiet,
@@ -257,7 +258,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::UpdateState(_) | B::UpdateCheckResult { .. } | B::UpdateProgress { .. } | B::UpdateReady { .. }
         | B::UpdateDownloadStatus { .. } | B::UpdateAutoApply { .. } | B::UpdateApplyPendingPersisted { .. }
         | B::UpdateApplyError { .. } | B::CustomAgentList { .. } | B::SupportedAgentList { .. }
-        | B::SupportedAgentMaintenance { .. } | B::CustomAgentPresetList { .. } | B::CustomAgentSaved { .. }
+        | B::SupportedAgentMaintenance { .. } | B::AgentVersions { .. } | B::CustomAgentPresetList { .. } | B::CustomAgentSaved { .. }
         | B::CustomAgentDeleted { .. } | B::BackendConnectionResult { .. } | B::CustomAgentError { .. }
         | B::AgentBackendList { .. } | B::AgentBackendSaved { .. } | B::AgentBackendDeleted { .. }
         | B::AgentBackendError { .. } | B::MigrationDetected { .. } | B::MigrationProgress { .. }

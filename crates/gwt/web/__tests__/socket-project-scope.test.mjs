@@ -69,6 +69,7 @@ function fixture({ routeProjectKey = null } = {}) {
       context.resyncCalls.push(["settings"]);
       context.send({ kind: "get_system_settings" });
     },
+    executionEnvironments: { reconnected() {} },
     projectHooks: { connected() {} },
     projectMemory: { connected() {} },
     messageStorageConnected() {},
@@ -482,7 +483,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
     handleLaunchWizardTransportChange() {}, startByHand: { connected() {} }, markRunningBranchCleanupsInterrupted() {},
-    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {}, reconnected() {} },
     finishedWork: { disconnected() {} },
     requestDecisionCounts() {}, taskScreen: { connected() {} },
     projectsFolder: { connected() {}, connectionLost() {} },

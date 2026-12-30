@@ -311,7 +311,10 @@ impl LaunchWizardState {
         if self.wizard_mode == LaunchWizardMode::ExistingBranch && self.branch_name.is_empty() {
             return Vec::new();
         }
-        let has_previous_settings = self.has_previous_start_settings();
+        let settings_refusal = self.last_settings_refusal();
+        let session_refusal = self.last_session_refusal();
+        let has_previous_settings =
+            self.has_previous_start_settings() && settings_refusal.is_none();
         let latest_session = self.latest_quick_start_entry().map(|(_, entry)| entry);
         let latest_live = self.latest_running_session().map(|(_, session)| session);
         let latest_session_can_continue = latest_session
@@ -366,7 +369,8 @@ impl LaunchWizardState {
                 .to_string(),
                 detail: None,
                 enabled: has_previous_settings,
-                disabled_reason: (!has_previous_settings).then(|| "None saved yet".to_string()),
+                disabled_reason: (!has_previous_settings)
+                    .then(|| settings_refusal.unwrap_or_else(|| "None saved yet".to_string())),
             },
             LaunchWizardStartMethodView {
                 kind: LaunchWizardStartMethodKind::ContinueLastSession
@@ -396,7 +400,9 @@ impl LaunchWizardState {
                     .and_then(|entry| entry.resume_session_id.as_deref())
                     .map(|resume_id| format!("Resume ID · {resume_id}")),
                 enabled: latest_session_can_continue,
-                disabled_reason: if latest_session.is_some() && !latest_session_can_continue {
+                disabled_reason: if session_refusal.is_some() {
+                    session_refusal.clone()
+                } else if latest_session.is_some() && !latest_session_can_continue {
                     Some("Not supported by agent".to_string())
                 } else if latest_session.is_none() {
                     Some("No saved session".to_string())
@@ -414,14 +420,14 @@ impl LaunchWizardState {
                 badge: "Picker".to_string(),
                 group: start_method_group(
                     LaunchWizardStartMethodKind::OpenSessionPicker,
-                    true,
+                    session_refusal.is_none(),
                     recommended_method,
                 ),
                 recommended: recommended_method == LaunchWizardStartMethodKind::OpenSessionPicker,
                 summary: "Choose a saved session".to_string(),
                 detail: Some("Opens the agent's session picker".to_string()),
-                enabled: true,
-                disabled_reason: None,
+                enabled: session_refusal.is_none(),
+                disabled_reason: session_refusal,
             });
         }
         methods.push(LaunchWizardStartMethodView {

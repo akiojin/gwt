@@ -210,7 +210,7 @@ fn gui_front_door_launch_surface(server_url: &str) -> GuiFrontDoorLaunchSurface<
 /// tray itself fails to surface).
 #[cfg(any(not(target_os = "macos"), test))]
 fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    decode_tray_png(include_bytes!("../../../assets/icons/icon.png"))
+    decode_tray_png(include_bytes!("../../../assets/tray/tray.png"))
 }
 
 fn decode_tray_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
@@ -2832,6 +2832,9 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::ListCustomAgents
             | FrontendEvent::ListSupportedAgents
             | FrontendEvent::MaintainSupportedAgent { .. }
+            | FrontendEvent::ListAgentVersions { .. }
+            | FrontendEvent::KeepAgentVersion { .. }
+            | FrontendEvent::UseOfficialAgent { .. }
             | FrontendEvent::SetAgentAutoUpdate { .. }
             | FrontendEvent::ListCustomAgentPresets
             | FrontendEvent::AddCustomAgentFromPreset { .. }
@@ -3834,13 +3837,17 @@ mod tests {
                 "a template image carries no color"
             );
         }
-        // A 14 pt frame with a 2 pt margin, as wide as a round system icon.
+        // 14 pt wide with a 2 pt margin, like a round system icon, and 12 high.
         let drawn_row = |line: u32| (0..width).any(|i| alpha(&normal, i, line) > 0);
         let drawn_column = |line: u32| (0..height).any(|i| alpha(&normal, line, i) > 0);
         for line in 0..width {
-            let inside = (4..32).contains(&line);
-            assert_eq!(drawn_row(line), inside, "row {line}");
-            assert_eq!(drawn_column(line), inside, "column {line}");
+            assert_eq!(drawn_row(line), (6..30).contains(&line), "row {line}");
+            assert_eq!(drawn_column(line), (4..32).contains(&line), "column {line}");
+        }
+        // Only the error badge may stand in the right margin, by up to 1.5 pt.
+        for line in (0..4).chain(35..width) {
+            let drawn = (0..height).any(|i| alpha(&error, line, i) > 0);
+            assert!(!drawn, "error column {line}");
         }
         assert_eq!(
             alpha(&normal, 12, 10),
@@ -3848,10 +3855,10 @@ mod tests {
             "the app-icon plate is not filled"
         );
         // The badge is a disc with the mark and a surrounding gap cut out.
-        assert_eq!(alpha(&error, 26, 24), 0, "exclamation mark");
+        assert_eq!(alpha(&error, 27, 25), 0, "exclamation mark");
         assert_eq!(alpha(&error, 23, 27), 255, "disc");
-        assert_eq!(alpha(&error, 31, 20), 0, "gap in the frame");
-        assert_eq!(alpha(&normal, 31, 20), 255, "frame");
+        assert!(alpha(&error, 20, 26) < 16, "gap in the branch");
+        assert_eq!(alpha(&normal, 20, 26), 255, "branch");
     }
 
     #[test]

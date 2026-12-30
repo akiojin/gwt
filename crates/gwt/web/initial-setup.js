@@ -54,7 +54,6 @@ const isTool = id => !["github", "git", "node", "docker", "python"].includes(id)
 export function planText(plan) {
   return [
     `gwt runs this command. It comes from ${plan.source}.`,
-    plan.also_installs ? `It also installs ${plan.also_installs}.` : "",
     plan.may_edit_shell_startup ? "It may add a line to your shell's startup file, so that the tool runs by name in new terminals." : "",
   ].filter(Boolean).join(" ");
 }
@@ -140,8 +139,7 @@ function rowOf(state, check) {
       row.help = `It needs Node.js, which is not installed. ${row.command ? "To install Node.js, run this in a terminal, then press Check again."
         : "Install Node.js as nodejs.org describes, then press Check again."}`;
     } else if (!plan) {
-      row.command = tool?.install_page || "";
-      row.help = `Its maker offers no command that installs it. ${row.command ? "Install it as this page describes" : "Install it yourself"}, then press Check again.`;
+      row.help = "Its maker offers no command that installs it. Install it yourself, then press Check again.";
     } else {
       row.help = planText(plan);
       row.command = plan.command;
@@ -167,8 +165,7 @@ function rowOf(state, check) {
       act("signIn", "Sign in");
     }
   } else if (reason === "no_answer") {
-    row.detail = tool?.sign_in === "elsewhere" ? "Installed. Sign in to it from its own app or command line."
-      : "Installed. It has no way to tell gwt whether it is signed in.";
+    row.detail = "Installed. It has no way to tell gwt whether it is signed in.";
     if (tool?.sign_in === "in_tool") act("signIn", "Open to sign in", false);
   } else if (reason === "permission_needed") {
     row.detail = `${check.account ? `Signed in as ${check.account}, but a` : "A"} permission is missing`;
@@ -181,7 +178,7 @@ function rowOf(state, check) {
     row.detail = reason === "offline" ? "Could not check: this computer is offline."
       : reason === "timed_out" ? "Could not check: it took too long to answer."
         : "Could not check.";
-    if (id === "git" || tool?.sign_in === "elsewhere") return row;
+    if (id === "git") return row;
     if (reason === "check_failed") act("signIn", "Sign in", false);
     if (tool?.api_key) act("apiKey", "Use an API key", false);
   }
