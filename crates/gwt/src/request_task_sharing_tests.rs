@@ -488,7 +488,8 @@ fn the_holder_knows_its_texts_wherever_they_were_shared_from() {
         };
         TaskStore::for_repo(project).apply(&pm(), &request).unwrap();
     });
-    let sides: [(&dyn Fn(), &dyn Fn()); 2] = [(&from_pm, &from_project), (&from_project, &from_pm)];
+    let (pm_side, project_side): (&dyn Fn(), &dyn Fn()) = (&from_pm, &from_project);
+    let sides = [(pm_side, project_side), (project_side, pm_side)];
     for (round, (share, take_in)) in sides.into_iter().enumerate() {
         share();
         let task = only_task(&fixture.sync("laptop")).clone();
