@@ -20,8 +20,8 @@
 
   /* SPEC #3206 FR-015 — persistent canvas chrome (lower = further back).
      The rail and the drawers that dock to it stay below every shared
-     interaction layer, and below the transient notice stack, so a toast is
-     never covered by UI that stays on screen. */
+     interaction layer, and below the notice stack, so a card is never covered
+     by UI that stays on screen. */
   --z-rail: 30;
   --z-notification-center: 31;
 
@@ -32,6 +32,9 @@
   --z-project-overlay: 1200;
   --z-popover: 1300;
   --z-overlay: 1800;
+  /* The cards in the corner wait behind an open dialog, which reaches into that
+     corner in most windows: they never cover what it is answered with. */
+  --z-notice-stack: 1900;
   --z-modal: 2000;
 
   /* Issue #3753 — body-level safety and recovery surfaces sit above the whole
@@ -39,7 +42,6 @@
      established ordering is unchanged; only the raw values move here. */
   --z-system-degradation: 3500;
   --z-system-connection: 4000;
-  --z-notice-stack: 9999;
   --z-system-context-menu: 10000;
   --z-system-popover: 10001;
   --z-system-window: 10050;

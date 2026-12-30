@@ -1439,7 +1439,7 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
   const modal = zIndexToken("--z-modal");
   const systemDegradation = zIndexToken("--z-system-degradation");
   const systemConnection = zIndexToken("--z-system-connection");
-  const systemNotice = zIndexToken("--z-notice-stack");
+  const notices = zIndexToken("--z-notice-stack");
   const systemContextMenu = zIndexToken("--z-system-context-menu");
   const systemPopover = zIndexToken("--z-system-popover");
   const systemWindow = zIndexToken("--z-system-window");
@@ -1453,13 +1453,16 @@ test("shared overlays use semantic z-index tokens in interaction order", () => {
     "blocking overlays must paint above non-modal popovers",
   );
   assert.ok(
-    overlay < modal,
-    "shared dialogs must stay above blocking overlays",
+    overlay < notices,
+    "a card stays above everything but a dialog",
+  );
+  assert.ok(
+    notices < modal,
+    "a card never covers the buttons of a dialog",
   );
   assert.ok(modal < systemDegradation);
   assert.ok(systemDegradation < systemConnection);
-  assert.ok(systemConnection < systemNotice);
-  assert.ok(systemNotice < systemContextMenu);
+  assert.ok(systemConnection < systemContextMenu);
   assert.ok(systemContextMenu < systemPopover);
   assert.ok(systemPopover < systemWindow);
   assert.ok(systemWindow < systemModal);
@@ -3078,7 +3081,7 @@ test("SPEC #3206 v2: notification-center / badge CSS only references defined Ope
   assert.doesNotMatch(frontendStyle, /surface-error-indicator/);
 });
 
-test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the rail and the modals (FR-015)", () => {
+test("SPEC #3206: the --z-* ladder keeps the notice stack above the rail and behind an open dialog (FR-015, FR-027)", () => {
   const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
   const bareRoot = tokensCss.match(/(?:^|\n):root\s*\{([^}]*)\}/)?.[1] ?? "";
   const z = {};
@@ -3089,6 +3092,7 @@ test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the ra
     assert.ok(Number.isFinite(z[name]), `${name} must be defined as a number in the bare :root block`);
   }
   assert.ok(z["--z-rail"] < z["--z-notice-stack"], "persistent UI never covers transient alerts");
+  assert.ok(z["--z-notice-stack"] < z["--z-modal"], "a card never covers what a dialog is answered with");
   assert.match(
     frontendStyle,
     /\.operator-notice-stack\s*\{[^}]*z-index:\s*var\(--z-notice-stack\)/,
