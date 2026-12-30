@@ -22,6 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
   # Issue #3545: the release close guard reopens Issues the Release PR merge
@@ -139,26 +140,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux-x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            release_name: gwt-linux-x86_64
-            archive_name: gwt-linux-x86_64.tar.gz
-          - platform: linux-aarch64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            release_name: gwt-linux-aarch64
-            archive_name: gwt-linux-aarch64.tar.gz
-          - platform: macos-x86_64
-            os: macos-15
-            target: x86_64-apple-darwin
-            release_name: gwt-macos-x86_64
-            archive_name: gwt-macos-x86_64.tar.gz
-          - platform: macos-aarch64
-            os: macos-15
-            target: aarch64-apple-darwin
-            release_name: gwt-macos-arm64
-            archive_name: gwt-macos-arm64.tar.gz
           - platform: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -166,6 +147,9 @@ jobs:
             archive_name: gwt-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The program names the commit that it was built from.
+          ref: v9.187.0
       # Issue #8213: develop carries the version of the last formal release.
       # A release candidate is built from that source with its own version, so
       # the binary reports `X.Y.Z-rc.N` to the update check. The edit stays in
@@ -235,8 +219,8 @@ jobs:
       - name: Build gwt bundle binaries
         shell: bash
         env:
-          CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           # The next step takes the symbols out of the binaries and keeps them.
           # Only a PDB needs line tables to name our functions; they make the
           # build longer, and fat LTO with them needs all a runner's memory.
@@ -462,6 +446,8 @@ jobs:
         with:
           name: ${{ matrix.archive_name }}
           path: build-gwt-artifact
+          run-id: 52661760890
+          github-token: ${{ github.token }}
       - name: Prepare arch-specific binaries
         run: |
           set -euo pipefail
@@ -733,6 +719,15 @@ jobs:
           # release assets are named gwt-*.
           pattern: gwt-*
           path: artifacts
+      # The Linux and macOS programs that run 52661760890 built from v9.187.0.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gwt-*.tar.gz
+          path: artifacts
+          run-id: 52661760890
+          github-token: ${{ github.token }}
+      - name: Every file of a release is here
+        run: test "$(find artifacts -type f | wc -l)" = 8
       - name: Display artifacts
         run: find artifacts -type f | head -20
       # Issue #9158 / #9159: which specs, at which version and with which test
