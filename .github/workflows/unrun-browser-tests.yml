@@ -6,24 +6,16 @@ on:
 permissions:
   contents: read
 jobs:
-  test-linux-live:
-    name: ${{ matrix.shard }}
+  test-linux-live-gwt:
+    name: real-${{ matrix.half }}-${{ matrix.time }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard: look-1
-            specs: >-
-              project-supervisor-isolation.spec.ts:506 profile-env-grid.spec.ts:398:591 index-status.spec.ts:15 pm-settings-live.spec.ts:21 settings-issues-live.spec.ts:23 chrome.spec.ts:29:148 settings-autostart-live.spec.ts:91 update-drain-cta-live.spec.ts:352
-          - shard: look-2
-            specs: >-
-              exact-relaunch-live.spec.ts:1374 closed-owner-convergence-live.spec.ts issue-queue-launch-live.spec.ts:3662 pm-chat-live.spec.ts:142
-          - shard: look-3
-            specs: >-
-              pm-startup-responsiveness-live.spec.ts:18 pm-english-live.spec.ts issue-queue-launch-live.spec.ts:140:311:2701 pm-refresh-log-budget-live.spec.ts project-hub.spec.ts:13
+        half: [1, 2]
+        time: [1, 2]
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 107
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       - name: Snapshot real HOME project stores
@@ -47,22 +39,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
           shared-key: linux-workspace
         continue-on-error: true
-      - name: Take the change under trial
-        if: ${{ startsWith(matrix.shard, 'ime-') }}
-        run: cp ${{ matrix.shard == 'ime-old' && 'trial-before.js' || 'trial-after.js' }} crates/gwt/web/terminal-input-commit.js
-      - name: Take the sign-in change
-        if: ${{ matrix.shard == 'sign-in' }}
-        run: git apply --include='crates/gwt/web/*' --include='crates/gwt/web-react/*' trial-sign-in.patch
-      - name: Take its browser test
-        if: ${{ startsWith(matrix.shard, 'ime-') }}
-        run: git apply --include='crates/gwt/playwright/*' trial-ime.patch
-      - name: Type before the terminal has its size, and say what is dropped
-        if: ${{ matrix.shard == 'ime-first-letter' }}
-        run: |
-          sed -i -e '/isReady)).toBe(true);/d' -e 's|^  await page.goto(appUrl);|  page.on("console", async m => { if (m.text().includes("dropped")) console.log("DROP", JSON.stringify(await Promise.all(m.args().map(a => a.jsonValue())))); });\n&|' crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
-          git diff crates/gwt/playwright/tests/terminal-ime-commit.spec.ts | cat
-      - name: Build checkout binaries for the live Issues regression
-        if: ${{ matrix.specs }}
+      - name: Build the checkout binaries
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: cargo build -p gwt --bin gwt --bin gwtd
@@ -71,17 +48,21 @@ jobs:
         with:
           node-version: 22
         timeout-minutes: 5
-      - name: Install Chromium for the live Issues regression
+      - name: Install Chromium
         run: bash scripts/install-playwright-browsers.sh all
         timeout-minutes: 18
-      - name: Type conversions into a busy page
-        if: ${{ startsWith(matrix.shard, 'ime-') }}
-        run: xvfb-run -a bash scripts/run-visual-tests.sh terminal-ime-commit.spec.ts --project=chromium-dark --workers=1 --retries=0 --repeat-each=5 --headed --reporter=line
-      - name: Run the tests that no check runs
-        if: ${{ !cancelled() && matrix.specs }}
-        env:
-          GWT_LIVE_SPEC_LIMIT_MS: '420000'
-          GWT_LIVE_SHOW_PAGE: '1'
-        run: |
-          dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs ${{ matrix.specs }} -- ${{ matrix.shard != 'sign-in' && '--project=chromium-dark' || '' }} --headed
-        timeout-minutes: 75
+      - name: Run the browser tests that need the real gwt
+        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2
+        timeout-minutes: 30
+      - name: Retain what failed
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-tests-with-the-real-gwt-${{ matrix.half }}-${{ matrix.time }}
+          path: crates/gwt/playwright/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
