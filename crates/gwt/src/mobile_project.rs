@@ -441,6 +441,7 @@ mod tests {
             issue_number: Some(number),
             title: format!("Task {number}"),
             state: SideTaskState::Waiting,
+            recent: true,
             started_at_ms: None,
             window_id: None,
         }
