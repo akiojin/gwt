@@ -45,6 +45,8 @@ const RATIFICATION_TARGET_PREFIX: &str = "pm-operation:";
 const CONFIRMATION_TARGET_PREFIX: &str = "pm-confirm:";
 /// The target of a card that asks the user to approve a rule.
 const RULE_TARGET: &str = "user-rule";
+/// The scope of a card that asks for a boost (boost FR-009).
+pub const BOOST_OPERATION: &str = "boost.start";
 /// How many runs a message to the PM names.
 const NAMED_RUNS: usize = 20;
 /// How many taken back cards a snapshot carries. `list` has them all.
@@ -302,6 +304,24 @@ impl DecisionItem {
     /// Only the user ends it: the PM is one of the two sides.
     fn is_about_an_audit(&self) -> bool {
         self.target.starts_with(AUDIT_TARGET_PREFIX)
+    }
+
+    /// A boost spends what is the user's, so only they answer it.
+    pub fn asks_for_a_boost(&self) -> bool {
+        self.confirms
+            .as_ref()
+            .is_some_and(|scope| scope.operation == BOOST_OPERATION)
+    }
+
+    /// Whether the user themselves chose the first option.
+    pub fn user_agreed(&self) -> bool {
+        self.status == DecisionStatus::Answered
+            && self
+                .answer
+                .as_ref()
+                .is_some_and(|answer| answer.by == AnsweredBy::User)
+            && self.picked_option().is_some()
+            && self.picked_option() == self.options.first().map(String::as_str)
     }
 
     /// A question about the work, asked of the user by the Project Manager or
@@ -1122,6 +1142,61 @@ pub fn register_start_question(
     })
 }
 
+/// The card that asks for a boost. gwt writes every word of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoostQuestion {
+    /// What exactly the answer covers.
+    pub params_sha256: String,
+    pub question: String,
+    /// Why now, and what it would do.
+    pub reason: String,
+    /// What gwt looked up before it asked.
+    pub materials: String,
+    /// The first one agrees. Each with what it changes.
+    pub options: [(String, String); 2],
+}
+
+/// Ask a [`BoostQuestion`]. An earlier card about a boost that is still open is
+/// replaced: its numbers are no longer what would start.
+pub fn register_boost_question(repo_path: &Path, asked: BoostQuestion) -> Result<DecisionItem> {
+    update(repo_path, |queue| {
+        let mut item = new_item(
+            DecisionKind::PmDecision,
+            "Boost".to_string(),
+            asked.question,
+            asked.materials,
+        );
+        let (options, effects): (Vec<_>, Vec<_>) = asked.options.into_iter().unzip();
+        item.recommendation = options.first().cloned();
+        item.options = options;
+        item.option_effects = effects;
+        item.reason = Some(asked.reason);
+        item.confirms = Some(OperationScope {
+            operation: BOOST_OPERATION.to_string(),
+            params_sha256: asked.params_sha256,
+        });
+        for replaced in queue
+            .items
+            .iter_mut()
+            .filter(|old| old.status == DecisionStatus::Open && old.asks_for_a_boost())
+        {
+            replaced.withdraw(
+                GonePremise::Replaced,
+                item.id.clone(),
+                "gwt asks about a boost with newer numbers.".to_string(),
+            );
+        }
+        queue.items.push(item.clone());
+        Ok((item, true))
+    })
+}
+
+/// The decision `id` as it stands, or `None` when it is not kept any more.
+pub fn find(repo_path: &Path, id: &str) -> Result<Option<DecisionItem>> {
+    let queue = read_queue(&queue_path(repo_path))?;
+    Ok(queue.items.into_iter().find(|item| item.id == id))
+}
+
 /// One step that an ask-first rule holds back until the user allows it.
 #[derive(Debug, Clone)]
 pub struct RuleQuestion<'a> {
@@ -1370,6 +1445,11 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
             if queue.items[index].is_about_an_audit() {
                 return invalid(ONLY_THE_USER_ENDS_IT);
             }
+            if queue.items[index].asks_for_a_boost() || queue.items[target].asks_for_a_boost() {
+                return invalid(
+                    "a boost is a card of its own; it cannot be bundled with another decision",
+                );
+            }
             // FR-010, FR-025: bundled the other way round, the user's question
             // would leave the user's queue and be the PM's to close.
             if queue.items[index].kind.reaches_user() && !queue.items[target].kind.reaches_user() {
@@ -1412,6 +1492,11 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
         }
         if item.is_about_an_audit() && by != AnsweredBy::User {
             return invalid(ONLY_THE_USER_ENDS_IT);
+        }
+        if item.asks_for_a_boost() && by != AnsweredBy::User {
+            return invalid(format!(
+                "decision {id} asks the user for a boost, so only the user answers it, on a gwt screen"
+            ));
         }
         item.status = DecisionStatus::Answered;
         item.needs_record = item.answer_belongs_in_a_record();
