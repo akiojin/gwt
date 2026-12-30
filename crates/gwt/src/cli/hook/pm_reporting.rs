@@ -35,7 +35,7 @@ struct TurnReceipt {
     theme_reminder_sent: bool,
 }
 
-fn project_store(repo: &Path) -> PathBuf {
+pub(super) fn project_store(repo: &Path) -> PathBuf {
     repo.ancestors()
         .find_map(|ancestor| {
             crate::pm_registry::pm_worktree_store_dir(ancestor).or_else(|| {
@@ -199,19 +199,19 @@ pub(crate) fn candidate_inventory(project: &Path) -> io::Result<(bool, Vec<Strin
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeCandidate {
+pub(super) struct IntakeCandidate {
     schema_version: u32,
     state: String,
     project_key: String,
-    observation: IntakeObservation,
+    pub(super) observation: IntakeObservation,
     original: String,
-    prompt_sha256: String,
+    pub(super) prompt_sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct IntakeObservation {
-    session_id: String,
+pub(super) struct IntakeObservation {
+    pub(super) session_id: String,
     turn_id: String,
 }
 
@@ -251,6 +251,10 @@ fn read_candidate_record(reader: impl Read) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serde_json::Value> {
+    serde_json::to_value(load_intake_candidate(project, id)?).map_err(io::Error::other)
+}
+
+pub(super) fn load_intake_candidate(project: &Path, id: &str) -> io::Result<IntakeCandidate> {
     let file = open_intake_candidate(project, id)?;
     if file.metadata()?.len() > MAX_CANDIDATE_RECORD_BYTES {
         return Err(io::Error::from(io::ErrorKind::FileTooLarge));
@@ -272,7 +276,42 @@ pub(crate) fn read_intake_candidate(project: &Path, id: &str) -> io::Result<serd
             "PM candidate identity or content does not match",
         ));
     }
-    serde_json::to_value(candidate).map_err(io::Error::other)
+    Ok(candidate)
+}
+
+/// Every unprocessed input of the project, the latest first.
+pub(super) fn intake_candidates_newest_first(project: &Path) -> io::Result<Vec<String>> {
+    let mut ids: Vec<_> = candidate_inventory(project)?
+        .1
+        .into_iter()
+        .map(|id| {
+            let written = open_intake_candidate(project, &id)
+                .and_then(|file| file.metadata()?.modified())
+                .ok();
+            (written, id)
+        })
+        .collect();
+    ids.sort_by(|left, right| right.cmp(left));
+    Ok(ids.into_iter().map(|(_, id)| id).collect())
+}
+
+/// Called only after the saved request that stands for it was read back.
+pub(super) fn remove_intake_candidate(project: &Path, id: &str) -> io::Result<()> {
+    drop(open_intake_candidate(project, id)?);
+    let directory = candidate_directory(project)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "PM candidate not found"))?;
+    fs::remove_file(directory.join(format!("{id}.json")))
+}
+
+/// The input of the turn this session is in, as its receipt names it.
+pub(super) fn current_candidate_id(worktree: &Path, session: &str) -> Option<String> {
+    let turn = read_receipt(worktree, session)
+        .ok()??
+        .unverified_intake_candidate_id?;
+    Some(format!(
+        "{}/{turn}",
+        crate::pm_registry::pm_delivery_prompt_sha256(session)
+    ))
 }
 
 /// Recovery bytes only: no candidate schema/hash validation or snapshot claim.
@@ -321,17 +360,109 @@ fn with_receipt_lock<T>(
     action()
 }
 
-fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
+pub(super) fn registered_pm_session(worktree: &Path, session: Option<&str>) -> Option<String> {
     if !super::is_resident_pm_worktree(worktree) {
         return None;
     }
     let session = session?.trim();
     (!session.is_empty()
         && crate::pm_registry::session_is_registered_pm(
-            &project_store(worktree).join("project-state/pm.json"),
+            &project_store(worktree).join("project-state/agents.json"),
             session,
         ))
     .then(|| session.to_owned())
+}
+
+// The preceding receipt fsync may have spent the entire prompt budget.
+// Only time spent reading the ledger should degrade its summary.
+pub(super) const REQUEST_TASK_READ_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    gwt_core::deadline_budget::DeadlineBudget::new(
+        "PM_REQUEST_TASK_READ",
+        std::time::Duration::from_millis(200),
+    );
+
+/// Only project aggregate counts enter the hook. The PM must read fresh
+/// details through the authorized adapter before deciding on a tracking change.
+///
+/// `current` is the input of the prompt that is being submitted: the tool has
+/// not recorded it yet, so it is not left behind.
+pub(crate) fn request_task_context(worktree: &Path, current: Option<String>) -> Option<String> {
+    use gwt_core::operation_deadline::now;
+
+    let session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+    if !super::is_resident_pm_session(worktree, Some(&session)) {
+        return None;
+    }
+    // Full receipt replay can outlive the prompt. Bound startup too, and
+    // never send a late result into another turn.
+    let deadline = now() + REQUEST_TASK_READ_BUDGET.resolve();
+    let summary = (|| {
+        if now() >= deadline {
+            return None;
+        }
+        let store = gwt_core::pm_request_tasks::TaskStore::for_repo(worktree);
+        let project = project_store(worktree);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let unprocessed = unprocessed_input_note(&project, current.as_deref());
+                let _ = tx.send(format!("{}{unprocessed}", request_task_summary(store)));
+            })
+            .ok()?;
+        rx.recv_timeout(deadline.saturating_duration_since(now()))
+            .ok()
+    })()
+    .unwrap_or_else(|| {
+        "Request tasks degraded (deadline). Keep unresolved and retry the read.".into()
+    });
+    super::is_resident_pm_session(worktree, Some(&session)).then(|| {
+        format!(
+            "{summary} {}",
+            crate::pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE
+        )
+    })
+}
+
+/// Inputs that wait outside the request store. An unreadable place is said to
+/// be unknown, never none.
+fn unprocessed_input_note(project: &Path, current: Option<&str>) -> String {
+    match candidate_inventory(project) {
+        Ok((_, ids, _)) => {
+            match ids.iter().filter(|id| Some(id.as_str()) != current).count() {
+                0 => String::new(),
+                count => format!(" Unprocessed inputs: {count}. gwt could not save them as pending requests yet; read them with selector `candidates` and answer what is still open."),
+            }
+        }
+        Err(_) => " Unprocessed inputs: unknown (unreadable). Do not assume there are none.".into(),
+    }
+}
+
+fn request_task_summary(store: gwt_core::pm_request_tasks::TaskStore) -> String {
+    use gwt_core::pm_request_tasks::TaskStatus;
+
+    match store.read() {
+        Ok(Some(state)) => {
+            let unfinished = state
+                .tasks
+                .values()
+                .filter(|task| {
+                    !matches!(task.status, TaskStatus::Completed | TaskStatus::Cancelled)
+                })
+                .count();
+            let review = state
+                .tasks
+                .values()
+                .filter(|task| task.review_required && task.status != TaskStatus::Cancelled)
+                .count();
+            format!("Request tasks: revision {}, unfinished {unfinished}, review required {review}, pending intake {}. Reconcile original goals with fresh owner progress, wait reasons and next actions. Temporary recovery is not completion.", state.revision, state.pending.len())
+        }
+        Ok(None) => {
+            "Request tasks degraded (absent). Keep unresolved and recover the store.".into()
+        }
+        Err(_) => {
+            "Request tasks degraded (unreadable). Keep unresolved and recover the store.".into()
+        }
+    }
 }
 
 /// Every observed PM prompt gets a new local turn identity; native/client turn
@@ -351,26 +482,44 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
         });
     let requires_qa = prompt.as_deref().is_some_and(|text| {
         !text.trim().is_empty() && !crate::pm_conversation::internal_prompt(text)
-    });
+    })
+    // The overall PM has no Issues to keep these in; its conversation is
+    // recorded as a whole (#8152).
+        && !crate::overall_pm::is_home_worktree(worktree);
+    // An answer is the person's own words, so instructions may rest on it. The
+    // decision queue already keeps it: it is no new request to take in, and
+    // there is nothing to remind the PM to record.
+    let recorded_answer = requires_qa
+        && prompt.as_deref().is_some_and(|text| {
+            let text = crate::pm_registry::split_provider_paste_envelope(text)
+                .filter(|(_, rest)| rest.trim().is_empty())
+                .map_or(text, |(pasted, _)| pasted);
+            gwt_core::decision_queue::is_answer_to_the_pm(&project_store(worktree), text)
+                .unwrap_or(false)
+        });
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
             turn_id: uuid::Uuid::new_v4().to_string(),
         };
         let receipt = TurnReceipt {
-            unverified_intake_candidate_id: requires_qa.then(|| identity.turn_id.clone()),
+            unverified_intake_candidate_id: (requires_qa && !recorded_answer)
+                .then(|| identity.turn_id.clone()),
             identity,
             requires_qa,
             qa_report_id: None,
-            stop_reminder_sent: false,
+            stop_reminder_sent: recorded_answer,
             theme_recorded: false,
-            theme_reminder_sent: false,
+            theme_reminder_sent: recorded_answer,
             prompt_sha256: prompt
                 .as_deref()
                 .filter(|_| requires_qa)
                 .map(|text| gwt_core::pm_authorization::digest(text.as_bytes())),
         };
-        if let Some(original) = prompt.as_deref().filter(|_| requires_qa) {
+        if let Some(original) = prompt
+            .as_deref()
+            .filter(|_| requires_qa && !recorded_answer)
+        {
             write_unverified_intake_candidate(worktree, &receipt, original)?;
         }
         write_receipt(worktree, &receipt)
@@ -418,6 +567,15 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
             .filter(|receipt| receipt.identity.session_id == session_id && receipt.requires_qa)
             .map(|receipt| receipt.identity))
     })
+}
+
+/// Whether a person's own words started the turn the calling PM is in.
+pub(crate) fn owner_started_this_turn(repo: &Path) -> bool {
+    capture_qa_turn(repo).is_ok_and(|turn| turn.is_some())
+        || crate::cli::pm::ambient_session_id().is_some_and(|session| {
+            crate::overall_pm::conversation::overall_turn_is_from_owner(&session)
+                && crate::overall_pm::is_home_worktree(repo)
+        })
 }
 
 /// A PM-authored instruction is authority only when its original matches the
@@ -495,7 +653,7 @@ pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput 
         // stop_hook_active flag. This is not a successful report or authority.
         receipt.stop_reminder_sent = true;
         write_receipt(worktree, &receipt)?;
-        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
+        Ok(HookOutput::stop_block("This human PM turn has no successful Q&A report. Post the user's question and your answer with JSON operation `pm.report.post`, `kind:\"qa\"`, `question`, `body` and the `instruction` object, before stopping. This reminder is issued once per turn; an unresolved report does not prevent the next Stop."))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM reporting Stop reminder failed open");
@@ -684,7 +842,7 @@ mod tests {
                 .unwrap()
                 .parent()
                 .unwrap()
-                .join("project-state/pm.json"),
+                .join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: "pm-session".into(),
@@ -699,6 +857,45 @@ mod tests {
         )
         .unwrap();
         worktree
+    }
+
+    #[test]
+    fn cancelled_only_store_has_no_unfinished_or_reviewable_tasks() {
+        use gwt_core::pm_request_tasks::{Actor, ActorKind, TaskStore};
+        use serde_json::json;
+
+        let _budget =
+            gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&REQUEST_TASK_READ_BUDGET);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let pm = fixture(home.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let store = TaskStore::for_repo(&pm);
+        let key = gwt_core::pm_peer::project_dir(&pm);
+        let actor = Actor {
+            kind: ActorKind::Pm,
+            id: "pm-session".into(),
+        };
+        let import = json!({"kind":"import_history",
+            "source":{"id":"legacy","project_key":key.file_name().unwrap().to_str().unwrap(),
+                "original":null,"status":"incomplete","completion_evidence":[]},
+            "root":{"id":"old","title":"Old work","purpose":"Track original goal",
+                "completion_conditions":["Verified"],"issue_numbers":[],"goal_ids":[],"assignee":null}});
+        for (revision, action) in [import, json!({"kind":"cancel","task_id":"old"})]
+            .into_iter()
+            .enumerate()
+        {
+            let request = json!({"operation_id":format!("op-{revision}"),"expected_revision":revision,
+                "reason":"Retire old work","action":action});
+            store
+                .apply(&actor, &serde_json::from_value(request).unwrap())
+                .unwrap();
+        }
+        let summary = request_task_context(&pm, None).unwrap();
+        assert!(
+            summary.contains("unfinished 0, review required 0"),
+            "{summary}"
+        );
     }
 
     fn native_human_fixture(home: &Path, worktree: &Path, original: &str) -> ScopedEnvOverride {
@@ -751,6 +948,7 @@ mod tests {
         let create = || crate::themes::ThemeDecision::Create {
             title: "Search in the log screen".into(),
             summary: "Add search to the log screen.".into(),
+            done_when: Vec::new(),
         };
 
         // The theme gate holds Stop once, independent of the Q&A report.
@@ -834,6 +1032,93 @@ mod tests {
         assert_eq!(decisions[1]["decision"], "declined");
         assert_eq!(decisions[1]["number"], serde_json::Value::Null);
         assert_eq!(decisions[1]["source"]["message_id"], "native-qa-turn");
+    }
+
+    /// issue-completion-settlement AC-010: the PM alone never completes a
+    /// criterion about how the product looks, and a quote the owner did not
+    /// write is not an approval.
+    #[test]
+    fn only_the_owners_own_message_completes_a_visual_criterion() {
+        use crate::cli::{CriterionJudgment, IssueCommand};
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let approval = "この見た目でよい";
+        let _native = native_human_fixture(home.path(), &worktree, approval);
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: gwt_github::IssueNumber(7),
+            title: "Issue 7".into(),
+            body: "## Acceptance Criteria\n- [x] AC-1: the row is blue (visual)\n".into(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::client::UpdatedAt::new("2026-12-24T00:00:00Z"),
+            comments: Vec::new(),
+        });
+        handle_user_prompt_submit(
+            &worktree,
+            &serde_json::json!({"prompt":approval}).to_string(),
+        )
+        .unwrap();
+        let settle = |env: &mut crate::cli::TestEnv, owner_approval: Option<&str>| {
+            let mut out = String::new();
+            let code = crate::cli::issue::run(
+                env,
+                IssueCommand::Settle {
+                    number: 7,
+                    criteria: vec![CriterionJudgment {
+                        id: "AC-1".into(),
+                        met: true,
+                        evidence: "screenshot".into(),
+                        owner_approval: owner_approval.map(Into::into),
+                        measured_by: None,
+                        handed_to: None,
+                    }],
+                    confirm_delivered: true,
+                },
+                &mut out,
+            )
+            .unwrap();
+            (code, out)
+        };
+        let state = |env: &crate::cli::TestEnv| {
+            let gwt_github::FetchResult::Updated(issue) =
+                gwt_github::IssueClient::fetch(&env.client, gwt_github::IssueNumber(7), None)
+                    .unwrap()
+            else {
+                unreachable!()
+            };
+            issue
+        };
+
+        let (code, out) = settle(&mut env, None);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("only the project's owner judges it"), "{out}");
+        let (code, out) = settle(&mut env, Some("よい"));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("exactly match the owner's latest message"),
+            "{out}"
+        );
+        assert!(state(&env).comments.is_empty(), "nothing was written");
+
+        let (code, out) = settle(&mut env, Some(approval));
+        assert_eq!(code, 0, "{out}");
+        let issue = state(&env);
+        assert_eq!(issue.state, gwt_github::IssueState::Closed);
+        assert!(issue.comments[0].body.contains("認定者: オーナー"));
+        assert!(
+            !issue.comments[0].body.contains(approval),
+            "the owner's words stay on this machine"
+        );
     }
 
     #[test]
@@ -953,7 +1238,7 @@ mod tests {
             1
         );
         // Registration replacement cannot erase the previous PM's candidates.
-        let prefs_path = project_store(&worktree).join("project-state/pm.json");
+        let prefs_path = project_store(&worktree).join("project-state/agents.json");
         let mut prefs = crate::pm_registry::load_pm_prefs(&prefs_path).unwrap();
         prefs.registration.as_mut().unwrap().session_id = "next-pm".into();
         crate::pm_registry::save_pm_prefs(&prefs_path, &prefs).unwrap();
@@ -1644,9 +1929,9 @@ mod tests {
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let repo = home.path().join("repo");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::SchedulerPrefs::default();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             monitor_reminder(&worktree).is_some(),
             "unacknowledged Monitor facts need context"
@@ -1665,7 +1950,7 @@ mod tests {
         gwt_core::pm_status::set_status(&repo, input.clone(), Some(fingerprint)).unwrap();
         assert!(monitor_reminder(&worktree).is_none());
         prefs.priority_order.push(5349);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(monitor_reminder(&worktree)
             .unwrap()
             .contains("pm.status.set"));

@@ -1,4 +1,4 @@
-// Issue #5594: checkout assets, isolated HOME, real headed dark/light Chromium.
+// Issue #5594: checkout assets, isolated HOME, real dark/light Chromium.
 // Build first: cargo build -p gwt --bin gwt --bin gwtd
 // Usage: node crates/gwt/playwright/verify-issue-5594.mjs [Playwright arguments]
 import { spawn, spawnSync } from "node:child_process";
@@ -108,7 +108,7 @@ try {
   await mkdir(preferences, { recursive: true });
   await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
-    max_active_agents: 1, priority_order: [], terminal_queue_auto_refill: false }));
+    max_active_agents: 1, priority_order: [] }));
   await writeFile(join(home, ".gwt/config.toml"), "auto_apply_updates = false\n");
   await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "supported-agent-versions", title: "Supported agent versions", project_root: root, kind: "git" }], active_tab_id: "supported-agent-versions", recent_projects: [] }));
 
@@ -168,7 +168,6 @@ try {
     GWT_PLAYWRIGHT_CHECKOUT_ROOT: root, GWT_PLAYWRIGHT_CHECK_HOME: home, GWT_PLAYWRIGHT_PROJECT_ROOT: root };
   const args = [cli, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "settings-supported-agents-versions.spec.ts",
     "--output", join(evidence, "playwright"), "--trace=on", "--workers=1", "--retries=0", ...process.argv.slice(2)];
-  if (!args.includes("--headed")) args.push("--headed");
   await finish(start(process.execPath, args, testEnv, "", true), 600_000);
 } catch (error) {
   console.error(error);

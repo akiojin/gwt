@@ -119,6 +119,35 @@ fn handoff_reason_is_classified_from_the_question_text() {
     );
 }
 
+#[test]
+fn questions_in_japanese_get_the_same_label_and_ordinary_words_get_none() {
+    use AutonomousHandoffReason as Reason;
+    for (question, reason) in [
+        (
+            "このブランチを削除してもよいですか？",
+            Reason::IrreversibleAction,
+        ),
+        ("どのトークンを使いますか？", Reason::SecurityCredential),
+        ("本番に配信してよいですか？", Reason::ExternalSideEffect),
+        (
+            "仕様とテストが食い違っています。どちらに合わせますか？",
+            Reason::SpecConflict,
+        ),
+        (
+            "新しい画面を目視で確認してください",
+            Reason::HumanVerification,
+        ),
+        ("Should auth use OAuth?", Reason::SecurityCredential),
+        ("Rename auth_token?", Reason::SecurityCredential),
+        ("Drop the old table?", Reason::IrreversibleAction),
+        ("How should the author name be shown?", Reason::Unclassified),
+        ("Which dropdown style?", Reason::Unclassified),
+        ("一覧の並び順はどちらがよいですか？", Reason::Unclassified),
+    ] {
+        assert_eq!(classify_handoff_reason(question, &[]), reason, "{question}");
+    }
+}
+
 /// AC-1: the autonomous execution context is machine-readable and is absent
 /// for a non-autonomous launch (no behavior change outside autonomous mode).
 #[test]

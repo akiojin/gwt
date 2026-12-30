@@ -6,12 +6,18 @@
 //! resolves to the same `RepoHash`.
 
 use std::{
-    collections::HashSet,
-    fmt, fs,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    fmt, fs, io,
     path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
+
+use crate::file_version::FileVersion;
 
 const HASH_HEX_LEN: usize = 16;
 
@@ -180,7 +186,7 @@ pub fn compute_repo_hash(origin_url: &str) -> RepoHash {
 
 /// Compute a deterministic fallback hash from a canonical filesystem path.
 pub fn compute_path_hash(path: &Path) -> RepoHash {
-    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = identity_canonical_path(path);
     let normalized = canonical.to_string_lossy().replace('\\', "/");
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
@@ -229,6 +235,152 @@ pub enum RepoIdentityResolution {
     Ambiguous(Vec<RepoIdentityCandidate>),
 }
 
+/// Repository identities and the filesystem inputs consulted by one synchronous,
+/// read-only projection prepare. Keep separate entries for each path: Git
+/// `includeIf` can distinguish linked worktrees of the same repository.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct RepoIdentityMemo {
+    candidates: RefCell<HashMap<PathBuf, Option<RepoIdentityCandidate>>>,
+    resolutions: RefCell<HashMap<PathBuf, RepoIdentityResolution>>,
+    stamps: RefCell<HashMap<PathBuf, io::Result<IdentityStamp>>>,
+    canonical_paths: RefCell<HashMap<PathBuf, PathBuf>>,
+    environment: [Option<OsString>; 4],
+}
+
+/// Kind, time, size, and on Unix which file it is, wherever a link leads, and
+/// when anything about it last changed, which no program can set back.
+type IdentityStamp = Option<(fs::FileType, SystemTime, u64, (u64, u64, i64, i64))>;
+
+thread_local! {
+    static IDENTITY_MEMO: RefCell<Option<Rc<RepoIdentityMemo>>> = const { RefCell::new(None) };
+}
+
+/// Scope memoization to this invocation, restoring any enclosing scope on exit.
+#[doc(hidden)]
+pub fn with_repo_identity_memo<T>(operation: impl FnOnce(&RepoIdentityMemo) -> T) -> T {
+    struct Restore(Option<Rc<RepoIdentityMemo>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IDENTITY_MEMO.replace(self.0.take());
+        }
+    }
+    let memo = Rc::new(RepoIdentityMemo {
+        environment: identity_environment(),
+        ..RepoIdentityMemo::default()
+    });
+    let _restore = Restore(IDENTITY_MEMO.replace(Some(Rc::clone(&memo))));
+    operation(&memo)
+}
+
+impl RepoIdentityMemo {
+    /// Record the inputs of a candidate that was just judged to stand, so that
+    /// this scope judges them again like its own.
+    fn take_over(&self, shared: &SharedCandidate) {
+        let mut stamps = self.stamps.borrow_mut();
+        for (path, stamp) in &shared.stamps {
+            if !stamps.contains_key(path) {
+                stamps.insert(path.clone(), Ok(*stamp));
+            }
+        }
+        let mut paths = self.canonical_paths.borrow_mut();
+        for (path, canonical) in &shared.canonical_paths {
+            if !paths.contains_key(path) {
+                paths.insert(path.clone(), canonical.clone());
+            }
+        }
+    }
+
+    /// Check the observed inputs without rereading or parsing Git configuration.
+    #[doc(hidden)]
+    pub fn dependencies_unchanged(&self) -> bool {
+        self.environment == identity_environment()
+            && self.stamps.borrow().iter().all(|(path, before)| {
+                before
+                    .as_ref()
+                    .is_ok_and(|before| identity_stamp(path).is_ok_and(|after| *before == after))
+            })
+            && self
+                .canonical_paths
+                .borrow()
+                .iter()
+                .all(|(path, before)| canonical_or_owned(path) == *before)
+    }
+}
+
+fn identity_environment() -> [Option<OsString>; 4] {
+    [
+        "GIT_CONFIG_GLOBAL",
+        "XDG_CONFIG_HOME",
+        "HOME",
+        "USERPROFILE",
+    ]
+    .map(crate::env::var_os)
+}
+
+fn identity_stamp(path: &Path) -> io::Result<IdentityStamp> {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            let file = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            };
+            #[cfg(not(unix))]
+            let file = (0, 0, 0, 0);
+            Ok(Some((meta.file_type(), meta.modified()?, meta.len(), file)))
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn observe_identity_path(path: &Path) {
+    IDENTITY_MEMO.with_borrow(|memo| {
+        if let Some(memo) = memo {
+            let mut stamps = memo.stamps.borrow_mut();
+            if !stamps.contains_key(path) {
+                stamps.insert(path.to_path_buf(), identity_stamp(path));
+            }
+        }
+    });
+}
+
+/// What `path` is, taken from the one look that also records it as an input.
+fn observed_file_type(path: &Path) -> Option<fs::FileType> {
+    let memo = IDENTITY_MEMO.with_borrow(Clone::clone);
+    let Some(memo) = memo else {
+        return fs::metadata(path).ok().map(|metadata| metadata.file_type());
+    };
+    observe_identity_path(path);
+    let stamps = memo.stamps.borrow();
+    let stamp = stamps.get(path)?.as_ref().ok()?;
+    stamp.map(|(file_type, ..)| file_type)
+}
+
+fn identity_canonical_path(path: &Path) -> PathBuf {
+    IDENTITY_MEMO.with_borrow(|memo| {
+        if let Some(memo) = memo {
+            let mut paths = memo.canonical_paths.borrow_mut();
+            if let Some(canonical) = paths.get(path) {
+                return canonical.clone();
+            }
+            let canonical = canonical_or_owned(path);
+            paths.insert(path.to_path_buf(), canonical.clone());
+            canonical
+        } else {
+            canonical_or_owned(path)
+        }
+    })
+}
+
 /// Detect a `RepoHash` from the `origin` remote configured for `repo_root`.
 ///
 /// Strict: `repo_root` must itself be a repository or worktree. Callers that
@@ -250,6 +402,22 @@ pub fn detect_repo_identity(repo_root: &Path) -> Option<RepoIdentity> {
 /// Resolve a repository identity without collapsing an ambiguous layout root
 /// into whichever child happens to sort first.
 pub fn resolve_repo_identity(repo_root: &Path) -> RepoIdentityResolution {
+    let memo = IDENTITY_MEMO.with_borrow(Clone::clone);
+    if let Some(memo) = &memo {
+        if let Some(resolution) = memo.resolutions.borrow().get(repo_root) {
+            return resolution.clone();
+        }
+    }
+    let resolution = resolve_repo_identity_uncached(repo_root);
+    if let Some(memo) = memo {
+        memo.resolutions
+            .borrow_mut()
+            .insert(repo_root.to_path_buf(), resolution.clone());
+    }
+    resolution
+}
+
+fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
     if let Some(candidate) = repository_identity_candidate(repo_root) {
         return RepoIdentityResolution::Resolved(RepoIdentity {
             hash: candidate.hash,
@@ -257,6 +425,12 @@ pub fn resolve_repo_identity(repo_root: &Path) -> RepoIdentityResolution {
         });
     }
 
+    if let Some(identity) = recent_layout_identity(repo_root) {
+        return RepoIdentityResolution::Resolved(identity);
+    }
+    // A folder made in the same clock tick as the last change leaves the root's
+    // time as it was, so a root that only just changed is looked through again.
+    let root = FileVersion::read(repo_root).filter(FileVersion::is_settled);
     let candidates: Vec<_> = child_bare_repositories(repo_root)
         .into_iter()
         .filter_map(|bare| repository_identity_candidate(&bare))
@@ -268,16 +442,190 @@ pub fn resolve_repo_identity(repo_root: &Path) -> RepoIdentityResolution {
         .iter()
         .all(|candidate| candidate.normalized_origin == first.normalized_origin)
     {
-        return RepoIdentityResolution::Resolved(RepoIdentity {
+        let identity = RepoIdentity {
             hash: first.hash.clone(),
             source: RepoIdentitySource::NestedBareRepository(first.path.clone()),
-        });
+        };
+        if let Some(root) = root {
+            recent_layouts().insert(
+                repo_root.to_path_buf(),
+                RecentLayout {
+                    identity: identity.clone(),
+                    root,
+                    looked_at: Instant::now(),
+                },
+            );
+        }
+        return RepoIdentityResolution::Resolved(identity);
     }
 
     RepoIdentityResolution::Ambiguous(candidates)
 }
 
+/// How long the look through the folders of a layout root answers for the next
+/// ones. Creating, removing or renaming one of them is seen at once; only a
+/// folder that was already there and becomes a second repository waits.
+const LAYOUT_LOOK_STANDS: Duration = Duration::from_secs(2);
+
+/// The repository a layout root was found to hold.
+struct RecentLayout {
+    identity: RepoIdentity,
+    root: FileVersion,
+    looked_at: Instant,
+}
+
+fn recent_layouts() -> std::sync::MutexGuard<'static, HashMap<PathBuf, RecentLayout>> {
+    static RECENT: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, RecentLayout>>> =
+        std::sync::LazyLock::new(Default::default);
+    RECENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Issue #8121: nearly every path gwt keeps for a project starts from the
+/// identity of its root. Looking through every folder of a layout root for each
+/// of them was the largest part of the load while seats work. A memo judges its
+/// inputs later, so it always looks for itself.
+fn recent_layout_identity(repo_root: &Path) -> Option<RepoIdentity> {
+    if IDENTITY_MEMO.with_borrow(Option::is_some) {
+        return None;
+    }
+    let (identity, root) = recent_layouts()
+        .get(repo_root)
+        .filter(|layout| layout.looked_at.elapsed() < LAYOUT_LOOK_STANDS)
+        .map(|layout| (layout.identity.clone(), layout.root.clone()))?;
+    let RepoIdentitySource::NestedBareRepository(bare) = &identity.source else {
+        return None;
+    };
+    // Judged without the lock, as in `shared_repository_identity_candidate`.
+    (FileVersion::read(repo_root).is_some_and(|now| now == root)
+        && has_bare_repository_layout(bare)
+        && repository_identity_candidate(bare)
+            .is_some_and(|candidate| candidate.hash == identity.hash))
+    .then_some(identity)
+}
+
 fn repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
+    let memo = IDENTITY_MEMO.with_borrow(Clone::clone);
+    if let Some(memo) = &memo {
+        if let Some(candidate) = memo.candidates.borrow().get(repo_root) {
+            return candidate.clone();
+        }
+    }
+    let Some(memo) = memo else {
+        return shared_repository_identity_candidate(repo_root);
+    };
+    let candidate = match standing_candidate(repo_root) {
+        Some(shared) => {
+            memo.take_over(&shared);
+            shared.candidate.clone()
+        }
+        None => repository_identity_candidate_uncached(repo_root),
+    };
+    memo.candidates
+        .borrow_mut()
+        .insert(repo_root.to_path_buf(), candidate.clone());
+    candidate
+}
+
+/// The most paths [`shared_repository_identity_candidate`] keeps before it
+/// starts over.
+const SHARED_CANDIDATE_LIMIT: usize = 4096;
+
+/// A candidate this process resolved, beside every input it was read from.
+struct SharedCandidate {
+    candidate: Option<RepoIdentityCandidate>,
+    environment: [Option<OsString>; 4],
+    stamps: Vec<(PathBuf, IdentityStamp)>,
+    canonical_paths: Vec<(PathBuf, PathBuf)>,
+}
+
+impl SharedCandidate {
+    /// The same check as [`RepoIdentityMemo::dependencies_unchanged`].
+    fn stands(&self) -> bool {
+        self.environment == identity_environment()
+            && self
+                .stamps
+                .iter()
+                .all(|(path, before)| identity_stamp(path).is_ok_and(|after| *before == after))
+            && self
+                .canonical_paths
+                .iter()
+                .all(|(path, before)| canonical_or_owned(path) == *before)
+    }
+}
+
+/// Issue #8121: periodic callers resolved the same paths again and again, reading and parsing the Git
+/// configuration chain each time. A resolved path is kept while its inputs
+/// stand; judging that costs their metadata only.
+fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
+    if let Some(shared) = standing_candidate(repo_root) {
+        return shared.candidate.clone();
+    }
+    let (candidate, shared) = with_repo_identity_memo(|memo| {
+        let candidate = repository_identity_candidate_uncached(repo_root);
+        // An input that could not be stamped cannot be judged later.
+        let stamps = memo
+            .stamps
+            .borrow()
+            .iter()
+            .map(|(path, stamp)| Some((path.clone(), *stamp.as_ref().ok()?)))
+            .collect::<Option<Vec<_>>>();
+        let shared = stamps.map(|stamps| SharedCandidate {
+            candidate: candidate.clone(),
+            environment: memo.environment.clone(),
+            stamps,
+            canonical_paths: memo
+                .canonical_paths
+                .borrow()
+                .iter()
+                .map(|(path, canonical)| (path.clone(), canonical.clone()))
+                .collect(),
+        });
+        (candidate, shared)
+    });
+    let mut kept = shared_candidates();
+    match shared {
+        Some(shared) => {
+            if kept.len() >= SHARED_CANDIDATE_LIMIT && !kept.contains_key(repo_root) {
+                kept.clear();
+            }
+            kept.insert(repo_root.to_path_buf(), std::sync::Arc::new(shared));
+        }
+        None => {
+            kept.remove(repo_root);
+        }
+    }
+    candidate
+}
+
+fn shared_candidates(
+) -> std::sync::MutexGuard<'static, HashMap<PathBuf, std::sync::Arc<SharedCandidate>>> {
+    static SHARED: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<PathBuf, std::sync::Arc<SharedCandidate>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    SHARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What this process resolved for `repo_root` before, if its inputs stand.
+fn standing_candidate(repo_root: &Path) -> Option<std::sync::Arc<SharedCandidate>> {
+    // Judged without the lock: the folder of one project may not answer, and
+    // the others must not wait for it (Issue #9051).
+    let known = shared_candidates().get(repo_root).cloned();
+    known.filter(|shared| shared.stands())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CANDIDATE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAYOUT_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn repository_identity_candidate_uncached(repo_root: &Path) -> Option<RepoIdentityCandidate> {
+    #[cfg(test)]
+    CANDIDATE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
     let origin = origin_url_from_git_config(repo_root)?;
     if origin.is_empty() {
         return None;
@@ -345,13 +693,27 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 /// hijack the identity of an enclosing directory. Sorting keeps diagnostics
 /// stable; resolution itself never chooses between distinct origins by order.
 pub fn child_bare_repositories(repo_path: &Path) -> Vec<PathBuf> {
+    #[cfg(test)]
+    LAYOUT_LOOKS.with(|count| count.set(count.get() + 1));
+    observe_identity_path(repo_path);
     let Ok(entries) = fs::read_dir(repo_path) else {
         return Vec::new();
     };
     let mut candidates: Vec<PathBuf> = entries
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| is_bare_repository(path))
+        .filter_map(|entry| {
+            // The listing already tells plain files and directories apart, so
+            // a periodic caller stats one path per worktree, not two (Issue
+            // #8121). Links keep the probe that follows them.
+            let kind = entry.file_type().ok()?;
+            let path = entry.path();
+            let bare = if kind.is_dir() {
+                has_bare_repository_layout(&path)
+            } else {
+                !kind.is_file() && is_bare_repository(&path)
+            };
+            bare.then_some(path)
+        })
         .collect();
     candidates.sort();
     candidates
@@ -400,12 +762,36 @@ pub fn linked_worktree_roots(common_dir: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// Whether `worktree` is still registered in the repository of `repo_root`, but
+/// its whole location is out of reach, as it is while an external volume is
+/// detached. A deleted worktree leaves the folder that held it behind, and a
+/// removed one is no longer registered.
+pub fn linked_worktree_is_offline(repo_root: &Path, worktree: &Path) -> bool {
+    let missing = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
+    worktree.parent().is_some_and(missing)
+        && missing(worktree)
+        && resolve_repository_common_dir(repo_root).is_some_and(|common_dir| {
+            linked_worktree_roots(&common_dir)
+                .iter()
+                .any(|root| root == worktree)
+        })
+}
+
 /// A bare repository has no working tree, so recognise it by its git layout.
 fn is_bare_repository(path: &Path) -> bool {
-    path.is_dir()
-        && path.join("HEAD").is_file()
-        && path.join("objects").is_dir()
-        && path.join("refs").is_dir()
+    observe_identity_path(path);
+    path.is_dir() && has_bare_repository_layout(path)
+}
+
+fn has_bare_repository_layout(path: &Path) -> bool {
+    // A folder without the first of them is no repository until that one
+    // appears, so the others are neither looked at nor inputs.
+    let is = |component: &str, expected: fn(&fs::FileType) -> bool| {
+        observed_file_type(&path.join(component)).is_some_and(|kind| expected(&kind))
+    };
+    is("HEAD", fs::FileType::is_file)
+        && is("objects", fs::FileType::is_dir)
+        && is("refs", fs::FileType::is_dir)
 }
 
 /// The `origin` URL Git would report for `repo_root`, read from its config
@@ -434,6 +820,27 @@ pub fn configured_origin_url(repo_root: &Path) -> Option<String> {
         .flatten()
 }
 
+/// The section a trimmed Git config line opens. Git allows a comment after the
+/// header, and a quoted subsection may hold `]` or a comment character.
+fn git_config_section(line: &str) -> Option<&str> {
+    let body = line.strip_prefix('[')?;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in body.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ']' if !quoted => {
+                let rest = body[index + 1..].trim_start();
+                return (rest.is_empty() || rest.starts_with(['#', ';'])).then(|| &body[..index]);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn count_origin_urls_in_git_config(config: &str) -> usize {
     let mut in_origin_remote = false;
     let mut count = 0;
@@ -442,10 +849,7 @@ fn count_origin_urls_in_git_config(config: &str) -> usize {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             in_origin_remote = is_origin_remote_section(section.trim());
             continue;
         }
@@ -491,13 +895,18 @@ pub fn repository_local_origin(repo_root: &Path) -> Option<String> {
 /// directory, not the shared common directory.
 pub fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf> {
     let dot_git = repo_root.join(".git");
+    observe_identity_path(&dot_git);
     if dot_git.is_dir() {
         return Some(dot_git);
     }
     if dot_git.is_file() {
         return resolve_gitdir_file(&dot_git);
     }
-    if repo_root.join("config").is_file() && repo_root.join("HEAD").is_file() {
+    let config = repo_root.join("config");
+    let head = repo_root.join("HEAD");
+    observe_identity_path(&config);
+    observe_identity_path(&head);
+    if config.is_file() && head.is_file() {
         return Some(repo_root.to_path_buf());
     }
     None
@@ -521,7 +930,9 @@ fn resolve_gitdir_file(dot_git: &Path) -> Option<PathBuf> {
 }
 
 fn resolve_common_git_dir(git_dir: &Path) -> PathBuf {
-    let Ok(contents) = fs::read_to_string(git_dir.join("commondir")) else {
+    let commondir = git_dir.join("commondir");
+    observe_identity_path(&commondir);
+    let Ok(contents) = fs::read_to_string(commondir) else {
         return git_dir.to_path_buf();
     };
     let raw = contents.lines().next().unwrap_or_default().trim();
@@ -546,7 +957,14 @@ fn read_git_config_chain(
     if depth > 8 {
         return Vec::new();
     }
-    let key = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    observe_identity_path(path);
+    // Only tells one file from another. Where the stamp does that too, a later
+    // judgement needs no resolved path, which costs several times a stamp.
+    let key = if cfg!(unix) {
+        canonical_or_owned(path)
+    } else {
+        identity_canonical_path(path)
+    };
     if !visited.insert(key) {
         return Vec::new();
     }
@@ -561,10 +979,7 @@ fn read_git_config_chain(
         let line = raw_line.trim();
         let mut include_path = None;
         if !line.is_empty() && !line.starts_with('#') && !line.starts_with(';') {
-            if let Some(section) = line
-                .strip_prefix('[')
-                .and_then(|value| value.strip_suffix(']'))
-            {
+            if let Some(section) = git_config_section(line) {
                 include_enabled = include_section_enabled(section.trim(), repo_root, git_dir);
             } else if include_enabled {
                 if let Some((key, value)) = line.split_once('=') {
@@ -606,8 +1021,13 @@ fn include_section_enabled(section: &str, repo_root: &Path, git_dir: &Path) -> b
 }
 
 fn include_if_condition_from_section(section: &str) -> Option<String> {
-    if section.len() >= 9 && section[..9].eq_ignore_ascii_case("includeif") {
-        let rest = section[9..].trim_start();
+    // A section such as `branch "機能"` has no character boundary at byte 9.
+    if let Some(rest) = section
+        .get(..9)
+        .filter(|name| name.eq_ignore_ascii_case("includeif"))
+        .and_then(|_| section.get(9..))
+    {
+        let rest = rest.trim_start();
         if let Some(value) = rest.strip_prefix('.') {
             let value = value.trim();
             return (!value.is_empty()).then(|| value.to_string());
@@ -680,7 +1100,7 @@ fn normalize_git_config_pattern(pattern: &str) -> String {
 }
 
 fn normalize_path_for_config_match(path: &Path) -> String {
-    normalize_path_string(&dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    normalize_path_string(&identity_canonical_path(path))
 }
 
 fn normalize_path_string(path: &Path) -> String {
@@ -710,10 +1130,7 @@ fn parse_origin_url_from_git_config(config: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             in_origin_remote = is_origin_remote_section(section.trim());
             continue;
         }
@@ -754,10 +1171,7 @@ fn parse_url_rewrite_rules_from_git_config(config: &str) -> Vec<UrlRewriteRule> 
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(section) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
+        if let Some(section) = git_config_section(line) {
             current_base = url_rewrite_base_from_section(section.trim());
             continue;
         }
@@ -781,8 +1195,12 @@ fn parse_url_rewrite_rules_from_git_config(config: &str) -> Vec<UrlRewriteRule> 
 }
 
 fn url_rewrite_base_from_section(section: &str) -> Option<String> {
-    if section.len() >= 4 && section[..3].eq_ignore_ascii_case("url") {
-        let rest = section[3..].trim_start();
+    if let Some(rest) = section
+        .get(..3)
+        .filter(|name| name.eq_ignore_ascii_case("url"))
+        .and_then(|_| section.get(3..))
+    {
+        let rest = rest.trim_start();
         if let Some(value) = rest.strip_prefix('.') {
             let value = value.trim();
             return (!value.is_empty()).then(|| value.to_string());
@@ -864,9 +1282,210 @@ fn clean_git_config_value(value: &str) -> &str {
 mod tests {
     use std::{fs, path::Path};
 
-    use crate::process::scrub_git_env;
+    use crate::{process::scrub_git_env, test_support::open_directory_for_times};
 
     use super::*;
+
+    /// The approval of outgoing feedback and the project store both rest on
+    /// how many repositories a layout root holds right now.
+    #[test]
+    fn a_child_that_becomes_a_repository_is_listed_at_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let make = |name: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            path
+        };
+        fs::write(root.path().join("notes.txt"), "plain file").expect("file");
+        fs::create_dir(root.path().join("second.git")).expect("plain directory");
+        let first = make("first.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first.clone()]);
+        assert_eq!(
+            repository_common_dir(root.path()),
+            Some(canonical_or_owned(&first))
+        );
+        let second = make("second.git");
+        assert_eq!(child_bare_repositories(root.path()), vec![first, second]);
+        assert_eq!(repository_common_dir(root.path()), None);
+    }
+
+    /// Issue #8121: the paths of a project are derived from its root many times
+    /// a second. One look through its folders answers for the next moment, and
+    /// a folder that comes or goes is still seen at once.
+    #[test]
+    fn a_layout_root_is_looked_through_once_for_a_moment() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let make = |name: &str, origin: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(
+                path.join("config"),
+                format!("[remote \"origin\"]\n\turl = https://example.test/{origin}.git\n"),
+            )
+            .expect("config");
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            path
+        };
+        let resolve = || {
+            LAYOUT_LOOKS.with(|count| count.set(0));
+            let resolution = resolve_repo_identity(root.path());
+            (resolution, LAYOUT_LOOKS.with(std::cell::Cell::get))
+        };
+        let change_root_at = |at: SystemTime| {
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(at))
+                .expect("root time");
+        };
+        assert_eq!(resolve(), (RepoIdentityResolution::NotFound, 1));
+        let first = make("first.git", "one");
+        fs::create_dir(root.path().join("work")).expect("plain directory");
+        change_root_at(SystemTime::now() - Duration::from_secs(60));
+        let (found, looks) = resolve();
+        assert!(matches!(found, RepoIdentityResolution::Resolved(_)));
+        assert_eq!(looks, 1);
+        assert_eq!(resolve(), (found.clone(), 0));
+
+        let second = make("second.git", "two");
+        let (both, looks) = resolve();
+        assert!(matches!(both, RepoIdentityResolution::Ambiguous(_)));
+        assert_eq!(looks, 1);
+        fs::remove_dir_all(second).expect("remove");
+        assert_eq!(resolve().0, found);
+        fs::write(
+            first.join("config"),
+            "[remote \"origin\"]\n\turl = https://example.test/moved.git\n",
+        )
+        .expect("config");
+        assert_ne!(resolve().0, found, "a changed origin is another identity");
+        fs::remove_file(first.join("HEAD")).expect("remove");
+        assert_eq!(resolve().0, RepoIdentityResolution::NotFound);
+    }
+
+    /// Two folders made within one tick of the clock leave the same time on the
+    /// root, so a look at a root that only just changed answers for itself only.
+    #[test]
+    fn a_second_repository_made_in_the_same_clock_tick_is_seen_at_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let tick = SystemTime::now() + Duration::from_secs(60);
+        let make = |name: &str| {
+            let path = root.path().join(name);
+            for directory in ["objects", "refs"] {
+                fs::create_dir_all(path.join(directory)).expect("directory");
+            }
+            fs::write(
+                path.join("config"),
+                format!("[remote \"origin\"]\n\turl = https://example.test/{name}\n"),
+            )
+            .expect("config");
+            fs::write(path.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+            open_directory_for_times(root.path())
+                .and_then(|directory| directory.set_modified(tick))
+                .expect("root time");
+        };
+        make("first.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Resolved(_)
+        ));
+        make("second.git");
+        assert!(matches!(
+            resolve_repo_identity(root.path()),
+            RepoIdentityResolution::Ambiguous(_)
+        ));
+    }
+
+    #[test]
+    fn git_config_section_headers_may_carry_a_comment() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let mut init = crate::process::hidden_command("git");
+        init.args(["init", "--quiet"]).current_dir(repo.path());
+        scrub_git_env(&mut init);
+        assert!(init.status().expect("git init").success());
+        let config = repo.path().join(".git/config");
+        let mut text = fs::read_to_string(&config).expect("config");
+        text.push_str(concat!(
+            "[url \"https://example.invalid/\"] ; short]cut\n\tinsteadOf = ex:\n",
+            "[remote \"origin\"] # the [main] one\n\turl = ex:acme/commented.git\n",
+        ));
+        fs::write(&config, text).expect("write config");
+
+        assert_eq!(
+            configured_origin_url(repo.path()).as_deref(),
+            Some("https://example.invalid/acme/commented.git")
+        );
+        assert_eq!(
+            git_config_section("[branch \"a]b\"]"),
+            Some("branch \"a]b\"")
+        );
+        assert_eq!(git_config_section("[core] bare = true"), None);
+    }
+
+    #[test]
+    fn only_a_registered_worktree_with_its_location_gone_is_offline() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(root.path()).expect("canonical root");
+        let repo = root.join("repo");
+        let volume = root.join("volume");
+        fs::create_dir_all(&repo).expect("repo");
+        let git = |args: &[&str]| {
+            let mut command = crate::process::hidden_command("git");
+            command
+                .args([
+                    "-c",
+                    "user.name=gwt",
+                    "-c",
+                    "user.email=gwt@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&repo);
+            scrub_git_env(&mut command);
+            assert!(command.status().expect("git").success(), "git {args:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "init"]);
+        let worktree = volume.join("feature");
+        git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            worktree.to_str().expect("utf-8 path"),
+        ]);
+        assert!(!linked_worktree_is_offline(&repo, &worktree), "present");
+
+        let detached = root.join("detached");
+        fs::rename(&volume, &detached).expect("detach the volume");
+        assert!(linked_worktree_is_offline(&repo, &worktree), "volume gone");
+        assert!(
+            !linked_worktree_is_offline(&repo, &volume.join("never-registered")),
+            "an unregistered path is not a worktree"
+        );
+
+        fs::rename(&detached, &volume).expect("attach the volume");
+        fs::remove_dir_all(&worktree).expect("delete the worktree");
+        assert!(!linked_worktree_is_offline(&repo, &worktree), "deleted");
+    }
+
+    #[test]
+    fn git_config_sections_with_non_ascii_names_are_read() {
+        // The names place byte 9 inside a character.
+        for section in ["branch \"機能\"", "branch \"é\"", "includé", "機能"] {
+            assert_eq!(
+                include_if_condition_from_section(section),
+                None,
+                "{section}"
+            );
+        }
+        assert_eq!(
+            include_if_condition_from_section("IncludeIf \"gitdir:~/仕事/\"").as_deref(),
+            Some("gitdir:~/仕事/")
+        );
+    }
 
     #[test]
     fn normalizes_https_https_form() {
@@ -1078,12 +1697,97 @@ mod tests {
         )
         .unwrap();
 
-        let actual = detect_repo_hash(&repo).expect("repo hash");
+        let github = compute_repo_hash("git@github.com:example/included.git");
+        let changed = compute_repo_hash("git@gitlab.example.com:example/included.git");
+        with_repo_identity_memo(|memo| {
+            let identity = detect_repo_identity(&repo).expect("repo identity");
+            assert_eq!(identity.hash, github);
+            assert!(memo.dependencies_unchanged());
 
+            fs::write(
+                repo.join(".git/rewrites.inc"),
+                "[url \"git@gitlab.example.com:\"]\n    insteadOf = gh:\n",
+            )
+            .unwrap();
+            assert_eq!(detect_repo_hash(&repo), Some(github));
+            assert!(!memo.dependencies_unchanged());
+        });
+        assert_eq!(detect_repo_hash(&repo), Some(changed));
+    }
+
+    /// Issue #8121: periodic work resolves the same paths again and again.
+    /// A path whose inputs stand is not read and parsed a second time.
+    #[test]
+    fn an_unchanged_path_is_resolved_once_until_an_input_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let origin = |url: &str| {
+            fs::write(
+                repo.join(".git/config"),
+                format!("[remote \"origin\"]\n    url = {url}\n"),
+            )
+            .unwrap();
+        };
+        let resolutions = || CANDIDATE_RESOLUTIONS.with(std::cell::Cell::get);
+        let start = resolutions();
+
+        origin("git@github.com:example/first.git");
+        let first = compute_repo_hash("git@github.com:example/first.git");
+        assert_eq!(detect_repo_hash(&repo), Some(first.clone()));
+        assert_eq!(detect_repo_hash(&repo), Some(first));
+        assert_eq!(resolutions() - start, 1);
+
+        origin("git@github.com:example/second-one.git");
+        let second = compute_repo_hash("git@github.com:example/second-one.git");
+        assert_eq!(detect_repo_hash(&repo), Some(second));
+        assert_eq!(resolutions() - start, 2);
+
+        // "Not a repository" is an answer too, until the path becomes one.
+        let plain = dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(detect_repo_hash(&plain), None);
+        assert_eq!(detect_repo_hash(&plain), None);
+        assert_eq!(resolutions() - start, 3);
+        fs::create_dir_all(plain.join(".git")).unwrap();
+        fs::write(plain.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            plain.join(".git/config"),
+            "[remote \"origin\"]\n    url = git@github.com:example/third.git\n",
+        )
+        .unwrap();
         assert_eq!(
-            actual.as_str(),
-            compute_repo_hash("git@github.com:example/included.git").as_str()
+            detect_repo_hash(&plain),
+            Some(compute_repo_hash("git@github.com:example/third.git"))
         );
+
+        // An edit of the same length whose time was set back is one as well.
+        #[cfg(unix)]
+        {
+            let config = repo.join(".git/config");
+            let modified = fs::metadata(&config).unwrap().modified().unwrap();
+            origin("git@github.com:example/second-two.git");
+            fs::File::options()
+                .write(true)
+                .open(&config)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            let edited = compute_repo_hash("git@github.com:example/second-two.git");
+            assert_eq!(detect_repo_hash(&repo), Some(edited));
+        }
+
+        // An enclosing scope reads nothing again either, and still knows the
+        // inputs its answer depends on.
+        with_repo_identity_memo(|memo| {
+            let before = resolutions();
+            assert!(detect_repo_hash(&repo).is_some());
+            assert_eq!(resolutions(), before);
+            assert!(memo.dependencies_unchanged());
+            origin("git@github.com:example/fourth.git");
+            assert!(!memo.dependencies_unchanged());
+        });
     }
 
     #[test]

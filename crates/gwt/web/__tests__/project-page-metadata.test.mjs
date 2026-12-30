@@ -3,8 +3,9 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { createProjectPageMetadata } from "../project-page-metadata.js";
+import { setPageIcon } from "../react/islands.js";
 
-function setup(project = true, permissions = null) {
+function setup(project = true, permissions = null, readImage = undefined) {
   const frames = [];
   const scheduleFrame = callback => { frames.push(callback); return () => {}; };
   const flush = () => { for (const callback of frames.splice(0)) callback(); };
@@ -20,7 +21,8 @@ function setup(project = true, permissions = null) {
   window.Notification = { permission: "default", requestPermission() { throw new Error("must not prompt"); } };
   document.hasFocus = () => false;
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, send: (event) => sent.push(event) }) };
+  return { document, window, sent, frames, flush, controller: createProjectPageMetadata({ document, window, project, scheduleFrame, readImage, send: (event) => sent.push(event),
+    showIcon: (href, data) => setPageIcon(document, href, data) }) };
 }
 test("server aggregate renders exact project counts, unread, and semantic favicon state", () => {
   const { document, sent, controller, frames, flush } = setup();
@@ -37,13 +39,13 @@ test("server aggregate renders exact project counts, unread, and semantic favico
   const icon = document.querySelector('link[rel="icon"]');
   assert.equal(icon.dataset.state, "idle", "favicon also waits for the shared frame");
   flush();
-  assert.equal(document.title, "● Repo A — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "● Repo A — 2 running · 1 needs you — gwt");
   assert.equal(icon.dataset.state, "error");
   assert.equal(icon.dataset.unread, "true");
   assert.match(decodeURIComponent(icon.href), /red/);
   controller.update({ running_count: 0, block_count: 1, error_count: 0, unread: false, revision: 6 });
   flush();
-  assert.equal(document.title, "Repo A — 0 running · 1 blocked — gwt");
+  assert.equal(document.title, "Repo A — 0 running · 1 needs you — gwt");
   assert.equal(icon.dataset.state, "blocked");
   controller.update({ running_count: 1, block_count: 0, unread: false, revision: 7 });
   flush();
@@ -51,6 +53,45 @@ test("server aggregate renders exact project counts, unread, and semantic favico
   controller.update({ running_count: 0, block_count: 0, unread: false, revision: 8 });
   flush();
   assert.equal(icon.dataset.state, "idle");
+});
+test("the tab counts what the navigation counts once its list has arrived", () => {
+  const { document, controller, flush } = setup();
+  controller.setProjectName("Repo A");
+  // Two agents wait for a limit, and one was stopped by the person.
+  controller.update({ running_count: 0, block_count: 3, waiting_count: 2, error_count: 0, unread: false, revision: 1 });
+  flush();
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, paused: 2, stopped: 1, idle: 0 });
+  assert.equal(document.title, "Repo A — 1 running · 0 need you — gwt");
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "running");
+  assert.deepEqual([controller.summary.read().block, controller.summary.read().error], [0, 0]);
+  controller.applyTasks({ running: 1, waiting: 1, error: 1, paused: 0, stopped: 0, idle: 0 });
+  assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt");
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "error");
+  controller.update({ running_count: 5, block_count: 5, error_count: 0, unread: false, revision: 2 });
+  flush();
+  assert.equal(document.title, "Repo A — 1 running · 1 needs you — gwt", "the agents are not counted a second way");
+});
+test("an unread mark that is gone before the next frame never stays in the title", () => {
+  const { document, controller, flush } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 1 });
+  flush();
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: true, revision: 2 });
+  controller.applyTasks({ running: 0, waiting: 0, error: 0, idle: 0 });
+  controller.update({ running_count: 0, block_count: 0, error_count: 0, unread: false, revision: 3 });
+  flush();
+  assert.equal(document.title, "Repo A — 0 running · 0 need you — gwt");
+});
+test("a PM that stopped with an error marks the tab, and is no task with an error", () => {
+  const { document, controller } = setup();
+  controller.setProjectName("Repo A");
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: true });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "error");
+  assert.equal(controller.summary.read().error, 0);
+  controller.applyTasks({ running: 1, waiting: 0, error: 0, idle: 0, trouble: false });
+  assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "running");
 });
 test("Hub metadata remains fixed despite aggregate and name input", () => {
   const { document, sent, controller } = setup(false);
@@ -72,14 +113,15 @@ test("unchanged metadata skips frames while acknowledgements and shared counts a
   }
   assert.equal(frames.length, 0, "revision, idle and positive error counts do not change metadata");
   assert.deepEqual(sent.map(event => event.revision), [1, 2, 3], "every accepted unread revision is acknowledged synchronously");
-  assert.deepEqual(controller.summary.read(), { running: 2, block: 1, idle: 3, error: 3 });
+  const { running, block, idle, error } = controller.summary.read();
+  assert.deepEqual({ running, block, idle, error }, { running: 2, block: 1, idle: 3, error: 3 });
   controller.update({ ...aggregate, error_count: 0, revision: 4 });
   assert.equal(frames.length, 1, "clearing errors changes the semantic favicon");
   flush();
   assert.equal(document.querySelector('link[rel="icon"]').dataset.state, "blocked");
   controller.update({ ...aggregate, error_count: 0, unread: false, revision: 5 });
   flush();
-  assert.equal(document.title, "Project — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "Project — 2 running · 1 needs you — gwt");
 });
 test("metadata uses Operator tokens without literal palette colors", () => {
   const source = readFileSync(new URL("../project-page-metadata.js", import.meta.url), "utf8");
@@ -113,11 +155,11 @@ test("old aggregate cannot overwrite newer metadata", () => {
   controller.update({ running_count: 2, unread: false, revision: 5 });
   controller.update({ running_count: 99, unread: true, revision: 4 });
   flush();
-  assert.equal(document.title, "Project — 2 running · 0 blocked — gwt");
+  assert.equal(document.title, "Project — 2 running · 0 need you — gwt");
   controller.resetConnection();
   controller.update({ running_count: 1, revision: 1 });
   flush();
-  assert.equal(document.title, "Project — 1 running · 0 blocked — gwt");
+  assert.equal(document.title, "Project — 1 running · 0 need you — gwt");
 });
 test("metadata owns the received snapshot across theme, name, and attention updates", () => {
   const { document, window, sent, controller, flush } = setup();
@@ -127,7 +169,7 @@ test("metadata owns the received snapshot across theme, name, and attention upda
   controller.setProjectName("Repo A");
   document.hasFocus = () => true;
   window.dispatchEvent(new window.Event("focus"));
-  assert.equal(document.title, "● Repo A — 2 running · 1 blocked — gwt");
+  assert.equal(document.title, "● Repo A — 2 running · 1 needs you — gwt");
   const icon = document.querySelector('link[rel="icon"]');
   assert.equal(icon.dataset.state, "error");
   assert.equal(icon.dataset.unread, "true");
@@ -138,7 +180,7 @@ test("metadata owns the received snapshot across theme, name, and attention upda
   assert.equal(acknowledgements().length, 1, "reconnect must not acknowledge an old connection's snapshot");
   controller.update({ running_count: 1, unread: false, revision: 1 });
   flush();
-  assert.equal(document.title, "Repo A — 1 running · 0 blocked — gwt");
+  assert.equal(document.title, "Repo A — 1 running · 0 need you — gwt");
   assert.equal(icon.dataset.state, "running");
 });
 test("unavailable favicon style API does not prevent title updates or acknowledgement", () => {
@@ -147,7 +189,7 @@ test("unavailable favicon style API does not prevent title updates or acknowledg
   document.hasFocus = () => true;
   assert.doesNotThrow(() => controller.update({ running_count: 3, unread: true, revision: 9 }));
   assert.doesNotThrow(flush);
-  assert.equal(document.title, "● Project — 3 running · 0 blocked — gwt");
+  assert.equal(document.title, "● Project — 3 running · 0 need you — gwt");
   assert.equal(sent.at(-1).revision, 9);
 });
 
@@ -201,4 +243,57 @@ test("first aggregate after reconnect resyncs capability once after Project mate
   controller.reportAttention();
   controller.update({ unread: false, revision: 1 });
   assert.equal(sent.length, 4, "each fresh connection gets one materialization resync");
+});
+test("SPEC #5016 AC-HS1: one derived operator summary owns every count and reason the surfaces read", () => {
+  const { controller, flush } = setup();
+  controller.update({ running_count: 2, block_count: 1, idle_count: 0, error_count: 0, unread: false, revision: 1 });
+  controller.applyMonitor({ status: { enabled: true, state: "active", needs_human_count: 2, total_candidates: 40 },
+    counts: { queue: 3, active: 1, maxActive: 2 },
+    decisionAttention: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
+    humanAttention: { count: 9, summary: "Needs human 9", byIssue: {} } });
+  controller.applyStuck("Ship change: Await token");
+  flush();
+  const summary = controller.summary.read();
+  assert.deepEqual(summary, {
+    running: 2, block: 1, waiting: 0, stopped: 1, idle: 0, error: 0, queued: 3, active: 1, maxActive: 2,
+    autoRun: { enabled: true, state: "active", quota_hold: null, last_error: null, needs_human_count: 2 },
+    awaitingDecision: { count: 4, summary: "Awaiting attention 4 | Needs human 2" },
+    stuck: "Ship change: Await token",
+  }, "component values (humanAttention, unrelated status fields) are not copied beside the combined value");
+  assert.ok(Object.isFrozen(summary) && Object.isFrozen(summary.awaitingDecision) && Object.isFrozen(summary.autoRun));
+  controller.applyMonitor({ status: { enabled: true, state: "active", needs_human_count: 2, total_candidates: 41 },
+    counts: { queue: 3, active: 1, maxActive: 2 },
+    decisionAttention: { count: 4, summary: "Awaiting attention 4 | Needs human 2" } });
+  assert.equal(controller.summary.read(), summary, "inputs outside the derived values keep the same snapshot");
+  controller.applyMonitor(null);
+  controller.applyStuck(undefined);
+  const unknown = controller.summary.read();
+  assert.deepEqual([unknown.queued, unknown.active, unknown.maxActive, unknown.awaitingDecision.count, unknown.stuck],
+    [0, 0, 1, null, ""], "an unobserved monitor is unknown attention, never zero");
+});
+
+// project-per-browser-tab FR-046 (3).
+test("a chosen image becomes the browser tab's icon, with the state as a dot", async () => {
+  const asked = [];
+  const { document, controller, flush } = setup(true, null, async address => {
+    asked.push(address);
+    if (address === "gone") throw new Error("offline");
+    return `data:image/png;base64,${address}`;
+  });
+  const icon = () => decodeURIComponent(document.querySelector('link[rel="icon"]').href);
+  controller.setProjectName("Repo A");
+  controller.update({ running_count: 0, block_count: 1, error_count: 1, unread: true, revision: 1 });
+  flush();
+  const plain = icon();
+  await controller.setPicture("one");
+  assert.match(icon(), /<image [^>]*href="data:image\/png;base64,one"\/><circle [^>]*fill="red"/);
+  assert.equal((icon().match(/<circle/g) || []).length, 2, "the state and what is unread");
+  const slow = controller.setPicture("two");
+  await controller.setPicture("gone");
+  await slow;
+  assert.equal(icon(), plain, "without its image it is the state alone, whatever arrives late");
+  await controller.setPicture("one");
+  await controller.setPicture(null);
+  assert.equal(icon(), plain);
+  assert.deepEqual(asked, ["one", "two", "gone", "one"]);
 });

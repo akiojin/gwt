@@ -90,6 +90,12 @@ impl Cell {
         std::str::from_utf8(&self.contents[..self.len()]).unwrap()
     }
 
+    /// The bytes of [`contents`](Self::contents), for a caller that joins many
+    /// cells and checks the joined text once. (gwt addition)
+    pub(crate) fn content_bytes(&self) -> &[u8] {
+        &self.contents[..self.len()]
+    }
+
     /// Returns whether the cell contains any text data.
     #[must_use]
     pub fn has_contents(&self) -> bool {

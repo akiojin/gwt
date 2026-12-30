@@ -1,14 +1,31 @@
 //! JSONL formatting layer used by `init` to persist events to disk.
 
+use std::cell::Cell;
+
 use time::{OffsetDateTime, UtcOffset};
-use tracing_appender::non_blocking::NonBlocking;
 use tracing_subscriber::fmt;
+
+use crate::timestamp::UtcTimestamp;
+
+thread_local! {
+    static PERSISTED_AT: Cell<Option<OffsetDateTime>> = const { Cell::new(None) };
+}
+
+/// The timestamp the file layer just gave the event being dispatched on this
+/// thread. The live copy reuses it, because it is the only identity the two
+/// copies share. `None` when the file layer skipped the event.
+pub(crate) fn take_persisted_at() -> Option<UtcTimestamp> {
+    PERSISTED_AT
+        .take()
+        .map(|at| std::time::SystemTime::from(at).into())
+}
 
 struct LocalRfc3339;
 
 impl fmt::time::FormatTime for LocalRfc3339 {
     fn format_time(&self, writer: &mut fmt::format::Writer<'_>) -> std::fmt::Result {
         let now = OffsetDateTime::now_utc();
+        PERSISTED_AT.set(Some(now));
         let offset = UtcOffset::local_offset_at(now).unwrap_or(UtcOffset::UTC);
         write_log_timestamp(writer, now.to_offset(offset))
     }
@@ -51,7 +68,9 @@ pub(crate) fn write_log_timestamp(
 /// Each event is serialised as a single JSON object per line with:
 /// `timestamp` (RFC3339 local), `level`, `target`, `message`, and any
 /// structured fields captured from the `tracing` call site.
-pub fn build<S>(writer: NonBlocking) -> impl tracing_subscriber::Layer<S>
+pub fn build<S>(
+    writer: impl for<'w> fmt::MakeWriter<'w> + 'static,
+) -> impl tracing_subscriber::Layer<S>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
 {

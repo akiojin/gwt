@@ -172,7 +172,7 @@ fn fixture(interference: Interference, check_lock: bool) -> (TempDir, SpecOps<In
         number: NUMBER,
         title: "SPEC".into(),
         body: ORIGINAL.into(),
-        labels: vec!["gwt-spec".into()],
+        labels: vec!["design".into()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seed"),
         comments: vec![],
@@ -195,6 +195,7 @@ fn fixture(interference: Interference, check_lock: bool) -> (TempDir, SpecOps<In
             id: CommentId(100),
             body: "<!-- artifact:tasks BEGIN -->\nold tasks\n<!-- artifact:tasks END -->".into(),
             updated_at: UpdatedAt::new("seed"),
+            origin: None,
         });
         inner.seed(snapshot);
     }

@@ -3,7 +3,7 @@ id: workspace-projection-split
 title: workspace_projection の責務分割と Workspace 語彙整理
 area: workspace
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -71,7 +71,7 @@ gwt の開発者として、Work identity・状態遷移・永続化・イベン
 - **AC-001**: 受け入れシナリオ 1（公開パス完全互換）の期待結果を満たす。
 - **AC-002**: 受け入れシナリオ 2（挙動不変）の期待結果を満たす。
 - **AC-003**: 受け入れシナリオ 3（責務別サブモジュール）の期待結果を満たす（行数基準は delivery 時点の snapshot 受け入れとして扱う。機能要件の差異注記を参照）。
-- **AC-004**: 受け入れシナリオ 4（語彙整理）の期待結果を満たす。
+- **AC-004**: 受け入れシナリオ 4（語彙整理）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：自由配置のキャンバスを無くした時に、改名後の `WindowCanvasState` も無くし、窓の一覧は配置を持たない別の型（`WindowRegistry`）で持つ。窓の側の型を `WorkspaceState` と呼ばないことは今も有効。specs/gui/agent-windows-tabs-split.md AC-R1）
 - **AC-005**: 受け入れシナリオ 5（変換の集約）の期待結果を満たす。
 - **AC-006**: `cargo test --workspace --all-features` が既存テスト無修正で GREEN（検証方法：原典 成功基準。受け入れ 1 / 2 / FR-004 に対応）。
 - **AC-007**: `wc -l crates/gwt-core/src/workspace_projection/*.rs` で各サブモジュールが概ね 2,000 行以下（検証方法：原典 成功基準。受け入れ 3 に対応。読み替えは差異注記に従う）。
@@ -106,3 +106,4 @@ UI 側は `crates/gwt/src/workspace.rs` → `window_canvas.rs`、`WorkspaceState
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3063 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v1 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、廃止または一部置き換えの印を付けた（AC-004）。元の文面は変えていない。

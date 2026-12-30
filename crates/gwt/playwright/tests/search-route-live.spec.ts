@@ -147,7 +147,7 @@ test.describe("real search route responsiveness (Issue #5539)", () => {
         }, [...requests.map(request => request.payload),
           { kind: "get_system_settings" }, { kind: "list_custom_agent_presets" }]);
         const interactionStarted = performance.now();
-        await root.locator("[data-index-tab='health']").click({ timeout: 2000 });
+        await root.locator("[data-action='open-index-health']").click({ timeout: 2000 });
         await expect(root.locator("[data-index-panel='health']")).toBeVisible();
         const interaction = { wall_ms: performance.now() - interactionStarted, pending_searches: pending.size };
         await expect.poll(() => sent.filter(frame => batchIds.includes(frame.request_id!)).length,
@@ -184,15 +184,15 @@ test.describe("real search route responsiveness (Issue #5539)", () => {
         }
 
         phase = "ui";
-        await root.locator("[data-index-tab='search']").click();
+        await root.locator("[data-action='close-index-health']").click();
         // Complete one search through the actual UI as well as the raw event route.
-        const selectedScopes = await root.locator(".index-scope-button[aria-pressed='true']")
+        const selectedScopes = await root.locator(".index-scope-button:has(input:checked)")
           .evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.scope!));
         for (const scope of selectedScopes) {
           if (scope !== "memory") await root.locator(`.index-scope-button[data-scope='${scope}']`).click();
         }
         const memory = root.locator(".index-scope-button[data-scope='memory']");
-        if (await memory.getAttribute("aria-pressed") !== "true") await memory.click();
+        if (!await memory.locator("input").isChecked()) await memory.click();
         await root.locator(".index-search-input").fill(query);
         await expect(root.locator(".index-result-row").first()).toContainText(documentTitle, { timeout: 30_000 });
         expect(errors, "zero console and page errors").toEqual([]);

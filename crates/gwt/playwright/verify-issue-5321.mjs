@@ -1,6 +1,6 @@
-// Issue #5321: checkout assets, fresh HOME, real headed Chromium.
+// Issue #5321: checkout assets, fresh HOME, real Chromium.
 // Fixtures: [--suites queue,preview,kanban,rail] [--before] [Playwright arguments]
-// Backend: --live --suites <candidates|labels|tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
+// Backend: --live --suites <tiers|capacity> --project=chromium-<dark|light> [Playwright arguments]
 // Both modes accept --skip-build after the checkout binaries are freshly built.
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
@@ -15,8 +15,7 @@ const args = process.argv.slice(2);
 const before = args.includes("--before");
 const live = args.includes("--live");
 const suiteFiles = live ? {
-  candidates: "issue-monitor-candidate-pool-live.spec.ts", labels: "issue-monitor-labels-live.spec.ts",
-  tiers: "issue-monitor-auto-tiers-live.spec.ts", capacity: "issue-monitor-capacity-live.spec.ts",
+  tiers: "scheduler-auto-tiers-live.spec.ts", capacity: "scheduler-capacity-live.spec.ts",
 } : { queue: "issue-queue-kanban.spec.ts", preview: "issue-preview.spec.ts", kanban: "kanban.spec.ts", rail: "surface-rail.spec.ts" };
 const playwrightArgs = [];
 let requestedSuites;
@@ -170,7 +169,7 @@ if (process.argv[2] === "--gh") {
 
 try {
   if (live && !playwrightArgs.some(value => value === "--project" || value.startsWith("--project="))) throw new Error("Live themes use separate fresh projects: add --project=chromium-dark or --project=chromium-light");
-  if (live && suites.length !== 1) throw new Error("Run each live suite in its own fresh project: --live --suites candidates|labels|tiers|capacity");
+  if (live && suites.length !== 1) throw new Error("Run each live suite in its own fresh project: --live --suites tiers|capacity");
   if (live && before) throw new Error("--before captures the queue fixture; it cannot be combined with --live");
   if (!suites.length || suites.some(suite => !suiteFiles[suite])) throw new Error(`Use --suites ${Object.keys(suiteFiles).join(",")}`);
   if (process.platform === "win32") throw new Error("This browser-check runner requires POSIX executables");
@@ -246,7 +245,7 @@ try {
   await mkdir(preferences, { recursive: true });
   await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
-    max_active_agents: 1, launch_auto: true, priority_order: [], terminal_queue_auto_refill: false, auto_apply_updates: false }));
+    max_active_agents: 1, launch_profiles: [{ agent_id: "claude" }], priority_order: [], auto_apply_updates: false }));
   await writeFile(join(home, ".gwt/config.toml"), "auto_apply_updates = false\n");
   await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "queue-fixture", title: "Queue fixture", project_root: project, kind: "git" }], active_tab_id: "queue-fixture", recent_projects: [] }));
   await writeFile(join(project, ".codex/hooks.json"), "{}");
@@ -290,9 +289,6 @@ try {
   if (live) {
     const marker = { project, repo_hash: hash, url, gwtd, checkout: root };
     for (const issue of [3620, 4774]) await writeFile(join(home, `issue-${issue}-isolated.json`), JSON.stringify(marker));
-    await writeFile(join(home, "issue-4158-isolated.json"), JSON.stringify({ ...marker,
-      allowed_label: "agent:fixture", expected_admitted_issues: [fixtureIssues[0].number],
-      expected_excluded_issues: fixtureIssues.slice(1).map(issue => issue.number) }));
   }
   await writeFile(join(evidence, "launch.json"), JSON.stringify({ phase: before ? "before" : "after",
     checkout: root, branch: (await finish(start("git", ["branch", "--show-current"]))).trim(),
@@ -312,7 +308,6 @@ try {
     ...(before && !playwrightArgs.some(argument => argument === "--grep" || argument.startsWith("--grep=")) ? ["--grep", "Issue #5321"] : []),
     ...(!playwrightArgs.some(argument => argument === "--trace" || argument.startsWith("--trace=")) ? ["--trace=on"] : []),
     ...playwrightArgs, "--workers=1"];
-  if (!testArgs.includes("--headed")) testArgs.push("--headed");
   await finish(start(process.execPath, testArgs, testEnv, root, "", true), live ? 3_600_000 : 1_200_000);
 } catch (error) {
   console.error(error);

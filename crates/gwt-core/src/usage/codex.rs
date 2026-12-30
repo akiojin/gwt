@@ -26,6 +26,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::incremental::{sort_newest_first, ListedFile};
 use super::state::{apply_staleness, DEFAULT_STALE_AFTER_SECS};
 use super::types::{
     CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -38,6 +39,28 @@ pub struct CodexAccount {
     pub plan: Option<String>,
     pub credits: Option<CodexCredits>,
     pub limit_reached: bool,
+}
+
+/// Whether two readings in a row tell of one state of one account. The end of
+/// a window can move by seconds from one answer to the next.
+pub(super) fn says_the_same(one: Option<&CodexAccount>, other: Option<&CodexAccount>) -> bool {
+    let (one, other) = match (one, other) {
+        (Some(one), Some(other)) => (one, other),
+        (one, other) => return one.is_none() && other.is_none(),
+    };
+    let ends_together = |one: Option<UtcTimestamp>, other: Option<UtcTimestamp>| match (one, other)
+    {
+        (Some(one), Some(other)) => (one - other).abs() < Duration::minutes(5),
+        (one, other) => one == other,
+    };
+    one.plan == other.plan
+        && one.limit_reached == other.limit_reached
+        && one.windows.len() == other.windows.len()
+        && one.windows.iter().zip(&other.windows).all(|(one, other)| {
+            one.kind == other.kind
+                && one.used_percent == other.used_percent
+                && ends_together(one.resets_at, other.resets_at)
+        })
 }
 
 fn parse_credits(value: &Value) -> Option<CodexCredits> {
@@ -343,6 +366,7 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
         session_id: session_id.to_string(),
         provider: UsageProvider::Codex,
         model,
+        substituted_for: None,
         input_tokens: input,
         output_tokens: output,
         total_tokens,
@@ -380,12 +404,12 @@ pub fn codex_home() -> Option<PathBuf> {
 /// Find the most recently modified `rollout-*.jsonl` under `<home>/sessions`.
 pub fn newest_rollout(home: &Path) -> Option<PathBuf> {
     let sessions = home.join("sessions");
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    visit_rollouts(&sessions, &mut |path, mtime| match &newest {
-        Some((best, _)) if *best >= mtime => {}
-        _ => newest = Some((mtime, path)),
+    let mut newest: Option<ListedFile> = None;
+    visit_rollouts(&sessions, &mut |file| match &newest {
+        Some(best) if best.modified >= file.modified => {}
+        _ => newest = Some(file),
     });
-    newest.map(|(_, p)| p)
+    newest.map(|file| file.path)
 }
 
 /// Rollout paths under `<home>/sessions` modified at/after `cutoff`, newest
@@ -396,46 +420,104 @@ pub fn rollouts_modified_since(
     cutoff: std::time::SystemTime,
     limit: usize,
 ) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| {
-        if mtime >= cutoff {
-            all.push((mtime, path));
-        }
-    });
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let mut all = listed_rollouts(home);
+    all.retain(|file| file.modified >= cutoff);
+    all.into_iter().take(limit).map(|file| file.path).collect()
 }
 
 /// Collect rollout paths under `<home>/sessions`, newest first, capped at
 /// `limit`.
 pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| all.push((mtime, path)));
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let listed = listed_rollouts(home).into_iter().take(limit);
+    listed.map(|file| file.path).collect()
 }
 
-fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
+/// Every rollout under `<home>/sessions`, newest first.
+pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
+    rollouts_listed_by(home, &mut ListedFile::of)
+}
+
+/// Every rollout as `list` answers for it, newest first.
+pub(super) fn rollouts_listed_by(
+    home: &Path,
+    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
+) -> Vec<ListedFile> {
+    let mut all = Vec::new();
+    visit_rollouts_below(
+        &home.join("sessions"),
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| all.extend(list(path, entry)),
+    );
+    sort_newest_first(&mut all);
+    all
+}
+
+fn visit_rollouts(dir: &Path, f: &mut impl FnMut(ListedFile)) {
+    visit_rollouts_below(
+        dir,
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| {
+            if let Some(file) = ListedFile::of(path, entry) {
+                f(file);
+            }
+        },
+    );
+}
+
+#[cfg(unix)]
+fn directory_identity(dir: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(dir).map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_identity(dir: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(dir)
+}
+
+/// `ancestors` holds the identities of the directories currently being walked,
+/// so a link back to one of them is not followed. Links elsewhere still are.
+fn visit_rollouts_below<Id: PartialEq>(
+    dir: &Path,
+    identify: &impl Fn(&Path) -> std::io::Result<Id>,
+    ancestors: &mut Vec<Option<Id>>,
+    f: &mut impl FnMut(PathBuf, &fs::DirEntry),
+) {
+    let identity = identify(dir).ok();
+    if identity.is_some() && ancestors.contains(&identity) {
+        return;
+    }
+    // Without every identity a link cannot be shown to leave the ancestors, so
+    // only real directories are walked: a cycle always goes through a link.
+    let unidentified = identity.is_none() || ancestors.contains(&None);
+    if unidentified && !ancestors.is_empty() && dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    ancestors.push(identity);
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            visit_rollouts(&path, f);
+        // The listing itself names the kind; only a link needs a look.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
+            visit_rollouts_below(&path, identify, ancestors, f);
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
             .unwrap_or(false)
         {
-            if let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) {
-                f(path, mtime);
-            }
+            f(path, &entry);
         }
     }
+    ancestors.pop();
 }
 
 /// Match the full session id at the end of a rollout filename without allocating.
@@ -461,9 +543,9 @@ pub fn rollout_session_id(path: &Path) -> Option<&str> {
 pub fn rollout_for_session(home: &Path, session_id: &str) -> Option<PathBuf> {
     let sessions = home.join("sessions");
     let mut found = None;
-    visit_rollouts(&sessions, &mut |path, _| {
-        if found.is_none() && rollout_matches_session(&path, session_id) {
-            found = Some(path);
+    visit_rollouts(&sessions, &mut |file| {
+        if found.is_none() && rollout_matches_session(&file.path, session_id) {
+            found = Some(file.path);
         }
     });
     found
@@ -1096,6 +1178,113 @@ mod tests {
         let undated = read_codex_account(dir.path(), now());
         assert!(undated.fetched_at.is_none());
         assert!(undated.windows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_through_a_symlink() {
+        // One link per tree: without the guard, two would branch exponentially.
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            let home = tempfile::tempdir().unwrap();
+            let sessions = home.path().join("sessions");
+            let day = sessions.join("2026/12");
+            fs::create_dir_all(&day).unwrap();
+            fs::write(sessions.join("rollout-root.jsonl"), "").unwrap();
+            fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+            std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+            let mut found = recent_rollouts(home.path(), usize::MAX);
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    day.join("rollout-day.jsonl"),
+                    sessions.join("rollout-root.jsonl")
+                ],
+                "{link} -> {target}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_keeps_deep_trees_and_shared_links() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("rollout-shared.jsonl"), "").unwrap();
+        // `sessions` itself is a link in the homes gwt creates for extra accounts.
+        let store = home.path().join("store");
+        let deep = (0..64).fold(store.clone(), |dir, _| dir.join("d"));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("rollout-deep.jsonl"), "").unwrap();
+        let sessions = home.path().join("sessions");
+        std::os::unix::fs::symlink(&store, &sessions).unwrap();
+        for link in ["one", "two"] {
+            std::os::unix::fs::symlink(shared.path(), store.join(link)).unwrap();
+        }
+
+        let mut found = recent_rollouts(home.path(), usize::MAX);
+        found.sort();
+        let deep_seen = (0..64).fold(sessions.clone(), |dir, _| dir.join("d"));
+        assert_eq!(
+            found,
+            [
+                deep_seen.join("rollout-deep.jsonl"),
+                sessions.join("one/rollout-shared.jsonl"),
+                sessions.join("two/rollout-shared.jsonl"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rollout_walk_keeps_directories_that_cannot_be_identified() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+
+        let mut found = Vec::new();
+        visit_rollouts_below(
+            &home.path().join("sessions"),
+            &|_| Err::<PathBuf, _>(std::io::ErrorKind::Unsupported.into()),
+            &mut Vec::new(),
+            &mut |path, _| found.push(path),
+        );
+        assert_eq!(found, [day.join("rollout-day.jsonl")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_when_identification_fails() {
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            for only_the_root_fails in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let sessions = home.path().join("sessions");
+                let day = sessions.join("2026/12");
+                fs::create_dir_all(&day).unwrap();
+                fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+                std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+                let mut found = Vec::new();
+                visit_rollouts_below(
+                    &sessions,
+                    &|dir| {
+                        if only_the_root_fails && dir != sessions {
+                            fs::canonicalize(dir)
+                        } else {
+                            Err(std::io::ErrorKind::Unsupported.into())
+                        }
+                    },
+                    &mut Vec::new(),
+                    &mut |path, _| found.push(path),
+                );
+                assert_eq!(
+                    found,
+                    [day.join("rollout-day.jsonl")],
+                    "{link} -> {target}, only the root fails: {only_the_root_fails}"
+                );
+            }
+        }
     }
 
     #[test]

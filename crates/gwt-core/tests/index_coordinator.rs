@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fs2::FileExt;
+use gwt_core::deadline_budget::HANG_GUARD;
 use gwt_core::index::broker::{
     RefreshBroker, RefreshBrokerClock, RefreshIntent, RefreshReason, RefreshResourceClass,
     RefreshScope, RefreshTarget, RefreshTargetState, REFRESH_INTENT_PROTOCOL_VERSION,
@@ -54,11 +55,11 @@ fn run_helper_role(role: &str) {
         let broker =
             RefreshBroker::open(&root, Duration::ZERO).expect("helper: open refresh broker");
         publish_marker(&ready, b"ready").expect("helper: write refresh broker ready marker");
-        poll_until(Duration::from_secs(20), || start_signal.exists());
+        poll_until(|| start_signal.exists());
         let claim = broker.claim_next().expect("helper: claim refresh target");
         write_result(if claim.is_some() { "claimed" } else { "idle" });
         publish_marker(&attempted, b"attempted").expect("helper: write claim attempted marker");
-        poll_until(Duration::from_secs(20), || complete_signal.exists());
+        poll_until(|| complete_signal.exists());
         if let Some(claim) = claim {
             claim.complete().expect("helper: complete refresh target");
         }
@@ -93,7 +94,7 @@ fn run_helper_role(role: &str) {
                 .expect("publish slot progress");
             locked_counter_add(&ledger, 1);
             publish_marker(&ready, b"ready").expect("helper: publish pool admission");
-            poll_until(Duration::from_secs(20), || release.exists());
+            poll_until(|| release.exists());
             locked_counter_add(&ledger, -1);
             lease
                 .release()
@@ -173,9 +174,7 @@ fn run_helper_role(role: &str) {
                 .expect("helper: request job");
             let guard = expect_owner(admission);
             publish_marker(&started, b"started").expect("helper: write started marker");
-            poll_until(Duration::from_secs(20), || {
-                guard.waiter_count().expect("helper: waiter count") >= waiters
-            });
+            poll_until(|| guard.waiter_count().expect("helper: waiter count") >= waiters);
             locked_counter_add(&build_count, 1);
             guard
                 .complete(JobOutcome::Completed)
@@ -192,13 +191,9 @@ fn run_helper_role(role: &str) {
                 .expect("helper: request job");
             let guard = expect_owner(admission);
             publish_marker(&started, b"started").expect("helper: write started marker");
-            poll_until(Duration::from_secs(20), || {
-                guard.waiter_count().expect("helper: waiter count") >= 2
-            });
+            poll_until(|| guard.waiter_count().expect("helper: waiter count") >= 2);
             publish_marker(&saw_two, b"two-waiters").expect("helper: write waiters marker");
-            poll_until(Duration::from_secs(20), || {
-                guard.waiter_count().expect("helper: waiter count") <= 1
-            });
+            poll_until(|| guard.waiter_count().expect("helper: waiter count") <= 1);
             locked_counter_add(&build_count, 1);
             guard
                 .complete(JobOutcome::Completed)
@@ -239,7 +234,7 @@ fn run_helper_role(role: &str) {
                 JobAdmission::Owner(_) => panic!("helper: expected to join, became owner"),
             };
             publish_marker(&joined, b"joined").expect("helper: write joined marker");
-            poll_until(Duration::from_secs(20), || signal.exists());
+            poll_until(|| signal.exists());
             drop(waiter);
             write_result("departed");
         }
@@ -273,8 +268,12 @@ fn run_helper_role(role: &str) {
                 }
                 .as_bytes(),
             );
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !stop.exists() && Instant::now() < deadline {
+            // The job keeps running until the parent stops it. A parent that
+            // already failed never does: it kills this helper as it unwinds,
+            // and the hang guard ends an orphan without a second panic.
+            let parked = Instant::now();
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the parent's stop signal decides when the job ends.
+            while !stop.exists() && parked.elapsed() < HANG_GUARD {
                 std::thread::sleep(POLL);
             }
             let _ = guard.complete(JobOutcome::Completed);
@@ -312,7 +311,7 @@ fn run_helper_role(role: &str) {
                 .acquire_heavy_with_ttl(Duration::from_secs(120), Duration::from_secs(300))
                 .expect("helper: acquire queued heavy lease");
             locked_append_line(&order, &label);
-            poll_until(Duration::from_secs(120), || release.exists());
+            poll_until(|| release.exists());
             lease.release().expect("helper: release queued heavy lease");
             guard
                 .complete(JobOutcome::Completed)
@@ -548,15 +547,19 @@ fn parse_counter(raw: &str) -> (i64, i64) {
     )
 }
 
-fn poll_until(deadline: Duration, mut done: impl FnMut() -> bool) {
+/// Waits until `done` observes its condition. The condition decides the
+/// verdict; a condition that never holds is stopped by the shared hang guard
+/// instead of a per-call time limit (SPEC #4740).
+fn poll_until(mut done: impl FnMut() -> bool) {
     let start = Instant::now();
-    while start.elapsed() < deadline {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed condition decides the verdict.
+    while start.elapsed() < HANG_GUARD {
         if done() {
             return;
         }
         std::thread::sleep(POLL);
     }
-    panic!("poll_until timed out after {deadline:?}");
+    panic!("poll_until: the condition never held within the hang guard {HANG_GUARD:?}");
 }
 
 /// Publishes a cross-process marker or result so that its appearance and its
@@ -575,7 +578,7 @@ fn publish_marker(path: &Path, content: &[u8]) -> std::io::Result<()> {
 /// is an unfinished write rather than a value (Issue #4360). Returning it as
 /// `""` is what turned the race into `left: "" / right: "cap-reached"`, so the
 /// reader keeps waiting instead and fails loudly when the content never lands.
-fn read_when_published(path: &Path, deadline: Duration) -> String {
+fn read_when_published(path: &Path) -> String {
     let start = Instant::now();
     loop {
         if let Ok(content) = fs::read_to_string(path) {
@@ -584,8 +587,9 @@ fn read_when_published(path: &Path, deadline: Duration) -> String {
             }
         }
         assert!(
-            start.elapsed() < deadline,
-            "file {} was not published within {deadline:?}",
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the published content decides the verdict.
+            start.elapsed() < HANG_GUARD,
+            "file {} was not published within the hang guard {HANG_GUARD:?}",
             path.display()
         );
         std::thread::sleep(POLL);
@@ -595,8 +599,8 @@ fn read_when_published(path: &Path, deadline: Duration) -> String {
 /// Waits for a marker whose content carries no information beyond "it
 /// happened". It still waits for the published content rather than for mere
 /// existence, so callers cannot observe a half-written marker.
-fn wait_for_file(path: &Path, deadline: Duration) {
-    read_when_published(path, deadline);
+fn wait_for_file(path: &Path) {
+    read_when_published(path);
 }
 
 // ---------------------------------------------------------------------------
@@ -644,7 +648,7 @@ fn read_when_published_waits_out_an_existing_but_empty_file() {
     };
 
     assert_eq!(
-        read_when_published(&path, Duration::from_secs(10)),
+        read_when_published(&path),
         "cap-reached",
         "an existing but empty file must not be read as a finished value"
     );
@@ -654,6 +658,16 @@ fn read_when_published_waits_out_an_existing_but_empty_file() {
 struct HelperSpawn {
     child: Child,
     label: String,
+}
+
+/// A helper parks until its parent signals it, so a parent that fails before
+/// signalling would leave it running until the hang guard. Killing it here
+/// ends it with the test instead; a helper that already exited is unaffected.
+impl Drop for HelperSpawn {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn spawn_helper(label: &str, envs: &[(&str, String)]) -> HelperSpawn {
@@ -674,7 +688,7 @@ fn spawn_helper(label: &str, envs: &[(&str, String)]) -> HelperSpawn {
     }
 }
 
-fn wait_success(mut spawn: HelperSpawn, deadline: Duration) {
+fn wait_success(mut spawn: HelperSpawn) {
     let start = Instant::now();
     loop {
         match spawn.child.try_wait().expect("try_wait helper") {
@@ -686,9 +700,12 @@ fn wait_success(mut spawn: HelperSpawn, deadline: Duration) {
                 );
                 return;
             }
-            None if start.elapsed() >= deadline => {
-                let _ = spawn.child.kill();
-                panic!("helper {} did not exit within {deadline:?}", spawn.label);
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the helper's exit status decides the verdict.
+            None if start.elapsed() >= HANG_GUARD => {
+                panic!(
+                    "helper {} did not exit within the hang guard {HANG_GUARD:?}",
+                    spawn.label
+                );
             }
             None => std::thread::sleep(POLL),
         }
@@ -775,7 +792,7 @@ fn verification_twelve_claimant_serial_baseline() {
         ));
     }
     for child in children {
-        wait_success(child, Duration::from_secs(60));
+        wait_success(child);
     }
     for index in 0..12 {
         assert_eq!(
@@ -836,12 +853,10 @@ fn verification_pool_admits_three_cross_project_processes_and_bounds_later_claim
             ],
         ));
         if index < 3 {
-            wait_for_file(&ready, Duration::from_secs(20));
+            wait_for_file(&ready);
         }
     }
-    poll_until(Duration::from_secs(20), || {
-        coordinator.heavy_pool_status().unwrap().queue.len() == 3
-    });
+    poll_until(|| coordinator.heavy_pool_status().unwrap().queue.len() == 3);
     let status = coordinator.heavy_pool_status().unwrap();
     assert_eq!((status.capacity, status.used, status.available), (3, 3, 0));
     assert_eq!(
@@ -879,7 +894,7 @@ fn verification_pool_admits_three_cross_project_processes_and_bounds_later_claim
     assert_eq!(read_counter(&ledger), (3, 3));
     publish_marker(&release, b"release").unwrap();
     for helper in helpers {
-        wait_success(helper, Duration::from_secs(20));
+        wait_success(helper);
     }
     assert_eq!(read_counter(&ledger), (0, 3));
 }
@@ -1252,7 +1267,7 @@ fn verification_pool_unknown_legacy_lock_is_held_and_kernel_release_reclaims_onl
             ("GWT_COORD_MARKER", ready.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(20));
+    wait_for_file(&ready);
     let live = verification_owner(&pool, "live");
     let live_lease = live.acquire_heavy(Duration::ZERO).unwrap();
     let live_id = live_lease.id().to_owned();
@@ -1311,7 +1326,7 @@ fn heavy_lease_is_host_wide_exclusive_across_processes() {
         ));
     }
     for child in children {
-        wait_success(child, Duration::from_secs(60));
+        wait_success(child);
     }
     for (label, _) in jobs {
         let result = arena.path(&format!("result-{label}"));
@@ -1426,25 +1441,17 @@ fn assert_heavy_queue_arrival_order(capacity: Option<usize>) {
     // third must defer even though neither earlier claimant is polling yet.
     let third = spawn_queued("third", "wt-a");
     let third_retry = arena.path("retry-third");
-    assert_eq!(
-        read_when_published(&third_retry, Duration::from_secs(20)),
-        "deferred"
-    );
+    assert_eq!(read_when_published(&third_retry), "deferred");
     let second = spawn_queued("second", "wt-b");
     let second_retry = arena.path("retry-second");
-    assert_eq!(
-        read_when_published(&second_retry, Duration::from_secs(20)),
-        "deferred"
-    );
+    assert_eq!(read_when_published(&second_retry), "deferred");
     assert!(read_lines(&order).is_empty());
 
     let first = spawn_queued("first", "wt-c");
-    poll_until(Duration::from_secs(60), || read_lines(&order) == ["first"]);
+    poll_until(|| read_lines(&order) == ["first"]);
 
     fs::write(arena.path("release-first"), b"go").expect("release first");
-    poll_until(Duration::from_secs(60), || {
-        read_lines(&order) == ["first", "second"]
-    });
+    poll_until(|| read_lines(&order) == ["first", "second"]);
     assert_eq!(
         read_lines(&order),
         ["first", "second"],
@@ -1452,13 +1459,11 @@ fn assert_heavy_queue_arrival_order(capacity: Option<usize>) {
     );
 
     fs::write(arena.path("release-second"), b"go").expect("release second");
-    poll_until(Duration::from_secs(60), || {
-        read_lines(&order) == ["first", "second", "third"]
-    });
+    poll_until(|| read_lines(&order) == ["first", "second", "third"]);
     fs::write(arena.path("release-third"), b"go").expect("release third");
 
     for child in [first, second, third] {
-        wait_success(child, Duration::from_secs(120));
+        wait_success(child);
     }
     holder.complete(JobOutcome::Completed).expect("complete");
     assert_eq!(read_lines(&order), ["first", "second", "third"]);
@@ -1489,7 +1494,7 @@ fn same_target_requests_coalesce_into_single_shared_build() {
             ),
         ],
     );
-    wait_for_file(&started, Duration::from_secs(20));
+    wait_for_file(&started);
 
     let joiners: Vec<HelperSpawn> = ["join-1", "join-2"]
         .into_iter()
@@ -1516,9 +1521,9 @@ fn same_target_requests_coalesce_into_single_shared_build() {
         })
         .collect();
 
-    wait_success(owner, Duration::from_secs(60));
+    wait_success(owner);
     for joiner in joiners {
-        wait_success(joiner, Duration::from_secs(60));
+        wait_success(joiner);
     }
 
     let (count, _) = read_counter(&build_count);
@@ -1564,7 +1569,7 @@ fn waiter_departure_keeps_shared_job_running() {
             ),
         ],
     );
-    wait_for_file(&started, Duration::from_secs(20));
+    wait_for_file(&started);
 
     let departing = spawn_helper(
         "departing",
@@ -1605,11 +1610,11 @@ fn waiter_departure_keeps_shared_job_running() {
 
     // Owner sees both waiters, then one departs; the shared build must keep
     // running for the remaining waiter (AS-8).
-    wait_for_file(&saw_two, Duration::from_secs(20));
+    wait_for_file(&saw_two);
     fs::write(&depart_signal, b"go").expect("write depart signal");
-    wait_success(departing, Duration::from_secs(60));
-    wait_success(owner, Duration::from_secs(60));
-    wait_success(staying, Duration::from_secs(60));
+    wait_success(departing);
+    wait_success(owner);
+    wait_success(staying);
 
     let (count, _) = read_counter(&build_count);
     assert_eq!(count, 1, "the shared build must run exactly once");
@@ -1677,7 +1682,7 @@ fn verification_serializes_against_index_jobs_host_wide() {
         ));
     }
     for child in children {
-        wait_success(child, Duration::from_secs(90));
+        wait_success(child);
     }
     for label in ["index-a", "index-b", "verify-a", "verify-b"] {
         assert_eq!(
@@ -1731,7 +1736,7 @@ fn verification_lease_holds_its_target_job_lock() {
             ("GWT_COORD_MARKER", ready.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
 
     // Lock order target job -> heavy (FR-392 / FR-2b): holding the heavy
     // lease implies the verification target job is still owned, so a
@@ -1790,7 +1795,7 @@ fn killed_verification_owner_releases_lease_before_ttl_expiry() {
             ("GWT_COORD_MARKER", ready.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
     parked.child.kill().expect("kill verification holder");
     let _ = parked.child.wait();
 
@@ -1847,7 +1852,7 @@ fn status_recovers_killed_verification_ticket_once() {
             ("GWT_COORD_MARKER", ready.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
     let coordinator = IndexCoordinator::open(&arena.coord_root).unwrap();
     let live = coordinator.heavy_lease_status().unwrap();
     let ticket = fs::read(coordinator.heavy_ticket_path()).unwrap();
@@ -2081,7 +2086,7 @@ fn issues_index_job_yields_the_heavy_lease_to_a_waiting_verification_run() {
             ("GWT_COORD_RESULT", result.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
 
     let coordinator = IndexCoordinator::open(&arena.coord_root).expect("open coordinator");
     let key = TargetKey::verification("repo-a", "wt-1");
@@ -2111,7 +2116,7 @@ fn issues_index_job_yields_the_heavy_lease_to_a_waiting_verification_run() {
     // be here first; the reason is what the assertion is about, not the
     // ordering of two independent writes.
     assert_eq!(
-        read_when_published(&result, Duration::from_secs(10)),
+        read_when_published(&result),
         HeavyYieldReason::Preempted.as_str(),
         "the index job must record that it was preempted after waiting {waited:?}"
     );
@@ -2121,7 +2126,7 @@ fn issues_index_job_yields_the_heavy_lease_to_a_waiting_verification_run() {
         .complete(JobOutcome::Completed)
         .expect("complete verification job");
     fs::write(&stop, b"stop").expect("signal the index job to finish");
-    wait_success(holder, Duration::from_secs(30));
+    wait_success(holder);
 }
 
 /// AC-1: with nobody queued behind it, the index job still may not hold the
@@ -2146,10 +2151,10 @@ fn issues_index_job_releases_the_heavy_lease_when_its_hold_cap_lapses() {
             ("GWT_COORD_RESULT", result.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
 
     let coordinator = IndexCoordinator::open(&arena.coord_root).expect("open coordinator");
-    poll_until(Duration::from_secs(30), || {
+    poll_until(|| {
         !coordinator
             .heavy_lease_status()
             .expect("read heavy lease status")
@@ -2160,12 +2165,12 @@ fn issues_index_job_releases_the_heavy_lease_when_its_hold_cap_lapses() {
         "the cap must fire while the index job is still running"
     );
     assert_eq!(
-        read_when_published(&result, Duration::from_secs(10)),
+        read_when_published(&result),
         HeavyYieldReason::CapReached.as_str(),
     );
 
     fs::write(&stop, b"stop").expect("signal the index job to finish");
-    wait_success(holder, Duration::from_secs(30));
+    wait_success(holder);
 }
 
 // ---------------------------------------------------------------------------
@@ -2225,7 +2230,7 @@ fn concurrent_build_and_search_never_load_models_at_the_same_time() {
     }
 
     for child in children {
-        wait_success(child, Duration::from_secs(60));
+        wait_success(child);
     }
     for label in ["build-a", "build-b", "search-a", "search-b"] {
         assert_eq!(
@@ -2266,7 +2271,7 @@ fn background_index_job_yields_the_heavy_lease_to_an_interactive_search() {
             ("GWT_COORD_RESULT", result.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
 
     let coordinator = IndexCoordinator::open(&arena.coord_root).expect("open coordinator");
     let key = TargetKey::search("repo-b", Some("wt-2"));
@@ -2284,7 +2289,7 @@ fn background_index_job_yields_the_heavy_lease_to_an_interactive_search() {
 
     assert!(!stop.exists(), "the background build must still be running");
     assert_eq!(
-        read_when_published(&result, Duration::from_secs(10)),
+        read_when_published(&result),
         HeavyYieldReason::Preempted.as_str(),
         "the background build must record that an interactive search preempted \
          it after waiting {waited:?}"
@@ -2292,7 +2297,7 @@ fn background_index_job_yields_the_heavy_lease_to_an_interactive_search() {
 
     lease.release().expect("release search lease");
     fs::write(&stop, b"stop").expect("signal the background build to finish");
-    wait_success(holder, Duration::from_secs(30));
+    wait_success(holder);
 }
 
 /// AS-30 edge case: "interactive search が連続しても burst 上限後に background
@@ -2403,7 +2408,7 @@ fn spent_interactive_burst_serves_the_queued_background_job_then_the_search() {
             ),
         ],
     );
-    poll_until(Duration::from_secs(30), || {
+    poll_until(|| {
         coordinator
             .heavy_lease_status()
             .expect("read heavy lease status")
@@ -2423,7 +2428,7 @@ fn spent_interactive_burst_serves_the_queued_background_job_then_the_search() {
 
     held.release().expect("release the held search lease");
 
-    wait_for_file(&granted, Duration::from_secs(20));
+    wait_for_file(&granted);
 
     // ...and the search that stood aside is served right after, so the cap
     // never turns into starvation in the other direction.
@@ -2433,7 +2438,7 @@ fn spent_interactive_burst_serves_the_queued_background_job_then_the_search() {
         .expect("the search that stood aside must still be served");
     lease.release().expect("release the search lease");
 
-    wait_success(background, Duration::from_secs(30));
+    wait_success(background);
 }
 
 /// AS-30 / FR-418 end to end: sustained interactive search traffic and a
@@ -2472,7 +2477,7 @@ fn sustained_interactive_traffic_and_background_index_work_both_progress() {
             ),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(30));
+    wait_for_file(&ready);
     let (baseline, _) = read_counter(&ledger);
 
     // Three full bursts with a live background waiter at each release.
@@ -2487,7 +2492,7 @@ fn sustained_interactive_traffic_and_background_index_work_both_progress() {
                 let _ = fs::write(&stop, b"stop");
                 panic!("interactive search {round}/{rounds} must still be served: {err}")
             });
-        poll_until(Duration::from_secs(20), || {
+        poll_until(|| {
             coordinator
                 .heavy_lease_status()
                 .expect("read queued background waiter")
@@ -2499,7 +2504,7 @@ fn sustained_interactive_traffic_and_background_index_work_both_progress() {
 
     let (after, _) = read_counter(&ledger);
     fs::write(&stop, b"stop").expect("signal the background worker to finish");
-    wait_success(background, Duration::from_secs(60));
+    wait_success(background);
 
     let background_turns = after - baseline;
     assert!(
@@ -2530,7 +2535,7 @@ fn killed_heavy_owner_releases_locks_for_next_claimant() {
             ("GWT_COORD_MARKER", ready.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(20));
+    wait_for_file(&ready);
     parked.child.kill().expect("kill parked owner");
     let _ = parked.child.wait();
 
@@ -2568,7 +2573,7 @@ fn stale_ticket_without_lock_does_not_block_claimant() {
         ],
     );
     let dead_pid = dead.child.id();
-    wait_success(dead, Duration::from_secs(30));
+    wait_success(dead);
 
     write_stale_ticket(
         &coordinator.target_ticket_path(&target),
@@ -2857,7 +2862,7 @@ fn refresh_broker_resets_quiet_deadline_from_the_last_dirty_event() {
     clock.advance(Duration::from_secs(29));
     // Keep the manual deadline fixed while observing nonblocking admission.
     let mut claim = None;
-    poll_until(Duration::from_secs(10), || {
+    poll_until(|| {
         claim = broker.claim_next().expect("claim at reset deadline");
         claim.is_some()
     });
@@ -3017,13 +3022,10 @@ fn refresh_broker_status_excludes_killed_owner_and_preserves_latest_request() {
             ("GWT_COORD_RESULT", result.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(20));
+    wait_for_file(&ready);
     fs::write(&start, b"claim").unwrap();
-    wait_for_file(&attempted, Duration::from_secs(20));
-    assert_eq!(
-        read_when_published(&result, Duration::from_secs(20)),
-        "claimed"
-    );
+    wait_for_file(&attempted);
+    assert_eq!(read_when_published(&result), "claimed");
     let record_path = fs::read_dir(root.join("targets"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -3065,7 +3067,7 @@ fn refresh_broker_status_excludes_killed_owner_and_preserves_latest_request() {
     // Parallel helper forks can briefly retain the host flock until exec.
     // Reaping this owner does not make every inherited descriptor disappear.
     let mut claim = None;
-    poll_until(Duration::from_secs(10), || {
+    poll_until(|| {
         claim = broker.claim_next().expect("claim recovered request");
         claim.is_some()
     });
@@ -3118,16 +3120,16 @@ fn refresh_broker_two_processes_cannot_claim_the_same_target_concurrently() {
         results.push((ready, attempted, result));
     }
     for (ready, _, _) in &results {
-        wait_for_file(ready, Duration::from_secs(20));
+        wait_for_file(ready);
     }
     fs::write(&start_signal, b"claim").expect("release refresh claimants");
     for (_, attempted, _) in &results {
-        wait_for_file(attempted, Duration::from_secs(20));
+        wait_for_file(attempted);
     }
 
     let claimed = results
         .iter()
-        .filter(|(_, _, result)| read_when_published(result, Duration::from_secs(20)) == "claimed")
+        .filter(|(_, _, result)| read_when_published(result) == "claimed")
         .count();
     assert_eq!(
         claimed, 1,
@@ -3135,7 +3137,7 @@ fn refresh_broker_two_processes_cannot_claim_the_same_target_concurrently() {
     );
     fs::write(&complete_signal, b"complete").expect("release refresh claim owner");
     for helper in helpers {
-        wait_success(helper, Duration::from_secs(20));
+        wait_success(helper);
     }
 }
 
@@ -3171,12 +3173,12 @@ fn refresh_broker_two_processes_cannot_claim_different_repositories_concurrently
             ("GWT_COORD_RESULT", result.to_string_lossy().into_owned()),
         ],
     );
-    wait_for_file(&ready, Duration::from_secs(20));
+    wait_for_file(&ready);
     fs::write(&start, b"claim").expect("start helper");
-    wait_for_file(&attempted, Duration::from_secs(20));
-    let outcome = read_when_published(&result, Duration::from_secs(20));
+    wait_for_file(&attempted);
+    let outcome = read_when_published(&result);
     fs::write(&complete, b"complete").expect("release helper");
-    wait_success(helper, Duration::from_secs(20));
+    wait_success(helper);
     first.complete().expect("complete first repo");
     assert_eq!(outcome, "idle", "refresh claim cap applies across repos");
 }
@@ -3209,7 +3211,7 @@ fn refresh_broker_background_claim_rest_matches_elapsed_time_across_repositories
     clock.advance(Duration::from_secs(1));
     // Keep the manual rest boundary fixed while observing nonblocking admission.
     let mut claim = None;
-    poll_until(Duration::from_secs(10), || {
+    poll_until(|| {
         claim = reopened.claim_next().expect("claim after rest");
         claim.is_some()
     });
@@ -3273,7 +3275,7 @@ fn refresh_broker_sustained_background_work_occupies_half_the_observation_window
         // Parallel helper forks can briefly retain a flock descriptor until
         // exec. Observe admission without advancing the broker's manual clock.
         let mut claim = None;
-        poll_until(Duration::from_secs(10), || {
+        poll_until(|| {
             claim = broker.claim_next().expect("claim");
             claim.is_some()
         });

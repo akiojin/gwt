@@ -27,7 +27,7 @@ fn env_test_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
 }
 
-use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
+use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
 #[test]
 fn unknown_hook_name_exits_two() {
@@ -171,8 +171,8 @@ fn event_dispatcher_preserves_pre_tool_use_block_json_contract() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
-    let _session_id = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _runtime_path = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _session_id = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let tmp = tempfile::tempdir().unwrap();
     let mut env = TestEnv::new(tmp.path().to_path_buf());
     env.stdin = serde_json::json!({
@@ -234,27 +234,27 @@ fn grok_question_denial_exposes_the_handoff_reason_on_stderr() {
     let home = tempfile::tempdir().expect("home");
     let worktree = home.path().join("repo");
     std::fs::create_dir_all(&worktree).expect("create worktree");
-    let _home = ScopedEnvVar::set("HOME", home.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
-    let _runtime_path = ScopedEnvVar::unset(GWT_SESSION_RUNTIME_PATH_ENV);
-    let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-    let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-    let _autonomous = ScopedEnvVar::set(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
-    let _issue = ScopedEnvVar::set(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3716");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+    let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+    let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+    let _autonomous =
+        ScopedEnvOverride::set(gwt::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV, "1");
+    let _issue = ScopedEnvOverride::set(gwt::autonomous_handoff::GWT_AUTONOMOUS_ISSUE_ENV, "3716");
     let mut session = Session::new(&worktree, "work/issue-3716", AgentId::GrokBuild);
     session.id = "grok-question-session".to_string();
     session.linked_issue_number = Some(3716);
     session
         .save(&gwt_core::paths::gwt_sessions_dir())
         .expect("save Grok Session");
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
 
-    let prefs_path = gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
-    let mut prefs = gwt::IssueMonitorPrefs::default();
-    let mut other = gwt::issue_monitor::AutonomousIssueRecord::new(4474);
-    other.phase = gwt::issue_monitor::AutonomousPhase::NeedsHuman;
+    let prefs_path = gwt::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
+    let mut prefs = gwt::SchedulerPrefs::default();
+    let mut other = gwt::scheduler::AutonomousIssueRecord::new(4474);
+    other.phase = gwt::scheduler::AutonomousPhase::NeedsHuman;
     prefs.autonomous_records.push(other);
-    gwt::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
 
     let mut env = TestEnv::new(worktree);
     env.stdin = serde_json::json!({
@@ -290,12 +290,12 @@ fn grok_question_denial_exposes_the_handoff_reason_on_stderr() {
     assert!(!stdout.contains("It is parked for a human"), "{stdout}");
     assert!(!stdout.contains("slot has been released"), "{stdout}");
 
-    let mut prefs = gwt::issue_monitor::load_issue_monitor_prefs(&prefs_path).unwrap();
-    let mut owner = gwt::issue_monitor::AutonomousIssueRecord::new(3716);
-    owner.phase = gwt::issue_monitor::AutonomousPhase::NeedsHuman;
-    owner.needs_human_kind = Some(gwt::issue_monitor::NeedsHumanKind::StrandedExecutionGeneration);
+    let mut prefs = gwt::scheduler::load_scheduler_prefs(&prefs_path).unwrap();
+    let mut owner = gwt::scheduler::AutonomousIssueRecord::new(3716);
+    owner.phase = gwt::scheduler::AutonomousPhase::NeedsHuman;
+    owner.needs_human_kind = Some(gwt::scheduler::NeedsHumanKind::StrandedExecutionGeneration);
     prefs.autonomous_records.push(owner);
-    gwt::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     env.stdout.clear();
     env.stderr.clear();
     env.stdin = question_input;
@@ -356,14 +356,15 @@ fn event_dispatcher_keeps_blocked_stop_runtime_state_running() {
     let session_id = session.id.clone();
     session.save(&sessions_dir).unwrap();
     let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-    let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-    let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-    let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+    let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+    let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
     skill_state::save(
         tmp.path(),
         "build-spec",
         &SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(2077),
@@ -544,8 +545,8 @@ fn stale_lane_file_does_not_alter_hook_dispatch_behavior() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _runtime_path = ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
-    let _session_id = ScopedEnvVar::unset("GWT_SESSION_ID");
+    let _runtime_path = ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
+    let _session_id = ScopedEnvOverride::unset("GWT_SESSION_ID");
 
     fn run(stale_lane_file: bool, event: &str, stdin: String) -> (i32, String) {
         let tmp = tempfile::tempdir().unwrap();
@@ -600,5 +601,57 @@ fn stale_lane_file_does_not_alter_hook_dispatch_behavior() {
             !stdout.contains("\"decision\":\"block\""),
             "no Stop gate may fire (stale_lane_file={stale_lane_file}): {stdout}"
         );
+    }
+}
+
+/// A check that fails lets work go on, but not what gwt refuses anyway.
+#[test]
+fn a_failed_check_keeps_the_refusals_that_need_no_state() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(tmp.path());
+    let sessions_dir = tmp.path().join(".gwt").join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    // The runtime state cannot be written below a file.
+    std::fs::write(tmp.path().join("blocked"), "").unwrap();
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-broken");
+    let _runtime_path = ScopedEnvOverride::set(
+        GWT_SESSION_RUNTIME_PATH_ENV,
+        tmp.path().join("blocked/runtime.json"),
+    );
+    std::fs::write(sessions_dir.join("session-broken.toml"), "odex\"").unwrap();
+
+    let run = |args: &[&str], tool: &str, command: &str| {
+        let mut env = TestEnv::new(tmp.path().to_path_buf());
+        env.stdin = serde_json::json!({
+            "session_id": "agent-123",
+            "tool_name": tool,
+            "tool_input": {"command": command},
+        })
+        .to_string();
+        let code = dispatch(&mut env, &argv(args));
+        (code, String::from_utf8(env.stdout).unwrap())
+    };
+    for (args, tool) in [
+        (&["gwt", "hook", "event", "PreToolUse"][..], "Bash"),
+        (
+            &[
+                "gwt",
+                "hook",
+                "provider-event",
+                "opencode",
+                "tool.execute.before",
+            ][..],
+            "bash",
+        ),
+    ] {
+        let (code, out) = run(args, tool, "gh pr merge 1");
+        assert!(out.contains("deny"), "{args:?}: {code} {out}");
+        for command in ["ls", "git push origin work/issue-1"] {
+            let (code, out) = run(args, tool, command);
+            assert_eq!((code, out.as_str()), (1, ""), "{args:?}: {command}");
+        }
     }
 }

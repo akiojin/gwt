@@ -60,9 +60,9 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         if key.to_string_lossy().starts_with("GWT_") {std::env::remove_var(key);}
     }
     std::env::set_var("HOME",&home); std::env::set_var("USERPROFILE",&home);
-    let items:Vec<gwt::IssueMonitorInboxItem>=serde_json::from_slice(&fs::read(input)?)?;
+    let items:Vec<gwt::SchedulerInboxItem>=serde_json::from_slice(&fs::read(input)?)?;
     let identity=gwt::runtime_daemon_events::ProjectStoreIdentity::from_project_root(&project);
-    let payload=gwt::runtime_daemon_events::issue_monitor_payload_with_project_store("inbox",
+    let payload=gwt::runtime_daemon_events::scheduler_payload_with_project_store("inbox",
         serde_json::to_value(&items)?,std::process::id(),&identity);
     gwt::daemon_publisher::publish_event_with_timeout(&project,"issue_monitor",payload,Duration::from_secs(5))?;
     println!("published owned fixture inbox: {} rows",items.len());

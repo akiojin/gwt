@@ -23,7 +23,9 @@ pub enum PmActivity {
 impl PmActivity {
     pub fn from_operation(operation: &str) -> Option<Self> {
         match operation {
-            "issue.monitor.status" | "pm.plan.status" | "pm.plan.apply" => Some(Self::Reconciling),
+            "scheduler.status" | "pm.plan.status" | "pm.plan.receipts" | "pm.plan.apply" => {
+                Some(Self::Reconciling)
+            }
             "pr.current"
             | "pr.list"
             | "pr.view"
@@ -35,7 +37,7 @@ impl PmActivity {
             | "pr.auto_merge.enable" => Some(Self::DrivingPr),
             "issue.create" | "issue.spec.create" => Some(Self::RegisteringIssue),
             "board.post" | "pm.operation.execute" => Some(Self::Deciding),
-            "daemon.subscribe" | "issue.monitor.wait" => Some(Self::Waiting),
+            "daemon.subscribe" | "scheduler.wait" => Some(Self::Waiting),
             _ => None,
         }
     }
@@ -103,7 +105,7 @@ pub(crate) fn record_successful_operation(repo: &Path, operation: &str) {
     if PmActivity::from_operation(operation).is_none() {
         return;
     }
-    let Ok(session_id) = std::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
+    let Ok(session_id) = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV) else {
         return;
     };
     if session_id.is_empty() {
@@ -112,7 +114,7 @@ pub(crate) fn record_successful_operation(repo: &Path, operation: &str) {
     let direct_path = repo
         .ancestors()
         .find_map(pm_registry::pm_worktree_store_dir)
-        .map(|store| store.join("project-state/pm.json"))
+        .map(|store| store.join("project-state/agents.json"))
         .unwrap_or_else(|| pm_registry::pm_prefs_path_for_repo_path(repo));
     let path = if pm_registry::session_is_registered_pm(&direct_path, &session_id) {
         Some(direct_path)
@@ -156,7 +158,7 @@ mod tests {
     #[test]
     fn pm_title_activity_comes_only_from_known_operations() {
         for (operation, expected) in [
-            ("issue.monitor.status", PmActivity::Reconciling),
+            ("scheduler.status", PmActivity::Reconciling),
             ("pr.list", PmActivity::DrivingPr),
             ("pr.ready", PmActivity::DrivingPr),
             ("issue.create", PmActivity::RegisteringIssue),
@@ -178,7 +180,7 @@ mod tests {
     #[test]
     fn pm_title_activity_rejects_other_agents_and_pre_restore_operations() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("pm.json");
+        let path = temp.path().join("agents.json");
         pm_registry::save_pm_prefs(
             &path,
             &PmPrefs {
@@ -228,7 +230,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = temp.path().join("pm.json");
+        let path = temp.path().join("agents.json");
         pm_registry::save_pm_prefs(
             &path,
             &PmPrefs {
@@ -237,7 +239,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(record_operation(&path, "resident-pm", "issue.monitor.status", 2000).unwrap());
+        assert!(record_operation(&path, "resident-pm", "scheduler.status", 2000).unwrap());
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
         assert!(!pm_wake_stalled(&repo));
         assert_eq!(
@@ -304,15 +306,15 @@ mod tests {
 
     #[test]
     fn pm_title_activity_dispatch_records_success_only_for_the_registered_pm() {
-        use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "resident-pm");
-        let _runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "resident-pm");
+        let _runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let path = pm_registry::pm_prefs_path_for_repo_path(&repo);
@@ -353,7 +355,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), recorded);
 
-        let _worker = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "worker");
+        let _worker = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "worker");
         assert_eq!(
             crate::cli::dispatch_json_input(
                 &mut env,

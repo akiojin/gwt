@@ -101,13 +101,16 @@ including merge strategy, test scope, and verification order.
 Do not stop to wait for a PM reply or say "ready for the next instruction"
 after posting your decision. Record a Board decision as
 `PM default ruling (override available): <choice and rationale>` and continue.
+Write each on a line of its own, for a person who has not read the code: gwt
+shows them when the task ends, and the pull request lists them under
+`## Decided without asking`.
 After receiving a Board ruling, resume the next implementation, verification,
 PR, or settlement step without another `pm.message.send`.
 
 Stop for a decision only at irreversible decisions or `needs_human` boundaries
 (security/credentials, external side effects, or a genuine scope conflict).
 Existing permissions and delivery gates still apply. Temporary verification
-admission or CI waits remain active under `issue.monitor.wait`; resume when
+admission or CI waits remain active under `scheduler.wait`; resume when
 the recorded condition clears instead of declaring completion or blocked.
 
 ## Autonomous investigation authority
@@ -215,18 +218,23 @@ not wait for the Stop gate. The routine
 notice is a `status` post, it cannot say why you stopped, and while an
 unblock request is open gwt withholds it entirely.
 
-A blocked body MUST carry these four labelled lines, or `board.post`
+A blocked body MUST carry these five labelled lines, or `board.post`
 refuses it:
 
     事象: <what happened; paste the refused operation and its exact error text>
     原因: <why you cannot proceed; say so plainly if the cause is unknown>
     依頼: <what you need from the PM: fresh launch / spec ruling / tool fix / ...>
     再開条件: <what has to be true before work can resume>
+    待ちの種類: <one of dependency / decision / information / environment / conflict / external>
 
-`Symptom:` / `Cause:` / `Request:` / `Resume:` are accepted in place of
-the Japanese labels. Attach the owning Issue with `params.owners`; a
+`Symptom:` / `Cause:` / `Request:` / `Resume:` / `Waiting for:` are
+accepted in place of the Japanese labels. The kind is what has to come
+first: another task (dependency), a decision, facts such as an answer or
+a log (information), a tool, permission, release or computer
+(environment), someone else's hold on the same files or task (conflict),
+or a party outside the project (external). Attach the owning Issue with `params.owners`; a
 blocked post inherits your session's Issue when you omit it, and an
-escalation with no owner cannot reach `issue.monitor.status`
+escalation with no owner cannot reach `scheduler.status`
 `needs_human`.
 
 Posting `blocked` also mirrors the same text onto the owning Issue as a
@@ -240,7 +248,9 @@ operation is refused on permission, immutability, or authority grounds
 (for example `execution.reopen` on a completed record, or
 `workspace.ensure` with a mismatched authority), and when you settle the
 execution with `execution.blocked`, whose `params.reason` becomes the
-escalation. Add the context gwt could not know; do not post a second
+escalation and whose optional `params.waits_for` is that kind. When the
+project's design is what stops you, pass `params.design_items` too: the ids
+from its design catalog, or `[]` when no item covers it. Add the context gwt could not know; do not post a second
 escalation for the same operation.
 
 When the blocker clears, close the escalation explicitly - nothing else
@@ -250,6 +260,45 @@ posting output and every PM-facing surface repeat back to you:
     gwtd <<'JSON'
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
+
+### Questions and disagreements: record how they end
+
+A `question` post stays open until a post closes it. Close it with
+`params.discussion`, naming the evidence, once it is `resolved` between
+you, `escalated` to the decision maker, or `withdrawn`:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+When two findings cannot both hold, open a disagreement instead of
+repeating yours: `{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`.
+Reply under it. Attach new evidence with
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` and
+settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` (`corrected`, `settled`,
+`withdrawn` or `escalated`). After two round trips without new evidence it
+is reported as `stalled`: register a decision instead of arguing on.
+`board.show` with `{"discussion":true,"owner":"2338"}` lists both.
+
+When you work something out together with other agents, state it once with
+`params.conclusion`, naming what proves it and what is still open:
+`{"type":"propose","evidence":["crates/a.rs:10"],"open_points":["..."]}`.
+Another agent checks it from the sources, not from your text, and says
+`{"type":"check","conclusion_id":"<id>","result":"agrees","evidence":["..."]}`
+(`agrees`, `differs` or `cannot_check`). You cannot check your own. In
+`board.show` with `discussion:true` a conclusion is `alone` until somebody
+else confirms it, then `agreed`, or `disputed`. Never call one `agreed`
+that is `alone` or `disputed`. A corrected one names the old one in
+`replaces`.
+
+To call one agent into the discussion, mention its `session:<id>` or
+`branch:<name>` in the post that opens the thread or in a reply. It is told
+during its turn, interrupts its implementation, answers under `params.parent`
+and goes back to its work; `awaiting` names whoever has not answered yet.
+`agent:<id>` only notifies and interrupts nobody. Call an agent only when your
+work needs its word. When you are called yourself, answer first and leave your
+uncommitted work as it is.
 
 ### Decisions: register them in the gwtd decision queue
 
@@ -268,18 +317,26 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`) or `technical` or `process`
-(the PM closes these). A registration missing a required field is
+least two `options`, a `recommendation`, `against` and `unknowns`;
+`option_effects` says in one line each what choosing that option changes) or `technical` or `process`
+(the PM closes these). `against` is what speaks against your own
+recommendation, `unknowns` what is not known yet: look for both, and when you
+found nothing, write that. A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
-in this session. `decision.answer`, `decision.merge` and `decision.defer`
-belong to the PM and the user.
+in this session. When what you asked about is gone, the decision is
+withdrawn and you get that and the reason instead; do not wait on.
+Write an answer into its Issue, and into the spec when it changes one, then
+say where with `decision.record` (`id`, `place`; or `unneeded` with the
+reason when nothing has to be written).
+`decision.answer`, `decision.merge`, `decision.defer` and
+`decision.withdraw` belong to the PM and the user.
 
 ### Waiting is not a stall: declare it
 
@@ -291,19 +348,19 @@ produces no activity either, so before you go quiet for that long,
 declare the wait:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
     JSON
 
 `number` is the Issue this launch owns - replace `4324` with yours. While
 the declaration is in force stuck detection skips your issue and the PM
 reads `reason` / `resume_condition` / `expires_at` from the `waiting`
-field of your row in `issue.monitor.status`. It is capped
+field of your row in `scheduler.status`. It is capped
 (`max_wait_secs` in the response, 3 hours): re-declaring refreshes the
 text but never the cap, and past it the ordinary rule applies again.
 Clear it the moment you resume:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"clear":true}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"clear":true}}
     JSON
 
 Always pass `number`. Omitting it resolves the owner Issue from
@@ -321,7 +378,7 @@ with an explicit `number`, never by releasing what you hold.
 Do not fake activity instead (periodic `workspace.update` or Board posts
 to look alive) - a declared wait is the honest signal.
 
-The PM can void your declaration with `issue.monitor.wait.invalidate`
+The PM can void your declaration with `scheduler.wait.invalidate`
 when its ruling removes the condition (Issue #4286). Your row then reads
 `waiting.in_force:false` with `waiting.invalidated` naming who and why,
 and ordinary stuck detection applies from your last activity, so read
@@ -453,7 +510,8 @@ lines. Merge existing relationships instead of discarding unrelated markers;
 when an agreed classification changes, remove its obsolete marker membership.
 
 Persist plain Issue bodies through `issue.edit`, then read `issue.view` back.
-For a `gwt-spec` owner, use `issue.spec.edit` on its `spec` section and read
+For a SPEC owner, use `issue.spec.edit` on its `spec` section, with the
+`data.sha256` of your `issue.spec.section` read as `expected_sha256`, and read
 `issue.spec.section` back, including when that section is stored in comments.
 Preserve the remaining sections and acceptance criteria. Confirm the saved
 marker destination and membership for every changed owner before handoff;
@@ -463,8 +521,11 @@ writing its marker; do not persist placeholders.
 
 Markers are relationship data and do not grant execution or mutation authority.
 Keep the existing PM registration, Issue adoption, readiness, launch, verification
-and merge gates. Recording `Bundle-with:` does not claim that bundle launch,
-claim fan-out or completion fan-out is implemented or enabled.
+and merge gates. When the Primary starts, one agent takes every open Issue its
+`Bundle-with:` names, on the Primary's work branch; those Issues never start by
+themselves while the Primary is open. Queue only the Primary. Completion does
+not fan out: the PM certifies each Issue of the bundle with its own
+`issue.settle`.
 
 ## Git environment
 
@@ -493,17 +554,20 @@ gwtd binary:
 
 There is no standalone `gwt-search` executable.
 
-## Delivery: Ready PRs only, always auto-merge
+## Delivery: Ready PRs only
 
 **Draft PRs are prohibited (owner ruling, 2026-10-23).** Create
 every PR non-draft. Never open a Draft, and mark
-any Draft you inherit ready with `pr.ready`. "It is still in progress, so keep
+any Draft you inherit ready with `pr.ready`, unless a person made it a Draft to
+hold the merge. "It is still in progress, so keep
 it a Draft" is no longer a valid state.
 
-**Never enable auto-merge yourself**, at PR creation or afterwards. The
-repository's merge automation enables it. A PR under independent review is
-armed by gwt Issues only after a PASS verdict for its head is recorded; a PR
-armed earlier is merged by required CI before the verdict.
+**Never enable auto-merge yourself**, at PR creation or afterwards, and never
+disable it. Merging belongs to the repository: its CI, its protection rules and
+its own merge automation decide. Not being able to enable it is not a blocker.
+Where it has no merge automation, the Project Manager merges a PR of an
+autonomous launch once the independent review of its head passed: keep watching
+it, and do not report that a human must merge.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -578,7 +642,7 @@ there is no manual acquire loop or fixed retry schedule.
 `deferred` is a temporary wait, not a verification failure or a terminal outcome.
 While the verification tool process is alive, keep polling that same invocation.
 After `deferred`, retry `verify.run` with the identical full requested matrix,
-or declare an active wait through `issue.monitor.wait` with explicit `params.number`
+or declare an active wait through `scheduler.wait` with explicit `params.number`
 for the owner Issue, `params.reason`, and `params.resume_condition`. Keep ownership
 until that condition is met. On a resume notification, retry the same matrix;
 do not leave the owner idle. Never use `execution.blocked` or `build.abort` for ordinary admission contention.
@@ -631,15 +695,24 @@ then run canonical verification through it.
 Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
 The Workspace identity gate refuses every other command, the bootstrap build
 included, until `workspace.ensure` succeeds, so run that first `pane.name` and
-`workspace.ensure` through the resolved installed gwtd. The checkout-binary
-rule below applies from the build onward.
+`workspace.ensure` through the resolved installed gwtd.
 
-Decide first whether the checkout binary is needed. Only operations that
-execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
-`verify.*`, and any operation added in the checkout. Read-only `issue.*`,
-`pr.*`, `board.*`, and `search` operations run through the resolved installed
-gwtd (`GWT_BIN_PATH` / PATH). Never wait for the build or a lease just to read
-Issue, PR, or Board state.
+After the build, two binaries exist, and each has its part. The records of the
+work go through the resolved installed gwtd (`GWT_BIN_PATH` / PATH), the build
+that the running gwt uses: `execution.*`, `workspace.*`, `build.*` (it records
+the phases of the work and compiles nothing), `issue.*`, `pr.*`, `board.*`, and
+`search`. The verification of the checkout goes through
+`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation added in the
+checkout. `verify.run` also saves its result: leave that to the checkout binary,
+and let the installed gwtd read it at `execution.complete`. Never wait for the
+build or a lease just to read Issue, PR, or Board state.
+
+When your change adds to the shape of a record, the installed gwtd may refuse
+what the checkout binary saved ("unreadable", a hash mismatch, "upgrade gwtd").
+Do not answer that with `execution.repair`, which sets the good record aside.
+Run `verify.plan` and `verify.run` again through the installed gwtd. If it
+refuses that too, say so on the Board and leave the close to the PM. Try the new
+shape itself only with a separate HOME.
 
 ## Persisted Work files
 
@@ -670,7 +743,7 @@ write `~/.gwt/projects/<repo-hash>/work-notes/{memory.md,discussions.md}`,
 shared by every worktree of the repository. Do not commit them — a
 legacy repo-local `.gwt/work/{memory.md,discussions.md}` is only a read
 fallback that is imported into the home file once. Durable team-shared
-learnings and decisions belong to GitHub (Issue / `gwt-spec` Issue),
+learnings and decisions belong to GitHub (Issue / SPEC Issue),
 not to the local notes.
 
 ## Language
@@ -717,12 +790,14 @@ contract supersedes project-local documentation.
 verify 順序など可逆で in-scope の判断を最小の安全な default で決めます。
 PM の返答待ちや自分の decision 投稿後に "ready for the next instruction" で
 停止しません。Board に `PM default ruling (override available): <判断と理由>`
-を記録して続行します。Board 裁定を受けたら追加の `pm.message.send` を待たず
+を記録して続行します。1 件を 1 行に、コードを読んでいない人に分かる言葉で書きます。
+gwt はタスクの終わりにこれを見せ、PR では `## Decided without asking` に並べます。
+Board 裁定を受けたら追加の `pm.message.send` を待たず
 implementation / verification / PR / settlement の次工程へ進みます。
 判断待ちで停止できるのは不可逆な判断または `needs_human` 相当の境界
 （security/credentials、外部副作用、真の scope conflict）だけです。
 既存 permission / delivery gate は維持し、一時的な admission / CI 待ちは
-`issue.monitor.wait` で active のまま宣言し、条件が満たされたら再開します。
+`scheduler.wait` で active のまま宣言し、条件が満たされたら再開します。
 
 ## Delegated helpers
 
@@ -791,17 +866,22 @@ mentions 由来の audience に scope されます。mention 省略を broadcast
 できないため代用になりません。未解決の unblock 要請がある間、gwt はその
 定型投稿自体を抑止します。
 
-blocked の本文には次の 4 項目を必ずラベル行として含めます。欠けている
+blocked の本文には次の 5 項目を必ずラベル行として含めます。欠けている
 場合 `board.post` は投稿を拒否します:
 
     事象: <何が起きたか。拒否された operation とエラー文言をそのまま貼る>
     原因: <なぜ進めないのか。未判明ならそう書く>
     依頼: <PM に何をしてほしいか: fresh launch / 仕様裁定 / ツール修正 など>
     再開条件: <何が満たされれば作業を再開できるか>
+    待ちの種類: <依存 / 判断 / 情報 / 環境 / 競合 / 外部 のどれか1つ>
 
-`Symptom:` / `Cause:` / `Request:` / `Resume:` も受け付けます。担当 Issue
+`Symptom:` / `Cause:` / `Request:` / `Resume:` / `Waiting for:` も受け付け
+ます。種類は、先に要るものです: 別の課題（依存）、だれかの判断（判断）、
+答えや記録などの事実（情報）、道具・権限・公開・別の端末（環境）、同じ
+ファイルや課題を持つほかの担当（競合）、プロジェクトの外の相手（外部）。
+担当 Issue
 は `params.owners` で付けます（省略時は session の Issue を継承）。owner の
-無い escalation は `issue.monitor.status` の `needs_human` に届きません。
+無い escalation は `scheduler.status` の `needs_human` に届きません。
 
 blocked 投稿は同じ本文を担当 Issue のコメントにも自動でミラーします。
 Board は流れ、pane は閉じれば transcript ごと消えるためです。ミラーに
@@ -812,7 +892,9 @@ Board は流れ、pane は閉じれば transcript ごと消えるためです。
 immutability / authority 由来で operation が拒否された場合（例: 完了済み
 record への `execution.reopen`、authority 不整合の `workspace.ensure`）と、
 `execution.blocked` で execution を終端させた場合（`params.reason` が
-escalation 本文になります）。gwt が知り得ない文脈を補足し、同じ operation
+escalation 本文になります。`params.waits_for` で種類を渡せます。プロジェクトの設計の決まりが理由で
+止まる時は、`params.design_items` に、妨げになった項目の番号の一覧も渡します。
+当てはまる項目が無ければ `[]` です）。gwt が知り得ない文脈を補足し、同じ operation
 について二重に起票しないでください。
 
 blocker が解消したら、必ず明示的に escalation を閉じます（他の投稿では
@@ -822,6 +904,45 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
     gwtd <<'JSON'
     {"schema_version":1,"operation":"board.post","params":{"kind":"decision","owners":["2338"],"resolves":["<blocked-entry-id>"],"body":"現在の状態: fresh launch を手配したので unblock 済みです。"}}
     JSON
+
+### 疑問と食い違い: 終わり方を記録する
+
+`question` の投稿は、閉じる投稿が来るまで未解決のままです。担当どうしで
+解けたら `resolved`、決定者へ上げたら `escalated`、取り下げたら
+`withdrawn` で、根拠を付けて `params.discussion` で閉じます:
+
+    gwtd <<'JSON'
+    {"schema_version":1,"operation":"board.post","params":{"kind":"status","body":"現在の状態: 保存先は1か所と確認しました。","discussion":{"type":"close_question","question_id":"<question-entry-id>","ending":"resolved","evidence":["crates/a.rs:10"]}}}
+    JSON
+
+両立しない所見が 2 つあるときは、自分の所見を繰り返さずに食い違いを開きます:
+`{"type":"open_disagreement","finding_ids":["<id>","<id>"]}`。往復はその
+投稿への返信で行います。新しい根拠は
+`{"type":"add_evidence","disagreement_id":"<id>","evidence":["..."]}` で
+足し、`{"type":"close_disagreement","disagreement_id":"<id>",
+"ending":"corrected","evidence":["..."]}` で閉じます（`corrected` /
+`settled` / `withdrawn` / `escalated`）。新しい根拠の無い往復が 2 回続くと
+`stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
+`board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
+
+ほかの担当と一緒に答えを出した時は、`params.conclusion` で結論を 1 回だけ
+書き、根拠と、まだ決まっていないことを付けます:
+`{"type":"propose","evidence":["crates/a.rs:10"],"open_points":["..."]}`。
+別の担当が、結論の文からではなく元のコードやデータから確かめて、
+`{"type":"check","conclusion_id":"<id>","result":"agrees","evidence":["..."]}`
+（`agrees` / `differs` / `cannot_check`）と書きます。自分の結論は自分では
+確かめられません。`board.show` の `discussion:true` では、別の担当が確かめる
+までは `alone`、確かめて同意すると `agreed`、食い違うと `disputed` です。
+`alone` と `disputed` を、合意したことのように伝えません。直した結論では、
+前の結論を `replaces` に書きます。
+
+特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
+`session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
+途中で知らされ、実装を中断し、`params.parent` でスレッドに答えてから元の
+作業へ戻ります。まだ答えていない担当は `awaiting` に出ます。`agent:<id>`
+は知らせるだけで、だれの作業も中断しません。呼ぶのは、その担当の答えが
+要るときだけにします。自分が呼ばれたら、未コミットの変更はそのままにして、
+先に答えます。
 
 ### 判断: gwtd の判断キューへ登録する
 
@@ -839,16 +960,23 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須）または `technical` / `process`（PM が閉じる）です。
+`recommendation`、`against`、`unknowns` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。`against` には自分の推奨に
+反対する材料、`unknowns` にはまだ分かっていないことを書きます。どちらも探し、
+見つからなかったときは、見つからなかったと書きます。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
-待ちます。回答はこの session への入力として届きます。`decision.answer` /
-`decision.merge` / `decision.defer` は PM とユーザーの操作です。
+待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。届いた答えは課題に、
+仕様が変わるときは仕様にも書き、書いた場所を `decision.record`（`id`、`place`）で
+知らせます。書くことが無いときは、`place` の代わりに `unneeded` に理由を書きます。`decision.answer` /
+`decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
+操作です。
 
 ### 待機は停滞ではない: 申告する
 
@@ -858,18 +986,18 @@ Issues は `stuck_timeout_secs`（既定 30 分）活動が無い launched agent
 の完走待ちも活動を生まないため、その長さの沈黙に入る前に待機を申告します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"reason":"host 排他の順番待ち","resume_condition":"Issue 3791 の verify.run が完了する"}}
     JSON
 
 `number` はこの launch の担当 Issue です。`4324` を自分の担当 Issue に
 置き換えてください。申告が有効な間は stuck 判定が自分の Issue をスキップし、
-PM は `issue.monitor.status` の自分の行の `waiting` フィールドから
+PM は `scheduler.status` の自分の行の `waiting` フィールドから
 `reason` / `resume_condition` / `expires_at` を読めます。申告には上限が
 あります（応答の `max_wait_secs`、3 時間）。再申告は本文を更新しますが上限は
 延びず、超過後は通常の判定に戻ります。再開したらすぐ解除します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"issue.monitor.wait","params":{"number":4324,"clear":true}}
+    {"schema_version":1,"operation":"scheduler.wait","params":{"number":4324,"clear":true}}
     JSON
 
 `number` は必ず渡してください。省略した場合は `GWT_AUTONOMOUS_ISSUE` から
@@ -886,7 +1014,7 @@ PM は `issue.monitor.status` の自分の行の `waiting` フィールドから
 生存を装うために定期的な `workspace.update` や Board 投稿で活動を偽装しない
 でください。待機の申告が正直なシグナルです。
 
-PM の裁定で待機条件が消えた場合、PM は `issue.monitor.wait.invalidate` で
+PM の裁定で待機条件が消えた場合、PM は `scheduler.wait.invalidate` で
 申告を無効化できます（Issue #4286）。自分の行は `waiting.in_force:false` と
 なり `waiting.invalidated` に誰が・なぜが残り、最後の活動時刻から通常の
 stuck 判定に戻ります。戻ってきたら Board を読んで裁定に従い、別のものを
@@ -1048,15 +1176,22 @@ canonical 検証をその binary で実行します。
 identity が最初です: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`。
 Workspace identity gate は `workspace.ensure` が成功するまで bootstrap build を
 含む他のすべてのコマンドを拒否するため、最初の `pane.name` と `workspace.ensure`
-は解決済みの installed gwtd で実行します。下記の checkout binary の規則は
-build 以降に適用されます。
+は解決済みの installed gwtd で実行します。
 
-先に checkout binary が必要かを判断します。必要なのは checkout のコードを
-実行する operation だけです: `execution.*`、`workspace.*`、`build.*`、
-`verify.*`、および checkout で追加した operation。読み取りの `issue.*`、
-`pr.*`、`board.*`、`search` は解決済みの installed gwtd（`GWT_BIN_PATH` /
-PATH）で実行します。Issue / PR / Board の状態を知るためだけに build や
-lease を待たないでください。
+build の後は binary が2つになり、役目を分けます。作業の記録は、動いている gwt と
+同じ build の、解決済みの installed gwtd（`GWT_BIN_PATH` / PATH）で行います:
+`execution.*`、`workspace.*`、`build.*`（作業の段階の記録で、何も build しない）、
+`issue.*`、`pr.*`、`board.*`、`search`。checkout の検証は
+`<checkout-root>/target/debug/gwtd` で行います: `verify.*`、および checkout で
+追加した operation。`verify.run` は結果の保存もします。保存は checkout binary に
+任せ、`execution.complete` の時に installed gwtd が読みます。Issue / PR / Board の
+状態を知るためだけに build や lease を待たないでください。
+
+記録の形を足す変更では、checkout binary が保存した物を installed gwtd が断ることが
+あります（「unreadable」、hash の不一致、「upgrade gwtd」）。その時に
+`execution.repair` をしないでください。正しい記録が脇へ移されます。installed gwtd で
+`verify.plan` と `verify.run` をやり直してください。それも断られたら、Board に書き、
+終わりの記録は PM に任せてください。新しい形そのものは、別の HOME でだけ試します。
 
 ## Persisted Work files
 
@@ -1087,7 +1222,7 @@ base branch に届けます:
 書き込み、同一 repository の全 worktree で共有されます。これらを commit
 しないでください — legacy な repo-local `.gwt/work/{memory.md,discussions.md}`
 は読み取り fallback のみで、初回書き込み時に home 側へ import されます。
-チーム共有すべき durable な学び・決定は GitHub（Issue / `gwt-spec` Issue）
+チーム共有すべき durable な学び・決定は GitHub（Issue / SPEC Issue）
 に反映します。
 
 ## Language
@@ -1143,10 +1278,7 @@ Choose the reference for the current action; read only the relevant sections.
 const REFERENCE_SECTIONS: &[(&str, &str)] = &[
     ("board.md", "# gwt Coordination"),
     ("work.md", "## Work (current state)"),
-    (
-        "delivery.md",
-        "## Delivery: Ready PRs only, always auto-merge",
-    ),
+    ("delivery.md", "## Delivery: Ready PRs only"),
     ("history.md", "## Persisted Work files"),
 ];
 
@@ -1194,40 +1326,21 @@ pub(crate) const GUIDANCE: Guidance<'static> = Guidance {
     codex_section: "",
 };
 
-/// Materialize the gwt-coordination SKILL.md under both `.claude/skills/`
-/// and `.codex/skills/` of the target worktree. Convenience wrapper used by
-/// standalone callers and tests; the orchestrator prefers the
-/// target-specific functions so it can honor per-agent target filters.
+/// Materialize the gwt-coordination SKILL.md where `target` looks for skills.
 ///
-/// - Atomic write per file (durable rename, same pattern as
-///   `generate_settings_local`).
-/// - Idempotent: subsequent calls produce byte-identical files.
-/// - User-edited content is overwritten by design — this is a gwt-managed
-///   asset.
+/// Atomic and idempotent. User-edited content is overwritten by design: this
+/// is a gwt-managed asset.
+pub fn generate_coordination_guidance_for(
+    worktree: &Path,
+    target: ManagedAssetTarget,
+) -> io::Result<()> {
+    write_skill_md(&worktree.join(target.skills_root()), target)
+}
+
+/// The Claude Code and Codex copies together, for standalone callers and tests.
 pub fn generate_coordination_guidance(worktree: &Path) -> io::Result<()> {
-    generate_coordination_guidance_for_claude(worktree)?;
-    generate_coordination_guidance_for_codex(worktree)?;
-    Ok(())
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.claude/skills/` only.
-/// Used by the orchestrator when the target set includes `ClaudeCode` but
-/// may exclude `Codex`.
-pub fn generate_coordination_guidance_for_claude(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".claude").join("skills"),
-        ManagedAssetTarget::ClaudeCode,
-    )
-}
-
-/// Materialize the gwt-coordination SKILL.md under `.codex/skills/` only.
-/// Used by the orchestrator when the target set includes `Codex` but may
-/// exclude `ClaudeCode`.
-pub fn generate_coordination_guidance_for_codex(worktree: &Path) -> io::Result<()> {
-    write_skill_md(
-        &worktree.join(".codex").join("skills"),
-        ManagedAssetTarget::Codex,
-    )
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::ClaudeCode)?;
+    generate_coordination_guidance_for(worktree, ManagedAssetTarget::Codex)
 }
 
 /// Path of the generated guidance within a provider's skills root.
@@ -1270,27 +1383,72 @@ mod tests {
         read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
     }
 
-    /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
-    /// its independent review verdict, and required CI then merges it.
+    /// issue-monitor-autonomous-mode FR-018: merging is the repository's. The
+    /// coordination contract and the PR skill must say the same thing, and
+    /// name no account: every project gets both.
     #[test]
-    fn issue_7697_delivery_guidance_never_tells_an_agent_to_enable_auto_merge() {
+    fn coordination_contract_leaves_merging_to_the_repository() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
-        assert!(contract
-            .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
+        assert!(contract.contains("Merging belongs to the repository"));
+        assert!(!contract.contains("armed by gwt Issues"));
+        assert!(contract.contains(
+            "the Project Manager merges a PR of an\nautonomous launch once the independent review of its head passed"
+        ));
         assert!(!contract.contains("enable `auto-merge` on it"));
+    }
 
+    #[test]
+    fn pr_skills_leave_merging_to_the_repository() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
+            for (skill, files) in [
+                (
+                    "gwt-manage-pr",
+                    &[
+                        "create.md",
+                        "create-flow.md",
+                        "deliver.md",
+                        "deliver-flow.md",
+                        "pr-body-template.md",
+                        "ready-gate.md",
+                        "routing-preflight.md",
+                    ][..],
+                ),
+                ("gwt-execute", &["verification-delivery.md"][..]),
+            ] {
+                for file in files {
+                    let path = workspace_root
+                        .join(provider)
+                        .join("skills")
+                        .join(skill)
+                        .join("references")
+                        .join(file);
+                    let text = std::fs::read_to_string(&path).expect("PR reference");
+                    for retired in [
+                        "akiojin",
+                        "enable auto-merge at creation",
+                        "Convert to Draft",
+                        "Use Draft only to pause merging",
+                    ] {
+                        assert!(!text.contains(retired), "{}: {retired}", path.display());
+                    }
+                }
+            }
             let flow = std::fs::read_to_string(
                 workspace_root
                     .join(provider)
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("nor the agent enables auto-merge"));
-            assert!(flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
-            assert!(!flow.contains("arms the merge"));
+            for required in [
+                "Merging belongs to the repository",
+                "never enable or disable\nauto-merge yourself",
+                "You cannot pause a merge",
+                "stop the project in gwt",
+            ] {
+                assert!(flow.contains(required), "deliver flow: {required}");
+            }
         }
     }
 
@@ -1429,8 +1587,9 @@ mod tests {
             "原因:",
             "依頼:",
             "再開条件:",
+            "待ちの種類:",
             "params.resolves",
-            "issue.monitor.status",
+            "scheduler.status",
             "needs_human",
             "Do not call `issue.create`",
         ]
@@ -1446,6 +1605,7 @@ mod tests {
             "原因:",
             "依頼:",
             "再開条件:",
+            "待ちの種類:",
             "params.resolves",
             "needs_human",
             "issue.comment",
@@ -1890,7 +2050,7 @@ mod tests {
     #[test]
     fn generate_for_claude_only_does_not_touch_codex_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_claude(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::ClaudeCode).unwrap();
 
         assert!(
             tmp.path()
@@ -1913,7 +2073,7 @@ mod tests {
     #[test]
     fn generate_for_codex_only_does_not_touch_claude_path() {
         let tmp = TempDir::new().unwrap();
-        generate_coordination_guidance_for_codex(tmp.path()).unwrap();
+        generate_coordination_guidance_for(tmp.path(), ManagedAssetTarget::Codex).unwrap();
 
         assert!(
             tmp.path()
@@ -2159,7 +2319,7 @@ mod tests {
             .collect()
     }
 
-    /// Issue #4334 AC-1 / AC-4 / AC-5: every shipped `issue.monitor.wait`
+    /// Issue #4334 AC-1 / AC-4 / AC-5: every shipped `scheduler.wait`
     /// example must pass `number` explicitly.
     ///
     /// Omitting it only resolves inside a session launched by Issues,
@@ -2186,7 +2346,7 @@ mod tests {
         for (label, body) in sources {
             let waits: Vec<_> = json_examples(body)
                 .into_iter()
-                .filter(|(_, value)| value["operation"] == "issue.monitor.wait")
+                .filter(|(_, value)| value["operation"] == "scheduler.wait")
                 .collect();
             assert!(
                 !waits.is_empty(),
@@ -2195,7 +2355,7 @@ mod tests {
             for (line, value) in waits {
                 assert!(
                     value["params"]["number"].as_u64().is_some(),
-                    "{label}: issue.monitor.wait example must carry params.number \
+                    "{label}: scheduler.wait example must carry params.number \
                      so it does not depend on GWT_AUTONOMOUS_ISSUE: {line}"
                 );
             }

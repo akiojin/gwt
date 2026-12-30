@@ -212,6 +212,24 @@ fn retry_budget_is_explicit_and_fits_inside_the_total_deadline() {
 /// GTK dependencies hands the script a cache directory and restores it with
 /// `actions/cache`, keyed on the script that owns the package list so a
 /// changed package set cannot be served a stale archive.
+/// `install-linux-deps.sh` calls the `ci-apt.sh` beside it, so an image that
+/// copies only the first one stops at its first apt command.
+#[test]
+fn the_docker_image_copies_both_dependency_scripts_side_by_side() {
+    let dockerfile = read("Dockerfile");
+    let folder = |script: &str| {
+        dockerfile
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("COPY "))
+            .find(|line| line.split_whitespace().any(|word| word == script))
+            .and_then(|line| line.split_whitespace().last())
+            .map(|target| target.trim_end_matches(|c| c != '/').to_string())
+    };
+    let install = folder("scripts/install-linux-deps.sh");
+    assert!(install.is_some());
+    assert_eq!(folder(CI_APT), install);
+}
+
 #[test]
 fn dependency_install_is_cached_and_keyed_on_the_package_set() {
     let steps = dependency_install_steps();

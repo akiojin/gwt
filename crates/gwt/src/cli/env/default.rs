@@ -60,6 +60,10 @@ impl LazyIssueClient {
 }
 
 impl IssueClient for LazyIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, gwt_github::client::ApiError> {
+        self.resolve()?.authenticated_login()
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
@@ -174,6 +178,49 @@ impl IssueClient for LazyIssueClient {
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.resolve()?.list_spec_issues(filter)
     }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.resolve()?.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.resolve()?.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn list_open_sub_issues(
+        &self,
+        parent: IssueNumber,
+    ) -> Result<Vec<IssueNumber>, gwt_github::client::ApiError> {
+        self.resolve()?.list_open_sub_issues(parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.resolve()?.list_recent_open_issues()
+    }
 }
 
 /// Default production [`CliEnv`] that defers GitHub auth until a command
@@ -257,6 +304,49 @@ impl DefaultCliEnv {
             }),
         )
     }
+
+    /// Aim GitHub and its Issue cache at the project the caller named, when
+    /// that is another repository than the one it runs in (Issue #5909). The
+    /// caller stays where it is: `repo_path` does not change.
+    pub fn for_named_project(self, project_root: &Path) -> Self {
+        self.for_named_project_with_factory(
+            project_root,
+            Arc::new(HttpIssueClient::from_runtime_environment),
+        )
+    }
+
+    pub(super) fn for_named_project_with_factory(
+        mut self,
+        project_root: &Path,
+        factory: Arc<IssueClientFactory>,
+    ) -> Self {
+        let project_root = self.repo_path.join(project_root);
+        if gwt_core::repo_hash::same_repository(&self.repo_path, &project_root) {
+            return self;
+        }
+        // Without a GitHub repository of its own there is nothing to talk to.
+        // The caller's repository must not answer in its place.
+        let (coordinates, factory): (_, Arc<IssueClientFactory>) =
+            match crate::scheduler_worker::github_remote_owner_and_repo(&project_root) {
+                Ok(coordinates) => (coordinates, factory),
+                Err(error) => {
+                    let message =
+                        format!("the named project has no usable GitHub repository: {error}");
+                    (
+                        Default::default(),
+                        Arc::new(move |_: &str, _: &str| {
+                            Err(gwt_github::client::ApiError::Network(message.clone()))
+                        }),
+                    )
+                }
+            };
+        (self.owner, self.repo) = coordinates;
+        self.cache_root =
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&project_root);
+        self.client = LazyIssueClient::new_with_factory(&self.owner, &self.repo, factory.clone());
+        self.client_factory = factory;
+        self
+    }
 }
 
 impl CliEnv for DefaultCliEnv {
@@ -270,6 +360,9 @@ impl CliEnv for DefaultCliEnv {
     }
     fn repo_path(&self) -> &std::path::Path {
         &self.repo_path
+    }
+    fn client_repository(&self) -> Option<(String, String)> {
+        (!self.owner.is_empty()).then(|| (self.owner.clone(), self.repo.clone()))
     }
     fn github_writer(&self) -> Option<crate::session_launch::GithubWriter> {
         crate::session_launch::current_github_writer(self.repo_path())
@@ -330,11 +423,13 @@ impl CliEnv for DefaultCliEnv {
             labels: labels.to_vec(),
             draft,
         };
-        crate::cli::pr::create_pr_via_gh(
+        let created = crate::cli::pr::create_pr_via_gh(
             &format!("{}/{}", self.owner, self.repo),
             &self.repo_path,
             &request,
-        )
+        )?;
+        gwt_git::pr_status::forget_open_pr_list(&self.repo_path);
+        Ok(created)
     }
     fn fetch_ci_delivery_snapshot(
         &mut self,
@@ -423,6 +518,24 @@ impl CliEnv for DefaultCliEnv {
             &format!("{}/{}", self.owner, self.repo),
             &self.repo_path,
             number,
+        )
+    }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        crate::cli::pr::fetch_pr_head_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+        )
+    }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        let (owner, repo) = self
+            .github_repository()
+            .map_err(|error| error.to_string())?;
+        crate::scheduler_review::merged_required_ci_passed(
+            &self.repo_path,
+            &format!("{owner}/{repo}"),
+            number,
+            reviewed_sha,
         )
     }
     fn fetch_completion_pr(
@@ -596,7 +709,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn comment_on_pr(&mut self, number: u64, body: &str) -> io::Result<()> {
-        crate::cli::pr::comment_on_pr_via_gh(&self.repo_path, number, body)
+        crate::cli::pr::comment_on_pr_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+            body,
+        )
     }
     fn fetch_pr_reviews(&mut self, number: u64) -> io::Result<Vec<PrReview>> {
         crate::cli::pr::fetch_pr_reviews_via_gh(&self.owner, &self.repo, number)
@@ -626,7 +744,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn fetch_actions_run_log(&mut self, run_id: u64) -> io::Result<String> {
-        crate::cli::actions::fetch_actions_run_log_via_gh(&self.repo_path, run_id)
+        crate::cli::actions::fetch_actions_run_log_via_gh(
+            &self.owner,
+            &self.repo,
+            &self.repo_path,
+            run_id,
+        )
     }
     fn fetch_actions_job_log(&mut self, job_id: u64) -> io::Result<String> {
         crate::cli::actions::fetch_actions_job_log_via_gh(
@@ -943,14 +1066,13 @@ mod runtime_factory_tests {
     #[test]
     fn issue_4979_failed_unmanaged_verification_cannot_supply_a_ready_head() {
         use crate::cli::verification_record as verification;
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::ScopedEnvOverride;
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let temp = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", temp.path());
-        let _profile = ScopedEnvVar::set("USERPROFILE", temp.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "failed-head-session");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "failed-head-session");
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(&repo);
@@ -992,19 +1114,21 @@ mod runtime_factory_tests {
     }
     #[test]
     fn runtime_factory_override_cli_rejects_partial_and_reaches_loopback() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar};
         use std::io::{Read, Write};
 
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _token = ScopedEnvVar::set("GH_TOKEN", "fixture-only-token");
+        let _token = ScopedEnvOverride::set("GH_TOKEN", "fixture-only-token");
+        // test-hygiene: allow-process-env #4072 reqwest reads the proxy bypass list from the process environment
         let _no_proxy = ScopedEnvVar::set("NO_PROXY", "127.0.0.1,localhost");
+        // test-hygiene: allow-process-env #4072 reqwest reads the proxy bypass list from the process environment
         let _no_proxy_lower = ScopedEnvVar::set("no_proxy", "127.0.0.1,localhost");
-        let _mode = ScopedEnvVar::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-        let _rest = ScopedEnvVar::unset("GWT_OWNER_GITHUB_REST_BASE");
-        let _graphql = ScopedEnvVar::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
-        let _owner_token = ScopedEnvVar::unset("GWT_OWNER_GITHUB_TOKEN");
+        let _mode = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+        let _rest = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_REST_BASE");
+        let _graphql = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_GRAPHQL_URL");
+        let _owner_token = ScopedEnvOverride::unset("GWT_OWNER_GITHUB_TOKEN");
         let repo = tempfile::tempdir().expect("repo");
         let env = DefaultCliEnv::new("fixture", "repo", repo.path().to_path_buf());
         // Check construction first: the old factory must fail this assertion
@@ -1016,9 +1140,10 @@ mod runtime_factory_tests {
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let _rest = ScopedEnvVar::set("GWT_OWNER_GITHUB_REST_BASE", &base);
-        let _graphql = ScopedEnvVar::set("GWT_OWNER_GITHUB_GRAPHQL_URL", format!("{base}/graphql"));
-        let _owner_token = ScopedEnvVar::set("GWT_OWNER_GITHUB_TOKEN", "loopback-token");
+        let _rest = ScopedEnvOverride::set("GWT_OWNER_GITHUB_REST_BASE", &base);
+        let _graphql =
+            ScopedEnvOverride::set("GWT_OWNER_GITHUB_GRAPHQL_URL", format!("{base}/graphql"));
+        let _owner_token = ScopedEnvOverride::set("GWT_OWNER_GITHUB_TOKEN", "loopback-token");
         if !cfg!(debug_assertions) {
             assert!(matches!(
                 (env.client_factory)("fixture", "repo"),

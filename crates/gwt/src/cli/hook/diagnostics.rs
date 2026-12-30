@@ -24,6 +24,14 @@ pub struct HookEventMetrics {
     pub projection_load_count: usize,
 }
 
+/// Write one diagnostic line to stderr, dropping it when stderr is gone.
+///
+/// Issue #8141: the agent window that owns a hook's stderr can exit first.
+/// `eprintln!` panics on that write, turning a fail-open hook into a crash.
+pub(crate) fn stderr_line(line: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 thread_local! {
     static CURRENT_EVENT_METRICS: Cell<HookEventMetrics> =
         const { Cell::new(HookEventMetrics {
@@ -135,6 +143,8 @@ fn normalized_event(value: &str) -> &'static str {
         "PreToolUse" => "PreToolUse",
         "PostToolUse" => "PostToolUse",
         "Stop" => "Stop",
+        "StopFailure" => "StopFailure",
+        "Interrupt" => "Interrupt",
         _ => "invalid",
     }
 }
@@ -200,6 +210,8 @@ fn normalized_handler(value: &str) -> &'static str {
         "pm-loop-reset" => "pm-loop-reset",
         "pm-reporting-stop-check" => "pm-reporting-stop-check",
         "board-read-stop-check" => "board-read-stop-check",
+        "discussion-call" => "discussion-call",
+        "discussion-call-stop-check" => "discussion-call-stop-check",
         "branch-freshness-advisory" => "branch-freshness-advisory",
         "external-skill-advisory" => "external-skill-advisory",
         "discussion-goal-start" => "discussion-goal-start",
@@ -249,14 +261,39 @@ fn write_records(path: &Path, records: &[serde_json::Value]) {
 /// the canonical log instead, exactly as the index audit trail does. Every
 /// step is fail-open: logging never decides whether Stop is released.
 pub fn record_stop_gate_decision(worktree: &Path, fields: serde_json::Value) {
+    append_project_log(worktree, "WARN", "gwt::hook::stop_gate", fields);
+}
+
+/// Record an event that is not proven to be the session's own, with the reason:
+/// it came from `agent` inside the session, or nothing shows where from.
+pub(super) fn record_unattributed_event(worktree: &Path, event: &str, agent: Option<&str>) {
+    let (message, reason) = match agent {
+        Some(agent) => (
+            format!("{event} came from a {agent} CLI running inside the session"),
+            "nested_cli",
+        ),
+        None => (
+            format!("{event} came from a process that could not be traced to the session"),
+            "origin_unknown",
+        ),
+    };
+    append_project_log(
+        worktree,
+        "INFO",
+        "gwt::hook::unattributed",
+        json!({ "message": message, "event": event, "agent": agent, "reason": reason }),
+    );
+}
+
+fn append_project_log(worktree: &Path, level: &str, target: &str, fields: serde_json::Value) {
     let log_dir = gwt_core::paths::gwt_project_logs_dir_for_project_path(worktree);
     if std::fs::create_dir_all(&log_dir).is_err() {
         return;
     }
     let record = json!({
         "timestamp": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
-        "level": "WARN",
-        "target": "gwt::hook::stop_gate",
+        "level": level,
+        "target": target,
         "fields": fields,
     });
     let Ok(mut file) = OpenOptions::new()

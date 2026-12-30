@@ -113,7 +113,7 @@ fn sample_issue_snapshot(number: u64, title: &str, labels: Vec<&str>) -> IssueSn
         author_login: None,
         number: IssueNumber(number),
         title: title.to_string(),
-        body: String::new(),
+        body: format!("<!-- gwt-spec id={number} version=1 -->"),
         labels: labels.into_iter().map(str::to_string).collect(),
         state: IssueState::Open,
         updated_at: UpdatedAt::new(
@@ -322,7 +322,7 @@ fn coordination_event_owner_forwards_live_event_to_loopback_target() {
         .write_snapshot(&sample_issue_snapshot(
             1989,
             "Runtime coordination fanout",
-            vec!["gwt-spec"],
+            vec![],
         ))
         .unwrap();
 

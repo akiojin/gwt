@@ -100,6 +100,42 @@ pub fn approval_prompt_fingerprint(provider: ApprovalPromptProvider, screen: &st
     ))
 }
 
+/// Claude Code 2.1.333+ can require consent to move a conversation to a
+/// different account. Match only the active choice block, never its account
+/// labels, which must not be copied into a public status or a permission event.
+pub(crate) fn claude_account_dialog(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    if provider != ApprovalPromptProvider::ClaudeCode
+        || !screen
+            .lines()
+            .any(|line| selected_choice_body(line).is_some())
+    {
+        return false;
+    }
+    const TITLE: &str = "thissessionbelongstoanotheraccount";
+    let normalized = normalize_approval_screen(screen);
+    let Some((_, block)) = normalized.rsplit_once(TITLE) else {
+        return false;
+    };
+    let Some((_, destination)) = block.split_once("1.exitclaudecode2.changelogin3.copyto") else {
+        return false;
+    };
+    let Some((account, tail)) = destination.split_once("andcontinue") else {
+        return false;
+    };
+    // Newer versions offer an additional per-account-pair choice.
+    const FOOTER: &str = "entertoconfirm·esctocancel";
+    let tail = tail.strip_suffix(FOOTER).unwrap_or(tail);
+    let remember =
+        (tail.starts_with("4.don'taskagainfor") || tail.starts_with("4.don’taskagainfor"))
+            && !tail.contains(FOOTER)
+            && screen.trim_end().lines().next_back().is_some_and(|last| {
+                last.contains('→') || normalize_approval_screen(last) == FOOTER
+            });
+    !account.is_empty()
+        && (tail.is_empty() || remember)
+        && has_selected_choice_in_latest_block(screen, TITLE, block)
+}
+
 /// Return a privacy-safe identity only for Codex's fully rendered directory
 /// trust onboarding prompt. This is intentionally separate from tool approval:
 /// a managed launch blocked here needs a terminal human handoff, while ordinary
@@ -110,6 +146,9 @@ pub fn directory_trust_prompt_fingerprint(
 ) -> Option<u64> {
     if provider != ApprovalPromptProvider::Codex {
         return None;
+    }
+    if let Some(fingerprint) = folder_access_prompt_fingerprint(screen) {
+        return Some(fingerprint);
     }
 
     const TITLE: &str = "doyoutrustthecontentsofthisdirectory?";
@@ -166,6 +205,64 @@ pub fn directory_trust_prompt_fingerprint(
     ))
 }
 
+/// The same question as Codex asks it since 0.156: "Folder access", the
+/// folder, "Trust this folder?" and two choices. A folder the person marked as
+/// untrusted is asked about in other words.
+fn folder_access_prompt_fingerprint(screen: &str) -> Option<u64> {
+    [
+        ("trustthisfolder?", "1.trustandcontinue"),
+        ("config,hooks,andexecpolicies", "1.openrestricted"),
+    ]
+    .into_iter()
+    .find_map(|(title, accept)| folder_access_question(screen, title, accept))
+}
+
+fn folder_access_question(screen: &str, title: &str, accept: &str) -> Option<u64> {
+    const HEADING: &str = "folderaccess";
+    // The second one since 0.180.
+    const REJECTS: &[&str] = &["2.quit", "2.backtoagentcommandcenter"];
+    const FOOTERS: &[&str] = &[
+        "entercontinue·escquit",
+        "entercontinue·escback",
+        "pressentertocontinue",
+    ];
+
+    let lines = screen.lines().collect::<Vec<_>>();
+    let normalized_line = |line: &&str| normalize_directory_trust_screen(line);
+    let title_line = lines
+        .iter()
+        .rposition(|line| normalized_line(line).starts_with(title))?;
+    let heading_line = lines[..title_line]
+        .iter()
+        .rposition(|line| normalized_line(line) == HEADING)?;
+    // Nothing but the folder stands between them.
+    let folder = normalize_directory_trust_screen(&lines[heading_line + 1..title_line].join("\n"));
+    if folder.is_empty() {
+        return None;
+    }
+    let block = lines[title_line..].join("\n");
+    let normalized = normalize_directory_trust_screen(&block);
+    let accepted = normalized.find(accept)? + accept.len();
+    let reject = REJECTS
+        .iter()
+        .find(|reject| normalized[accepted..].starts_with(**reject))?;
+    let reject_end = accepted + reject.len();
+    // A key that quits may follow.
+    let rest = normalized[reject_end..]
+        .rsplit_once('·')
+        .filter(|(before, last)| before.contains("·esc") && last.ends_with("quit"))
+        .map_or(&normalized[reject_end..], |(before, _)| before);
+    if !(rest.is_empty() || FOOTERS.contains(&rest))
+        || !has_selected_choice_in_latest_block(&block, title, &normalized[..reject_end])
+    {
+        return None;
+    }
+    Some(fnv1a64(
+        b"codex-directory-trust:",
+        format!("{folder}\n{}", &normalized[..reject_end]).as_bytes(),
+    ))
+}
+
 /// Boolean compatibility wrapper for callers that do not need prompt
 /// identity.
 pub fn detect_approval_prompt(provider: ApprovalPromptProvider, screen: &str) -> bool {
@@ -196,6 +293,68 @@ pub fn has_approval_prompt_evidence(provider: ApprovalPromptProvider, screen: &s
         ApprovalPromptProvider::Unsupported => return false,
     };
     evidence.iter().any(|phrase| normalized.ends_with(phrase))
+}
+
+/// Whether the current screen takes the keyboard for a choice: a permission, a
+/// question, a plan to approve. Only keys from the terminal answer it.
+///
+/// Claude Code and Codex mark both their composer and the selected choice with
+/// a pointer, and the lowest one takes the keys. Other tools are not known to,
+/// so there the closing hint has to say it too.
+pub fn choice_is_open(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    let number = |body: &str| {
+        let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        body[digits..]
+            .starts_with('.')
+            .then(|| body[..digits].parse::<u32>().ok())
+            .flatten()
+    };
+    // Some versions draw the question in a box.
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(|row| row.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃')))
+        .filter(|row| !row.is_empty())
+        .collect();
+    let selected = rows
+        .iter()
+        .rev()
+        .find_map(|row| row.strip_prefix(['›', '❯', '▸', '▶', '>']))
+        .and_then(|body| number(body.trim_start()));
+    let numbered = selected.is_some_and(|selected| {
+        rows.iter()
+            .filter_map(|row| number(row))
+            .any(|other| other.abs_diff(selected) == 1)
+    });
+    let closing: Vec<String> = rows
+        .iter()
+        .rev()
+        .take(3)
+        .map(|row| normalize_approval_screen(row))
+        .collect();
+    let hint = |phrases: &[&str]| {
+        closing
+            .iter()
+            .any(|row| phrases.iter().any(|phrase| row.contains(phrase)))
+    };
+    const ENTER: &[&str] = &[
+        "entertoconfirm",
+        "entertoselect",
+        "entertosubmit",
+        "entertocontinue",
+    ];
+    if provider == ApprovalPromptProvider::Unsupported {
+        return numbered && (hint(ENTER) || hint(&["esctocancel"]));
+    }
+    numbered || hint(ENTER)
+}
+
+/// Whether Codex rests at its input line: it works on nothing and asks nothing.
+/// The input line is the lowest row that starts with its pointer.
+pub fn codex_rests_at_its_input(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    provider == ApprovalPromptProvider::Codex
+        && screen.lines().any(|row| row.trim_start().starts_with('›'))
+        && !choice_is_open(provider, screen)
+        && !gwt_core::usage::limit_notice::shows_work(screen)
 }
 
 fn normalize_approval_screen(screen: &str) -> String {
@@ -451,7 +610,7 @@ pub fn uses_agent_hook_state(preset: WindowPreset) -> bool {
 
 pub fn window_state_for_hook_event(event: &str) -> Option<WindowState> {
     match event {
-        "SessionStart" | "Stop" => Some(WindowState::Idle),
+        "SessionStart" | "Stop" | "Interrupt" => Some(WindowState::Idle),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => Some(WindowState::Running),
         _ => None,
     }
@@ -474,9 +633,10 @@ fn parse_runtime_status(status: &str) -> Option<WindowState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        approval_prompt_fingerprint, compose_window_state,
-        compose_window_state_with_active_session, compose_window_state_with_approval_wait,
-        detect_approval_prompt, directory_trust_prompt_fingerprint, has_approval_prompt_evidence,
+        approval_prompt_fingerprint, choice_is_open, codex_rests_at_its_input,
+        compose_window_state, compose_window_state_with_active_session,
+        compose_window_state_with_approval_wait, detect_approval_prompt,
+        directory_trust_prompt_fingerprint, has_approval_prompt_evidence,
         is_approval_resolution_input, runtime_hook_window_state, window_state_from_pane_status,
         ApprovalPromptProvider,
     };
@@ -494,6 +654,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some("E:/gwt/test".to_string()),
             branch: Some("feature/runtime".to_string()),
@@ -718,6 +879,57 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_that_takes_the_keyboard_is_told_from_the_composer() {
+        use ApprovalPromptProvider::{ClaudeCode, Codex, Unsupported};
+        let asking = [
+            (
+                ClaudeCode,
+                "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend",
+            ),
+            (
+                ClaudeCode,
+                "❯ build it\n\nWould you like to proceed?\n  1. Yes, and auto-accept edits\n❯ 2. Yes, and approve each edit\n  3. Type here to say what to change\n\nctrl-g to edit",
+            ),
+            (
+                ClaudeCode,
+                "Which storage?\n❯ 1. [ ] JSON\n     Keep it as it is\n  2. [ ] SQLite\n\nEnter to select · ↑/↓ to navigate · Esc to cancel",
+            ),
+            (
+                ClaudeCode,
+                "│ Do you want to make this edit to a.rs? │\n│ ❯ 1. Yes                               │\n│   2. No                                │\n╰────╯",
+            ),
+            (ClaudeCode, "Trust this folder?\n❯ Yes\n  No\n\nEnter to confirm"),
+            (
+                Codex,
+                "› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel",
+            ),
+            (Codex, "Pick one\n  1. A\n› 2. B"),
+            (Unsupported, "> 1. Allow\n  2. Deny\nEsc to cancel"),
+        ];
+        for (provider, screen) in asking {
+            assert!(choice_is_open(provider, screen), "{screen}");
+        }
+        let composing = [
+            (ClaudeCode, ""),
+            (ClaudeCode, "● Done.\n────\n❯ \n────\n  ? for shortcuts"),
+            (
+                ClaudeCode,
+                "❯ 1. fix the tests\n  2. push\n\n● Both are done:\n  1. fixed\n  2. pushed\n────\n❯ \n────\n  esc to interrupt",
+            ),
+            (ClaudeCode, "● Steps:\n  1. build\n  2. test\n❯ go on"),
+            (
+                Codex,
+                "› 1. fix it\n  2. push\n\n• Done\n\n› Ask Codex to do anything\n\n  ? for shortcuts",
+            ),
+            // The words of a person above a composer that has no pointer.
+            (Unsupported, "> 1. fix it\n  2. push\n\nDone.\nType a message"),
+        ];
+        for (provider, screen) in composing {
+            assert!(!choice_is_open(provider, screen), "{screen}");
+        }
+    }
+
+    #[test]
     fn approval_prompt_classifier_requires_complete_codex_prompt_structure() {
         let prompt = r#"
 Would you like to run the following command?
@@ -828,6 +1040,116 @@ Press enter to confirm or esc to cancel
             Some(fingerprint),
             "the Windows sandbox footer must preserve prompt identity"
         );
+    }
+
+    #[test]
+    fn codex_rests_only_at_an_input_line_with_nothing_else_going_on() {
+        let rests = |provider, screen| codex_rests_at_its_input(provider, screen);
+        let codex = ApprovalPromptProvider::Codex;
+        let resumed = "• Everything is merged.\n\n› Ask Codex to do anything\n\n  gpt-6 · 82% left      2 warnings";
+        assert!(rests(codex, resumed));
+        for (other, screen) in [
+            ("still drawing", "OpenAI Codex\n\nLoading"),
+            (
+                "at work",
+                "• Working (12s • esc to interrupt)\n\n› Ask Codex to do anything",
+            ),
+            (
+                "asks",
+                "Update available!\n\n› 1. Update now\n  2. Skip\n\nPress enter to continue",
+            ),
+        ] {
+            assert!(!rests(codex, screen), "{other}");
+        }
+        assert!(!rests(ApprovalPromptProvider::ClaudeCode, resumed));
+        assert!(!rests(ApprovalPromptProvider::Unsupported, resumed));
+    }
+
+    /// The wording of Codex since 0.156, seen on 0.179.
+    #[test]
+    fn codex_folder_access_prompt_is_the_same_directory_trust_question() {
+        let prompt = "  Folder access\n  /Users/alice/project/work/20261227-1127\n\n\
+            \x20 Trust this folder? Codex can read, edit, and run files here, subject to your\n\
+            \x20 permission settings.\n\n\
+            \x20 Folder settings can run code automatically, even without a model request.\n\
+            \x20 Continue only if you trust these files. Your trust decision will be saved.\n\n\
+            › 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit";
+        let codex = |screen: &str| {
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::Codex, screen)
+        };
+        let fingerprint = codex(prompt).expect("the whole question");
+        for same in [
+            prompt.replace("› 1.", "  1.").replace("  2.", "› 2."),
+            prompt.replace("\n\n  enter continue · esc quit", ""),
+            prompt.replace("Trust and continue", "Trust and\n continue"),
+            format!("$ codex\n{prompt}"),
+        ] {
+            assert_eq!(codex(&same), Some(fingerprint), "{same}");
+        }
+        assert_ne!(codex(&prompt.replace("1127", "1128")), Some(fingerprint));
+        for (other, screen) in [
+            (
+                "partial",
+                prompt.split("  2. Quit").next().unwrap().to_string(),
+            ),
+            ("no choice", prompt.replace('›', " ")),
+            ("answered", format!("{prompt}\nCodex works on the task.")),
+            (
+                "no folder",
+                prompt.replace("  /Users/alice/project/work/20261227-1127\n", ""),
+            ),
+            (
+                "prose",
+                "The docs ask: Trust this folder?\n› 1. Trust and continue\n  2. Quit".to_string(),
+            ),
+        ] {
+            assert_eq!(codex(&screen), None, "{other}");
+        }
+        assert_eq!(
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::ClaudeCode, prompt),
+            None
+        );
+    }
+
+    /// The other wordings in Codex 0.180: a folder the person marked as
+    /// untrusted, and a start from its list of agents. Taken from its texts, not
+    /// from a screen.
+    #[test]
+    fn codex_folder_access_prompt_has_other_wordings() {
+        let codex = |screen: &str| {
+            directory_trust_prompt_fingerprint(ApprovalPromptProvider::Codex, screen)
+        };
+        let trust =
+            "Trust this folder? Codex can read, edit, and run files here, subject to your\n\
+            \x20 permission settings.\n\n\
+            › 1. Trust and continue\n";
+        let restricted = "Config, hooks, and exec policies from untrusted folders stay disabled.\n\
+            \x20 Opening will not change saved trust.\n\n\
+            › 1. Open restricted\n";
+        let quit = "  2. Quit\n\n  enter continue · esc quit";
+        let back = "  2. Back to Agent Command Center\n\n  enter continue · esc back · ctrl+c quit";
+        let mut seen = std::collections::BTreeSet::new();
+        for (body, end) in [
+            (trust, quit),
+            (trust, back),
+            (restricted, quit),
+            (restricted, back),
+        ] {
+            let prompt = format!("  Folder access\n  /w/work/20261227-1127\n\n  {body}{end}");
+            let fingerprint = codex(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+            assert!(seen.insert(fingerprint), "a question of its own: {prompt}");
+            let moved = prompt.replace("› 1.", "  1.").replace("  2.", "› 2.");
+            assert_eq!(codex(&moved), Some(fingerprint), "{moved}");
+            let (unfinished, _) = prompt.split_once("  2. ").unwrap();
+            for other in [
+                unfinished.to_string(),
+                prompt.replace('›', " "),
+                format!("{prompt}\nCodex works on the task."),
+                prompt.replace("Folder access", "The docs say"),
+            ] {
+                assert_eq!(codex(&other), None, "{other}");
+            }
+        }
     }
 
     #[test]

@@ -4,7 +4,10 @@
 
 use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
 
-use gwt_core::index::watcher::{fixture::start_fixture_watcher, start_watcher, WatcherConfig};
+use gwt_core::index::watcher::{
+    fixture::{start_fixture_watcher, start_rescan_fixture_watcher},
+    start_watcher, WatcherConfig,
+};
 
 fn config() -> WatcherConfig {
     WatcherConfig {
@@ -80,6 +83,24 @@ async fn nested_gitignored_files_are_excluded() {
         batch.changed_paths.into_iter().collect::<HashSet<_>>(),
         HashSet::from([kept, app.join(".gitignore")])
     );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn dropped_os_events_request_a_full_rescan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    fs::write(root.join("pending.rs"), "// x\n").unwrap();
+    let mut handle = start_rescan_fixture_watcher(&root, config()).unwrap();
+    let batch = handle
+        .recv_batch()
+        .await
+        .expect("watcher channel must remain open");
+    assert!(
+        batch.rescan,
+        "missed events must not look like a path batch"
+    );
+    assert!(batch.changed_paths.is_empty());
     handle.shutdown().await;
 }
 

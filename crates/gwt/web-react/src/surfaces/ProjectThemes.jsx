@@ -1,71 +1,97 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { TaskMark } from "../components/TaskMark.jsx";
+import { dateOf } from "../../../web/time-format.js";
 
-// Themes: the screen of a project that groups Issues (Issue #7643, SPEC #7007
-// T-025). Theme list → theme detail → the issues under it. The store carries
-// the view the host derived; every row is one click target that opens the
-// next level (design item 126).
+// One theme of a project (Issue #7643, SPEC #7007 T-025), opened from the
+// Tasks screen, which lists the themes. The store carries the view the host
+// derived; every row is one click target that opens that task.
 const selectView = state => state;
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 // Every string this surface shows.
 const COPY = {
-  title: "Themes",
-  lead: "A theme groups several issues. The PM records a theme from what you ask for or decide in the conversation on Home. Each theme is a GitHub Issue, and its progress comes from GitHub.",
-  stats: { in_progress: "Themes in progress", almost_done: "Themes almost done", completedToday: "Issues completed today" },
-  status: { in_progress: "In progress", almost_done: "Almost done" },
-  loading: "Loading themes…",
-  refresh: "Refresh",
+  title: "Theme",
+  status: { in_progress: "In progress", almost_done: "Almost done", stopped: "Stopped", finished: "Finished" },
+  loading: "Loading the theme…",
+  gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  deleted: number => `Theme #${number} was deleted.`,
-  emptyTitle: "No themes yet",
-  emptyBody: "The PM records a theme when you ask for something or decide something in the conversation on Home. A GitHub Issue that has sub-issues also appears here.",
-  progress: (total, completed) => `${plural(total, "issue")} under it · ${completed} completed`,
-  back: "Back to themes",
-  kind: total => `Theme · ${plural(total, "issue")} under it`,
+  progress: ({ total, completed, completedToday }) => `${plural(total, "task")} under it · ${completed} finished${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left`,
+  back: "Tasks",
+  kind: total => `Theme · ${plural(total, "task")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
   openGithub: "Open on GitHub",
   about: "About this theme",
+  edit: "Edit description and conditions",
+  doneWhen: "Done when",
+  doneWhenDefault: "Every task under it is finished.",
+  evidence: text => `Shown by: ${text}`,
+  purposeField: "What this theme is for",
+  doneWhenField: "Done when (one condition per line)",
+  save: "Save",
+  saving: "Saving…",
+  stopped: at => `Stopped${at ? ` on ${formatDate(at)}` : ""}. Its waiting tasks left the queue.`,
+  restart: "Start again",
+  restarting: "Starting…",
+  finished: at => `The Project Manager found every condition met${at ? ` on ${formatDate(at)}` : ""}.`,
+  unfinished: "Not finished yet",
+  reopened: at => `Put back to “not finished”${at ? ` on ${formatDate(at)}` : ""}:`,
+  reopenedNext: "The Project Manager adds the work that is missing.",
   origin: "Source of this theme",
   recorded: at => `Recorded automatically from the conversation on Home${at ? ` on ${formatDate(at)}` : ""}. What was asked or decided later is added to the GitHub Issue.`,
   openConversation: "Show in conversation",
   noSummary: "This theme has no description.",
   progressTitle: "Progress",
-  issues: "Issues under this theme",
-  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} issues. Open the theme on GitHub to see the rest.`,
-  noIssues: "No issues sit under this theme yet. The PM adds them as the work is planned.",
+  issues: "Tasks under this theme",
+  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} tasks. Open the theme on GitHub to see the rest.`,
+  noIssues: "No tasks sit under this theme yet. The PM adds them as the work is planned.",
   issueOpen: "Open",
-  issueCompleted: "Completed",
+  issueCompleted: "Finished",
   otherRepository: "In another repository — opens on GitHub",
   actions: "Theme actions",
+  askTitle: "Talk about this theme",
+  askLead: "Opens the conversation with this theme named in your message. Nothing is sent yet.",
+  askButton: "Ask the Project Manager",
+  stopTitle: "Stop this theme",
+  stopAgainLead: "The last stop was not finished, so tasks of this theme may still wait in the queue. Stop it again to take them out.",
+  stopLead: "Its waiting tasks leave the queue, and the Project Manager brings the running ones to a clean end. Everything stays, and you can start it again.",
+  stopButton: "Stop theme…",
+  stopDialogTitle: "Stop this theme?",
+  stopDialogBody: title => `The tasks of "${title}" that are waiting leave this computer's queue. Tasks that are running go on until the Project Manager brings them to a clean end.`,
+  stopDialogUndo: "The tasks and their records stay. Start the theme again to put the waiting tasks back.",
+  stopConfirm: "Stop theme",
+  stopping: "Stopping…",
+  unfinishedDialogTitle: "What is still missing?",
+  unfinishedDialogBody: "Write what is not done yet. The theme opens again, and the Project Manager adds the work that is missing.",
+  unfinishedField: "What is missing",
+  unfinishedConfirm: "Put it back",
+  unfinishedSending: "Putting it back…",
   deleteTitle: "Delete this theme",
-  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged, and issues cannot be moved between themes.",
+  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the tasks under it. Themes cannot be merged. To move a task to another theme, tell the Project Manager.",
   deleteButton: "Delete theme",
   dialogTitle: "Delete this theme?",
-  dialogBody: (title, number) => `"${title}" leaves this list: GitHub Issue #${number} is closed on GitHub as not planned.`,
-  dialogImpact: total => `${total === 1 ? "The 1 issue" : `The ${total} issues`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
+  dialogBody: (title, number) => `"${title}" leaves the Tasks screen: GitHub Issue #${number} is closed on GitHub as not planned.`,
+  dialogImpact: total => `${total === 1 ? "The 1 task" : `The ${total} tasks`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
   dialogUndo: "Nothing is erased. Reopen the Issue on GitHub to bring the theme back.",
   deleting: "Deleting…",
   cancel: "Cancel",
 };
 
-// The day a theme was recorded, in the viewer's locale; an unreadable time
-// shows as it was given.
-function formatDate(value) {
-  const at = new Date(value);
-  return Number.isNaN(at.getTime()) ? value : at.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
+// The day a theme was recorded; an unreadable time shows as it was given.
+const formatDate = value => dateOf(value) || value;
 
 function Progress({ theme }) {
   return (
     <div
       className="project-themes__bar"
       role="progressbar"
-      aria-label={COPY.progress(theme.total, theme.completed)}
+      aria-label={COPY.progress(theme)}
       aria-valuemin={0}
       aria-valuemax={theme.total}
       aria-valuenow={theme.completed}
@@ -79,59 +105,86 @@ function Badge({ status }) {
   return <span className="project-themes__badge" data-status={status}>{COPY.status[status]}</span>;
 }
 
-function ThemeList({ view, actions, headingRef }) {
-  const count = status => view.themes.filter(theme => theme.status === status).length;
+// The description and the conditions as text. What was shown goes with them, so
+// words changed elsewhere meanwhile are not overwritten.
+function EditWords({ view, theme, actions }) {
+  const [previous] = useState({ purpose: theme.purpose, done_when: theme.doneWhen });
+  const [purpose, setPurpose] = useState(theme.purpose);
+  const [conditions, setConditions] = useState(theme.doneWhen.join("\n"));
+  const first = useRef(null);
+  useEffect(() => { focusElement(first.current); }, []);
+  const save = event => {
+    event.preventDefault();
+    const doneWhen = conditions.split("\n").map(line => line.trim()).filter(Boolean);
+    actions.confirmChange("describe", { words: { purpose: purpose.trim(), done_when: doneWhen }, previous });
+  };
+  return (
+    <form className="project-themes__form" data-theme-edit onSubmit={save}>
+      <label><span>{COPY.purposeField}</span>
+        <textarea ref={first} rows={3} value={purpose} onChange={event => setPurpose(event.target.value)} /></label>
+      <label><span>{COPY.doneWhenField}</span>
+        <textarea rows={4} value={conditions} onChange={event => setConditions(event.target.value)} /></label>
+      {view.changeError ? <p className="project-themes__error" role="alert">{view.changeError}</p> : null}
+      <div className="project-themes__actions">
+        <button type="button" disabled={view.changing} onClick={actions.cancelChange}>{COPY.cancel}</button>
+        <button type="submit" className="project-themes__primary" disabled={view.changing || !purpose.trim()}>{view.changing ? COPY.saving : COPY.save}</button>
+      </div>
+    </form>
+  );
+}
+
+function DoneWhen({ theme }) {
+  const met = new Map((theme.state?.met || []).map(item => [item.condition, item.evidence]));
   return (
     <>
-      <header className="project-themes__header">
-        <h1 tabIndex={-1} ref={headingRef}>{COPY.title}</h1>
-        <p className="project-themes__lead">{COPY.lead}</p>
-      </header>
-      {view.loaded ? (
-        <dl className="project-themes__stats">
-          <div><dd data-themes-stat="in_progress">{count("in_progress")}</dd><dt>{COPY.stats.in_progress}</dt></div>
-          <div><dd data-themes-stat="almost_done">{count("almost_done")}</dd><dt>{COPY.stats.almost_done}</dt></div>
-          <div><dd data-themes-stat="completed_today">{view.completedToday}</dd><dt>{COPY.stats.completedToday}</dt></div>
-        </dl>
-      ) : null}
-      <p className="project-themes__status" aria-live="polite">
-        {view.loading ? COPY.loading : view.notice ? COPY.deleted(view.notice.deleted) : ""}
-      </p>
-      {view.error ? <p className="project-themes__error" role="alert">{view.error}</p> : null}
-      {view.loaded && view.themes.length ? (
-        <ul className="project-themes__list" data-themes-list>
-          {view.themes.map(theme => (
-            <li key={theme.number}>
-              <button type="button" className="project-themes__row" data-theme-number={theme.number} onClick={() => actions.openTheme(theme.number)}>
-                <span className="project-themes__row-text">
-                  <span className="project-themes__row-title">{`${theme.title} (#${theme.number})`}</span>
-                  <span className="project-themes__meta">{COPY.progress(theme.total, theme.completed)}</span>
-                  <Progress theme={theme} />
-                </span>
-                <Badge status={theme.status} />
-                <span className="project-themes__chevron" aria-hidden="true">›</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {view.loaded && !view.themes.length ? (
-        <div className="project-themes__empty" data-themes-empty>
-          <h2>{COPY.emptyTitle}</h2>
-          <p>{COPY.emptyBody}</p>
-        </div>
-      ) : null}
-      {view.truncated ? <p className="project-themes__hint">{COPY.truncated}</p> : null}
-      <div className="project-themes__actions">
-        <button type="button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>
-          {view.error ? COPY.retry : COPY.refresh}
-        </button>
-      </div>
+      <h2>{COPY.doneWhen}</h2>
+      <ul className="project-themes__conditions" data-theme-conditions>
+        {(theme.doneWhen.length ? theme.doneWhen : [COPY.doneWhenDefault]).map(condition => (
+          <li key={condition} data-met={theme.status === "finished" || undefined}>
+            <span>{condition}</span>
+            {met.has(condition) ? <small className="project-themes__meta">{COPY.evidence(met.get(condition))}</small> : null}
+          </li>
+        ))}
+      </ul>
     </>
   );
 }
 
-function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
+// How the theme ended, or why it is open again.
+function Ending({ view, theme, actions }) {
+  const { state, status } = theme;
+  if (!state) return null;
+  const failed = view.changeError && view.change === "restart";
+  return (
+    <div className="project-themes__progress" data-theme-state={state.kind}>
+      <div className="project-themes__row-text">
+        {status === "stopped" ? <span>{COPY.stopped(state.at)}</span>
+          : status === "finished" ? <span>{COPY.finished(state.at)}</span>
+            : <><span>{COPY.reopened(state.at)}</span><q>{state.why}</q><span className="project-themes__meta">{COPY.reopenedNext}</span></>}
+        {failed ? <span className="project-themes__error" role="alert">{view.changeError}</span> : null}
+      </div>
+      {status === "stopped" ? <button type="button" data-theme-restart disabled={view.changing} onClick={() => actions.confirmChange("restart")}>
+        {view.changing ? COPY.restarting : COPY.restart}</button> : null}
+      {status === "finished" ? <button type="button" data-theme-unfinished onClick={() => actions.startChange("unfinished")}>{COPY.unfinished}</button> : null}
+    </div>
+  );
+}
+
+export function Action({ title, lead, children }) {
+  return (
+    <div className="project-themes__progress">
+      <div className="project-themes__row-text">
+        <span className="project-themes__row-title">{title}</span>
+        <span className="project-themes__meta">{lead}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function ThemeDetail({ view, theme, actions, headingRef }) {
+  const ended = theme.status === "stopped" || theme.status === "finished";
+  const stopHalfDone = theme.status === "stopped" && view.stopRefused === theme.number;
   return (
     <>
       <header className="project-themes__header">
@@ -143,13 +196,21 @@ function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
           <a href={theme.url} target="_blank" rel="noopener noreferrer">{COPY.openGithub}</a>
         </p>
       </header>
+      {view.error ? <p className="project-themes__error" role="alert">{view.error}</p> : null}
       <section className="project-themes__group">
         <h2>{COPY.about}</h2>
-        <p>{theme.summary || COPY.noSummary}</p>
+        {view.change === "describe" ? <EditWords view={view} theme={theme} actions={actions} /> : (
+          <>
+            <p className="project-themes__purpose">{theme.purpose || COPY.noSummary}</p>
+            <DoneWhen theme={theme} />
+            {ended ? null : <div className="project-themes__actions"><button type="button" data-theme-edit-open onClick={() => actions.startChange("describe")}>{COPY.edit}</button></div>}
+          </>
+        )}
+        <Ending view={view} theme={theme} actions={actions} />
         <div className="project-themes__progress">
           <div className="project-themes__row-text">
             <span className="project-themes__row-title">{COPY.progressTitle}</span>
-            <span className="project-themes__meta">{COPY.progress(theme.total, theme.completed)}</span>
+            <span className="project-themes__meta">{COPY.progress(theme)}</span>
             <Progress theme={theme} />
           </div>
           <Badge status={theme.status} />
@@ -172,15 +233,21 @@ function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
         <h2>{COPY.issues}</h2>
         <ul className="project-themes__list" data-theme-issues>
           {theme.issues.map(issue => {
+            const now = issue.completed ? null : view.states[issue.number];
             const text = (
               <>
+                {now ? <TaskMark state={now.mark} /> : null}
                 <span className="project-themes__row-text">
                   <span className="project-themes__row-title">{`${issue.title} (#${issue.number})`}</span>
                   {issue.inRepository ? null : <span className="project-themes__meta">{COPY.otherRepository}</span>}
+                  {now?.reason ? <span className="project-themes__meta" data-theme-issue-reason data-failed={now.failed || undefined}>{now.reason}</span> : null}
                 </span>
-                <span className="project-themes__badge" data-status={issue.completed ? "completed" : "open"}>
-                  {issue.completed ? COPY.issueCompleted : COPY.issueOpen}
-                </span>
+                {/* The same words as the task's row on the Tasks screen. */}
+                {now ? <span className="task-row__state" title={now.help}>{now.state}</span> : (
+                  <span className="project-themes__badge" data-status={issue.completed ? "completed" : "open"}>
+                    {issue.completed ? COPY.issueCompleted : COPY.issueOpen}
+                  </span>
+                )}
                 <span className="project-themes__chevron" aria-hidden="true">›</span>
               </>
             );
@@ -200,18 +267,85 @@ function ThemeDetail({ view, theme, actions, headingRef, deleteRef }) {
       </section>
       <section className="project-themes__group">
         <h2>{COPY.actions}</h2>
-        <div className="project-themes__progress">
-          <div className="project-themes__row-text">
-            <span className="project-themes__row-title">{COPY.deleteTitle}</span>
-            <span className="project-themes__meta">{COPY.deleteLead}</span>
-          </div>
-          <button type="button" className="project-themes__danger" data-theme-delete ref={deleteRef} onClick={() => actions.askDelete(theme.number)}>
-            {COPY.deleteButton}
-          </button>
-        </div>
+        {actions.askProjectManager ? (
+          <Action title={COPY.askTitle} lead={COPY.askLead}>
+            <button type="button" data-theme-ask onClick={() => actions.askProjectManager(theme)}>{COPY.askButton}</button>
+          </Action>
+        ) : null}
+        {ended && !stopHalfDone ? null : (
+          <>
+            <Action title={COPY.stopTitle} lead={stopHalfDone ? COPY.stopAgainLead : COPY.stopLead}>
+              <button type="button" data-theme-stop disabled={view.changing} onClick={() => actions.startChange("stop")}>{COPY.stopButton}</button>
+            </Action>
+            {ended ? null : (
+              <Action title={COPY.deleteTitle} lead={COPY.deleteLead}>
+                <button type="button" className="project-themes__danger" data-theme-delete disabled={view.changing} onClick={() => actions.askDelete(theme.number)}>{COPY.deleteButton}</button>
+              </Action>
+            )}
+          </>
+        )}
       </section>
       {view.truncated ? <p className="project-themes__hint">{COPY.truncated}</p> : null}
     </>
+  );
+}
+
+// A question over the page. Escape and the first button leave everything as it
+// is, and the focus goes back to the button that opened it.
+export function Dialog({ id, title, error, busy, confirm, disabled, danger, focusFirst = "[data-dialog-cancel]", onCancel, onConfirm, children, ...marks }) {
+  const ref = useRef(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    const { ownerDocument: document } = ref.current;
+    const opener = document.activeElement;
+    focusElement(ref.current.querySelector(focusFirst));
+    const onKeyDown = event => { if (event.key === "Escape") cancel.current(); };
+    document.addEventListener("keydown", onKeyDown);
+    const release = createFocusTrap(ref.current, { document });
+    return () => {
+      release();
+      document.removeEventListener("keydown", onKeyDown);
+      focusElement(opener);
+    };
+  }, []);
+  return (
+    <div className="modal-backdrop open" {...marks}>
+      <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={id} ref={ref}>
+        <div className="modal-header"><h2 id={id}>{title}</h2><SheetClose disabled={busy} onClose={onCancel} /></div>
+        <div className="modal-body">
+          {children}
+          {error ? <p className="project-themes__error" role="alert">{error}</p> : null}
+        </div>
+        <div className="modal-footer">
+          <button type="button" className="wizard-button" data-dialog-cancel disabled={busy} onClick={onCancel}>{COPY.cancel}</button>
+          <button type="button" className={`wizard-button ${danger ? "destructive" : "primary"}`} data-dialog-confirm disabled={busy || disabled} onClick={onConfirm}>{confirm}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StopDialog({ view, theme, actions }) {
+  return (
+    <Dialog id="project-themes-stop-title" title={COPY.stopDialogTitle} error={view.changeError} busy={view.changing} danger data-theme-stop-dialog
+      confirm={view.changing ? COPY.stopping : COPY.stopConfirm} onCancel={actions.cancelChange} onConfirm={() => actions.confirmChange("stop")}>
+      <p>{COPY.stopDialogBody(theme.title)}</p>
+      <p>{COPY.stopDialogUndo}</p>
+    </Dialog>
+  );
+}
+
+function UnfinishedDialog({ view, actions }) {
+  const [why, setWhy] = useState("");
+  return (
+    <Dialog id="project-themes-unfinished-title" title={COPY.unfinishedDialogTitle} error={view.changeError} busy={view.changing} disabled={!why.trim()}
+      focusFirst="textarea" data-theme-unfinished-dialog confirm={view.changing ? COPY.unfinishedSending : COPY.unfinishedConfirm}
+      onCancel={actions.cancelChange} onConfirm={() => actions.confirmChange("unfinished", { why: why.trim() })}>
+      <p>{COPY.unfinishedDialogBody}</p>
+      <label className="project-themes__field"><span>{COPY.unfinishedField}</span>
+        <textarea rows={3} value={why} onChange={event => setWhy(event.target.value)} /></label>
+    </Dialog>
   );
 }
 
@@ -219,14 +353,11 @@ export function ProjectThemes({ store, actions }) {
   const view = useStoreSelector(store, selectView);
   const rootRef = useRef(null);
   const headingRef = useRef(null);
-  const deleteRef = useRef(null);
-  const dialogRef = useRef(null);
   const theme = view.themes.find(candidate => candidate.number === view.selected) ?? null;
   const dialogTheme = view.dialog ? view.themes.find(candidate => candidate.number === view.dialog.number) ?? null : null;
-  // The dialog is drawn on the page body, which is known once this is mounted.
+  // The dialogs are drawn on the page body, which is known once this is mounted.
   const [body, setBody] = useState(null);
   useEffect(() => setBody(rootRef.current.ownerDocument.body), []);
-  const dialogOpen = Boolean(dialogTheme && body);
 
   // Moving between the list and a theme puts the reader at the new heading.
   const moved = useRef(false);
@@ -235,45 +366,27 @@ export function ProjectThemes({ store, actions }) {
     moved.current = true;
   }, [view.selected]);
 
-  useEffect(() => {
-    if (!dialogOpen) return undefined;
-    focusElement(dialogRef.current?.querySelector("[data-theme-delete-cancel]"));
-    const onKeyDown = event => {
-      if (event.key === "Escape") actions.cancelDelete();
-    };
-    const document = dialogRef.current.ownerDocument;
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      focusElement(deleteRef.current);
-    };
-  }, [dialogOpen]);
-
   return (
-    <section className="project-themes" aria-label={COPY.title} ref={rootRef} data-themes-view={theme ? "theme" : "themes"}>
+    <section className="project-themes" aria-label={COPY.title} ref={rootRef} data-themes-view={theme ? "theme" : "none"}>
       {theme
-        ? <ThemeDetail view={view} theme={theme} actions={actions} headingRef={headingRef} deleteRef={deleteRef} />
-        : <ThemeList view={view} actions={actions} headingRef={headingRef} />}
-      {dialogOpen ? createPortal(
-        <div className="modal-backdrop open" data-theme-delete-dialog>
-          <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="project-themes-delete-title" ref={dialogRef}>
-            <div className="modal-header"><h2 id="project-themes-delete-title">{COPY.dialogTitle}</h2></div>
-            <div className="modal-body">
-              <p>{COPY.dialogBody(dialogTheme.title, dialogTheme.number)}</p>
-              <p data-theme-delete-impact>{COPY.dialogImpact(dialogTheme.total)}</p>
-              <p data-theme-delete-undo>{COPY.dialogUndo}</p>
-              {view.deleteError ? <p className="project-themes__error" role="alert">{view.deleteError}</p> : null}
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="wizard-button" data-theme-delete-cancel disabled={view.deleting} onClick={actions.cancelDelete}>{COPY.cancel}</button>
-              <button type="button" className="wizard-button destructive" data-theme-delete-confirm disabled={view.deleting} onClick={actions.confirmDelete}>
-                {view.deleting ? COPY.deleting : COPY.deleteButton}
-              </button>
-            </div>
-          </div>
-        </div>,
-        body,
-      ) : null}
+        ? <ThemeDetail key={theme.number} view={view} theme={theme} actions={actions} headingRef={headingRef} />
+        : (
+          <>
+            <button type="button" className="project-themes__back" data-themes-back onClick={actions.closeTheme}>{`← ${COPY.back}`}</button>
+            {view.error ? <p className="project-themes__error" role="alert">{view.error}</p>
+              : <p className="project-themes__status" aria-live="polite">{view.loading || !view.loaded ? COPY.loading : COPY.gone}</p>}
+            {view.error ? <div className="project-themes__actions"><button type="button" data-themes-refresh disabled={view.loading} onClick={actions.reload}>{COPY.retry}</button></div> : null}
+          </>
+        )}
+      {body && dialogTheme ? createPortal(
+        <Dialog id="project-themes-delete-title" title={COPY.dialogTitle} error={view.deleteError} busy={view.deleting} danger data-theme-delete-dialog
+          confirm={view.deleting ? COPY.deleting : COPY.deleteButton} onCancel={actions.cancelDelete} onConfirm={actions.confirmDelete}>
+          <p>{COPY.dialogBody(dialogTheme.title, dialogTheme.number)}</p>
+          <p data-theme-delete-impact>{COPY.dialogImpact(dialogTheme.total)}</p>
+          <p data-theme-delete-undo>{COPY.dialogUndo}</p>
+        </Dialog>, body) : null}
+      {body && theme && view.change === "stop" ? createPortal(<StopDialog view={view} theme={theme} actions={actions} />, body) : null}
+      {body && theme && view.change === "unfinished" ? createPortal(<UnfinishedDialog view={view} actions={actions} />, body) : null}
     </section>
   );
 }

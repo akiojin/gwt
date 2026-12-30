@@ -12,10 +12,11 @@ use super::{ActiveAgentSession, BackendEvent, ProjectContext};
 pub(crate) struct WorkspaceProjectionPatchInput {
     pub(crate) context: ProjectContext,
     pub(crate) revision: u64,
-    pub(crate) cached: Option<gwt::ActiveWorkProjectionView>,
+    pub(crate) cached: Option<WatcherCachedProjection>,
     pub(crate) fresh: Box<gwt_core::workspace_projection::WorkspaceProjection>,
     pub(crate) sessions: Vec<ActiveAgentSession>,
     pub(crate) windows: WorkspaceWindowTitles,
+    pub(crate) running_windows: HashSet<String>,
     pub(crate) agent_names: HashMap<String, String>,
     pub(crate) window_generations: HashMap<String, u64>,
 }
@@ -66,115 +67,153 @@ impl AgentSlot {
         }
     }
 
-    fn same_location(
-        self,
-        old: &gwt::ActiveWorkProjectionView,
-        next: Self,
-        new: &gwt::ActiveWorkProjectionView,
-    ) -> bool {
-        match (self, next) {
-            (Self::Assigned(_), Self::Assigned(_)) | (Self::Unassigned(_), Self::Unassigned(_)) => {
-                true
-            }
-            (Self::Root { work: old_work, .. }, Self::Root { work: new_work, .. }) => {
-                old.active_works[old_work].id == new.active_works[new_work].id
-            }
-            (
-                Self::Child {
-                    work: old_work,
-                    child: old_child,
-                    ..
-                },
-                Self::Child {
-                    work: new_work,
-                    child: new_child,
-                    ..
-                },
-            ) => {
-                old.active_works[old_work].id == new.active_works[new_work].id
-                    && old.active_works[old_work].works[old_child].id
-                        == new.active_works[new_work].works[new_child].id
-            }
-            _ => false,
+    fn location(self, view: &gwt::ActiveWorkProjectionView) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Assigned(_) | Self::Unassigned(_) => (None, None),
+            Self::Root { work, .. } => (Some(&view.active_works[work].id), None),
+            Self::Child { work, child, .. } => (
+                Some(&view.active_works[work].id),
+                Some(&view.active_works[work].works[child].id),
+            ),
         }
     }
 }
 
-fn agent_slots(projection: &gwt::ActiveWorkProjectionView) -> Vec<(AgentSlot, &str)> {
-    let mut slots = Vec::new();
-    slots.extend(
-        projection
-            .agents
-            .iter()
-            .enumerate()
-            .map(|(index, agent)| (AgentSlot::Assigned(index), agent.session_id.as_str())),
-    );
-    slots.extend(
-        projection
-            .unassigned_agents
-            .iter()
-            .enumerate()
-            .map(|(index, agent)| (AgentSlot::Unassigned(index), agent.session_id.as_str())),
-    );
-    for (work_index, work) in projection.active_works.iter().enumerate() {
-        slots.extend(work.agents.iter().enumerate().map(|(index, agent)| {
-            (
-                AgentSlot::Root {
-                    work: work_index,
-                    agent: index,
-                },
-                agent.session_id.as_str(),
-            )
-        }));
-        for (child_index, child) in work.works.iter().enumerate() {
-            slots.extend(child.agents.iter().enumerate().map(|(index, agent)| {
-                (
+fn visit_slots<'a>(
+    view: &'a gwt::ActiveWorkProjectionView,
+    mut visit: impl FnMut(AgentSlot, &'a gwt::ActiveWorkAgentView),
+) {
+    for (index, agent) in view.agents.iter().enumerate() {
+        visit(AgentSlot::Assigned(index), agent);
+    }
+    for (index, agent) in view.unassigned_agents.iter().enumerate() {
+        visit(AgentSlot::Unassigned(index), agent);
+    }
+    for (work, row) in view.active_works.iter().enumerate() {
+        for (index, agent) in row.agents.iter().enumerate() {
+            visit(AgentSlot::Root { work, agent: index }, agent);
+        }
+        for (child, row) in row.works.iter().enumerate() {
+            for (index, agent) in row.agents.iter().enumerate() {
+                visit(
                     AgentSlot::Child {
-                        work: work_index,
-                        child: child_index,
+                        work,
+                        child,
                         agent: index,
                     },
-                    agent.session_id.as_str(),
-                )
-            }));
+                    agent,
+                );
+            }
         }
     }
-    slots
 }
 
-fn history_routes(
-    old: &gwt::ActiveWorkProjectionView,
-    new: &gwt::ActiveWorkProjectionView,
-) -> Vec<(AgentSlot, AgentSlot)> {
-    let mut sources: HashMap<(bool, &str), VecDeque<AgentSlot>> = HashMap::new();
-    for (slot, session_id) in agent_slots(old) {
-        sources
-            .entry((slot.nested(), session_id))
-            .or_default()
-            .push_back(slot);
+#[derive(Debug, Clone)]
+struct HistorySource {
+    slot: AgentSlot,
+    work_id: Option<String>,
+    child_id: Option<String>,
+    has_history: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct WatcherHistories {
+    assigned: HashMap<String, VecDeque<HistorySource>>,
+    nested: HashMap<String, VecDeque<HistorySource>>,
+}
+
+impl WatcherHistories {
+    fn capture(view: &gwt::ActiveWorkProjectionView) -> Self {
+        let mut history = Self::default();
+        visit_slots(view, |slot, agent| {
+            if !agent.sessions.is_empty() {
+                history
+                    .pool(slot)
+                    .entry(agent.session_id.clone())
+                    .or_default();
+            }
+        });
+        if history.assigned.is_empty() && history.nested.is_empty() {
+            return history;
+        }
+        // Keep empty siblings of a session with history so duplicate occurrences
+        // still match in their original order when a member moves.
+        visit_slots(view, |slot, agent| {
+            if let Some(sources) = history.pool(slot).get_mut(&agent.session_id) {
+                let (work, child) = slot.location(view);
+                sources.push_back(HistorySource {
+                    slot,
+                    work_id: work.map(str::to_owned),
+                    child_id: child.map(str::to_owned),
+                    has_history: !agent.sessions.is_empty(),
+                });
+            }
+        });
+        history
     }
-    agent_slots(new)
-        .into_iter()
-        .filter_map(|(destination, session_id)| {
-            let candidates = sources.get_mut(&(destination.nested(), session_id))?;
-            // Keep the existing root/child occurrence where it survives. If the
-            // membership moves, take the next history from that session's pool.
-            let source = if let Some(index) = candidates
-                .iter()
-                .position(|slot| slot.same_location(old, destination, new))
-            {
-                candidates.remove(index)
-            } else {
-                candidates.pop_front()
-            }?;
-            Some((source, destination))
-        })
-        .collect()
+
+    fn pool(&mut self, slot: AgentSlot) -> &mut HashMap<String, VecDeque<HistorySource>> {
+        if slot.nested() {
+            &mut self.nested
+        } else {
+            &mut self.assigned
+        }
+    }
+
+    fn routes(mut self, view: &gwt::ActiveWorkProjectionView) -> Vec<(AgentSlot, AgentSlot)> {
+        let mut routes = Vec::new();
+        if self.assigned.is_empty() && self.nested.is_empty() {
+            return routes;
+        }
+        visit_slots(view, |slot, agent| {
+            let Some(sources) = self.pool(slot).get_mut(&agent.session_id) else {
+                return;
+            };
+            let location = slot.location(view);
+            let same = sources.iter().position(|source| {
+                (source.work_id.as_deref(), source.child_id.as_deref()) == location
+            });
+            if let Some(source) = sources.remove(same.unwrap_or(0)) {
+                if source.has_history {
+                    routes.push((source.slot, slot));
+                }
+            }
+        });
+        routes
+    }
+}
+
+/// The GUI retains the histories. Only bounded membership and the locations
+/// needed to move existing histories cross to the watcher worker.
+#[derive(Debug, Clone)]
+pub(crate) struct WatcherCachedProjection {
+    pub(super) projection: gwt::ActiveWorkProjectionView,
+    histories: WatcherHistories,
+}
+
+impl WatcherCachedProjection {
+    pub(super) fn capture(view: &gwt::ActiveWorkProjectionView) -> Self {
+        Self {
+            projection: super::bounded_active_work_projection_snapshot(view, Vec::new()),
+            histories: WatcherHistories::capture(view),
+        }
+    }
 }
 
 pub(crate) fn prepare_workspace_projection_patch(
     input: WorkspaceProjectionPatchInput,
 ) -> Result<WorkspaceProjectionPatchPrepared, String> {
+    gwt_core::repo_hash::with_repo_identity_memo(|_| {
+        prepare_workspace_projection_patch_inner(input)
+    })
+}
+
+fn prepare_workspace_projection_patch_inner(
+    mut input: WorkspaceProjectionPatchInput,
+) -> Result<WorkspaceProjectionPatchPrepared, String> {
+    input
+        .fresh
+        .reconcile_shell_status(|id| input.running_windows.contains(id), None);
     let mut seen_windows = HashSet::new();
     let mut title_updates = resolve_workspace_projection_title_updates(
         &input.context.project_root,
@@ -207,15 +246,15 @@ pub(crate) fn prepare_workspace_projection_patch(
                 .map(|generation| (id.clone(), *generation))
         })
         .collect();
-    let mut projection = match input.cached.as_ref() {
+    let (mut projection, histories) = match input.cached {
         Some(cached) => {
-            let mut projection = cached.clone();
+            let mut projection = cached.projection;
             super::merge_workspace_projection_membership_cache_only(
                 &mut projection,
                 &input.context.project_root,
-                &input.fresh,
+                *input.fresh,
             );
-            projection
+            (projection, cached.histories)
         }
         None => {
             let mut projection = super::active_work_projection_from_saved_with_journal(
@@ -228,29 +267,26 @@ pub(crate) fn prepare_workspace_projection_patch(
                 &mut projection.active_works,
                 &input.context.project_root,
             );
-            projection
+            (projection, WatcherHistories::default())
         }
     };
     super::attach_agent_names(&mut projection, &input.agent_names);
-    let history_routes = input
-        .cached
-        .as_ref()
-        .map(|cached| history_routes(cached, &projection))
-        .unwrap_or_default();
-    // Input is a bounded snapshot. Always use the existing bounded wire mapper
-    // so journal/Work/Session histories cannot enter a watcher patch.
-    let board_refs = std::mem::take(&mut projection.board_refs);
-    projection = super::bounded_active_work_projection_snapshot(&projection, board_refs);
+    let history_routes = histories.routes(&projection);
+    // Both construction paths own bounded membership. The commit restores
+    // histories only after this payload has been serialized.
     let event = BackendEvent::ActiveWorkProjectionPatch {
-        projection: Box::new(projection.clone()),
+        projection: Box::new(projection),
     };
     let (payload, _) = super::serialize_active_work_projection_event_with(&event, |event| {
         serde_json::to_string(event).map_err(|error| error.to_string())
     })?;
+    let BackendEvent::ActiveWorkProjectionPatch { projection } = event else {
+        unreachable!("serialized an Active Work projection patch");
+    };
     Ok(WorkspaceProjectionPatchPrepared {
         context: input.context,
         revision: input.revision,
-        projection,
+        projection: *projection,
         title_updates,
         title_baselines,
         window_generations,
@@ -279,6 +315,52 @@ mod tests {
         WorkspaceAgentAffiliationStatus, WorkspaceAgentSummary, WorkspaceProjection,
         WorkspaceStatusCategory,
     };
+
+    #[test]
+    fn watcher_preserves_shell_history_and_uses_live_pty_status() {
+        let root = std::path::PathBuf::from("/repo");
+        let mut fresh = WorkspaceProjection::default_for_project(&root);
+        let saved_at = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(1234).unwrap();
+        for id in ["live", "exited"] {
+            fresh.agents.push(WorkspaceAgentSummary::shell_work(
+                id,
+                Some(root.clone()),
+                None,
+                WorkspaceStatusCategory::Active,
+                saved_at,
+            ));
+        }
+        let mut input = WorkspaceProjectionPatchInput {
+            context: ProjectContext {
+                tab_id: "tab-1".into(),
+                project_key: gwt_core::repo_hash::compute_repo_hash("https://example.test/repo"),
+                generation: 1,
+                project_root: root,
+            },
+            revision: 1,
+            cached: None,
+            fresh: Box::new(fresh),
+            sessions: Vec::new(),
+            windows: HashMap::new(),
+            running_windows: HashSet::from(["live".to_string()]),
+            agent_names: HashMap::new(),
+            window_generations: HashMap::new(),
+        };
+        for _ in 0..2 {
+            let view = prepare_workspace_projection_patch(input.clone())
+                .unwrap()
+                .projection;
+            assert_eq!(view.active_agents, 1);
+            let exited = view
+                .agents
+                .iter()
+                .find(|a| a.session_id == "exited")
+                .unwrap();
+            assert_eq!(exited.status_category, "idle");
+            assert_eq!(exited.updated_at, saved_at.to_rfc3339());
+            input.cached = Some(WatcherCachedProjection::capture(&view));
+        }
+    }
 
     #[test]
     fn prepared_watcher_patch_moves_each_duplicate_history_slot_without_cloning() {
@@ -312,9 +394,7 @@ mod tests {
             &project_root,
         );
         let mut histories = Vec::new();
-        for (slot, _) in agent_slots(&cached) {
-            histories.push(slot);
-        }
+        visit_slots(&cached, |slot, _| histories.push(slot));
         assert_eq!(
             histories.len(),
             3,
@@ -342,13 +422,11 @@ mod tests {
         let mut prepared = prepare_workspace_projection_patch(WorkspaceProjectionPatchInput {
             context,
             revision: 3,
-            cached: Some(super::super::bounded_active_work_projection_snapshot(
-                &cached,
-                Vec::new(),
-            )),
+            cached: Some(WatcherCachedProjection::capture(&cached)),
             fresh: Box::new(fresh),
             sessions: Vec::new(),
             windows: HashMap::new(),
+            running_windows: HashSet::new(),
             agent_names: HashMap::new(),
             window_generations: HashMap::new(),
         })

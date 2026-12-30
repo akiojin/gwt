@@ -2,8 +2,8 @@
 id: backend-reliability
 title: "Backend Reliability — actor 監督構造・資源ライフサイクル・制御プレーン一貫性・可観測性"
 area: core
-version: 1
-revision: 3
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -115,11 +115,11 @@ FR-003/FR-009 の終了証明では、kill/reapとprocfs観測が競合して st
 
 ### Phase 8 delivery settlement (2026-10-07)
 
-Phase 8 delivery settlement (2026-10-07): PR #5136 merged into develop at 2026-10-07T11:23:32Z, merge commit 0ab91f783befd3516cfc29f7c195d0a73e84e8c2. Verified source HEAD d0b762b18 is contained by origin/develop. Existing 7b16260e3 root fix was preserved; this relaunch added only the upstream asynchronous completion helper in its regression. Fresh derived pre-pr canonical vrr-e9c51a0bdb424205b9b2bb4525 passed all6 commands, 35 fresh_execution_ cases, measured headed Chromium dark1/light1, console/pageerror0. User Verification Result: n/a (autonomous). Agent Visual Check: pass.
+Phase 8 delivery settlement (2026-10-07): PR #5136 merged into develop at 2026-10-07T11:23:32Z, merge commit 0ab91f783befd3516cfc29f7c195d0a73e84e8c2. Verified source HEAD d0b762b18 is contained by origin/develop. Existing 7b16260e3 root fix was preserved; this relaunch added only the upstream asynchronous completion helper in its regression. Fresh derived pre-pr canonical vrr-e9c51a0bdb424205b9b2bb0df2ba4525 passed all6 commands, 35 fresh_execution_ cases, measured headed Chromium dark1/light1, console/pageerror0. User Verification Result: n/a (autonomous). Agent Visual Check: pass.
 
 CI-backed delegated checks are now delivered evidence: all24 checks / live11 required checks passed, including full Rust workspace, Windows Rust and core5-run stability, frontend/WebView E2E, flake detection, strict workspace lint/rustdoc/Markdown, and coverage core/gwt92.37% (271179/293568), domains92.51% (55989/60520), unchanged90/80% floors met. These are CI results, not local coverage claims. No reviews or unresolved threads.
 
-Current five-cleanup Host RSS bytes: dark [78114816,78798848,78102528,78807040,79060992], light [78536704,78897152,78688256,79810560,79974400]; both decrease at round3. Each isolated GUI Host retains no candidate Session/receipt/provider after any failed launch and preserves predecessor binding. GUI uses five independent seeded owners; permanent Rust regression covers same-owner independent requests and baseline pane/PTY release. Do not infer a universal flat RSS or same-generation manual retry fix. Evidence bundle target/canonical-4959-vrr-e9c51a0bdb424205b9b2bb4525 includes trusted record/plan, 35 executed cases, 12 trace attachments and delivery/required-CI/coverage evidence. Prior failed/deferred records remain historical and unmodified. T-804 and AC-4959-1..4 are complete for #4959; no product acceptance remains.
+Current five-cleanup Host RSS bytes: dark [78114816,78798848,78102528,78807040,79060992], light [78536704,78897152,78688256,79810560,79974400]; both decrease at round3. Each isolated GUI Host retains no candidate Session/receipt/provider after any failed launch and preserves predecessor binding. GUI uses five independent seeded owners; permanent Rust regression covers same-owner independent requests and baseline pane/PTY release. Do not infer a universal flat RSS or same-generation manual retry fix. Evidence bundle target/canonical-4959-vrr-e9c51a0bdb424205b9b2bb0df2ba4525 includes trusted record/plan, 35 executed cases, 12 trace attachments and delivery/required-CI/coverage evidence. Prior failed/deferred records remain historical and unmodified. T-804 and AC-4959-1..4 are complete for #4959; no product acceptance remains.
 
 ## 非機能要件
 
@@ -139,3 +139,4 @@ Current five-cleanup Host RSS bytes: dark [78114816,78798848,78102528,78807040,7
 ## 変更履歴
 
 - v1 r1（2026-12-03）：Issue #3760 から移行（初版）
+- v2 r1（2026-12-08、#8149）：原典（Issue #3760 の本文）と箇条単位で照合し、受け入れ基準の節「Phase 8 delivery settlement (2026-10-07)」で 2 箇所とも途中の 8 文字が欠けていた検証記録の識別子を、原典の `vrr-e9c51a0bdb424205b9b2bb0df2ba4525` へ戻した。ID つきの行の差し替え 0 件、追加 0 件。

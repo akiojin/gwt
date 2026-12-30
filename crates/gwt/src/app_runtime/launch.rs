@@ -60,6 +60,7 @@ pub(crate) struct PendingLaunchCompletion {
     pub(crate) owner_pane_id: String,
     pub(crate) client_cell: super::RemoteLaunchClientCell,
     pub(crate) cancel_ack: super::RemoteLaunchCancelAck,
+    pub(crate) pm_restart_resume: bool,
     pub(crate) manual_request: Option<super::RemoteOwnerLaunchRequest>,
     pub(crate) manual_wizard: Option<super::LaunchWizardSession>,
 }
@@ -103,24 +104,32 @@ fn initial_agent_window_status(_config: &gwt_agent::LaunchConfig) -> WindowProce
 }
 
 #[cfg(test)]
-use gwt::project_runtime::installation::issue_monitor_prefs_fence_digest;
+use gwt::project_runtime::installation::scheduler_prefs_fence_digest;
 /// Disk and process inputs captured before the GUI accepts a Monitor launch.
 pub(super) use gwt::project_runtime::installation::{
-    prepare_host_update_drain_launch_hold, IssueMonitorSpawnAdmissionInput,
-    PreparedIssueMonitorSpawnAdmission, ISSUE_MONITOR_SPAWN_ADMISSION_STALE,
+    prepare_host_update_drain_launch_hold, PreparedSchedulerSpawnAdmission,
+    SchedulerSpawnAdmissionInput, SCHEDULER_SPAWN_ADMISSION_STALE,
 };
 
 #[derive(Debug, Clone, Default)]
 struct AgentWindowSpawnOptions {
+    explicit_alongside: bool,
+    launch_reservation_id: Option<String>,
     selected_agent_member_id: Option<String>,
     inherited_agent_name: Option<String>,
     workspace_resume_context: Option<WorkspaceResumeContext>,
     launch_feedback_context: Option<LaunchFeedbackContext>,
     agent_kanban_target: Option<AgentKanbanLaunchTarget>,
     continuation: Option<PendingContinueWork>,
-    prepared_monitor_admission: Option<PreparedIssueMonitorSpawnAdmission>,
-    monitor_requested_tier: Option<u8>,
+    prepared_monitor_admission: Option<PreparedSchedulerSpawnAdmission>,
     deliver_pending_autonomous_answer: bool,
+}
+
+/// Marks an attempt that waits for the permission check, before any window.
+pub(super) const PERMISSION_CHECK_PREFIX: &str = "permission-check:";
+
+fn permission_check_marker(operation_id: &str) -> String {
+    format!("{PERMISSION_CHECK_PREFIX}{operation_id}")
 }
 
 #[derive(Debug, Clone)]
@@ -141,7 +150,8 @@ pub(crate) struct LaunchPermissionChecked {
 
 #[cfg(test)]
 pub(super) use gwt::project_runtime::launch::{
-    issue_monitor_trust_candidate_from_feedback, IssueMonitorTrustCandidate,
+    hand_started_codex_worktree, scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,
+    SchedulerTrustCandidate,
 };
 
 pub(super) use gwt::project_runtime::installation::IssueBranchLinkStore;
@@ -184,7 +194,7 @@ pub(super) use gwt::project_runtime::launch::{
     codex_hook_discovery_mode_from_detected_codex_version, effective_host_codex_config_path,
     maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
-    validate_issue_monitor_managed_codex_worktree, HostEnvKeySemantics,
+    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
 };
 
 impl AppRuntime {
@@ -433,6 +443,7 @@ impl AppRuntime {
                     window_id.clone(),
                     generation,
                     Box::new(config),
+                    true,
                 )
             }
             _ => Err(format!("{} cannot be launched directly", preset.title())),
@@ -499,23 +510,45 @@ impl AppRuntime {
         )
     }
 
-    /// Issue #7771: a launch planned for an Issue starts as the registered
-    /// agent chosen in its first stage.
-    pub(crate) fn spawn_agent_window_as_member(
+    /// Keep the selected member and the explicit Add Agent intent across
+    /// permission checks and the owner boundary.
+    pub(super) fn spawn_requested_agent_window(
         &mut self,
         tab_id: &str,
         config: gwt_agent::LaunchConfig,
         workspace_resume_context: Option<WorkspaceResumeContext>,
         launch_feedback_context: Option<LaunchFeedbackContext>,
-        agent_member_id: String,
+        selected_agent_member_id: Option<String>,
+        explicit_alongside: bool,
     ) -> Result<Vec<OutboundEvent>, String> {
         self.spawn_agent_window_with_options(
             tab_id,
             config,
             AgentWindowSpawnOptions {
-                selected_agent_member_id: Some(agent_member_id),
+                selected_agent_member_id,
+                explicit_alongside,
                 workspace_resume_context,
                 launch_feedback_context,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Open the additional Session of one claimed launch reservation.
+    pub(super) fn spawn_reserved_agent_window(
+        &mut self,
+        tab_id: &str,
+        config: gwt_agent::LaunchConfig,
+        selected_agent_member_id: Option<String>,
+        launch_reservation_id: String,
+    ) -> Result<Vec<OutboundEvent>, String> {
+        self.spawn_agent_window_with_options(
+            tab_id,
+            config,
+            AgentWindowSpawnOptions {
+                selected_agent_member_id,
+                explicit_alongside: true,
+                launch_reservation_id: Some(launch_reservation_id),
                 ..Default::default()
             },
         )
@@ -528,8 +561,7 @@ impl AppRuntime {
         config: gwt_agent::LaunchConfig,
         workspace_resume_context: Option<WorkspaceResumeContext>,
         feedback: LaunchFeedbackContext,
-        prepared: Option<PreparedIssueMonitorSpawnAdmission>,
-        requested_tier: Option<u8>,
+        prepared: Option<PreparedSchedulerSpawnAdmission>,
         deliver_pending_answer: bool,
         selected_agent_member_id: Option<String>,
     ) -> Result<Vec<OutboundEvent>, String> {
@@ -541,7 +573,6 @@ impl AppRuntime {
                 workspace_resume_context,
                 launch_feedback_context: Some(feedback),
                 prepared_monitor_admission: prepared,
-                monitor_requested_tier: requested_tier,
                 deliver_pending_autonomous_answer: deliver_pending_answer,
                 ..Default::default()
             },
@@ -610,14 +641,7 @@ impl AppRuntime {
             .find(|(window_id, session)| {
                 session.tab_id == tab_id
                     && self.window_lookup.contains_key(window_id.as_str())
-                    && self
-                        .window_status(window_id.as_str())
-                        .is_some_and(|status| {
-                            !matches!(
-                                status,
-                                WindowProcessStatus::Stopped | WindowProcessStatus::Error
-                            )
-                        })
+                    && self.window_is_live(window_id.as_str())
                     && active_agent_session_matches_work(
                         session,
                         normalized_branch.as_deref(),
@@ -653,13 +677,13 @@ impl AppRuntime {
         prepare_host_update_drain_launch_hold(&project_roots)
     }
 
-    pub(super) fn capture_issue_monitor_spawn_admission(
+    pub(super) fn capture_scheduler_spawn_admission(
         &self,
         project_root: &Path,
         issue_number: u64,
         target_branch: &str,
-    ) -> IssueMonitorSpawnAdmissionInput {
-        IssueMonitorSpawnAdmissionInput {
+    ) -> SchedulerSpawnAdmissionInput {
+        SchedulerSpawnAdmissionInput {
             project_root: project_root.to_path_buf(),
             host_project_roots: self
                 .project_contexts()
@@ -702,6 +726,13 @@ impl AppRuntime {
             && !config.suppress_execution_control
             && config.session_mode == gwt_agent::SessionMode::Normal
             && options.continuation.is_none()
+            // The owner refuses the launch of an Issues delivery itself and
+            // settles that delivery with the refusal as its reason. A refusal
+            // here would leave it starting until its deadline, as a timeout.
+            && options
+                .launch_feedback_context
+                .as_ref()
+                .is_none_or(|feedback| feedback.scheduler_delivery_id.is_none())
         {
             if let Some(number) = config.linked_issue_number {
                 // Pure display-side screening. Only the fixed owner may
@@ -741,6 +772,8 @@ impl AppRuntime {
             }
         }
         let AgentWindowSpawnOptions {
+            explicit_alongside,
+            launch_reservation_id,
             selected_agent_member_id,
             inherited_agent_name,
             workspace_resume_context,
@@ -748,7 +781,6 @@ impl AppRuntime {
             agent_kanban_target,
             continuation,
             prepared_monitor_admission,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         } = options;
         if continuation.is_some() {
@@ -760,34 +792,39 @@ impl AppRuntime {
             .is_some_and(|value| value == "1");
         let issue_number = launch_feedback_context
             .as_ref()
-            .and_then(|feedback| feedback.issue_monitor_issue_number);
+            .and_then(|feedback| feedback.scheduler_issue_number);
         let resume_context = if is_review {
             None
         } else {
             workspace_resume_context
         };
         let metadata = OwnerLaunchMetadata {
+            explicit_alongside,
+            launch_reservation_id,
             selected_agent_member_id,
             inherited_agent_name: inherited_agent_name.clone(),
             workspace_resume_context: resume_context.clone(),
             launch_feedback_context,
             manual_successor: ManualSuccessorChoice::from_intent(&config.execution_intent)?,
-            monitor_requested_tier,
             deliver_pending_autonomous_answer,
         };
         // Focus and layout are GUI projections. Admission, names, claims,
         // Session creation and the physical launch belong to the owner.
-        if issue_number.is_none() && metadata.manual_successor.is_none() {
-            if let Some(window_id) = self.live_agent_window_for_work(
-                tab_id,
-                config.branch.as_deref(),
-                config.working_dir.as_deref(),
-            ) {
-                return Ok(self.focus_existing_live_work_agent_events(&window_id));
-            }
-        }
+        // Mirror owner reuse before creating a placeholder. Explicit Add
+        // Agent starts a new session, but Board resumes focus the live pane.
         let inflight_key = inflight_launch_key(tab_id, &config);
         if issue_number.is_none() && metadata.manual_successor.is_none() {
+            let alongside = metadata.explicit_alongside
+                && config.session_mode == gwt_agent::SessionMode::Normal;
+            if !is_review && !alongside {
+                if let Some(window_id) = self.live_agent_window_for_work(
+                    tab_id,
+                    config.branch.as_deref(),
+                    config.working_dir.as_deref(),
+                ) {
+                    return Ok(self.focus_existing_live_work_agent_events(&window_id));
+                }
+            }
             if let Some((window_id, _)) = inflight_key
                 .as_deref()
                 .and_then(|key| self.inflight_launches.get(key))
@@ -852,11 +889,10 @@ impl AppRuntime {
         self.register_window(tab_id, &raw_id);
         let window_id = combined_window_id(tab_id, &raw_id);
         if is_review {
-            self.issue_monitor_review_dispatch_windows
+            self.scheduler_review_dispatch_windows
                 .insert(window_id.clone());
         } else {
-            self.issue_monitor_review_dispatch_windows
-                .remove(&window_id);
+            self.scheduler_review_dispatch_windows.remove(&window_id);
         }
         let generation = self
             .window_lifecycle_generations
@@ -870,12 +906,12 @@ impl AppRuntime {
         if let Some(feedback) = metadata.launch_feedback_context.as_ref() {
             self.pending_launch_feedback_contexts
                 .insert(window_id.clone(), feedback.clone());
-            if let Some(delivery_id) = feedback.issue_monitor_delivery_id.as_ref() {
+            if let Some(delivery_id) = feedback.scheduler_delivery_id.as_ref() {
                 // This cache tracks the local placeholder. The owner alone
                 // claims the canonical delivery and owns its physical launch.
-                self.issue_monitor_launch_deliveries.insert(
+                self.scheduler_launch_deliveries.insert(
                     delivery_id.clone(),
-                    super::IssueMonitorLaunchDeliveryState::Materializing {
+                    super::SchedulerLaunchDeliveryState::Materializing {
                         window_id: window_id.clone(),
                         started_at: std::time::Instant::now(),
                         accepted_owner: None,
@@ -941,7 +977,7 @@ impl AppRuntime {
         self.inflight_launches.insert(
             key.clone(),
             (
-                format!("permission-check:{operation_id}"),
+                permission_check_marker(&operation_id),
                 std::time::Instant::now(),
             ),
         );
@@ -1009,7 +1045,8 @@ impl AppRuntime {
             options,
             result,
         } = completion;
-        let marker = format!("permission-check:{operation_id}");
+        let marker = permission_check_marker(&operation_id);
+        let wizard_id = self.permission_check_wizards.remove(&marker);
         if !self
             .inflight_launches
             .get(&inflight_key)
@@ -1021,6 +1058,8 @@ impl AppRuntime {
         if !self.project_context_is_current(&context) {
             return Vec::new();
         }
+        let requested_agent_id = config.agent_id.command().to_string();
+        let execution_intent = config.execution_intent.clone();
         let result = result
             .and_then(|(identity, checked)| {
                 if checked.operation_id != operation_id
@@ -1041,7 +1080,7 @@ impl AppRuntime {
                 if let Some(record) = checked.record {
                     if !record.integrity_ok()
                         || Some(record.owner_number) != config.linked_issue_number
-                        || record.session_id != format!("permission-check:{operation_id}")
+                        || record.session_id != permission_check_marker(&operation_id)
                     {
                         return Err("Permission refusal identity changed; retry the launch".into());
                     }
@@ -1052,10 +1091,30 @@ impl AppRuntime {
             .and_then(|()| {
                 self.spawn_agent_window_with_options_inner(&context.tab_id, config, options, true)
             });
+        // The screen that asked is still open: the answer belongs there, with
+        // everything that was written and chosen.
+        if wizard_id.is_some()
+            && self
+                .launch_wizard_for(&context)
+                .map(|session| &session.wizard_id)
+                == wizard_id.as_ref()
+        {
+            let mut session = self
+                .take_launch_wizard(&context)
+                .expect("the visible launch wizard");
+            session.wizard.clear_launch_materialization_pending();
+            return self.settle_launch_wizard_agent_spawn(
+                session,
+                true,
+                &requested_agent_id,
+                &execution_intent,
+                result,
+            );
+        }
         result.unwrap_or_else(|message| {
             vec![OutboundEvent::project(
                 context.project_key,
-                gwt::BackendEvent::IssueMonitorToast {
+                gwt::BackendEvent::SchedulerToast {
                     host_notice: false,
                     level: "error".into(),
                     message,
@@ -1119,8 +1178,8 @@ impl AppRuntime {
         profile_config_path: PathBuf,
         agent_capability_issuer: Option<AgentCapabilityIssuer>,
         prepared_manual_launch_claim: Option<gwt_agent::SessionActiveLaunchHandshake>,
-        issue_monitor_trust_candidate: Option<IssueMonitorTrustCandidate>,
-        issue_monitor_launch: bool,
+        scheduler_trust_candidate: Option<SchedulerTrustCandidate>,
+        scheduler_launch: bool,
     ) {
         use gwt::project_runtime::launch::{AgentLaunchEvent, AgentLaunchInput};
         let event_proxy = proxy.clone();
@@ -1135,11 +1194,15 @@ impl AppRuntime {
                 profile_config_path,
                 agent_capability_issuer,
                 prepared_manual_launch_claim,
-                issue_monitor_trust_candidate,
-                issue_monitor_launch,
+                scheduler_trust_candidate,
+                scheduler_launch,
                 pm_restore_prior: None,
             },
             move |event| match event {
+                AgentLaunchEvent::Stage(stage) => event_proxy.send(UserEvent::LaunchProgress {
+                    window_id: event_window_id.clone(),
+                    message: stage.message().into(),
+                }),
                 AgentLaunchEvent::Progress { message } => {
                     event_proxy.send(UserEvent::LaunchProgress {
                         window_id: event_window_id.clone(),
@@ -1158,7 +1221,7 @@ impl AppRuntime {
                     issue_number,
                 } => event_proxy.send(UserEvent::Dispatch(vec![OutboundEvent::project(
                     project_key.clone(),
-                    gwt::protocol::BackendEvent::IssueMonitorToast {
+                    gwt::protocol::BackendEvent::SchedulerToast {
                         host_notice: false,
                         level,
                         message,
@@ -1205,6 +1268,7 @@ impl AppRuntime {
     pub(crate) fn close_work(
         &mut self,
         context: &super::ProjectContext,
+        client_id: &str,
         work_id: &str,
         close_kind: &str,
     ) -> Vec<OutboundEvent> {
@@ -1216,6 +1280,25 @@ impl AppRuntime {
         {
             return Vec::new();
         }
+        let reply = {
+            let (client_id, work_id) = (client_id.to_string(), work_id.clone());
+            let close_kind = close_kind.clone();
+            move |error: Option<&str>| {
+                OutboundEvent::reply(
+                    client_id.clone(),
+                    gwt::BackendEvent::WorkCloseResult {
+                        work_id: work_id.clone(),
+                        close_kind: close_kind.clone(),
+                        ok: error.is_none(),
+                        changed: None,
+                        retryable: error.is_some(),
+                        error: error
+                            .map(gwt::project_runtime::agent_dispatch::work_close_refusal_for_page),
+                    },
+                )
+            }
+        };
+        let refused = reply.clone();
         let context = context.clone();
         let supervisor = Arc::clone(&self.daemon_supervisor);
         let proxy = self.proxy.clone().for_project(context.clone());
@@ -1241,13 +1324,20 @@ impl AppRuntime {
                     })
                 });
             match result {
-                Ok(_) => proxy.send(UserEvent::ActiveWorkProjectionChanged {
-                    project_root: context.project_root,
-                }),
-                Err(error) => tracing::warn!(%error, "project owner declined native Work close"),
+                Ok(_) => {
+                    proxy.send(UserEvent::ActiveWorkProjectionChanged {
+                        project_root: context.project_root,
+                    });
+                    proxy.send(UserEvent::Dispatch(vec![reply(None)]));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "project owner declined native Work close");
+                    proxy.send(UserEvent::Dispatch(vec![reply(Some(&error))]));
+                }
             }
         }) {
             tracing::warn!(%error, "could not enqueue native Work close");
+            return vec![refused(Some(&error.to_string()))];
         }
         Vec::new()
     }
@@ -1404,13 +1494,13 @@ mod agent_schedule_admission_tests {
             {"host_id":gwt::process::current_hostname(),"agent_member_id":"b","issue_number":43,"reason":"queue_order"}
         ]}});
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        let original = issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap();
+        let original = scheduler_prefs_fence_digest(&path, Some(42)).unwrap();
         value["agent_issue_schedule"]["revision"] = serde_json::json!(2);
         value["agent_issue_schedule"]["reservations"][1]["agent_member_id"] =
             serde_json::json!("c");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         assert_eq!(
-            issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap(),
+            scheduler_prefs_fence_digest(&path, Some(42)).unwrap(),
             original,
             "other member's next Issue must not invalidate this admission"
         );
@@ -1418,7 +1508,7 @@ mod agent_schedule_admission_tests {
             serde_json::json!("b");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         assert_ne!(
-            issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap(),
+            scheduler_prefs_fence_digest(&path, Some(42)).unwrap(),
             original,
             "a prepared launch cannot silently change its selected member"
         );

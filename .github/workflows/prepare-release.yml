@@ -92,7 +92,9 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           set -euo pipefail
-          PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -1)
+          # Formal tags only: a release candidate tag (vX.Y.Z-rc.N) is not a
+          # release boundary (Issue #8213).
+          PREV_TAG=$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
           NEW_VERSION=$(python3 scripts/compute_release_version.py --bump "$BUMP")
           TAG_NAME="v${NEW_VERSION}"
           echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
@@ -121,6 +123,28 @@ jobs:
           else
             echo "No breaking markers in range."
           fi
+
+      # Issue #8213 (the release-flow spec): a formal release is the
+      # promotion of a release candidate. Refuse before any version file
+      # changes unless the newest published candidate covers develop, so the
+      # release ships the source that candidate was built from.
+      - name: Require a release candidate that covers develop
+        id: candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          RC_TAG=$(python3 scripts/release_candidate.py promotable --version "$NEW_VERSION")
+          STATE=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RC_TAG}" \
+            --jq '[.draft, .prerelease, (.assets | length)] | @tsv' || true)
+          read -r DRAFT PRERELEASE ASSETS <<<"${STATE:-missing missing 0}"
+          if [ "$DRAFT" != "false" ] || [ "$PRERELEASE" != "true" ] || [ "$ASSETS" -eq 0 ]; then
+            echo "::error::${RC_TAG} is not a published release candidate (draft=${DRAFT}, prerelease=${PRERELEASE}, assets=${ASSETS}). Wait for its Release run to finish, then run Prepare Release again." >&2
+            exit 1
+          fi
+          echo "tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Promoting ${RC_TAG} to v${NEW_VERSION}"
 
       - name: Guard against existing tag
         run: |
@@ -178,7 +202,9 @@ jobs:
           fi
           echo "Version files validated at ${EXPECTED}."
 
-      - name: Commit and push to develop
+      - name: Commit the version bump
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
         run: |
           set -euo pipefail
           TAG_NAME="${{ steps.version.outputs.tag_name }}"
@@ -187,24 +213,12 @@ jobs:
           git add Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "chore(release): ${TAG_NAME}"
           git pull --rebase origin develop
-          git push origin develop
+          # develop may have received merges since the candidate check above.
+          # The bump commit is HEAD; everything below it must still be covered.
+          python3 scripts/release_candidate.py promotable --version "$NEW_VERSION" --ref HEAD~1 >/dev/null
 
-      - name: Freeze release snapshot
-        id: snapshot
-        env:
-          TAG_NAME: ${{ steps.version.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          RELEASE_BRANCH="release/${TAG_NAME}"
-          # An empty expected ref makes this an atomic create-only push.
-          # Never advance a previous snapshot when develop keeps receiving PRs.
-          if ! git push --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin "HEAD:refs/heads/${RELEASE_BRANCH}"; then
-            echo "::error::Could not create ${RELEASE_BRANCH}. If its snapshot already exists, finish its Release PR instead of overwriting it." >&2
-            exit 1
-          fi
-          echo "branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "Frozen release: ${RELEASE_BRANCH} at $(git rev-parse HEAD)"
-
+      # Before anything is pushed: once the bump is on develop, a failure here
+      # leaves a version without its Release PR, and a second run is refused.
       - name: Render Release PR body
         id: body
         env:
@@ -216,6 +230,7 @@ jobs:
           BUMP: ${{ inputs.bump }}
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
           BREAKING_FILE: ${{ steps.version.outputs.breaking_file }}
+          RC_TAG: ${{ steps.candidate.outputs.tag }}
         run: |
           set -euo pipefail
           PREV_TAG="${{ steps.version.outputs.prev_tag }}"
@@ -237,7 +252,26 @@ jobs:
           python3 scripts/release_issue_refs.py --range "$RANGE" --format pr-body \
             --version "$TAG_NAME" --bump "$BUMP" --breaking-file "$BREAKING_FILE" > "$BODY_FILE"
           rm -f "$BREAKING_FILE"
+          printf '\n## Promoted from\n\n- %s\n' "$RC_TAG" >> "$BODY_FILE"
           echo "file=${BODY_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Freeze release snapshot
+        id: snapshot
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          RELEASE_BRANCH="release/${TAG_NAME}"
+          # The bump and its snapshot land together or not at all: a bump alone
+          # on develop is covered by no candidate, so no re-run could finish it.
+          # The empty expected ref only creates the snapshot. Never advance a
+          # previous one when develop keeps receiving PRs.
+          if ! git push --atomic --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin HEAD:refs/heads/develop "HEAD:refs/heads/${RELEASE_BRANCH}"; then
+            echo "::error::Could not push the bump to develop together with ${RELEASE_BRANCH}; neither ref changed. If its snapshot already exists, finish its Release PR instead of overwriting it. Otherwise run Prepare Release again." >&2
+            exit 1
+          fi
+          echo "branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Frozen release: ${RELEASE_BRANCH} at $(git rev-parse HEAD)"
 
       - name: Create or update Release PR
         env:
@@ -245,6 +279,7 @@ jobs:
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
           BODY_FILE: ${{ steps.body.outputs.file }}
           RELEASE_BRANCH: ${{ steps.snapshot.outputs.branch }}
+          RC_TAG: ${{ steps.candidate.outputs.tag }}
         run: |
           set -euo pipefail
 
@@ -253,7 +288,9 @@ jobs:
             gh pr edit "$EXISTING" --title "chore(release): ${TAG_NAME}" --add-label release --body-file "$BODY_FILE"
             PR_URL=$(gh pr view "$EXISTING" --json url -q '.url')
           else
-            PR_URL=$(gh pr create --base main --head "$RELEASE_BRANCH" --title "chore(release): ${TAG_NAME}" --label release --body-file "$BODY_FILE")
+            # Draft: auto-merge.yml arms a Ready PR, and merging this one
+            # publishes a formal release. The owner approves by marking it Ready.
+            PR_URL=$(gh pr create --draft --base main --head "$RELEASE_BRANCH" --title "chore(release): ${TAG_NAME}" --label release --body-file "$BODY_FILE")
           fi
           rm -f "$BODY_FILE"
 
@@ -262,6 +299,7 @@ jobs:
             echo "## Prepare Release"
             echo ""
             echo "- Version: ${TAG_NAME}"
+            echo "- Promoted from: ${RC_TAG}"
             echo "- Frozen head: ${RELEASE_BRANCH}"
             echo "- Release PR: ${PR_URL}"
             echo ""

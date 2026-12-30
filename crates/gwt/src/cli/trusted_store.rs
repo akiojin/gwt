@@ -18,9 +18,12 @@
 //! (T-181), legacy import (T-182), cross-worktree conflict surfacing.
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -46,6 +49,18 @@ pub fn trusted_dir_for_worktree(worktree: &Path) -> Option<PathBuf> {
     ))
 }
 
+/// [`trusted_dir_for_worktree`] for a path [`canonical_worktree`] returned,
+/// so the caller's resolution is not repeated.
+pub(crate) fn trusted_dir_for_canonical_worktree(canonical: &Path) -> Option<PathBuf> {
+    let repo_hash = gwt_core::repo_hash::detect_repo_hash(canonical)?;
+    Some(
+        gwt_core::paths::gwt_projects_dir()
+            .join(repo_hash.as_str())
+            .join("trusted")
+            .join(canonical_worktree_key(canonical)),
+    )
+}
+
 /// [`trusted_dir_for_worktree`] for a caller that already holds the hash
 /// [`gwt_core::repo_hash::detect_repo_hash`] returns for `worktree`, so the
 /// repository identity is not resolved again.
@@ -60,6 +75,102 @@ pub fn trusted_dir_for_worktree_with_repo_hash(
         .join(worktree_key(worktree))
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANONICAL_WORKTREE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Filesystem resolutions of a worktree path performed by this thread.
+#[cfg(test)]
+pub(crate) fn canonical_worktree_resolutions() -> usize {
+    CANONICAL_WORKTREE_RESOLUTIONS.with(std::cell::Cell::get)
+}
+
+/// Worktree paths resolved by one projection build (Issue #8121). Every
+/// reader of one diagnosis asks for the same worktree, and a build diagnoses
+/// many rows per worktree. Dropped with the build: a later build, and every
+/// read outside a build, resolves the path itself.
+#[derive(Default)]
+pub(crate) struct CanonicalWorktreeMemo(RefCell<HashMap<PathBuf, Result<PathBuf, ResolveFailure>>>);
+
+struct ResolveFailure {
+    kind: ErrorKind,
+    os_code: Option<i32>,
+    message: String,
+}
+
+impl ResolveFailure {
+    fn error(&self) -> io::Error {
+        match self.os_code {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::new(self.kind, self.message.clone()),
+        }
+    }
+}
+
+thread_local! {
+    static CANONICAL_WORKTREES: RefCell<Option<Rc<CanonicalWorktreeMemo>>> =
+        const { RefCell::new(None) };
+}
+
+/// Restores the previously shared memo when dropped.
+pub(crate) struct SharedCanonicalWorktrees(Option<Rc<CanonicalWorktreeMemo>>);
+
+impl Drop for SharedCanonicalWorktrees {
+    fn drop(&mut self) {
+        CANONICAL_WORKTREES.replace(self.0.take());
+    }
+}
+
+/// Lets [`canonical_worktree`] answer from `memo` on this thread until the
+/// returned guard is dropped.
+pub(crate) fn share_canonical_worktrees(
+    memo: &Rc<CanonicalWorktreeMemo>,
+) -> SharedCanonicalWorktrees {
+    SharedCanonicalWorktrees(CANONICAL_WORKTREES.replace(Some(Rc::clone(memo))))
+}
+
+/// Canonical form of a worktree path.
+pub(crate) fn canonical_worktree(worktree: &Path) -> io::Result<PathBuf> {
+    let Some(memo) = CANONICAL_WORKTREES.with_borrow(Clone::clone) else {
+        return resolve_worktree(worktree);
+    };
+    if let Some(resolved) = memo.0.borrow().get(worktree) {
+        return match resolved {
+            Ok(canonical) => Ok(canonical.clone()),
+            Err(failure) => Err(failure.error()),
+        };
+    }
+    let resolved = resolve_worktree(worktree);
+    let mut resolutions = memo.0.borrow_mut();
+    match &resolved {
+        Ok(canonical) => {
+            // A canonical path resolves to itself.
+            if canonical != worktree {
+                resolutions.insert(canonical.clone(), Ok(canonical.clone()));
+            }
+            resolutions.insert(worktree.to_path_buf(), Ok(canonical.clone()));
+        }
+        Err(error) => {
+            resolutions.insert(
+                worktree.to_path_buf(),
+                Err(ResolveFailure {
+                    kind: error.kind(),
+                    os_code: error.raw_os_error(),
+                    message: error.to_string(),
+                }),
+            );
+        }
+    }
+    resolved
+}
+
+fn resolve_worktree(worktree: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    CANONICAL_WORKTREE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+    dunce::canonicalize(worktree)
+}
+
 /// Stable key for one worktree: sha256 of the canonicalized, normalized
 /// absolute path (backslashes unified, lowercased — Windows paths reach the
 /// writers and readers in different spellings, and the key must not fork).
@@ -67,7 +178,11 @@ pub fn trusted_dir_for_worktree_with_repo_hash(
 /// key stays identical when canonicalization later fails (e.g. reading the
 /// record of an already-deleted ephemeral worktree, T-175).
 fn worktree_key(worktree: &Path) -> String {
-    let canonical = dunce::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let canonical = canonical_worktree(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    canonical_worktree_key(&canonical)
+}
+
+fn canonical_worktree_key(canonical: &Path) -> String {
     let normalized = canonical
         .to_string_lossy()
         .replace('\\', "/")
@@ -248,6 +363,12 @@ const WORKTREE_MARKER_FILE: &str = "worktree-path.txt";
 /// accumulate forever.
 const GC_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// The worktree path recorded for a trusted directory, if any.
+pub(crate) fn recorded_worktree(trusted_dir: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(read_from_resolved_dir(trusted_dir, WORKTREE_MARKER_FILE)?
+        .map(|recorded| PathBuf::from(recorded.trim())))
+}
+
 fn stamp_worktree_marker(trusted_dir: &Path, worktree: &Path) {
     let marker = trusted_dir.join(WORKTREE_MARKER_FILE);
     if marker.exists() {
@@ -263,8 +384,9 @@ fn stamp_worktree_marker(trusted_dir: &Path, worktree: &Path) {
 
 /// T-181 core: best-effort GC of sibling trusted directories whose recorded
 /// worktree no longer exists and whose newest file is older than the
-/// retention window. Marker-less directories (pre-T-181) are left alone —
-/// GC never guesses. Runs from launch materialization; failures only warn.
+/// retention window. A registered worktree on a detached volume is only out of
+/// reach. Marker-less directories (pre-T-181) are left alone — GC never
+/// guesses. Runs from launch materialization; failures only warn.
 pub fn gc_best_effort(current_worktree: &Path) {
     gc_with_retention(current_worktree, GC_RETENTION);
 }
@@ -288,7 +410,10 @@ fn gc_with_retention(current_worktree: &Path, retention: Duration) {
         let Ok(recorded) = fs::read_to_string(&marker) else {
             continue;
         };
-        if Path::new(recorded.trim()).exists() {
+        let recorded = Path::new(recorded.trim());
+        if recorded.exists()
+            || gwt_core::repo_hash::linked_worktree_is_offline(current_worktree, recorded)
+        {
             continue;
         }
         if newest_modification_age(&dir).is_none_or(|age| age < retention) {
@@ -321,6 +446,9 @@ fn newest_modification_age(dir: &Path) -> Option<Duration> {
 /// short enough that a stuck holder surfaces as an explicit retry error
 /// instead of a hang.
 const WRITE_LEASE_WAIT: Duration = Duration::from_secs(2);
+/// Opens every refusal of an owner lease that another gwt writer holds.
+pub(crate) const OWNER_WRITE_LEASE_HELD: &str =
+    "owner write lease is held by another gwt writer for this worktree";
 const WRITE_LEASE_POLL: Duration = Duration::from_millis(25);
 
 #[cfg(test)]
@@ -416,9 +544,11 @@ pub(crate) fn with_write_lease_for_resolved_dir_wait<T>(
                 if now >= deadline {
                     return Err(io::Error::new(
                         ErrorKind::WouldBlock,
-                        "owner write lease is held by another gwt writer for this worktree — \
-                         retry the operation after the concurrent write settles (T-149; \
-                         last-writer-wins interleaving is refused)",
+                        format!(
+                            "{OWNER_WRITE_LEASE_HELD} — \
+                             retry the operation after the concurrent write settles (T-149; \
+                             last-writer-wins interleaving is refused)"
+                        ),
                     ));
                 }
                 std::thread::sleep(WRITE_LEASE_POLL.min(deadline.saturating_duration_since(now)));
@@ -513,7 +643,6 @@ pub(crate) fn init_cargo_repo_with_origin(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::test_support::ScopedEnvVar;
 
     // T-149: two concurrent writers serialize — the second waits for the
     // first and both complete, in order.
@@ -561,7 +690,9 @@ mod tests {
         let holder = std::thread::spawn(move || {
             with_write_lease(&worktree_a, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                // The test thread decides when this ends: it sends the release
+                // or drops the sender when it fails.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
@@ -608,6 +739,38 @@ mod tests {
         assert_ne!(quarantined.destination, collision);
     }
 
+    #[test]
+    fn gc_keeps_the_records_of_a_worktree_on_a_detached_volume() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(root.path()).unwrap();
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        let volume = root.join("volume");
+        let worktree = volume.join("linked");
+        gwt_git::WorktreeManager::new(&repo)
+            .create_detached("HEAD", &worktree)
+            .unwrap();
+        let mirror = worktree.join("execution-control.json");
+        write_with_mirror(&worktree, "execution-control.json", &mirror, b"{}").unwrap();
+        let records = trusted_dir_for_worktree(&worktree).unwrap();
+
+        let detached = root.join("detached");
+        fs::rename(&volume, &detached).unwrap();
+        gc_with_retention(&repo, Duration::ZERO);
+        assert!(records.exists(), "the worktree is only out of reach");
+
+        fs::rename(&detached, &volume).unwrap();
+        fs::remove_dir_all(&worktree).unwrap();
+        gc_with_retention(&repo, Duration::ZERO);
+        assert!(!records.exists(), "a deleted worktree's records expire");
+    }
+
     // T-181: GC removes orphaned sibling entries (marker points at a gone
     // worktree, files older than retention) and keeps live and marker-less
     // ones.
@@ -617,8 +780,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
         write(dir.path(), "own.json", b"{}").unwrap();
@@ -690,8 +852,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(dir.path());
 

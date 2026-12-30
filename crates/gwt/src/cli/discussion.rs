@@ -5,7 +5,7 @@ use std::{
 };
 
 use gwt_core::timestamp::{parse_utc_date, UtcTimestamp};
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use super::{CliEnv, CliParseError};
 
@@ -159,7 +159,7 @@ pub fn run<E: CliEnv>(
             // Issue #3465: stamp the owning session at the edge so the
             // project-scoped discussion log stays shareable while the Stop
             // gate can tell whose discussion an entry is.
-            let origin_session = std::env::var(gwt_agent::GWT_SESSION_ID_ENV)
+            let origin_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
                 .ok()
                 .map(|id| id.trim().to_string())
                 .filter(|id| !id.is_empty());
@@ -197,11 +197,14 @@ fn update_discussion_entry(
         let date = update
             .date
             .clone()
+            .or_else(|| {
+                crate::discussion_resume::open_entry_date(&content, &update.title, origin_session)
+            })
             .unwrap_or_else(|| UtcTimestamp::now().local_datetime().date().to_string());
         let heading = format!("## {date} — {}", update.title);
         let entry = format_discussion_entry(&date, update, origin_session);
         content = replace_or_append_section(&content, &heading, &entry);
-        fs::write(&path, content)
+        crate::discussion_resume::write_discussions(&path, &content)
     })?;
     Ok(path)
 }
@@ -210,7 +213,7 @@ fn ensure_discussions_file(path: &Path) -> std::io::Result<()> {
     if path.exists() {
         return Ok(());
     }
-    fs::write(path, DEFAULT_DISCUSSIONS_HEADER)
+    crate::discussion_resume::write_discussions(path, DEFAULT_DISCUSSIONS_HEADER)
 }
 
 fn format_discussion_entry(
@@ -228,16 +231,17 @@ fn format_discussion_entry(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let origin_session = origin_session
-        .map(|id| {
-            format!(
-                "{field}: {id}\n",
-                field = crate::discussion_resume::ORIGIN_SESSION_FIELD
-            )
-        })
-        .unwrap_or_default();
+    let stamp =
+        |field: &str, id: Option<&str>| id.map(|id| format!("{field}: {id}\n")).unwrap_or_default();
+    let origin = stamp(
+        crate::discussion_resume::ORIGIN_SESSION_FIELD,
+        origin_session,
+    ) + &stamp(
+        crate::discussion_resume::ORIGIN_CONVERSATION_FIELD,
+        gwt_agent::ambient_conversation_id().as_deref(),
+    );
     format!(
-        "## {date} — {title}\n\nStatus: {status}\n{origin_session}Topics: {topics}\nRelated SPECs: {related_specs}\nRelated Works: {related_works}\nPromoted To: {promoted_to}\n\nSummary:\n{summary}\n\nDecisions:\n{decisions}\n\nOpen Questions:\n{open_questions}\n\nNext:\n{next}\n",
+        "## {date} — {title}\n\nStatus: {status}\n{origin}Topics: {topics}\nRelated SPECs: {related_specs}\nRelated Works: {related_works}\nPromoted To: {promoted_to}\n\nSummary:\n{summary}\n\nDecisions:\n{decisions}\n\nOpen Questions:\n{open_questions}\n\nNext:\n{next}\n",
         title = update.title,
         status = update.status,
         topics = update.topics.join(", "),
@@ -393,7 +397,7 @@ fn proposal_identity(text: &str) -> Option<(String, &str)> {
 }
 
 fn io_as_spec_error(err: std::io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 #[cfg(test)]
@@ -447,6 +451,61 @@ mod tests {
             pending.next_question.as_deref(),
             Some("Keep this proposal while refreshing the summary?")
         );
+    }
+
+    /// FR-107: finishing a discussion on a later day closes the entry that is
+    /// still open instead of leaving it to hold the session at Stop.
+    #[test]
+    fn an_update_without_a_date_continues_this_sessions_open_entry() {
+        let repo = tempfile::tempdir().expect("repo");
+        let _home = ScopedGwtHome::set(repo.path().join("gwt-home"));
+        let update = |date: Option<&str>, status: &str, session: &str| {
+            let command = DiscussionUpdateCommand {
+                date: date.map(str::to_string),
+                status: status.to_string(),
+                ..update_command("Summary")
+            };
+            let path = update_discussion_entry(repo.path(), &command, Some(session)).unwrap();
+            fs::read_to_string(path).unwrap()
+        };
+        let entries = |content: &str| {
+            content
+                .lines()
+                .filter(|line| line.ends_with("Proposal survival across updates"))
+                .count()
+        };
+        let open = update(Some("2026-09-16"), "active", "session-a");
+        let title = "Proposal survival across updates";
+        let continued =
+            |session| crate::discussion_resume::open_entry_date(&open, title, Some(session));
+        assert_eq!(continued("session-a").as_deref(), Some("2026-09-16"));
+        assert_eq!(continued("session-b"), None, "another session's entry");
+
+        let closed = update(None, "completed", "session-a");
+        assert_eq!(entries(&closed), 1);
+        assert!(closed.contains(
+            "## 2026-09-16 — Proposal survival across updates\n\nStatus: completed\nOrigin Session: session-a\n"
+        ));
+
+        let next = update(None, "active", "session-a");
+        assert_eq!(entries(&next), 2, "a closed entry is not reopened");
+    }
+
+    /// A crash while writing must leave either the old log or the new one, so
+    /// the log is replaced rather than rewritten in place.
+    #[test]
+    fn an_update_replaces_the_shared_log_instead_of_rewriting_it() {
+        let repo = tempfile::tempdir().expect("repo");
+        let _home = ScopedGwtHome::set(repo.path().join("gwt-home"));
+        let path = update_discussion_entry(repo.path(), &update_command("First"), None).unwrap();
+        let before = fs::read_to_string(&path).unwrap();
+        let previous = repo.path().join("previous.md");
+        fs::hard_link(&path, &previous).unwrap();
+
+        update_discussion_entry(repo.path(), &update_command("Second"), None).unwrap();
+
+        assert_eq!(fs::read_to_string(&previous).unwrap(), before);
+        assert_ne!(fs::read_to_string(&path).unwrap(), before);
     }
 
     const RESENT_SUMMARY: &str = "Width slice

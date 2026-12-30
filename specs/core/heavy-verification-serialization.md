@@ -2,13 +2,14 @@
 id: heavy-verification-serialization
 title: 重量級検証の直列化 — ホスト単位 verification lease と push 移譲による偽 FAIL・ポーリング浪費の根絶
 area: core
-version: 1
-revision: 1
+version: 6
+revision: 2
 status: current
 depends_on:
   - semantic-search-infrastructure
 issues:
   - 3576
+  - 8687
 supersedes_issues:
   - 3576
 ---
@@ -36,8 +37,9 @@ supersedes_issues:
 
 ## 対象外
 
-- 2026-09-12 PM 裁定の対象外: 並列枠増加、CPU 利用率による自動解放、TTL 短縮、別 lease store、PM queue 上書き、runner 自身の中断 record void 化
+- 2026-09-12 PM 裁定の対象外: 並列枠増加、CPU 利用率による自動解放、TTL 短縮、別 lease store、PM queue 上書き、runner 自身の中断 record void 化。従来 Phase 2/3 残件をすべて完了したとは扱わない。今回の復旧は Work 状態を手編集しない
 - #4666 の対象外: 強制中断、排他並列化、予約/FIFO の変更、新 ETA 推定器、GUI
+- #4789 の対象外: #4867 の holder 操作権限は別配送とする
 - #4901 の対象外: 新 store、PM 停止操作、TTL/FIFO 変更、GUI
 - #4823 の対象外: 新 scheduler、Light limiter、部分 matrix resume、GUI
 - #4953 の対象外: lease/FIFO・plan hash・trivial admission・UI
@@ -60,8 +62,8 @@ supersedes_issues:
 
 - US-1（重量級検証の排他取得）: エージェントが重量級検証を開始しようとすると、ホスト単位の lease を取得する。他が保持していれば待機列に入り、取得できるまで開始しない
 - US-2（完了シグナルの一意化）: lease の解放は明示的な解放操作のみで起き、PID の消滅や pane の見た目では起きない
-- US-3（違反の検出と可視化）: lease を持たずに重量級コマンドを起動した場合、検出して当該 agent と PM に通知する
-- US-4（PM 主導の順序制御）: PM は待機列の順序を明示的に並べ替えられる
+- US-3（違反の検出と可視化。廃止済み：2026-09-12 の PM 裁定で範囲の外）: lease を持たずに重量級コマンドを起動した場合、検出して当該 agent と PM に通知する
+- US-4（PM 主導の順序制御。廃止済み：2026-09-12 の PM 裁定で範囲の外）: PM は待機列の順序を明示的に並べ替えられる
 
 具体的な受け入れシナリオは受け入れ基準 AC-001〜AC-009 のとおり。なお 2026-09-12 PM 裁定により、排他の実効範囲は canonical verification の実行時間に限定される（FR-C1〜FR-C5）。
 
@@ -70,10 +72,10 @@ supersedes_issues:
 ### 基底（2026-08-14）
 
 - **FR-001**（原典 FR-1）: ホスト単位（プロジェクト単位ではない）の verification lease を提供する。共有資源は CPU であり、リポジトリ境界では守れない
-- **FR-002**（原典 FR-2）: lease は TTL を持ち、保持者は延長できる。既定 TTL は 45 分（PM 運用実績値）
+- **FR-002**（原典 FR-2）: lease は TTL を持ち、保持者は延長できる。既定 TTL は 45 分（PM 運用実績値）（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。手で枠を取って延長する形と TTL は使わない。削除せず明記して残す）
 - **FR-002b**（原典 FR-2b）: lease は既存 `IndexCoordinator` の heavy lease を基盤とし、lock order（target job → heavy）を崩さない
 - **FR-003**（原典 FR-3）: 解放時、待機列の先頭に push 通知を送る。待機 agent は heavy runner を監視しない
-- **FR-004**（原典 FR-4）: 重量級コマンドの検出は既知パターン（`cargo test --all-features` / `cargo llvm-cov` / headed Playwright / `verify.run`）で行う
+- **FR-004**（原典 FR-4）: 重量級コマンドの検出は既知パターン（`cargo test --all-features` / `cargo llvm-cov` / headed Playwright / `verify.run`）で行う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。重量級コマンドの検出と違反の知らせは範囲の外とした。削除せず明記して残す）
 - **FR-005**（原典 FR-5）: lease の取得・解放・失効・違反はイベントとして記録し、`verify.run` の record に lease ID を紐付ける
 - **FR-006**（原典 FR-6）: 外部要因（PM の kill、ハーネス再起動）で中断された検証記録は「無効」として区別でき、FAIL として集計されない
 - **FR-007**（原典 FR-7）: pre-push hook など gwt 自身が起動する重量級検証も lease 対象に含める（PM の違反実例より）
@@ -98,7 +100,7 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
   - AC3 補足（原典）: 同じ daemon の別 light verification を renew 根拠に含めない。既存 spawn 結果の PID を command scope 中だけ共有し、終了時に RAII で clear する。観測中に対象 PID が変わった場合も renew しない。新 daemon protocol は不要
 - **FR-009**（Issue #4789、転記時に付番）: 実コマンドの開始前に同じ session/owner/HEAD/lease に束縛された未完了 record を正式 store に保存する。実行中・中断は旧 PASS を再利用できず、quarantine/adjudication で完了扱いにできない
 - **FR-010**（Issue #4789、転記時に付番）: 本体 SIGTERM/SIGKILL により最終結果が保存されない場合、本体外の EOF 観測で同じ record_id の未完了記録だけを中断へ確定する。正確な信号番号が観測不能なら unknown とし推測しない。完了済み／後続 run の記録を上書きしない
-- **FR-011**（Issue #4789、転記時に付番）: `.gwt/tmp/verify-run.json` は表示用ミラーとし、既存 `.gwt/skill-state/verification-run.json` および machine-local trusted copy が示す record を原子的に出力する。agent の stdout リダイレクトは証跡の正本にしない
+- **FR-011**（Issue #4789、転記時に付番）: `.gwt/tmp/verify-run.json` は本 Issue で追加する表示用ミラーとし、既存 `.gwt/skill-state/verification-run.json` および machine-local trusted copy が示す record を原子的に出力する。agent の stdout リダイレクトは証跡の正本にしない
 - **FR-012**（Issue #4789、転記時に付番）: execution.status 相当の evidence 診断で未実行・実行中・中断を区別し、中断をテスト FAIL と混同しない
 - **FR-013**（Issue #4789、転記時に付番）: AC-2 の orphan lease release reason は既存の仕組みをそのまま使う。lease の TTL・poll・batch・scheduler は変更しない
 - **FR-014**（Issue #4789、転記時に付番）: Agent guidance は共有名や pattern による kill を禁止し、自ら起動した正確な PID の指定を要求する
@@ -116,34 +118,38 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
   - AC-3 review follow-up（PM ruling 2026-10-03 22:40Z、原典）: libtest は positional filters を OR で結合する。空 filter は全テストに一致するため、空でない Cargo 側または libtest 側 filter が併記されていても順序を問わず command を Heavy に保つ。空の Cargo 側 filters と未知の libtest 引数は fail closed。`--skip` 等の option 値は正のテスト filter ではない。空でない bounded filters は既存 Light policy を維持し、テスト inventory discovery や nextest filterset DSL は追加しない。回帰は `crates/gwt/src/cli/verification_lease.rs` に置く
 - **FR-015**（Issue #4953、転記時に付番）: 登録済み plan と現在の session / owner・execution binding / source fingerprint が不一致なら、host lease 待機前および caller runner の command 開始前に種類別診断と verify.plan 再登録の案内で拒否する。plan 無しの検証は従来どおり許可する。実行中変更に対する既存の最終証跡検査は維持する
 - **FR-016**（Issue #4969、転記時に付番）: expired snapshot を読んだ sweep が、その後正常 publish された live 予約を削除する経路を塞ぐ。durable 予約の更新と期限切れ check/delete を同じ短い kernel lock で同期し、stale snapshot を削除許可に使わない。予約 TTL/優先度/host heavy lease/holder reclaim/GUI は変えない。Windows probe 競合を含む実プロセス境界、実 1500s holder-busy deferral 後の新プロセス再提出、単一 verify.run 待機中の arrival 不変、実 queue と next_turn_reserved/queue_position 一致を回帰で固定する（owner は #4969、typed registration read と admission 予算内 retry の配送は #4823）
-- **FR-017**（Issue #4982、転記時に付番）: host admission が deferred を返した場合、実行済み matrix の復元（#4317）が bypass される経路で、非 Windows の gwt checkout では既存 worktree target guard を解放する前に operational gwtd artifact を復元する。要求 matrix 自体に cargo test が含まれなくても、以前の test が guard 付き artifact を残していれば復元は適用される。deferred 診断は restored、failed（command と bounded output）、skipped の status を持つ。復元は要求 matrix を実行せず、passing evidence を作らず、host lease 粒度/FIFO を変えず、test gh guard を無効化しない。他プロジェクトは影響を受けない。同一 worktree の Joined contention では FR-C2 の直列化を保ち、他 verifier の artifact は復元せず ownership skip を明示診断する（PM ruling a1d83086）。deferred 復元は checkout target directory を固定し target/Git overrides を除去する。既存 bounded 予約 TTL は返却前に refresh するが、TTL 満了後の無期限 FIFO 保持は約束しない
+- **FR-017**（Issue #4982、転記時に付番）: Direct owner: #4982. The existing #4317 restoration covers executed matrices but is bypassed when host admission returns deferred. On a non-Windows gwt checkout, a host-busy deferred invocation restores the operational gwtd artifact while retaining the existing worktree target guard, before releasing that guard. Recovery also applies when the requested matrix itself does not contain cargo test, because an earlier test may have left a guarded artifact. The deferred diagnostic carries restored, failed (command and bounded output), or skipped status. Recovery does not execute the requested matrix, create passing verification evidence, alter host lease granularity/FIFO, or disable the test gh guard. Other projects remain unaffected. Same-worktree Joined contention preserves FR-C2 serialization: it does not restore another verifier's artifact and explicitly diagnoses the ownership skip; the owning run retains responsibility for its existing completion-time restoration (PM ruling a1d83086-926e-48c5-ad83-fa1a233dcae3). Deferred recovery fixes the checkout target directory and scrubs target/Git overrides. The existing bounded reservation TTL is refreshed before returning; this does not promise unbounded FIFO retention after TTL expiry.
 - **FR-018**（Issue #4970、転記時に付番）: Windows の canonical verifier は、検証コマンド開始前に自身の Cargo artifact path を解放しなければならない（command 選択・host admission・process exit 契約は変えない）。SHA256 で byte-identical を検証した copy を使い、実行中 image を同一 volume 上の target 外へ移す。watchdog も fixed image を使う。artifact の復元は並行 build を上書きしない。trusted verification record は driver の original/fixed paths、SHA256、埋め込み build commit を束縛する。異なる HEAD で build された driver は gwt source checkout の検証を拒否され、無関係プロジェクトは自らの HEAD を保つ。非 Windows 実行と legacy record hash は互換を維持する。agent 手順に手動 executable-copy の workaround を要求しない
 - **FR-019**（Issue #5035、転記時に付番）: 厳密に同一の admission-deferred record についてのみ FR-4823-4 / AC-036 を supersede する。failed、interrupted、crashed、legacy/hashless、入力変更済みの run は fresh に開始する。owner、session、exact plan content hash、source fingerprint、execution authority、要求 command matrix 全体、headed nominations がすべて一致しなければならない。stale な登録 plan は #4953 の再登録が引き続き必要。canonical verify.run は成功済み Heavy command を繰り返さず未実行分を継続する。未完了の Light command を先に実行し、残 Heavy の相対順序と最終 artifact 復元を保つ。部分証拠は incomplete/non-PASS のまま。trusted predecessor snapshots と integrity-covered links は command admission、headed/nextest evidence、元の計測開始時刻を保持する。Completion/Ready は完全な計測済み matrix と既存 headed gates を要求する
-- **FR-020**（Issue #5103、転記時に付番）: canonical admission と trusted interruption 契約を `verify.cancel` で拡張する。各 submitted attempt は最初の admission wait の前に session、execution authority、worktree に束縛された不変 identity を受ける。cancel はこの identity を検査し、意図的中断を記録し、その attempt の durable reservation だけを即時除去する。foreign attempt は明示的に拒否する。matrix を再提出せず状態を検査でき、cancel 後に同じ full matrix で新しい attempt を開始できる。pre-admission attempt control record は既存 verification evidence とは別であり、first-command deferral は predecessor evidence を保持する。認証済み watchdog は waiting 中の attempt も対象とし、死んだ runner は生存を要求されず cancel できる。意図的 cancel は外部終了 retry budget を消費しない。cancel 済み attempt は PASS を publish できず予約を再作成できない。完了・中断した reservation head は一致する attempt/job completion state で TTL 前に除去する。通常の admission-deferred 予約は FIFO 位置と TTL を保持し、`Failed("host admission deferred")` は終了した claimant として扱わない。runtime は holder 不在の queue delay と実 holder conflict を区別し、head に resident claimant がいるかを公開する。これらの規則は departed head が他プロジェクトのものでも適用される
-- **FR-021**（Issue #5085、転記時に付番）: 通常の admission deferral は成功した control-flow 応答（`ok:true`、`exit_code:0`、`status:deferred`）であり、command/test failure は `status:failed`、execution/transport または operation failure は `status:error` とする。deferral は PASS の証拠ではなく verification obligations を決済しない。既存の部分 non-PASS 証拠、full-matrix continuation、artifact recovery、cancellation fencing は引き続き必須。応答は typed recovery facts（`next_turn_reserved`、`queue_position`、`waited_secs`、`budget_secs`、`cleanup_secs`、`elapsed_secs`、`retry_after_secs`、`reason`、`recovery`）を公開する。不明な予約/queue facts は false ではなく null とする。実 error は原因と recovery action を報告し、通常 deferral は汎用の Unexpected API 診断を使わない。admission budget は各 Heavy command の協調待機を縛るもので CLI 全体の返却時間ではない。必須 holder diagnostics、guarded artifact restoration（#4982）、reservation refresh は deadline 後も完了してよい。その時間は cleanup として別に報告し、hard な全体 deadline のために recovery を弱めない
+- **FR-020**（Issue #5103、転記時に付番）: Direct owner: #5103. Extend the existing canonical admission and trusted interruption contract with `verify.cancel`. Each submitted attempt receives an immutable identity bound to session, execution authority, and worktree before its first admission wait. Cancellation checks this identity, records an intentional interruption, and immediately removes only that attempt's durable reservation. Foreign attempts are refused explicitly. The state can be inspected without resubmitting the matrix, and the same full matrix can start a new attempt after cancellation. A pre-admission attempt control record is separate from the existing verification evidence: a first-command deferral still preserves predecessor evidence. An authenticated watchdog covers waiting as well as executing attempts, and a dead runner can be canceled without requiring it to remain alive. Intentional cancellation does not consume the external termination retry budget. A canceled attempt cannot publish PASS or recreate its reservation; existing command connection/process ownership confines subprocess cleanup to that attempt. Completed or interrupted reservation heads are removed using matching attempt/job completion state before TTL. Normal admission-deferred reservations retain their FIFO position and TTL; `Failed("host admission deferred")` is not treated as a terminated claimant. The runtime distinguishes an absent-holder queue delay from a real holder conflict and exposes whether the head has a resident claimant. These rules also apply when the departed head belongs to another project.
+- **FR-021**（Issue #5085、転記時に付番）: Direct owner: #5085. Normal admission deferral is a successful control-flow response (`ok:true`, `exit_code:0`, `status:deferred`), while command/test failure is `status:failed` and execution/transport or operation failure is `status:error`. A deferral is never PASS evidence and does not settle verification obligations. Existing partial non-PASS evidence, full-matrix continuation, artifact recovery, and cancellation fencing remain required. The response exposes typed recovery facts: `next_turn_reserved`, `queue_position`, `waited_secs`, `budget_secs`, `cleanup_secs`, `elapsed_secs`, `retry_after_secs`, `reason`, and `recovery`. Unknown reservation/queue facts are null rather than false. Real errors report the cause and recovery action; normal deferral does not use the generic Unexpected API diagnostic. The admission budget bounds cooperative waiting for each Heavy command, not total CLI return time. Required holder diagnostics, guarded artifact restoration (#4982), and reservation refresh may finish after the deadline. Report their time separately as cleanup; do not weaken recovery to enforce a hard overall deadline. The original 1564s/1500s observation alone cannot establish how all 64 excess seconds were spent.
+- **FR-022**（Issue #4823、転記時に付番）: 本節は FR-4196 の all-features 分類と matrix 単位取得、deferred 記録なしの記述に優先する
 - **FR-4496-1**（Issue #4496）: 待機診断と verify.lease.status は、既存 host-wide verification coordinator の現状態を CPU 計測後にも再確認する。計測した lease と現 holder が一致する場合だけ activity を付け、解放・交代時の古い CPU/停止診断を表示しない。現行の共通 store、kernel lock と pool/FIFO 契約は維持する
 - **FR-7360-1**（Issue #7360）: 入場待ちが期限に達して復元処理に移った試行を `verify.status` で確認すると、既存の `running` と理由で期限後の処理を判別できる。復元完了後は既存の `deferred` 応答に遷移する。入場予算、artifact lock、FIFO 予約、キャンセルと再開通知の契約を維持する
+- **FR-8687-1**（Issue #8687）: pre-push hook は、追跡外のディレクトリ（`target/`・`node_modules/` など）と symlink の先を走査しない。Markdown の書式は検査しない（pr-ci-throughput FR-027）
+- **FR-8687-2**（Issue #8687）: checkout の `target/` 配下に隔離 HOME を作るテスト fixture は、終了時に共有 runtime（`.gwt/runtime`）への symlink だけを取り除く。リンク先の runtime と、証跡として残す HOME は変更しない
+- **FR-8687-3**（Issue #8687）: checkout の中に junction / symlink を作る追跡下の PowerShell 検証スクリプトは、最上位の `try` の中で作り、最後の `finally` で共通 helper によりリンクだけを取り除く。GUI の停止に失敗した場合も取り除く
 
 ## 受け入れ基準
 
 - **AC-001**（原典 US-1）: lease 保持者が 1 つの状態で 2 番目の agent が取得を試みると、待機列に入り `granted=false` と現保持者・推定待ち時間が返る
 - **AC-002**（原典 US-1）: 保持者が解放した瞬間に、待機列の先頭が push 通知で起こされる（ポーリング不要）
 - **AC-003**（原典 US-2）: 保持者プロセスが終了した場合、カーネルロックの解放に伴って lease も自動解放される（既存 T-IDX-383 の保証を維持する）
-- **AC-004**（原典 US-2）: TTL 満了時は自動失効し、失効理由がイベントに記録される
+- **AC-004**（原典 US-2）: TTL 満了時は自動失効し、失効理由がイベントに記録される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
 - **AC-005**（原典 US-2）: 外部要因で中断された検証は、lease を保持し続けることではなく記録を `void` として区別することで守られる（FR-006）
-- **AC-006**（原典 US-3）: lease 無しで `cargo llvm-cov` / `cargo test --all-features` / headed E2E が起動された場合、違反イベントが記録され保持者へ通知される
-- **AC-007**（原典 US-3）: 違反時の挙動は「警告のみ」「起動をブロック」を設定で選べる
-- **AC-008**（原典 US-4）: PM が順序を指定すると、以後の付与はその順序に従う
+- **AC-006**（原典 US-3）: lease 無しで `cargo llvm-cov` / `cargo test --all-features` / headed E2E が起動された場合、違反イベントが記録され保持者へ通知される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-007**（原典 US-3）: 違反時の挙動は「警告のみ」「起動をブロック」を設定で選べる（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-008**（原典 US-4）: PM が順序を指定すると、以後の付与はその順序に従う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。PM による待ち行列の並べ替えは範囲の外とした（対象外の節の「PM queue 上書き」）。削除せず明記して残す）
 - **AC-009**（原典 US-4）: 現保持者の強制解放は、理由の記録を伴う場合のみ可能
 - **AC-010**（原典 AC-1）: 2 つの worktree が同時に lease 取得を要求したとき、必ず一方だけが `granted=true` を受け取り、他方は待機列の位置と現保持者を受け取る
 - **AC-011**（原典 AC-2）: 保持者が解放した瞬間に、待機列の先頭へ push 通知が届く（待機側が `ps` / `sleep` ループを回さずに再開できる）
-- **AC-012**（原典 AC-3）: 保持者プロセスが外部シグナルで終了しても、明示解放が無い限り lease は TTL まで保持者のものであり続ける
-- **AC-013**（原典 AC-4）: TTL 満了で自動失効し、失効イベントに理由が記録される
-- **AC-014**（原典 AC-5）: lease 無しで `cargo test --all-features` / `cargo llvm-cov` / headed E2E / `verify.run` が起動された場合、違反イベントが記録され保持者と PM に通知される
-- **AC-015**（原典 AC-6）: 違反時の挙動を「警告のみ」「起動をブロック」から設定で選択できる
-- **AC-016**（原典 AC-7）: PM が待機列の順序を明示指定でき、以後の付与がその順序に従う
+- **AC-012**（原典 AC-3）: 保持者プロセスが外部シグナルで終了しても、明示解放が無い限り lease は TTL まで保持者のものであり続ける（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
+- **AC-013**（原典 AC-4）: TTL 満了で自動失効し、失効イベントに理由が記録される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。枠の時間の上限（TTL）は使わず、実行の終わりとカーネルロックの解放で枠が空く（FR-C1・FR-C4）。削除せず明記して残す）
+- **AC-014**（原典 AC-5）: lease 無しで `cargo test --all-features` / `cargo llvm-cov` / headed E2E / `verify.run` が起動された場合、違反イベントが記録され保持者と PM に通知される（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-015**（原典 AC-6）: 違反時の挙動を「警告のみ」「起動をブロック」から設定で選択できる（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。違反の検出、知らせ、起動のブロックは範囲の外とした。削除せず明記して残す）
+- **AC-016**（原典 AC-7）: PM が待機列の順序を明示指定でき、以後の付与がその順序に従う（廃止済み、2026-12-25 に明記：2026-09-12 の PM 裁定（FR-C1〜FR-C5）で、排他は `verify.run` の実行の間だけに限った。PM による待ち行列の並べ替えは範囲の外とした（対象外の節の「PM queue 上書き」）。削除せず明記して残す）
 - **AC-017**（原典 AC-8）: 外部要因で中断された検証記録が、FAIL ではなく「無効（void）」として区別できる
-- **AC-018**（原典 AC-9）: pre-push hook 経由で起動される重量級検証も lease の対象に含まれる
+- **AC-018**（原典 AC-9）: pre-push hook 経由で起動される重量級検証も lease の対象に含まれる（廃止、2026-12-27 に明記：順番待ちの対象は `verify.run` の実行の間だけで、pre-push は対象にしない。pre-push からは重い検証を起動しない。FR-C1〜FR-C5 と、その前の範囲の説明）
 - **AC-019**（原典 AC-4169-1）: 予約中の先頭を後続・新規 claimant が追い越さず、予約解消後は後続が進む
 - **AC-020**（原典 AC-4169-2）: bounded polling 終了時も予約が残り、逆順で再試行する 3 プロセスの取得順が予約順になる
 - **AC-021**（原典 AC-4169-3）: verify.run の deferred 応答に queue_position が出る
@@ -173,6 +179,11 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 - **AC-045**（原典 AC-4496-1）: 計測中に holder が lease を解放した場合、診断は free を示し古い CPU/stalled/may be hung を出さない
 - **AC-046**（原典 AC-4496-2）: 既存の死んだ holder 回帰と共通 store の status/admission 回帰が成功し、待機側が残存 ticket の TTL を待たず取得できる
 - **AC-047**（原典 #7360 受け入れ）: Issue #7360 に記録する。CLI 回帰テストでは別の試行が枠を保持した状態で復元を止め、復元中の表示と復元後の `deferred` を同じ試行で確認する
+- **AC-048**（原典 #4496 成功基準）: Issue #4496 の focused Rust 回帰、pre-pr verify.run、必須 CI が成功し origin/develop に着地する
+- **AC-049**（原典 #4496 ユーザーシナリオ）: 待機中の holder が診断用 CPU 計測中に終了・lease 解放した場合、agent は古い holder の TTL や CPU 統計を信じて待ち続けない
+- **AC-050**（Issue #8687 AC-1・AC-3）: `scripts/verify-husky-hooks.sh` が、pre-push に Markdown の書式の検査が無いことを確認する
+- **AC-051**（Issue #8687 AC-2）: fixture の終了処理の後、`.gwt/runtime` の symlink は残らず、リンク先の内容は変わらない。検査自身が作った実ディレクトリは削除しない
+- **AC-052**（Issue #8687 AC-2）: `scripts/shared-runtime-link.test.mjs` は、追跡下の `*.ps1` に取り除かれないリンクが 1 つでもあると失敗する。checkout の外と確認できない場所のリンクも失敗として扱う。Windows CI では実際の junction を使い、リンクだけが消えてリンク先が残ることを確認する
 
 ## 非機能要件
 
@@ -204,3 +215,9 @@ PM 実測では holder PID 69851 が CPU 0.0% のまま保持し cargo build/tes
 ## 変更履歴
 
 - 2026-12-04: Issue #3576 から転記（version 1, revision 1）
+- 2026-12-08: 原典（Issue #3576 のコメント 5936497486）と箇条単位で照合（#8149）。文が落ちていた機能要件 4 件（FR-011・FR-017・FR-020・FR-021）を原典の全文へ差し替え（FR-017／FR-020／FR-021 は要約形の和訳から原典の英文へ戻した）、転記されていなかった 3 件（FR-022＝#4823 節の優先関係、AC-048＝#4496 成功基準、AC-049＝#4496 ユーザーシナリオ）を原文で追加した。対象外に落ちていた項目（2026-09-12 PM 裁定の 2 文、#4789 の範囲境界）を追記した（version 2, revision 1）
+- 2026-12-22: Issue #8687 の FR-8687-1・FR-8687-2 と AC-050・AC-051 を追加（version 3, revision 1）
+- 2026-12-22: Issue #8687 の FR-8687-3 と AC-052 を追加（version 4, revision 1）
+- 2026-12-24: 書式の検査をやめる決定（pr-ci-throughput FR-027、Issue #5170）に合わせ、FR-8687-1 と AC-050 を改めた（version 5, revision 1）
+- 2026-12-25: 2026-09-12 の PM 裁定（FR-C1〜FR-C5）で使わなくなった、枠の時間の延長、違反の検出と知らせ、PM による並べ替えの行（US-3・US-4、FR-002・FR-004、AC-004・AC-006〜AC-008・AC-012〜AC-016）に「廃止済み」と明記した。文面は変えていない（version 6, revision 1、#8149）
+- 2026-12-27: 意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、廃止または一部置き換えの印を付けた（AC-018）。元の文面は変えていない（version 6, revision 2、#8149）

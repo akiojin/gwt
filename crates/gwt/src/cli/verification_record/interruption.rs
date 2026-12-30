@@ -190,7 +190,7 @@ impl Watchdog {
     /// Leave the already authenticated companion observing capacity after a
     /// bounded deferral. It holds no lease and never executes the matrix.
     pub(super) fn resume_after_deferral(&mut self) -> io::Result<()> {
-        if std::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_none() {
+        if gwt_core::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "self-pane endpoint unavailable",
@@ -205,7 +205,7 @@ impl Watchdog {
     /// Observe the original pane without blocking the admitted command or its
     /// return. Keep the pipe open so runner death and cancellation still settle.
     pub(super) fn resume_when_idle(&mut self) -> io::Result<()> {
-        if !self.detached && std::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_some() {
+        if !self.detached && gwt_core::env::var_os(gwt_agent::GWT_PANE_WS_URL_ENV).is_some() {
             self.pipe.as_mut().expect("watchdog pipe").write_all(b"A")?;
             self.detached = true;
         }

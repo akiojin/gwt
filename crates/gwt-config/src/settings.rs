@@ -10,7 +10,7 @@ use std::{
 
 use fs2::FileExt;
 use serde::{Deserialize, Deserializer, Serialize};
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{value, DocumentMut, Item, Table, TableLike};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -27,10 +27,43 @@ use crate::{
 
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
-struct SettingsWriteGuard {
+/// Exclusive right to rewrite one config file, across threads and processes.
+///
+/// `~/.gwt/config.toml` has more than one writer: these settings, custom
+/// agents, and backends. Each of them reads the whole file and writes it back,
+/// so every one must hold this guard from the read to the write.
+pub struct SettingsWriteGuard {
     target: PathBuf,
     _process: MutexGuard<'static, ()>,
     _file: File,
+}
+
+impl SettingsWriteGuard {
+    /// Take the shared config lock. Do not call it again while holding one.
+    pub fn acquire(path: &Path) -> Result<Self> {
+        settings_write_guard(path)
+    }
+
+    /// The file to read and replace, with a user-managed symlink resolved.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Store what changed between two readings of the whole file.
+    ///
+    /// `before` must be what this guard's target held. The text of everything
+    /// that did not change stays, comments included.
+    pub fn write_changes(&self, before: &toml::Table, after: &toml::Table) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let existing = match std::fs::read_to_string(&self.target) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        write_atomic(&self.target, &merged_text(&existing, before, after)?)
+    }
 }
 
 fn settings_write_guard(path: &Path) -> Result<SettingsWriteGuard> {
@@ -153,6 +186,14 @@ pub struct ServerConfig {
     pub embedded_port: Option<NonZeroU16>,
 }
 
+/// Terminals the person opens (`[terminal]`). Agent launches never read this.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Shell program for new terminals. None follows the login shell.
+    pub shell: Option<String>,
+}
+
 /// Host-wide canonical verification capacity (`[verification]`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -163,12 +204,22 @@ pub struct VerificationConfig {
     pub disk_budget_bytes: Option<u64>,
 }
 
-/// Bounded recovery of the existing project's exact cleanup records.
+/// How a project's owner process runs its seats and recovers their cleanup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectOwnerConfig {
     /// None uses 30 seconds. Zero is invalid.
     pub reconciliation_timeout_secs: Option<NonZeroU64>,
+    /// Own each new agent PTY in a separate seat host process (Issue #9051).
+    /// Seats that already run keep the owner they were started with.
+    pub seat_host: bool,
+    /// Collect provider usage in the gwtd of the whole terminal instead of the
+    /// gwt process (Issue #9051). Read when gwt starts.
+    pub terminal_gwtd: bool,
+    /// Keep a lane for each open project in the gwtd of the whole terminal and
+    /// record what it reads (Issue #9051). Nothing uses the result yet. Read
+    /// when gwt starts.
+    pub project_lanes: bool,
 }
 
 /// Optional overrides for the built-in performance budgets.
@@ -235,6 +286,97 @@ fn resolve_existing_settings_target(path: &Path) -> Result<PathBuf> {
     }
 }
 
+/// `existing` with the values that changed from `before` to `after`.
+fn merged_text(existing: &str, before: &toml::Table, after: &toml::Table) -> Result<String> {
+    let parse = |text: &str| {
+        text.parse::<DocumentMut>()
+            .map_err(|error| ConfigError::ParseError {
+                reason: error.to_string(),
+            })
+    };
+    let mut document = parse(existing)?;
+    let rendered = toml::to_string_pretty(after).map_err(|e| ConfigError::WriteError {
+        reason: format!("failed to serialize settings: {e}"),
+    })?;
+    merge_owned_settings(
+        document.as_table_mut(),
+        before,
+        after,
+        parse(&rendered)?.as_table(),
+    );
+    Ok(document.to_string())
+}
+
+/// Write the settings that changed from `before` to `after` into `document`.
+///
+/// Both sides are complete serializations of the typed settings, so a document
+/// key found in neither belongs to another writer or a newer gwt: it stays.
+/// `rendered` is `after` as document items. The comparison uses the values,
+/// because the text of a hash map has no stable order.
+fn merge_owned_settings(
+    document: &mut dyn TableLike,
+    before: &toml::Table,
+    after: &toml::Table,
+    rendered: &dyn TableLike,
+) {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        document.remove(key);
+    }
+    let empty = toml::Table::new();
+    for (key, new) in after {
+        let old = before.get(key);
+        let Some(item) = rendered.get(key) else {
+            continue;
+        };
+        match (document.get_mut(key), new.as_table(), item.as_table_like()) {
+            (Some(current), Some(new_table), Some(item)) if current.is_table_like() => {
+                let old_table = old.and_then(toml::Value::as_table).unwrap_or(&empty);
+                let current = current.as_table_like_mut().expect("checked table-like");
+                merge_owned_settings(current, old_table, new_table, item);
+            }
+            // An untouched value keeps the text and comments the user wrote,
+            // and an untouched default stays out of the file.
+            _ if old == Some(new) => {}
+            (Some(current), _, _) => {
+                let decor = current.as_value().map(|value| value.decor().clone());
+                *current = without_positions(item);
+                // An inline table silently omits sections, so a value that was
+                // written inline is replaced by an inline value.
+                if decor.is_some() {
+                    current.make_value();
+                }
+                if let (Some(decor), Some(value)) = (decor, current.as_value_mut()) {
+                    *value.decor_mut() = decor;
+                }
+            }
+            (None, _, _) => {
+                document.insert(key, without_positions(item));
+            }
+        }
+    }
+}
+
+/// A copy whose tables print next to their parent. Positions taken from
+/// another document would mix its headers with the ones already in this file.
+fn without_positions(item: &Item) -> Item {
+    fn clear_table(table: &mut Table) {
+        table.set_position(None);
+        for (_, item) in table.iter_mut() {
+            clear(item);
+        }
+    }
+    fn clear(item: &mut Item) {
+        match item {
+            Item::Table(table) => clear_table(table),
+            Item::ArrayOfTables(tables) => tables.iter_mut().for_each(clear_table),
+            Item::None | Item::Value(_) => {}
+        }
+    }
+    let mut item = item.clone();
+    clear(&mut item);
+    item
+}
+
 /// Refresh intervals for the shared PR inventory snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -252,6 +394,16 @@ impl Default for PrInventoryConfig {
     }
 }
 
+/// What gwt shows when it is opened from the tray or with `gwt open`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenScreen {
+    #[default]
+    Home,
+    /// The screen the browser showed last.
+    Last,
+}
+
 /// Top-level application settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -259,8 +411,21 @@ pub struct Settings {
     /// App-wide automatic gwt update preference. None is an unmigrated
     /// installation; an explicit false must never import legacy project ON.
     pub auto_apply_updates: Option<bool>,
-    /// Number of parsed terminal lines shown in Works. None uses three.
-    pub works_preview_lines: Option<u32>,
+    /// Release channel the update check follows: `rc` or `stable`. None
+    /// follows the channel of the running build (Issue #8213).
+    pub update_channel: Option<String>,
+    /// When gwt may update by itself: `any` or `night`. None, and a value
+    /// this version does not know, mean any time.
+    pub update_hours: Option<String>,
+    /// Where this computer puts new projects. None follows the project used
+    /// last. A project that is already here never moves.
+    pub projects_folder: Option<PathBuf>,
+    /// Tell the person once a day when this computer used this many million
+    /// tokens. `None` tells nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_millions: Option<u32>,
+    /// What gwt shows when it is opened.
+    pub open_screen: OpenScreen,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -273,6 +438,8 @@ pub struct Settings {
     pub profiling: bool,
     /// Always-on performance collection and budget settings.
     pub perf: PerfConfig,
+    /// Detailed diagnostic records (Issue #8214).
+    pub developer_mode: crate::DeveloperModeConfig,
     /// Profile management.
     pub profiles: ProfilesConfig,
     /// Voice input configuration.
@@ -292,6 +459,14 @@ pub struct Settings {
     pub server: ServerConfig,
     /// GitHub API budget throttle knobs (SPEC #4093 FR-007).
     pub github_budget: crate::GitHubBudgetConfig,
+    /// The mark a person chose for a project, by project key. A project
+    /// without one gets its mark from its name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_marks: BTreeMap<String, String>,
+    /// The picture a person chose in its place: the name of gwt's own copy,
+    /// by project key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_pictures: BTreeMap<String, String>,
     /// Workflow filenames allowed for `actions.dispatch`, keyed by `owner/repository`.
     /// An empty map denies every workflow (SPEC #4249 FR-006).
     pub allowed_workflows: BTreeMap<String, Vec<String>>,
@@ -299,17 +474,33 @@ pub struct Settings {
     pub pr_inventory: PrInventoryConfig,
     /// Automatic build-artifact reclaim on low disk (Issue #4391).
     pub build_artifact_gc: crate::BuildArtifactGcConfig,
+    /// Removal of the worktrees of completed tasks (Issue #5767).
+    pub worktree_cleanup: crate::WorktreeCleanupConfig,
+    /// Desktop notifications and quiet hours (Issue #3206).
+    pub notifications: crate::NotificationsConfig,
+    /// How the Work history is taken in (Issue #8150).
+    pub work_history: crate::WorkHistoryConfig,
+    /// Request tasks shared between one person's machines (Issue #7063).
+    pub task_sharing: crate::TaskSharingConfig,
+    /// Working on one repository with other people (Issue #7063).
+    pub team: crate::TeamConfig,
     /// Canonical verification capacity and disk reservation override.
     pub verification: VerificationConfig,
     /// Automatic exact cleanup recovery (`[project_owner]`).
     pub project_owner: ProjectOwnerConfig,
+    /// Shell for the terminals the person opens (`[terminal]`).
+    pub terminal: TerminalConfig,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_apply_updates: None,
-            works_preview_lines: None,
+            update_channel: None,
+            update_hours: None,
+            projects_folder: None,
+            daily_tokens_millions: None,
+            open_screen: OpenScreen::Home,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),
@@ -320,6 +511,7 @@ impl Default for Settings {
             debug: false,
             profiling: false,
             perf: PerfConfig::default(),
+            developer_mode: crate::DeveloperModeConfig::default(),
             profiles: ProfilesConfig::default(),
             voice: VoiceConfig::default(),
             agent: AgentConfig::default(),
@@ -328,11 +520,19 @@ impl Default for Settings {
             usage: UsageConfig::default(),
             server: ServerConfig::default(),
             github_budget: crate::GitHubBudgetConfig::default(),
+            project_marks: BTreeMap::new(),
+            project_pictures: BTreeMap::new(),
             allowed_workflows: BTreeMap::new(),
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),
+            worktree_cleanup: crate::WorktreeCleanupConfig::default(),
+            notifications: crate::NotificationsConfig::default(),
+            work_history: crate::WorkHistoryConfig::default(),
+            task_sharing: crate::TaskSharingConfig::default(),
+            team: crate::TeamConfig::default(),
             verification: VerificationConfig::default(),
             project_owner: ProjectOwnerConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 }
@@ -381,7 +581,7 @@ impl Settings {
         })?;
         // Legacy agent fields have no runtime consumer. Report the retired
         // built-in without discarding unrelated settings or touching custom
-        // agent definitions, which live in their own configuration file.
+        // agent definitions, which other writers keep in this same file.
         if settings.agent.default_agent.as_deref() == Some("gemini") {
             warn!(path = %path.display(), "agent.default_agent: unknown built-in agent 'gemini'; setting ignored");
         }
@@ -392,20 +592,48 @@ impl Settings {
     }
 
     /// Save settings to the given path using atomic write.
+    ///
+    /// Keys this type does not own stay in the file, and a file that cannot be
+    /// read as settings is reported instead of being replaced.
     pub fn save(&self, path: &Path) -> Result<()> {
         let guard = settings_write_guard(path)?;
         self.save_unlocked(&guard.target)
     }
 
     fn save_unlocked(&self, path: &Path) -> Result<()> {
-        let content = toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
-            reason: format!("failed to serialize settings: {e}"),
-        })?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(existing) => self.merged_into(&existing)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.to_toml()?,
+            Err(error) => {
+                return Err(ConfigError::ParseError {
+                    reason: error.to_string(),
+                })
+            }
+        };
 
         write_atomic(path, &content)?;
 
         info!(path = %path.display(), "Settings saved");
         Ok(())
+    }
+
+    fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::WriteError {
+            reason: format!("failed to serialize settings: {e}"),
+        })
+    }
+
+    /// `existing` with these settings applied and everything else left alone.
+    fn merged_into(&self, existing: &str) -> Result<String> {
+        let as_table = |settings: &Self| {
+            toml::Table::try_from(settings).map_err(|e| ConfigError::WriteError {
+                reason: format!("failed to serialize settings: {e}"),
+            })
+        };
+        let previous: Self = toml::from_str(existing).map_err(|error| ConfigError::ParseError {
+            reason: error.to_string(),
+        })?;
+        merged_text(existing, &as_table(&previous)?, &as_table(self)?)
     }
 
     /// Atomically merge the selected embedded-server port into a config file.
@@ -556,6 +784,31 @@ impl Settings {
     where
         F: FnOnce(Option<bool>) -> Result<bool>,
     {
+        Self::persist_top_level(path, "auto_apply_updates", |settings| {
+            let enabled = decide(settings.auto_apply_updates)?;
+            Ok((enabled, settings.auto_apply_updates == Some(enabled)))
+        })
+    }
+
+    /// Merge only the hours automatic updates keep to.
+    pub fn persist_update_hours(path: &Path, hours: &str) -> Result<()> {
+        Self::persist_top_level(path, "update_hours", |settings| {
+            Ok((
+                hours.to_string(),
+                settings.update_hours.as_deref() == Some(hours),
+            ))
+        })
+        .map(|_| ())
+    }
+
+    /// Writes one top-level key under the settings writer lock and leaves the
+    /// rest of the file as it is. `decide` answers the value, and whether the
+    /// file already holds it.
+    fn persist_top_level<T, F>(path: &Path, key: &str, decide: F) -> Result<T>
+    where
+        T: Clone + Into<toml_edit::Value>,
+        F: FnOnce(&Self) -> Result<(T, bool)>,
+    {
         let guard = settings_write_guard(path)?;
         let target = &guard.target;
         let content = match std::fs::read_to_string(target) {
@@ -570,9 +823,9 @@ impl Settings {
         let settings: Self = toml::from_str(&content).map_err(|error| ConfigError::ParseError {
             reason: error.to_string(),
         })?;
-        let enabled = decide(settings.auto_apply_updates)?;
-        if settings.auto_apply_updates == Some(enabled) {
-            return Ok(enabled);
+        let (saved, unchanged) = decide(&settings)?;
+        if unchanged {
+            return Ok(saved);
         }
         let mut document =
             content
@@ -580,9 +833,9 @@ impl Settings {
                 .map_err(|error| ConfigError::ParseError {
                     reason: error.to_string(),
                 })?;
-        document["auto_apply_updates"] = value(enabled);
+        document[key] = value(saved.clone());
         write_atomic(target, &document.to_string())?;
-        Ok(enabled)
+        Ok(saved)
     }
 
     /// Read the fixed workflow's policy without creating directories or locks.
@@ -712,6 +965,16 @@ mod tests {
             toml::from_str::<Settings>("[project_owner]\nreconciliation_timeout_secs = 0\n")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn seat_host_is_off_until_it_is_chosen() {
+        assert!(!Settings::default().project_owner.seat_host);
+        let settings: Settings = toml::from_str("[project_owner]\nseat_host = true\n").unwrap();
+        assert!(settings.project_owner.seat_host);
+        assert!(!settings.project_owner.terminal_gwtd);
+        assert!(!settings.project_owner.project_lanes);
+        assert_eq!(settings.project_owner.reconciliation_timeout_secs, None);
     }
 
     #[test]
@@ -919,6 +1182,31 @@ gwtd_mutation_p95_ms = 350.0
         let loaded = Settings::load_from_path(&path).unwrap();
         assert!(loaded.debug);
         assert_eq!(loaded.default_base_branch, "develop");
+    }
+
+    /// The number of Monitor output lines is no longer a setting, but a value
+    /// saved by an earlier version stays in the file, whatever is saved next.
+    #[test]
+    fn a_retired_monitor_line_count_loads_and_survives_other_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "works_preview_lines = 7\ndefault_base_branch = \"develop\"\n",
+        )
+        .unwrap();
+        Settings::update_at_path(&path, |settings| {
+            settings.default_base_branch = "main".into();
+            Ok(())
+        })
+        .unwrap();
+        let mut loaded = Settings::load_from_path(&path).unwrap();
+        assert_eq!(loaded.default_base_branch, "main");
+        loaded.debug = true;
+        loaded.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("works_preview_lines = 7"), "{text}");
+        assert!(text.contains("debug = true"), "{text}");
     }
 
     #[test]

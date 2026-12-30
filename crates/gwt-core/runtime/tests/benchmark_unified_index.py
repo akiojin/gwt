@@ -36,10 +36,10 @@ def seed_fixture(home: Path) -> str:
         is_spec = number > 6
         title = f"{'Specification' if is_spec else 'Issue'} {number}: index repair"
         meta = {"number": number, "title": title, "state": "open",
-                "labels": ["gwt-spec", "phase/implementation"] if is_spec else ["bug"]}
+                "labels": [] if is_spec else ["bug"]}
         (entry / "meta.json").write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
         body = f"{title}\nSemantic index cache refresh must preserve available search results.\n"
-        (entry / "body.md").write_text(body, encoding="utf-8")
+        (entry / "body.md").write_text(("<!-- gwt-spec id=test version=1 -->\n" if is_spec else "") + body, encoding="utf-8")
         if is_spec:
             (entry / "sections").mkdir()
             sections = "\n\n".join(

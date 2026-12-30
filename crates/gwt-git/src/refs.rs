@@ -95,11 +95,20 @@ pub fn resolve_canonical_root_tree(repo_path: &Path) -> Result<Option<CanonicalR
         }
         return Ok(None);
     }
+    let chosen = crate::chosen_base_branch(&repo_path).map(|branch| {
+        (
+            format!("origin/{branch}"),
+            format!("refs/remotes/origin/{branch}"),
+        )
+    });
     let refs = run_canonical_git(
         &repo_path,
         &[
             "for-each-ref",
             "--format=%(refname)",
+            chosen
+                .as_ref()
+                .map_or("refs/remotes/origin/develop", |(_, full_ref)| full_ref),
             "refs/remotes/origin/develop",
             "refs/remotes/origin/HEAD",
             "refs/remotes/origin/main",
@@ -143,9 +152,11 @@ pub fn resolve_canonical_root_tree(repo_path: &Path) -> Result<Option<CanonicalR
         }
     };
 
-    let candidate_presence = REMOTE_CANDIDATES
+    let candidate_presence = chosen
         .iter()
-        .map(|(reference, full_ref)| (*reference, existing_refs.contains(*full_ref)))
+        .map(|(reference, full_ref)| (reference.as_str(), full_ref.as_str()))
+        .chain(REMOTE_CANDIDATES)
+        .map(|(reference, full_ref)| (reference, existing_refs.contains(full_ref)))
         .chain(std::iter::once(("HEAD", head_exists)));
     for (reference, exists) in candidate_presence {
         if !exists {
@@ -276,10 +287,38 @@ pub fn branch_tip_committer_times(
         .collect())
 }
 
+/// The commit of every local and remote-tracking branch by its full ref name,
+/// in one `for-each-ref`.
+pub(crate) fn branch_ref_commits(
+    repo_path: &Path,
+) -> Result<std::collections::HashMap<String, String>> {
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+        Some(&effective_refs_root(repo_path)),
+    )
+    .map_err(|error| GwtError::Git(format!("for-each-ref commits: {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GwtError::Git(format!("for-each-ref commits: {stderr}")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(name, commit)| (name.to_string(), commit.to_string()))
+        .collect())
+}
+
 /// Immutable identity and display time from the same bulk ref observation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchTip {
     pub sha: String,
+    /// The root tree: two tips with the same one have no difference.
+    pub tree: String,
     pub committer_time: i64,
 }
 
@@ -292,7 +331,7 @@ pub fn branch_tip_snapshot(
     let output = gwt_core::process::run_git_logged(
         &[
             "for-each-ref",
-            "--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)",
+            "--format=%(refname:short)\t%(objectname)\t%(tree)\t%(committerdate:unix)",
             "refs/heads/",
             "refs/remotes/origin/",
         ],
@@ -309,6 +348,7 @@ pub fn branch_tip_snapshot(
             let mut fields = line.split('\t');
             let name = fields.next()?;
             let sha = fields.next()?.trim();
+            let tree = fields.next()?.trim();
             let unix = fields.next()?;
             let name = name.trim();
             let unix: i64 = unix.trim().parse().ok()?;
@@ -317,6 +357,7 @@ pub fn branch_tip_snapshot(
                     name.to_string(),
                     BranchTip {
                         sha: sha.to_string(),
+                        tree: tree.to_string(),
                         committer_time: unix,
                     },
                 )

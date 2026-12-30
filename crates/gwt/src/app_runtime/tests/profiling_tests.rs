@@ -326,8 +326,7 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     // Hook discovery is fingerprinted from HOME as well as GWT HOME.
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
@@ -390,6 +389,117 @@ fn issue_5404_unchanged_projection_inputs_skip_rebuild_and_changed_work_refreshe
         refresh(&mut runtime).prepared_dispatch.is_some(),
         "pending goal changes invalidate the projection memo"
     );
+}
+
+#[test]
+fn issue_8121_a_run_a_newer_request_overtook_builds_nothing() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".gwt")).expect("fixture settings");
+    fs::write(repo.join(".gwt/external-skill-roots.json"), "[]").expect("isolated skill roots");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    super::super::workspace_views::reset_full_active_work_projection_builds();
+
+    // The first request's run is queued; the second arrives before it starts.
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    runtime.refresh_active_work_projection_for_project_root(&repo);
+    let overtaken = run_queued_projection_prepare(&tasks, &events);
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        0,
+        "the result of an overtaken run is discarded, so it must not be built",
+    );
+    let commit = runtime.handle_active_work_projection_prepared(*overtaken);
+    assert!(commit.prepared_dispatch.is_none());
+
+    let latest = run_queued_projection_prepare(&tasks, &events);
+    let commit = runtime.handle_active_work_projection_prepared(*latest);
+    assert!(
+        commit.prepared_dispatch.is_some(),
+        "the newest request still builds and publishes",
+    );
+    assert_eq!(
+        super::super::workspace_views::full_active_work_projection_builds(),
+        1
+    );
+}
+
+/// Issue #8121: background Work scans finish every time the history is read
+/// again, mostly with the answer the projection already shows.
+#[test]
+fn issue_8121_an_unchanged_scan_result_requests_no_active_work_rebuild() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".gwt")).expect("fixture settings");
+    fs::write(repo.join(".gwt/external-skill-roots.json"), "[]").expect("isolated skill roots");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let titles = |title: &str| HashMap::from([("work/a".to_string(), title.to_string())]);
+    let subjects = || HashMap::from([("work/a".to_string(), "subject".to_string())]);
+    let merge_status = |runtime: &mut AppRuntime| {
+        runtime.apply_work_merge_status(
+            &repo,
+            HashMap::new(),
+            HashMap::new(),
+            HashSet::new(),
+            HashSet::new(),
+            Some(HashSet::from(["work/a".to_string()])),
+        );
+    };
+    let requested =
+        |runtime: &AppRuntime| runtime.active_work_projection_requested_generation(&repo);
+
+    // The first answers are new, so each of them asks for a build.
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    runtime.apply_work_pr_titles(&repo, titles("first"));
+    runtime.apply_work_ai_summaries(&repo, titles("summary"));
+    let first = requested(&runtime);
+    assert_eq!(first, 4);
+
+    // The same answers neither overtake the running build ...
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    assert_eq!(
+        requested(&runtime),
+        first,
+        "a running build is not overtaken"
+    );
+    while !tasks.lock().expect("queued tasks").is_empty() {
+        let completion = run_queued_projection_prepare(&tasks, &events);
+        runtime.handle_active_work_projection_prepared(*completion);
+    }
+    // ... nor ask for another one once it finished.
+    merge_status(&mut runtime);
+    runtime.apply_work_tip_subjects(&repo, subjects());
+    runtime.apply_work_pr_titles(&repo, titles("first"));
+    runtime.apply_work_ai_summaries(&repo, titles("summary"));
+    assert_eq!(requested(&runtime), first);
+    assert!(tasks.lock().expect("queued tasks").is_empty());
+
+    // A changed answer still rebuilds.
+    runtime.apply_work_pr_titles(&repo, titles("second"));
+    assert_eq!(requested(&runtime), first + 1);
+
+    // A build that failed leaves the answer unshown, so the next scan retries.
+    let mut failed = run_queued_projection_prepare(&tasks, &events);
+    failed.result = Err("fixture failure".to_string());
+    runtime.handle_active_work_projection_prepared(*failed);
+    runtime.apply_work_pr_titles(&repo, titles("second"));
+    assert_eq!(requested(&runtime), first + 2);
 }
 
 #[test]
@@ -670,6 +780,7 @@ fn issue_3777_runtime_hook_failure_preserves_last_good_projection() {
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let last_good = gwt::ActiveWorkProjectionView {
+        board_predecessors: Default::default(),
         id: "last-good".to_string(),
         title: "Last good".to_string(),
         status_category: "idle".to_string(),

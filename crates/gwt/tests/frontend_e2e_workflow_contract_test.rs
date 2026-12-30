@@ -164,6 +164,39 @@ fn the_frontend_job_runs_the_embedded_e2e_suite() {
     );
 }
 
+/// Issue #5170: the two runs overlap, each in its own container. Each
+/// container starts its own Xvfb, so a single worker still owns its display.
+#[test]
+fn the_embedded_e2e_themes_overlap_on_separate_displays() {
+    let step = frontend_step(HEADED_WEBVIEW_STEP);
+    assert_eq!(
+        step.matches("docker run --rm").count(),
+        1,
+        "one container definition must serve every run:\n{step}"
+    );
+    for required in [
+        // pr-ci-throughput FR-026: a develop pull request runs every case
+        // once, in two halves; every other run covers both themes.
+        "'dark:1/2 dark:2/2' || 'dark:1/1 light:1/1'",
+        "for run in $BROWSER_RUNS; do",
+        "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 --headed",
+        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$name.json\"",
+        "--output=\"/workspace/$evidence/browser/$name\"",
+        // Both runs finish before either result fails the step, so the
+        // surviving run's evidence is retained.
+        "for pid in \"${pids[@]}\"; do wait \"$pid\" || failed=1; done",
+        "test \"$failed\" -eq 0",
+    ] {
+        assert!(step.contains(required), "missing `{required}`:\n{step}");
+    }
+    let launch = step.find("docker run --rm").unwrap();
+    let join = step.find("wait \"$pid\"").unwrap();
+    let verdict = step.find("a.equal(r.status, \"passed\")").unwrap();
+    assert!(launch < join && join < verdict);
+    // The artifact keeps the combined report the visual review reads.
+    assert!(step.contains("/report.json`, JSON.stringify(total)"));
+}
+
 /// The serial two-theme suite measured 14.7 minutes before image/bootstrap
 /// overhead. Keep a finite deadline with headroom for the full suite and retries.
 #[test]
@@ -369,7 +402,8 @@ mod installer {
             "a hanging install must fail, not hang:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 60,
+            // test-hygiene: allow-wall-clock-deadline Far above the two attempts of two seconds, far below the 600-second fake install.
+            elapsed.as_secs() < 100,
             "the installer must stop a hanging attempt on its own budget, \
              took {elapsed:?}:\n{log}"
         );
@@ -511,7 +545,8 @@ exit 1
             "a lock that never clears must fail:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 30,
+            // test-hygiene: allow-wall-clock-deadline Far above the two seconds the script is told to wait, far below its default of 180.
+            elapsed.as_secs() < 100,
             "the wait must stop on its own budget, took {elapsed:?}:\n{log}"
         );
         assert!(

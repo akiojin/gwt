@@ -12,8 +12,7 @@ fn active_work_projection_build_reads_the_work_items_cache_without_deep_copying(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (runtime, _events, _window_id) = active_work_off_loop_setup(temp.path(), &repo);
     let work_items_cache = Arc::clone(
@@ -61,8 +60,7 @@ fn active_work_projection_refresh_off_the_loop_matches_the_on_loop_build() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let (mut runtime, _events, _window_id) = active_work_off_loop_setup(temp.path(), &repo);
 
@@ -116,8 +114,7 @@ fn runtime_hook_terminal_state_refreshes_active_work_off_the_gui_event_loop() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, probe, _window_id) = owner_browser_input_fixture(temp.path());
     let owner = runtime.test_project_owners.values().next().unwrap().clone();
@@ -261,6 +258,104 @@ fn migration_completion_ignores_reopened_tab_generation() {
     assert!(runtime.tabs[0].migration_pending);
 }
 
+/// workspace/workspace-initialization AC-022: nothing starts in a project whose
+/// layout still has to change, and the person is told why in plain words.
+#[test]
+fn every_way_to_start_work_is_refused_until_the_repository_is_converted() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let mut persisted = empty_workspace_state();
+    for (id, preset) in [
+        ("issues", WindowPreset::Issue),
+        ("agents", WindowPreset::AgentKanban),
+    ] {
+        persisted
+            .windows
+            .push(sample_window(id, preset, WindowProcessStatus::Ready));
+    }
+    persisted.next_z_index = 3;
+    let mut tab = migration_pending_tab("tab-1", repo.clone());
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let issues = combined_window_id("tab-1", "issues");
+    let agents = combined_window_id("tab-1", "agents");
+
+    for request in [
+        FrontendEvent::OpenStartWorkInAgentKanban {
+            board_id: agents.clone(),
+            lane_id: gwt::AgentKanbanLane::Active,
+        },
+        FrontendEvent::OpenAgentKanbanLaunchWizard {
+            board_id: agents,
+            lane_id: gwt::AgentKanbanLane::Active,
+        },
+        FrontendEvent::OpenLaunchWizard {
+            id: issues.clone(),
+            branch_name: "work/issue-42".into(),
+            linked_issue_number: Some(42),
+        },
+        FrontendEvent::OpenActiveWorkLaunchWizard {
+            branch_name: "work/issue-42".into(),
+            linked_issue_number: Some(42),
+        },
+        FrontendEvent::OpenIssueLaunchWizard {
+            id: issues,
+            issue_number: 42,
+        },
+        FrontendEvent::ResumeWorkspaceAgent {
+            operation_id: "resume-before-migration".into(),
+            session_id: "earlier-session".into(),
+            agent_session_id: None,
+        },
+    ] {
+        let asked = format!("{request:?}");
+        let events = runtime.handle_frontend_event("client-1".into(), request);
+        let told: String = events
+            .iter()
+            .map(|event| serde_json::to_string(&event.event).expect("serialize the answer"))
+            .collect();
+        assert!(
+            told.contains("Complete the project migration before"),
+            "{asked}: {told}"
+        );
+        assert!(!told.contains("fatal:"), "{asked}: {told}");
+    }
+
+    // The one sheet of every start by hand says the same in its own words.
+    let events = runtime.handle_frontend_event(
+        "client-1".into(),
+        serde_json::from_value(
+            serde_json::json!({"kind": "start_by_hand", "target": "task",
+            "issue_number": 42, "from_queue": true}),
+        )
+        .unwrap(),
+    );
+    assert!(
+        matches!(&events[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+            if message.contains("Change the layout of the folder first")),
+        "{events:?}"
+    );
+
+    // No wizard opened, so there is nothing to materialize either.
+    assert!(runtime
+        .project_state(&context)
+        .expect("project state")
+        .launch_wizard
+        .is_none());
+    assert!(runtime
+        .handle_launch_wizard_action(&context, LaunchWizardAction::Submit)
+        .is_empty());
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
+    assert_eq!(git_stdout(&repo, &["branch", "--list", "work/*"]), "");
+}
+
 #[test]
 fn handle_migration_done_repoints_tab_and_emits_project_event() {
     let temp = tempdir().expect("tempdir");
@@ -308,7 +403,7 @@ fn handle_migration_done_repoints_tab_and_emits_project_event() {
 }
 
 #[test]
-fn handle_migration_error_clears_pending_and_emits_project_recovery_label() {
+fn a_failed_migration_keeps_asking_and_emits_project_recovery_label() {
     use gwt_core::migration::{MigrationPhase, RecoveryState};
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
@@ -326,8 +421,9 @@ fn handle_migration_error_clears_pending_and_emits_project_recovery_label() {
         RecoveryState::RolledBack,
     );
 
+    // The layout still has to change before anything starts here (FR-057).
     assert!(
-        !runtime
+        runtime
             .tabs
             .iter()
             .find(|t| t.id == "tab-1")
@@ -592,6 +688,9 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
         FrontendEvent::CloneProjectStart {
             url: "".to_string(),
             parent_path: "".to_string(),
+            accounts: None,
+            base_branch: None,
+            stopped: false,
         },
     );
 
@@ -649,6 +748,8 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
                 path: repo.clone(),
                 title: "Registered".to_string(),
                 kind: ProjectKind::Git,
+                project_key: None,
+                opened_at: None,
             }];
             if registration == "cached_recent" {
                 runtime.remember_recent_project_key(repo, key.clone());
@@ -662,6 +763,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
             "clone-client",
             "git@github.com:EXAMPLE/Registered.git",
             parent.to_str().expect("parent path"),
+            Default::default(),
         );
         assert!(started
             .iter()
@@ -789,14 +891,18 @@ fn quit_migration_events_requests_app_quit_without_repository_changes() {
 }
 
 #[test]
-fn open_project_with_existing_migration_backup_emits_recovery_error() {
+fn opening_a_project_whose_layout_change_stopped_says_so() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     fs::create_dir_all(&project).expect("project dir");
     init_repo(&project);
-    fs::create_dir_all(project.join(gwt_core::migration::backup::BACKUP_DIR_NAME))
-        .expect("migration backup dir");
+    let backup = gwt_core::migration::backup::create(&project).expect("backup");
+    gwt_core::migration::journal::record(
+        &backup,
+        gwt_core::migration::journal::JournalStage::Changing,
+    )
+    .expect("journal");
 
     let (mut runtime, recorded_events) = sample_runtime_with_events(temp.path(), Vec::new(), None);
     let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
@@ -829,11 +935,74 @@ fn open_project_with_existing_migration_backup_emits_recovery_error() {
                 },
                 ..
             } if Some(key) == runtime.project_key_for_tab(tab_id) && phase == "backup"
-                && recovery == "partial"
+                && recovery == "interrupted"
                 && message.contains(".gwt-migration-backup")
         )),
-        "existing migration backup must be surfaced as a recovery error"
+        "a change that stopped half way must be surfaced"
     );
+}
+
+#[test]
+fn a_layout_change_that_was_put_off_or_stopped_is_still_asked_for_after_a_restart() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project dir");
+    init_repo(&project);
+    let restored = |migration_pending| {
+        ProjectTabRuntime::from_persisted(
+            gwt::PersistedSessionTabState {
+                id: "tab-1".into(),
+                title: "project".into(),
+                project_root: project.clone(),
+                kind: gwt::ProjectKind::Git,
+                migration_pending,
+            },
+            gwt::empty_workspace_state(),
+        )
+        .migration_pending
+    };
+    assert!(restored(true), "a change that was put off");
+    assert!(
+        !restored(false),
+        "a project that has worked in this layout goes on"
+    );
+
+    let backup = gwt_core::migration::backup::create(&project).expect("backup");
+    gwt_core::migration::journal::record(
+        &backup,
+        gwt_core::migration::journal::JournalStage::Changing,
+    )
+    .expect("journal");
+    assert!(restored(false), "a change that stopped half way");
+
+    // The page that opens meets the same state, and a second press of the
+    // button does not start a second run.
+    let tab = migration_pending_tab("tab-1", project.clone());
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let shown = |runtime: &AppRuntime| {
+        runtime
+            .migration_recovery_replies("page", &context)
+            .into_iter()
+            .map(|event| match event.event {
+                BackendEvent::MigrationError { recovery, .. } => recovery,
+                BackendEvent::MigrationProgress { phase, percent, .. } => {
+                    format!("{phase} {percent}")
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&runtime), ["interrupted"]);
+    runtime.migrations_running.insert(
+        project.clone(),
+        (gwt_core::migration::MigrationPhase::Backup, 0),
+    );
+    runtime.handle_migration_progress(&context, gwt_core::migration::MigrationPhase::Worktrees, 25);
+    assert_eq!(shown(&runtime), ["worktrees 25"]);
+    assert!(runtime.start_migration_events("tab-1", None).is_empty());
+    assert_eq!(shown(&runtime), ["worktrees 25"]);
 }
 
 // SPEC-2041 Phase 19 (FR-065 / CodeRabbit review on PR #2630): renderer-
@@ -1309,7 +1478,7 @@ fn codex_project_trust_launch_registers_the_process_stable_host_worktree() {
         gwt_agent::SessionMode::Normal,
         gwt_agent::SessionMode::Resume,
     ] {
-        let candidate = super::super::IssueMonitorTrustCandidate {
+        let candidate = super::super::SchedulerTrustCandidate {
             issue_number: 42,
             project_root: home.path().to_path_buf(),
             session_mode: mode,
@@ -1321,7 +1490,7 @@ fn codex_project_trust_launch_registers_the_process_stable_host_worktree() {
             .linked_issue_number(42)
             .session_mode(mode)
             .build();
-        managed = super::super::validate_issue_monitor_managed_codex_worktree(
+        managed = super::super::validate_scheduler_managed_codex_worktree(
             Some(&candidate),
             home.path(),
             &config,
@@ -1514,7 +1683,7 @@ fn managed_project_trust_skips_worktree_relative_codex_home() {
     fs::create_dir_all(&project).expect("create project");
     fs::create_dir_all(&worktree).expect("create worktree");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1536,7 +1705,7 @@ fn managed_project_trust_skips_worktree_relative_codex_home() {
         .env_vars
         .insert("CODEX_HOME".to_string(), "relative/codex-home".to_string());
     fs::create_dir_all(worktree.join("relative/codex-home")).expect("create relative CODEX_HOME");
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1573,7 +1742,7 @@ fn managed_project_trust_skips_absolute_process_codex_home_inside_worktree() {
     fs::create_dir_all(&project).expect("create project");
     fs::create_dir_all(&nested_codex_home).expect("create nested Codex home");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1595,7 +1764,7 @@ fn managed_project_trust_skips_absolute_process_codex_home_inside_worktree() {
         "CODEX_HOME".to_string(),
         nested_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1635,7 +1804,7 @@ fn managed_project_trust_skips_profile_supplied_arbitrary_codex_home() {
     fs::create_dir_all(&default_home).expect("create default home");
     fs::create_dir_all(&profile_codex_home).expect("create profile Codex home");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1657,7 +1826,7 @@ fn managed_project_trust_skips_profile_supplied_arbitrary_codex_home() {
         "CODEX_HOME".to_string(),
         profile_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1695,7 +1864,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     let profile_config_path = home.path().join(".gwt/config.toml");
     let worktree = tempdir().expect("worktree tempdir");
 
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: home.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1712,7 +1881,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
         .branch("work/issue-42")
         .linked_issue_number(42)
         .build();
-    let claude = super::super::validate_issue_monitor_managed_codex_worktree(
+    let claude = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         home.path(),
         &claude_config,
@@ -1733,7 +1902,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     ] {
         let mut unowned_config = codex_config.clone();
         unowned_config.session_mode = session_mode;
-        let unowned = super::super::validate_issue_monitor_managed_codex_worktree(
+        let unowned = super::super::validate_scheduler_managed_codex_worktree(
             None,
             home.path(),
             &unowned_config,
@@ -1745,7 +1914,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
             "manual, Quick Start, and generic Continue launches must never mint managed trust proof ({session_mode:?})"
         );
     }
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         home.path(),
         &codex_config,
@@ -1773,6 +1942,151 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     assert!(error.contains("failed to trust gwt-managed Codex worktree"));
 }
 
+/// agent-management FR-252: a project with a reserved name for a start by hand,
+/// and the launch that makes its branch.
+fn hand_start(temp: &Path) -> (PathBuf, gwt_agent::LaunchConfig) {
+    let main = temp.join("project");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let branch = gwt::start_work::reserve_start_work_branch_name_for_project(
+        &main,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
+    .unwrap();
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .branch(branch)
+        .base_branch("HEAD")
+        .build();
+    config.env_vars.insert(
+        "CODEX_HOME".to_string(),
+        temp.join("codex").display().to_string(),
+    );
+    fs::create_dir_all(temp.join("codex")).unwrap();
+    (main, config)
+}
+
+fn git_in(folder: &Path, args: &[&str]) {
+    let done = gwt_core::process::run_git_logged(args, Some(folder)).unwrap();
+    assert!(done.status.success(), "{args:?}");
+}
+
+/// Put the branch where gwt puts it.
+fn make_worktree(main: &Path, config: &mut gwt_agent::LaunchConfig) -> PathBuf {
+    let branch = config.branch.clone().unwrap();
+    let made = gwt_git::worktree::sibling_worktree_path(main, &branch);
+    let folder = made.to_str().unwrap();
+    git_in(main, &["worktree", "add", "-b", &branch, folder]);
+    config.working_dir = Some(made.clone());
+    made
+}
+
+/// agent-management FR-252: of the starts by hand, only the folder that gwt
+/// made at its own place for the branch is trusted.
+#[test]
+fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
+    use super::super::hand_started_codex_worktree as proof;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, mut config) = hand_start(temp.path());
+    let made = make_worktree(&main, &mut config);
+    assert!(proof(&main, &config).is_some());
+
+    let mut docker = config.clone();
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    assert!(proof(&main, &docker).is_none(), "Docker");
+    for (what, folder) in [
+        ("the project itself", main.as_path()),
+        ("the folder above", temp.path()),
+    ] {
+        let mut other = config.clone();
+        other.working_dir = Some(folder.to_path_buf());
+        assert!(proof(&main, &other).is_none(), "{what}");
+    }
+
+    let sent = format!("refs/remotes/origin/{}", config.branch.as_deref().unwrap());
+    git_in(&main, &["update-ref", &sent, "HEAD"]);
+    assert!(proof(&main, &config).is_none(), "somebody else's branch");
+    git_in(&main, &["update-ref", "-d", &sent]);
+
+    let elsewhere = temp.path().join("elsewhere");
+    let (from, to) = (made.to_str().unwrap(), elsewhere.to_str().unwrap());
+    git_in(&main, &["worktree", "move", from, to]);
+    config.working_dir = Some(elsewhere);
+    assert!(proof(&main, &config).is_none(), "a folder a person chose");
+    // What cannot be read does not stop the start: Codex asks.
+    assert!(proof(&temp.path().join("none"), &config).is_none());
+}
+
+/// agent-management FR-252: the reservation stays, so a person can open the
+/// branch again later, when others may have added to it.
+#[test]
+fn a_start_by_hand_does_not_trust_a_branch_that_was_there_already() {
+    use super::super::starts_new_branch_of_gwt as new;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, config) = hand_start(temp.path());
+    assert!(new(&main, &config));
+
+    let mut opened = config.clone();
+    opened.base_branch = None;
+    assert!(!new(&main, &opened), "opened as an existing branch");
+    let mut chosen = config.clone();
+    chosen.branch = Some("feature/mine".into());
+    assert!(!new(&main, &chosen), "a name the person chose");
+    for place in ["refs/heads", "refs/remotes/origin"] {
+        let name = format!("{place}/{}", config.branch.as_deref().unwrap());
+        for args in [
+            vec!["update-ref", name.as_str(), "HEAD"],
+            vec!["update-ref", "-d", name.as_str()],
+        ] {
+            git_in(&main, &args);
+            assert_eq!(new(&main, &config), args.contains(&"-d"), "{name}");
+        }
+    }
+}
+
+/// agent-management FR-252: `untrusted` on the project, or on a folder above
+/// it, also holds for the folder that gwt made from it.
+#[test]
+fn a_start_by_hand_leaves_an_untrusted_project_to_codex() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, mut config) = hand_start(temp.path());
+    make_worktree(&main, &mut config);
+    let managed = super::super::hand_started_codex_worktree(&main, &config).unwrap();
+    let codex_home = temp.path().join("codex");
+    let file = codex_home.join("config.toml");
+    let register = || {
+        super::super::register_codex_managed_project_trust_for_resolved_launch_with_host_context(
+            &temp.path().join(".gwt/config.toml"),
+            &managed,
+            &config,
+            None,
+            Some(codex_home.as_os_str()),
+            Some(temp.path()),
+        )
+    };
+    let marked = |folder: &Path, level: &str| {
+        let mut project = toml::Table::new();
+        project.insert("trust_level".into(), level.into());
+        let mut projects = toml::Table::new();
+        projects.insert(folder.display().to_string(), project.into());
+        let mut root = toml::Table::new();
+        root.insert("projects".into(), projects.into());
+        toml::to_string(&root).unwrap()
+    };
+    for folder in [main.as_path(), temp.path()] {
+        let before = marked(folder, "untrusted");
+        fs::write(&file, &before).unwrap();
+        assert!(register().is_err(), "{}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+    fs::write(&file, marked(&temp.path().join("other"), "untrusted")).unwrap();
+    assert!(register().unwrap().is_some(), "another project's mark");
+    fs::write(&file, marked(&main, "trusted")).unwrap();
+    assert!(register().unwrap().is_some());
+}
+
 #[test]
 fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let temp = tempdir().expect("tempdir");
@@ -1798,11 +2112,11 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let worktrees = gwt_git::WorktreeManager::new(&project)
         .list()
         .expect("read authoritative repository worktrees");
-    let mut feedback = issue_monitor_feedback(42);
-    feedback.issue_monitor_project_root = Some(project.clone());
-    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
-    feedback.issue_monitor_review_dispatch = true;
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(project.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Normal);
+    feedback.scheduler_review_dispatch = true;
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&feedback),
     )
@@ -1810,7 +2124,7 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     .unwrap();
     let validate =
         |candidate, config: &gwt_agent::LaunchConfig, worktrees: &[gwt_git::WorktreeInfo]| {
-            super::super::validate_issue_monitor_managed_codex_worktree(
+            super::super::validate_scheduler_managed_codex_worktree(
                 candidate, &project, config, worktrees,
             )
         };
@@ -1821,8 +2135,8 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     assert!(validate(None, &config, &worktrees).unwrap().is_none());
     assert!(validate(Some(&candidate), &config, &[]).is_err());
     let mut ordinary_feedback = feedback;
-    ordinary_feedback.issue_monitor_review_dispatch = false;
-    let ordinary_candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    ordinary_feedback.scheduler_review_dispatch = false;
+    let ordinary_candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&ordinary_feedback),
     )
@@ -1858,23 +2172,23 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
 }
 
 #[test]
-fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance() {
+fn scheduler_project_trust_candidate_requires_complete_feedback_provenance() {
     let project = tempdir().expect("project tempdir");
     let _gwt_home = ScopedGwtHome::set(project.path());
     let complete = LaunchFeedbackContext {
         client_id: "client-1".to_string(),
         title: "Issues".to_string(),
-        issue_monitor_issue_number: Some(42),
-        issue_monitor_delivery_id: Some("delivery-42".to_string()),
-        issue_monitor_project_root: Some(project.path().to_path_buf()),
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-        issue_monitor_autonomous_handoff: None,
-        issue_monitor_autonomous_submit_started: false,
-        issue_monitor_review_dispatch: false,
+        scheduler_issue_number: Some(42),
+        scheduler_delivery_id: Some("delivery-42".to_string()),
+        scheduler_project_root: Some(project.path().to_path_buf()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
         pending_review_dispatch: None,
     };
 
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&complete),
     )
@@ -1885,10 +2199,10 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert_eq!(candidate.session_mode, gwt_agent::SessionMode::Normal);
 
     let generic_continue = LaunchFeedbackContext {
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Continue),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Continue),
         ..complete.clone()
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&generic_continue),
     )
@@ -1896,10 +2210,10 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert!(error.contains("Normal or Resume"), "{error}");
 
     let missing_mode = LaunchFeedbackContext {
-        issue_monitor_session_mode: None,
+        scheduler_session_mode: None,
         ..complete.clone()
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&missing_mode),
     )
@@ -1907,16 +2221,16 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert!(error.contains("session mode provenance"), "{error}");
 
     let incomplete = LaunchFeedbackContext {
-        issue_monitor_project_root: None,
+        scheduler_project_root: None,
         ..complete
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&incomplete),
     )
     .expect_err("Issues ownership without project root must fail closed");
     assert!(error.contains("no project root provenance"), "{error}");
-    assert!(super::super::issue_monitor_trust_candidate_from_feedback(
+    assert!(super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::ClaudeCode,
         Some(&incomplete),
     )
@@ -1925,7 +2239,7 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
 }
 
 #[test]
-fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance() {
+fn scheduler_codex_trust_preflight_failure_keeps_actual_delivery_provenance() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
@@ -1938,16 +2252,16 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     let feedback = LaunchFeedbackContext {
         client_id: "__issue_monitor__".to_string(),
         title: "Issues".to_string(),
-        issue_monitor_issue_number: Some(42),
-        issue_monitor_delivery_id: Some(delivery_id.clone()),
-        issue_monitor_project_root: Some(project.clone()),
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Resume),
-        issue_monitor_autonomous_handoff: None,
-        issue_monitor_autonomous_submit_started: false,
-        issue_monitor_review_dispatch: false,
+        scheduler_issue_number: Some(42),
+        scheduler_delivery_id: Some(delivery_id.clone()),
+        scheduler_project_root: Some(project.clone()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Resume),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
         pending_review_dispatch: None,
     };
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&feedback),
     )
@@ -1965,7 +2279,7 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         "CODEX_HOME".to_string(),
         invalid_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -2000,20 +2314,20 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         )],
         Some("tab-1"),
     );
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig {
+    let mut monitor = test_monitor(gwt::SchedulerConfig {
         enabled: true,
-        ..gwt::IssueMonitorConfig::default()
+        ..gwt::SchedulerConfig::default()
     });
     monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: 42,
         title: "Codex trust preflight failure".to_string(),
         labels: Vec::new(),
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     });
     assert!(monitor.apply_confirmed_claim(
@@ -2026,27 +2340,27 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     assert!(monitor.claim_launch_delivery(
         42,
         &delivery_id,
-        &runtime.issue_monitor_materializer_id,
+        &runtime.scheduler_materializer_id,
         std::process::id(),
         "tab-1::agent-1",
         |_| false,
     ));
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         &monitor.prefs(),
     )
     .expect("seed durable delivery");
-    let events = runtime.issue_monitor_launch_failed_delivery_events_with_mode(
+    let events = runtime.scheduler_launch_failed_delivery_events_with_mode(
         Some(&project),
         42,
         &error,
-        feedback.issue_monitor_delivery_id.as_deref(),
-        feedback.issue_monitor_session_mode.unwrap(),
+        feedback.scheduler_delivery_id.as_deref(),
+        feedback.scheduler_session_mode.unwrap(),
     );
 
     assert!(matches!(
-        runtime.issue_monitor_launch_deliveries.get(&delivery_id),
-        Some(super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        runtime.scheduler_launch_deliveries.get(&delivery_id),
+        Some(super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message,
@@ -2055,14 +2369,13 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     ));
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorLaunchFailed {
+        BackendEvent::SchedulerLaunchFailed {
             issue_number: 42,
             message,
         } if message == &error
     )));
-    let persisted =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
-            .expect("reload trust-preflight failure");
+    let persisted = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
+        .expect("reload trust-preflight failure");
     assert!(persisted.launching_issues.is_empty());
     assert!(persisted.launched_issues.is_empty());
     assert!(persisted.pending_launch_deliveries.is_empty());
@@ -2070,7 +2383,7 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         .failed_issues
         .iter()
         .any(|failure| failure.issue_number == 42 && failure.message == error));
-    let restored = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), persisted);
+    let restored = test_monitor_with_prefs(gwt::SchedulerConfig::default(), persisted);
     assert_eq!(
         restored.active_count(),
         0,
@@ -2079,14 +2392,14 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
 }
 
 #[test]
-fn issue_monitor_codex_project_trust_precedes_runner_probe_and_session_creation() {
+fn scheduler_codex_project_trust_precedes_runner_probe_and_session_creation() {
     let source = include_str!("../../project_runtime/launch.rs");
     let worker = source
         .split("fn prepare_agent_launch")
         .nth(1)
         .expect("launch worker source");
     let validate = worker
-        .find("validate_issue_monitor_managed_codex_worktree")
+        .find("validate_scheduler_managed_codex_worktree")
         .expect("managed provenance validation");
     let docker_prepare = worker
         .find("prepare_docker_runtime_for_launch")
@@ -2142,7 +2455,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
     let _gwt_home = ScopedGwtHome::set(project.path());
     let managed_worktree = tempdir().expect("managed worktree tempdir");
     let arbitrary = tempdir().expect("arbitrary worktree tempdir");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -2160,7 +2473,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
         prunable: false,
     }];
 
-    let error = super::super::validate_issue_monitor_managed_codex_worktree(
+    let error = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         project.path(),
         &config,
@@ -2172,7 +2485,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
 }
 
 #[test]
-fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
+fn codex_project_trust_scope_rejects_mismatched_scheduler_provenance() {
     let project = tempdir().expect("project tempdir");
     let _gwt_home = ScopedGwtHome::set(project.path());
     let other_project = tempdir().expect("other project tempdir");
@@ -2184,7 +2497,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
             .linked_issue_number(42)
             .build()
     };
-    let valid_candidate = super::super::IssueMonitorTrustCandidate {
+    let valid_candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -2199,7 +2512,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
 
     let cases = [
         (
-            super::super::IssueMonitorTrustCandidate {
+            super::super::SchedulerTrustCandidate {
                 issue_number: 42,
                 project_root: other_project.path().to_path_buf(),
                 session_mode: gwt_agent::SessionMode::Normal,
@@ -2220,7 +2533,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
             "linked Issue",
         ),
         (
-            super::super::IssueMonitorTrustCandidate {
+            super::super::SchedulerTrustCandidate {
                 session_mode: gwt_agent::SessionMode::Resume,
                 ..valid_candidate.clone()
             },
@@ -2250,7 +2563,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
     ];
 
     for (candidate, config, entry, expected) in cases {
-        let error = super::super::validate_issue_monitor_managed_codex_worktree(
+        let error = super::super::validate_scheduler_managed_codex_worktree(
             Some(&candidate),
             project.path(),
             &config,
@@ -2536,10 +2849,18 @@ fn codex_shared_hook_trust_survives_update_restart_and_new_window() {
     write_executable_test_file(&updated_bin, "updated binary");
     let updated_bin = updated_bin.to_string_lossy().into_owned();
     let _updated_pin = gwt_skills::settings_local::ScopedHookBin::set(&updated_bin);
-    super::super::startup::self_heal_managed_hooks_in_worktrees_with_expected(
-        [worktree.as_path()],
-        Some(&updated_bin),
+    let tab = sample_project_tab(
+        "restart",
+        "Restart",
+        worktree.clone(),
+        ProjectKind::Git,
+        &[],
     );
+    let mut runtime = sample_runtime(restarted_home.path(), vec![tab], Some("restart"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    runtime.bootstrap();
+    drain_queued_blocking_tasks(&tasks);
     assert_eq!(
         fs::read(shared_hooks).unwrap(),
         shared_before,
@@ -2690,8 +3011,7 @@ fn workspace_view_for_tab_omits_work_item_history_from_workspace_state() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
 

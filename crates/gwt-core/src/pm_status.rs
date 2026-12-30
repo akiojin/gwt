@@ -78,7 +78,7 @@ fn validate_content(
     stale_after_minutes: u32,
 ) -> Result<()> {
     let message = if !(1..=3).contains(&items.len()) {
-        Some("PM status must contain 1 to 3 items")
+        Some("PM status must contain 1 to 3 items. When nothing runs and nothing is waited for, send one waiting item that says so")
     } else if items.iter().any(|item| item.text.trim().is_empty()) {
         Some("PM status item text must be nonempty")
     } else if next_trigger.trim().is_empty() {
@@ -126,6 +126,7 @@ pub fn set_status_from_path(
         .truncate(false)
         .open(path)?;
     file.lock_exclusive()?;
+    crate::torn_tail::settle(&mut file, path)?;
     let history = read_status_history(&mut file, path)?;
     if let Some(previous) = history.last() {
         if previous.items == input.items
@@ -160,8 +161,108 @@ pub fn latest_status(repo_path: &Path) -> Result<Option<PmCurrentStatus>> {
 }
 
 /// Read a store already resolved by the PM-worktree boundary.
+///
+/// Issue #8121: the PM card asks for this every few seconds, and the answer
+/// is the last line of a history that only grows. While the file's length and
+/// modification time are those of the last successful read, that read's
+/// answer is returned without parsing the history again.
 pub fn latest_status_from_path(status_file: &Path) -> Result<Option<PmCurrentStatus>> {
-    Ok(load_status_history_from_path(status_file)?.pop())
+    let mut file = match File::open(status_file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // An absent history ends what was remembered about its path.
+            LATEST_STATUS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(status_file);
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    FileExt::lock_shared(&file)?;
+    let metadata = file.metadata()?;
+    let stamp = (
+        metadata.len(),
+        metadata.modified()?,
+        file_identity(&metadata),
+    );
+    // Not held while the history is read: every project's status is here.
+    let latest = || {
+        LATEST_STATUS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, status)) = latest().get(status_file).filter(|(read, _)| *read == stamp) {
+        return Ok(status.clone());
+    }
+    #[cfg(test)]
+    LATEST_STATUS_PARSES.with(|parses| parses.set(parses.get() + 1));
+    let status = read_status_history(&mut file, status_file)?.pop();
+    latest().insert(status_file.to_path_buf(), (stamp, status.clone()));
+    Ok(status)
+}
+
+/// The line number of a status a killed writer left unfinished. The statuses
+/// before it stay readable; the next update moves its bytes aside (FR-209).
+pub fn unfinished_line_from_path(status_file: &Path) -> Result<Option<usize>> {
+    let mut file = match File::open(status_file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    FileExt::lock_shared(&file)?;
+    let (complete, Some(_)) = crate::torn_tail::find(&mut file)? else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(0))?;
+    let mut lines = 1;
+    let mut reader = BufReader::new(Read::take(&mut file, complete));
+    loop {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            return Ok(Some(lines));
+        }
+        lines += bytes.iter().filter(|byte| **byte == b'\n').count();
+        let read = bytes.len();
+        reader.consume(read);
+    }
+}
+
+type LatestStatus = (
+    (u64, std::time::SystemTime, FileIdentity),
+    Option<PmCurrentStatus>,
+);
+
+/// What tells one file from another that took its path with the same length
+/// and modification time: device, inode and change time, or the creation
+/// time where the platform has no inode.
+#[cfg(unix)]
+type FileIdentity = (u64, u64, i64, i64);
+#[cfg(not(unix))]
+type FileIdentity = Option<std::time::SystemTime>;
+
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
+    metadata.created().ok()
+}
+
+static LATEST_STATUS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, LatestStatus>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(test)]
+thread_local! {
+    static LATEST_STATUS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Read the complete history under the shared lock at an already resolved path.
@@ -187,7 +288,7 @@ fn append_status(
         encoded.push(b'\n');
         append(file, &encoded)?;
         file.sync_all()?;
-        sync_status_parent(path)?;
+        crate::torn_tail::sync_parent(path)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut persisted = String::new();
         file.read_to_string(&mut persisted)?;
@@ -214,31 +315,15 @@ fn append_status(
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_status_parent(path: &Path) -> io::Result<()> {
-    File::open(path.parent().expect("status store has a parent"))?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_status_parent(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 fn read_status_history(file: &mut File, path: &Path) -> Result<Vec<PmCurrentStatus>> {
+    let (complete, _unfinished) = crate::torn_tail::find(file)?;
     file.seek(SeekFrom::Start(0))?;
     let mut history = Vec::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(Read::take(file, complete));
     let mut line = String::new();
     let mut line_number = 0;
     while reader.read_line(&mut line)? != 0 {
         line_number += 1;
-        if !line.ends_with('\n') {
-            return Err(invalid_status_data(format!(
-                "{} line {line_number}: incomplete PM status record (missing newline)",
-                path.display()
-            ))
-            .into());
-        }
         if !line.trim().is_empty() {
             let status: PmCurrentStatus = serde_json::from_str(&line).map_err(|error| {
                 invalid_status_data(format!("{} line {line_number}: {error}", path.display()))
@@ -305,6 +390,88 @@ mod tests {
     }
 
     #[test]
+    fn a_status_the_writer_never_finished_does_not_hide_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        let mut stopped = std::fs::read(&path).unwrap();
+        stopped.extend_from_slice(b"{\"items\":[");
+        std::fs::write(&path, stopped).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        let second = set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(
+            load_status_history_from_path(&path).unwrap(),
+            [first, second]
+        );
+    }
+
+    #[test]
+    fn an_unchanged_history_is_parsed_once_for_its_latest_status() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        let parses = || LATEST_STATUS_PARSES.with(std::cell::Cell::get);
+        let before = parses();
+        for _ in 0..3 {
+            assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        }
+        assert_eq!(parses() - before, 1, "unchanged bytes are not parsed again");
+        let second = set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(second));
+        assert_eq!(parses() - before, 2, "an append is read");
+        // A failed read is never remembered as an answer.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged.extend_from_slice(b"{not a record}\n");
+        std::fs::write(&path, damaged).unwrap();
+        assert!(latest_status_from_path(&path).is_err());
+        assert!(latest_status_from_path(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unfinished_status_is_shown_beside_the_one_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
+        let mut stopped = std::fs::read(&path).unwrap();
+        stopped.extend_from_slice(b"{\"items\":[");
+        std::fs::write(&path, stopped).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first));
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), Some(2));
+        set_status_from_path(&path, input(), Some("two".into())).unwrap();
+        assert_eq!(unfinished_line_from_path(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn another_file_with_the_same_length_and_time_is_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("pm-status.jsonl");
+        let first = set_status_from_path(&path, input(), Some("one".into())).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), Some(first.clone()));
+        let metadata = std::fs::metadata(&path).unwrap();
+        let unreadable = |target: &Path| {
+            let mut damaged = vec![b'x'; metadata.len() as usize];
+            *damaged.last_mut().unwrap() = b'\n';
+            std::fs::write(target, damaged).unwrap();
+            let file = File::options().write(true).open(target).unwrap();
+            file.set_modified(metadata.modified().unwrap()).unwrap();
+        };
+        // Replaced by rename: the remembered answer belongs to the old file.
+        let replacement = home.path().join("replacement");
+        unreadable(&replacement);
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(latest_status_from_path(&path).is_err());
+        // Removed, seen absent, then created again with the remembered stamp.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(latest_status_from_path(&path).unwrap(), None);
+        unreadable(&path);
+        assert!(latest_status_from_path(&path).is_err());
+    }
+
+    #[test]
     fn identical_cycles_do_not_renew_status_but_changed_monitor_state_is_acknowledged() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
@@ -340,6 +507,11 @@ mod tests {
         blank_action.user_action = Some(" ".into());
         let mut zero_threshold = base;
         zero_threshold.stale_after_minutes = 0;
+        let refusal = empty.validate().unwrap_err().to_string();
+        assert!(
+            refusal.contains("send one waiting item that says so"),
+            "a PM with nothing to wait for reads what to send: {refusal}"
+        );
         for invalid in [
             empty,
             too_many,
@@ -406,7 +578,7 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         set_status(&repo, input(), None).unwrap();
         let mut damaged = std::fs::read_to_string(&path).unwrap();
-        damaged.pop();
+        damaged.push_str("{not a record}\n");
         std::fs::write(&path, &damaged).unwrap();
         assert!(load_status_history(&repo).is_err());
         assert!(set_status(&repo, input(), Some("changed".into())).is_err());

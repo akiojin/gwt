@@ -59,7 +59,10 @@ pub struct TestEnv {
     pub linked_pr_errors: HashMap<u64, String>,
     pub linked_pr_call_log: Vec<u64>,
     pub current_pr: Option<PrStatus>,
+    pub open_head_repositories: std::collections::HashMap<u64, String>,
     pub completion_prs: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
+    /// The `(PR, head SHA)` pairs that merged with every required check passed.
+    pub merged_ci_passed: Vec<(u64, String)>,
     pub completion_prs_after_ready: HashMap<u64, gwt_git::pr_status::PrCompletionSnapshot>,
     pub completion_pr_call_log: Vec<u64>,
     pub completion_pr_read_hook: Option<Box<dyn FnMut(usize) + Send>>,
@@ -109,6 +112,7 @@ pub struct TestEnv {
     pub queued_actions_call_count: usize,
     pub internal_command_call_log: Vec<InternalCommandCall>,
     pub discussion_create_call_log: Vec<(String, String, String)>,
+    pub isolated_administration: bool,
     pub required_checks: serde_json::Value,
     pub required_checks_updates: Vec<(String, serde_json::Value)>,
 }
@@ -140,8 +144,10 @@ impl TestEnv {
             linked_pr_errors: HashMap::new(),
             linked_pr_call_log: Vec::new(),
             current_pr: None,
+            open_head_repositories: Default::default(),
             completion_prs: HashMap::new(),
             completion_prs_after_ready: HashMap::new(),
+            merged_ci_passed: Vec::new(),
             completion_pr_call_log: Vec::new(),
             completion_pr_read_hook: None,
             completion_pr_candidates_call_count: 0,
@@ -185,6 +191,7 @@ impl TestEnv {
             queued_actions_call_count: 0,
             internal_command_call_log: Vec::new(),
             discussion_create_call_log: Vec::new(),
+            isolated_administration: false,
             required_checks: serde_json::json!({"strict":false,"checks":[]}),
             required_checks_updates: Vec::new(),
         }
@@ -454,6 +461,31 @@ impl CliEnv for TestEnv {
             .next()
             .map(str::to_string))
     }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        Ok(crate::cli::pr::PrHeadRead {
+            body: self
+                .pr_quarantine_contexts
+                .get(&number)
+                .map(|context| context.body.clone())
+                .unwrap_or_default(),
+            head_sha: self.fetch_pr_head_sha(number)?,
+            base_ref_name: self
+                .completion_prs
+                .get(&number)
+                .map(|snapshot| snapshot.inventory.base_ref_name.clone()),
+            open_head_repository: self.open_head_repositories.get(&number).cloned(),
+        })
+    }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        if self
+            .merged_ci_passed
+            .contains(&(number, reviewed_sha.to_string()))
+        {
+            Ok(())
+        } else {
+            Err(format!("PR #{number} has no passed required CI"))
+        }
+    }
     fn fetch_completion_pr(
         &mut self,
         number: u64,
@@ -705,6 +737,15 @@ impl CliEnv for TestEnv {
         self.release_policy_contexts
             .pop_front()
             .unwrap_or_else(|| super::super::actions::release_policy::context(&self.repo_path))
+    }
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        if self.isolated_administration {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no isolated PM administration identity",
+        ))
     }
     fn pm_settings_snapshot(
         &mut self,

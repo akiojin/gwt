@@ -6,7 +6,7 @@
 
 use gwt_config::Settings;
 use gwt_core::timestamp::UtcTimestamp;
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::{
     cli::{CliEnv, CliParseError},
@@ -73,7 +73,7 @@ fn build_filter(
         .as_deref()
         .map(parse_since)
         .transpose()
-        .map_err(|error| SpecOpsError::from(ApiError::Network(error.to_string())))?;
+        .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
     Ok((
         PerfFilter {
             since,
@@ -90,7 +90,7 @@ fn resolved_budgets() -> PerfBudgets {
 
 fn render(payload: &impl serde::Serialize, out: &mut String) -> Result<(), SpecOpsError> {
     let rendered = serde_json::to_string_pretty(payload)
-        .map_err(|error| SpecOpsError::from(ApiError::Network(error.to_string())))?;
+        .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
     out.push_str(&rendered);
     out.push('\n');
     Ok(())
@@ -109,7 +109,7 @@ pub fn run<E: CliEnv>(
                 target: Some("startup:".to_string()),
                 ..PerfFilter::default()
             })
-            .map_err(|error| SpecOpsError::from(ApiError::Network(error.to_string())))?;
+            .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
             render(
                 &serde_json::json!({
                     "schema_version": 1,
@@ -126,7 +126,7 @@ pub fn run<E: CliEnv>(
         } => {
             let (filter, since) = build_filter(since, stream, target)?;
             let records = read_records(&filter)
-                .map_err(|error| SpecOpsError::from(ApiError::Network(error.to_string())))?;
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
             render(&summarize(&records, &resolved_budgets(), since), out)?;
             Ok(0)
         }
@@ -137,7 +137,7 @@ pub fn run<E: CliEnv>(
         } => {
             let (filter, since) = build_filter(since, stream, target)?;
             let records = read_records(&filter)
-                .map_err(|error| SpecOpsError::from(ApiError::Network(error.to_string())))?;
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
             render(&violations(&records, since), out)?;
             Ok(0)
         }

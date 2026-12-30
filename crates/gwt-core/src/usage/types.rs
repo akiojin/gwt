@@ -35,6 +35,14 @@ pub enum UsageProvider {
     OpenClaw,
     /// No usage source of its own yet: reported as [`UsageState::Unknown`].
     Hermes,
+    /// `muse usage` exists, but its output format is undocumented (Issue
+    /// #9054): reported as [`UsageState::Unknown`].
+    MuseCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    QwenCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    #[serde(rename = "zcode")]
+    ZCode,
 }
 
 impl UsageProvider {
@@ -49,6 +57,9 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse_code",
+            UsageProvider::QwenCode => "qwen_code",
+            UsageProvider::ZCode => "zcode",
         }
     }
 
@@ -64,6 +75,9 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse",
+            UsageProvider::QwenCode => "qwen",
+            UsageProvider::ZCode => "zcode",
         }
     }
 }
@@ -139,6 +153,22 @@ pub fn clamp_percent(value: f32) -> f32 {
     }
 }
 
+/// Where a limit is going at the present pace (FR-055). It is only shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageForecast {
+    /// Likely full around `at`, before the reset.
+    Limit { at: UtcTimestamp },
+    /// Likely not full when it resets.
+    Lasts,
+    /// Close to full when it resets, either way.
+    Close,
+    /// Not measured for long enough.
+    Early,
+    /// Not used lately, so there is no pace.
+    Idle,
+}
+
 /// One rate-limit window with current utilization and optional reset instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
@@ -150,6 +180,8 @@ pub struct UsageWindow {
     /// from `kind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
 }
 
 impl UsageWindow {
@@ -160,7 +192,17 @@ impl UsageWindow {
             used_percent: clamp_percent(used_percent),
             resets_at,
             window_minutes: None,
+            forecast: None,
         }
+    }
+
+    /// How long the window is: as reported, or as its kind says.
+    pub fn length_minutes(&self) -> Option<u32> {
+        self.window_minutes.or(match self.kind {
+            WindowKind::FiveHour => Some(FIVE_HOUR_MINUTES),
+            WindowKind::Unknown => None,
+            _ => Some(WEEKLY_MINUTES),
+        })
     }
 
     /// Attach the upstream-reported window length.
@@ -190,7 +232,8 @@ pub enum UsageState {
     Unknown { reason: String },
 }
 
-/// Optional Claude usage credits, in the units reported by the provider.
+/// Optional Claude usage credits. The amounts are in the smallest unit of
+/// `currency`, cents for USD, as Claude Code reports them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraUsage {
@@ -312,6 +355,9 @@ pub struct SessionUsage {
     pub session_id: String,
     pub provider: UsageProvider,
     pub model: Option<String>,
+    /// The model asked for, when the session runs another one (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substituted_for: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -450,6 +496,9 @@ mod tests {
             // SPEC #7347: every built-in agent has a provider row.
             (UsageProvider::OpenCode, "opencode", "opencode"),
             (UsageProvider::OpenClaw, "openclaw", "openclaw"),
+            (UsageProvider::MuseCode, "muse_code", "muse"),
+            (UsageProvider::QwenCode, "qwen_code", "qwen"),
+            (UsageProvider::ZCode, "zcode", "zcode"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);
@@ -616,6 +665,7 @@ mod tests {
                 session_id: "s1".into(),
                 provider: UsageProvider::ClaudeCode,
                 model: Some("claude-opus-4-7".into()),
+                substituted_for: None,
                 input_tokens: 10,
                 output_tokens: 5,
                 total_tokens: 15,

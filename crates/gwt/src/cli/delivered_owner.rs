@@ -126,9 +126,8 @@ impl SourceSurface {
 pub fn probe_source_surface(worktree: &Path) -> SourceSurface {
     let Some(base) = crate::cli::verify_derivation::integration_merge_base(worktree) else {
         return SourceSurface::Unprovable {
-            reason:
-                "no integration merge-base (origin/develop, origin/main, origin/HEAD) is readable"
-                    .to_string(),
+            reason: "no merge-base with origin/develop or the default branch is readable"
+                .to_string(),
         };
     };
     match crate::cli::verify_derivation::changed_source_paths_since(worktree, &base) {
@@ -1169,7 +1168,7 @@ mod tests {
         )
         .unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Closed);
 
         assert_eq!(
@@ -1242,7 +1241,7 @@ mod tests {
         let before = fx.record_bytes();
         let obligations = crate::cli::action_obligation::load(fx.path()).unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Open);
         // A historical CLOSED cache entry cannot override today's server state.
         gwt_github::Cache::new(env.cache_root.clone())
@@ -1284,14 +1283,16 @@ mod tests {
         let before = fx.record_bytes();
         let obligations = crate::cli::action_obligation::load(fx.path()).unwrap();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
         let mut env = settlement_env(&fx, gwt_github::IssueState::Closed);
         write_file(fx.path(), "source.rs", "undelivered source");
         assert_ne!(settle_command(&mut env), 0);
         std::fs::remove_file(fx.path().join("source.rs")).unwrap();
         {
-            let _foreign =
-                gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-2");
+            let _foreign = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                "sess-2",
+            );
             assert_ne!(settle_command(&mut env), 0);
         }
         write_file(fx.path(), ".gwt/work/local.txt", "unpushed bookkeeping");
@@ -1369,6 +1370,41 @@ mod tests {
             fx.home.path().exists(),
             "the trusted store lives under the machine-local gwt home"
         );
+    }
+
+    /// Issue #7936: the scheduler reads that this execution delivered nothing.
+    #[test]
+    fn the_scheduler_sees_which_execution_ended_without_action() {
+        for (session_id, no_action) in [("sess-1", false), ("sess-2", true)] {
+            let fx = fixture();
+            let mut session =
+                gwt_agent::Session::new(fx.path(), "work/issue-3290", gwt_agent::AgentId::Codex);
+            session.id = session_id.into();
+            session.linked_issue_number = Some(3290);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            fx.launch(session_id);
+            crate::cli::execution_state::ensure_generation_ledger(
+                fx.path(),
+                crate::cli::execution_state::ExecutionOwnerKey {
+                    kind: ExecutionOwnerKind::Issue,
+                    number: 3290,
+                },
+                crate::cli::execution_state::LegacyActiveDisposition::Live,
+            )
+            .unwrap();
+            if no_action {
+                record_no_action(fx.path(), session_id, "nothing here can be done").unwrap();
+            } else {
+                settle(fx.path(), session_id, ExecutionSettlement::Completed).unwrap();
+            }
+            let observed = crate::scheduler_worker::read_execution_observations(fx.path(), &[3290]);
+            assert_eq!(
+                observed[&3290].settlement,
+                crate::scheduler::SchedulerExecutionSettlement::Completed,
+                "{session_id}"
+            );
+            assert_eq!(observed[&3290].no_action, no_action, "{session_id}");
+        }
     }
 
     // AC-2 / AS-218: the audit records the settlement without asking for

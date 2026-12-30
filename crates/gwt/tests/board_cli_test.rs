@@ -206,15 +206,13 @@ fn board_post_dispatches_under_remote_provider_config_via_local_fallback() {
 fn local_board_succeeds_when_discussion_worker_and_origin_recording_fail() {
     use gwt_core::{
         coordination::{AuthorKind, BoardEntry, BoardEntryKind},
-        test_support::{env_lock, ScopedEnvVar},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
-    let _lock = env_lock().lock().unwrap();
     let fixture = fixture();
-    let _home = ScopedEnvVar::set("HOME", fixture.home.path());
-    let _profile = ScopedEnvVar::set("USERPROFILE", fixture.home.path());
+    let _home = ScopedGwtHome::set(fixture.home.path());
     let unavailable = fixture.home.path().join("unavailable-worker");
     std::fs::write(&unavailable, "not an executable").unwrap();
-    let _bin = ScopedEnvVar::set("GWT_BIN_PATH", &unavailable);
+    let _bin = ScopedEnvOverride::set("GWT_BIN_PATH", &unavailable);
     assert!(hidden_command(&unavailable).spawn().is_err());
     let work = fixture.project.path().join(".gwt/work");
     std::fs::create_dir_all(&work).unwrap();
@@ -329,7 +327,7 @@ fn pm_runtime_records_manual_recovery_without_a_producing_binding() {
     pm.project_state_root = Some(root.to_path_buf());
     pm.agent_name = Some("Fixture PM".into());
     pm.save(&home.join(".gwt/sessions")).unwrap();
-    let prefs_path = store.join("project-state/pm.json");
+    let prefs_path = store.join("project-state/agents.json");
     let registration = PmRegistration {
         session_id: pm.id.clone(),
         agent_id: "codex".into(),

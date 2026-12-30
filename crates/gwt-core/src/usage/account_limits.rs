@@ -24,10 +24,12 @@ pub struct AccountLimit {
     pub observation: LimitObservation,
 }
 
+/// The entries stay raw, so one that another gwt version wrote survives a
+/// write by this one.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredAccountLimits {
     #[serde(default)]
-    accounts: Vec<AccountLimit>,
+    accounts: Vec<serde_json::Value>,
 }
 
 /// One file per host: accounts are the host's, not any project's.
@@ -42,30 +44,53 @@ pub fn read_account_limits(path: &Path) -> Vec<AccountLimit> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<StoredAccountLimits>(&bytes).ok())
-        .map(|stored| stored.accounts)
         .unwrap_or_default()
+        .accounts
+        .into_iter()
+        .filter_map(|account| serde_json::from_value(account).ok())
+        .collect()
 }
 
 /// Keep `limit` as the account's latest observation. An older observation
-/// never replaces a newer one.
+/// never replaces a newer one. Every project on the host writes this file, so
+/// the read and the write share one lock.
 pub fn record_account_limit(path: &Path, limit: AccountLimit) -> io::Result<()> {
-    let mut accounts = read_account_limits(path);
-    match accounts.iter_mut().find(|recorded| {
-        recorded.provider == limit.provider && recorded.account_id == limit.account_id
-    }) {
-        Some(recorded) if recorded.observation.detected_at >= limit.observation.detected_at => {
-            return Ok(())
-        }
-        Some(recorded) => *recorded = limit,
-        None => accounts.push(limit),
-    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    crate::atomic_file::write_atomic(
-        path,
-        &serde_json::to_vec(&StoredAccountLimits { accounts })?,
-    )
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    crate::operation_deadline::lock_exclusive(&lock)?;
+    let mut stored: StoredAccountLimits = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            // Keep the damaged record for a look. The next notice of each
+            // account fills the new one.
+            tracing::warn!(path = %path.display(), %error, "account limit record is damaged; starting a new one");
+            let _ = fs::rename(path, path.with_extension("json.damaged"));
+            StoredAccountLimits::default()
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => StoredAccountLimits::default(),
+        Err(error) => return Err(error),
+    };
+    let recorded = stored.accounts.iter_mut().find_map(|account| {
+        let recorded: AccountLimit = serde_json::from_value(account.clone()).ok()?;
+        (recorded.provider == limit.provider && recorded.account_id == limit.account_id)
+            .then_some((account, recorded))
+    });
+    let entry = serde_json::to_value(&limit)?;
+    match recorded {
+        Some((_, recorded))
+            if recorded.observation.detected_at >= limit.observation.detected_at =>
+        {
+            return Ok(())
+        }
+        Some((account, _)) => *account = entry,
+        None => stored.accounts.push(entry),
+    }
+    crate::atomic_file::write_atomic(path, &serde_json::to_vec(&stored)?)
 }
 
 /// Attach each account's latest recorded limit to its usage row.
@@ -142,5 +167,45 @@ mod tests {
         let path = dir.path().join("account-limits.json");
         fs::write(&path, "not json").unwrap();
         assert!(read_account_limits(&path).is_empty());
+    }
+
+    /// Two projects that see a limit at the same time both keep it, and an
+    /// entry of another gwt version stays in the file.
+    #[test]
+    fn a_write_keeps_what_other_writers_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account-limits.json");
+        let foreign = r#"{"accounts":[{"provider":"some_later_tool","account_id":"x"}]}"#;
+        fs::write(&path, foreign).unwrap();
+        std::thread::scope(|scope| {
+            for project in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    let account = format!("claude-{project}");
+                    let limit = limit(UsageProvider::ClaudeCode, &account, "2026-11-24T01:00:00Z");
+                    record_account_limit(path, limit).unwrap();
+                });
+            }
+        });
+        assert_eq!(read_account_limits(&path).len(), 8);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("some_later_tool"));
+    }
+
+    #[test]
+    fn a_damaged_record_is_kept_aside_and_an_unreadable_one_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account-limits.json");
+        let limit = limit(UsageProvider::GrokBuild, "grok", "2026-11-24T03:00:00Z");
+        fs::write(&path, "not json").unwrap();
+        record_account_limit(&path, limit.clone()).unwrap();
+        assert_eq!(read_account_limits(&path), std::slice::from_ref(&limit));
+        let kept = fs::read_to_string(dir.path().join("account-limits.json.damaged"));
+        assert_eq!(kept.unwrap(), "not json");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(record_account_limit(&path, limit).is_err());
+        assert!(path.is_dir());
     }
 }

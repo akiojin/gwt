@@ -1,52 +1,31 @@
 import { useEffect, useRef, useState } from "react";
+import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
-import { fillLegacySlot } from "../hosts/legacy-slot.js";
+import { Consumption, ProviderUsage as ProviderUsageCard } from "./ProviderUsage.jsx";
 import { localTimeLabel } from "./time-labels.js";
-import { AddEnvironment, DeleteEnvironment, EditEnvironment } from "./ExecutionEnvironmentForms.jsx";
-import { ProjectPriorityList } from "./ProjectExecutionEnvironments.jsx";
-import { AccountLogin, AccountSessions, AddPoolAccount, CopilotSignIn, DeletePoolAccount } from "./AccountPool.jsx";
+import { AddAccount } from "./AddAccount.jsx";
+import { AccountColumn } from "./AccountColumn.jsx";
+import { Tool, Tools, needsAttention } from "./Tools.jsx";
+import { LocalModel } from "./LocalModel.jsx";
+import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
+import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
 
-// Execution environments (Issue #7648, SPEC #7007 T-030; Issue #7741). The
-// landing view lists the environments agents run on, as the backend defines
-// them; Accounts is the one place usage, reset times and limit state are
-// shown, once per account. The store carries rows the host derived from the
-// definitions, the provider usage snapshot and the tool catalog — nothing is
-// invented here.
+// The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
+// column in the order of use, one row each; what is left of its plan and its
+// limits are on the row. The store carries rows the host derived from the
+// definitions, the usage snapshot and the tool catalog — nothing is invented
+// here.
 const selectModel = state => state;
 
-const AVAILABILITY_LABELS = {
-  available: "Available",
-  limit: "Limit reached",
-  unknown: "Usage unknown",
-  not_installed: "Tool not installed",
-};
-
-function UsageLine({ account }) {
-  if (!account) return <p className="exec-env__usage">No usage reported for this account yet</p>;
-  const reset = localTimeLabel(account.resetsAt);
-  return (
-    <p className="exec-env__usage" data-severity={account.severity || undefined}>
-      {account.usage || account.status.label}
-      {account.usage && reset ? (
-        <>
-          {" · resets "}
-          <time dateTime={account.resetsAt}>{reset}</time>
-        </>
-      ) : null}
-      {account.usage && account.status.kind === "stale" ? ` · ${account.status.label}` : ""}
-    </p>
-  );
-}
-
 // SPEC #7347 AC-1 / AC-2: every provider the backend lists, with its label and
-// its default account's usage. Unreadable usage says n/a; the reason and the
+// its default sign-in's usage. Unreadable usage says n/a; the reason and the
 // unknown limits are the row's tooltip.
 function ProviderUsage({ rows }) {
   if (!rows?.length) return null;
   return (
-    <section className="exec-env__providers" aria-label="Usage by provider">
-      <h2>Usage by provider</h2>
+    <details className="exec-env__providers">
+      <summary>Usage of every tool</summary>
       <ul className="exec-env__provider-list">
         {rows.map(row => {
           const reset = row.na ? null : localTimeLabel(row.resetsAt);
@@ -64,14 +43,14 @@ function ProviderUsage({ rows }) {
           );
         })}
       </ul>
-    </section>
+    </details>
   );
 }
 
-// Issue #7841 AC-2: the latest limit gwt saw the account hit, shown even when
+// Issue #7841 AC-2: the latest limit gwt saw the sign-in hit, shown even when
 // the provider reports no usage.
-function LastLimit({ account }) {
-  const limit = account?.lastLimit;
+function LastLimit({ usage }) {
+  const limit = usage?.lastLimit;
   if (!limit) return null;
   const detected = localTimeLabel(limit.detectedAt);
   const reset = localTimeLabel(limit.resetsAt);
@@ -89,308 +68,237 @@ function LastLimit({ account }) {
   );
 }
 
-function LimitChip({ account }) {
-  if (account?.limitReached) return <span className="exec-env__chip exec-env__chip--limit">Limit reached</span>;
-  if (account?.usingCredits) return <span className="exec-env__chip">Using credits</span>;
-  return null;
-}
-
-function poolLabel(environment) {
-  const count = environment.poolSize;
-  return `Using ${environment.accountName || "unknown"} · ${count} account${count === 1 ? "" : "s"} in pool`;
-}
-
-function Environments({ model, headingRef, onNavigate, onOpenToolManagement, onSetProjectEnvironments }) {
-  const environments = model.environments || [];
+function Accounts({ model, headingRef, actions }) {
+  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount } = actions;
+  const column = model.column || [];
   return (
     <>
-      <div className="exec-env__header">
-        <p className="exec-env__eyebrow">What your agents run on</p>
-        <h1 ref={headingRef} tabIndex={-1}>Execution environments</h1>
-        <p className="exec-env__lead">
-          Each environment pairs an account with the tool agents reach it through. Each project chooses which ones it uses,
-          and in what order.
-        </p>
-      </div>
-      <div className="exec-env__actions">
-        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add an execution environment</button>
+      <div className="gwt-env__top">
+        <div className="exec-env__header">
+          <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
+          <p className="exec-env__lead">
+            The Project Manager uses them from the top. For tasks, gwt picks one that has enough left.
+          </p>
+          <details className="gwt-env__moves">
+            <summary>When the Project Manager moves to another account</summary>
+            <p className="exec-env__hint">{PM_MOVES}</p>
+          </details>
+          {(model.projectAccounts || []).some(project => project.url) ? <p className="exec-env__hint" data-account-projects>
+            {"A project can use only some of them. Choose in the settings of "}
+            {model.projectAccounts.filter(project => project.url).map((project, index) => <span key={project.id}>{index ? ", " : ""}<a href={project.url}>{project.title}</a></span>)}.
+          </p> : null}
+        </div>
+        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add account</button>
       </div>
       {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
-      {environments.length === 0 ? (
+      {column.length === 0 ? (
         <div className="exec-env__empty">
-          <h2>{model.loaded ? "No execution environments yet" : "Loading execution environments…"}</h2>
-          <p>An environment is created when a tool that signs in to its own account is installed on this device.</p>
+          <h2>{model.loaded ? "No accounts yet" : "Loading accounts…"}</h2>
+          {model.loaded ? <p>The Project Manager and the tasks need at least one to work.</p> : null}
         </div>
       ) : (
-        <ul className="exec-env__list" aria-label="Execution environments">
-          {environments.map(environment => (
-            <li className="exec-env__card" key={environment.id} data-environment={environment.id} data-kind={environment.kind} data-availability={environment.availability}>
-              <div className="exec-env__card-head">
-                <h2>{environment.name}</h2>
-                <span className={`exec-env__chip exec-env__chip--${environment.availability}`}>
-                  {AVAILABILITY_LABELS[environment.availability]}
-                </span>
-              </div>
-              <p className="exec-env__meta">
-                {environment.poolSize ? poolLabel(environment) : `Account ${environment.accountName || "unknown"}`}
-                {` · Via ${environment.via}`}
-                {environment.toolVersion ? ` ${environment.toolVersion}` : ""}
-                {environment.projects.length === 0
-                  ? " · Not on any project's list"
-                  : ` · Used by ${environment.projects.map(project => project.title).join(", ")}`}
-              </p>
-              {environment.account ? <UsageLine account={environment.account} /> : (
-                <p className="exec-env__usage">
-                  {environment.kind === "set" ? "No usage data yet" : `${environment.via} uses the provider in its own settings; usage is not reported here.`}
-                </p>
-              )}
-              <div className="exec-env__actions">
-                <button type="button" aria-label={`${environment.readOnlyReason ? "Details for" : "Edit"} ${environment.name}`} onClick={() => onNavigate("edit", environment.id)}>
-                  {environment.readOnlyReason ? "Details" : "Edit"}
-                </button>
-                {environment.inUseAccountId ? (
-                  <button type="button" aria-label={`Open the ${environment.accountName} account`} onClick={() => onNavigate("account", environment.inUseAccountId)}>
-                    Open account
-                  </button>
-                ) : null}
-                {environment.updateAvailable ? (
-                  <button type="button" aria-label={`Update ${environment.via} in Tool management`} onClick={onOpenToolManagement}>
-                    Tool update available
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="exec-env__danger"
-                  aria-label={`Delete ${environment.name}`}
-                  disabled={Boolean(environment.deleteBlockedReason)}
-                  aria-describedby={environment.deleteBlockedReason ? `exec-env-delete-${environment.id}` : undefined}
-                  onClick={() => onNavigate("delete", environment.id)}
-                >
-                  Delete
-                </button>
-              </div>
-              {environment.deleteBlockedReason ? (
-                <p className="exec-env__reason" id={`exec-env-delete-${environment.id}`}>{environment.deleteBlockedReason}</p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        <AccountColumn column={column} saving={model.saving} onOpen={id => onNavigate("detail", id)} onSignIn={onSignIn} onMove={onMove} onUse={onUse} />
       )}
-      {/* Issue #7648 AC-6: the open project's priority list. A page without a project (the Hub) has none. */}
-      {model.definitions?.project ? (
-        <section className="exec-env__priority" aria-label="This project's priority">
-          <ProjectPriorityList view={model.definitions} onSave={onSetProjectEnvironments} />
-        </section>
-      ) : null}
-      <section className="exec-env__manage" aria-label="Manage">
-        <h2>Manage</h2>
-        <div className="exec-env__manage-row">
-          <button type="button" onClick={() => onNavigate("accounts")}>Accounts</button>
-          <p>Usage, reset times and limits are shown per account.</p>
-        </div>
-        <div className="exec-env__manage-row">
-          <button type="button" onClick={onOpenToolManagement}>Tool management</button>
-          <p>Install and update the tools (CLIs) themselves in Settings.</p>
-        </div>
-      </section>
-    </>
-  );
-}
-
-function Accounts({
-  model, headingRef, onNavigate, onOpenToolManagement, onAddPoolAccount, onSignInPoolAccount,
-  onUsePoolAccount, onMovePoolAccount, onDeletePoolAccount, onResumeNextPoolAccount, onMountLoginTerminal, onCloseLogin, onSaveCopilotAccount,
-}) {
-  const pools = model.pools || [];
-  const accounts = pools.flatMap(pool => pool.accounts);
-  const [dialog, setDialog] = useState(null);
-  const deleting = accounts.find(account => account.id === dialog?.accountId);
-  const login = model.login;
-  const closeDialog = () => setDialog(null);
-  const saveCopilot = (id, login, token) => {
-    closeDialog();
-    onSaveCopilotAccount(id, login, token);
-  };
-  useEffect(() => { if (login) setDialog(null); }, [login]);
-  return (
-    <>
-      <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Execution environments</button>
-        <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
-        <p className="exec-env__lead">
-          {model.poolProviders ? "New sessions try signed-in accounts in order." : "Usage, reset times and limits are shown here, once per account."}
-        </p>
-      </div>
-      {model.poolProviders ? (
-        <div className="exec-env__actions">
-          <button type="button" className="exec-env__primary" disabled={model.saving} onClick={() => setDialog({ kind: "add" })}>Add an account</button>
-        </div>
-      ) : null}
-      {model.error && !dialog && !login ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
+      <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} saving={model.saving} onResume={onResumeNextPoolAccount} />
       <ProviderUsage rows={model.providerUsage} />
-      {pools.length === 0 ? (
-        <div className="exec-env__empty">
-          <h2>{model.loaded ? model.poolProviders ? "No accounts yet" : "No accounts report usage yet" : "Loading accounts…"}</h2>
-          {model.poolProviders ? null : <p>An account appears once its tool has been used on this device.</p>}
-        </div>
-      ) : pools.map(pool => (
-        <section className="exec-env__pool" key={pool.tool} data-pool={pool.tool} aria-label={`${pool.toolName} accounts`}>
-          <h2>{pool.toolName}</h2>
-          <p className="exec-env__meta">{`${pool.accounts.length} account${pool.accounts.length === 1 ? "" : "s"} in pool, in priority order`}</p>
-          <ul className="exec-env__list">
-          {pool.accounts.map(account => (
-            <li className="exec-env__card" key={account.id} data-account={account.id} data-sign-in={account.signIn.kind}>
-              <div className="exec-env__card-head">
-                <h3>{account.name}</h3>
-                <span className="exec-env__chips">
-                  {account.inUse ? <span className="exec-env__chip">{account.registered ? "First choice" : "In use"}</span> : null}
-                  <LimitChip account={account.usage} />
-                </span>
-              </div>
-              <p className="exec-env__meta">
-                {[
-                  pool.toolName, account.signInIdentity || account.usage?.accountLabel, account.usage?.plan,
-                  account.registered && account.managed && !account.signedIn ? "Waiting for sign-in" : account.signIn.label,
-                  account.usage?.usage ? account.usage.status.label : null,
-                ].filter(Boolean).join(" · ") || "Account"}
-              </p>
-              <UsageLine account={account.usage} />
-              <LastLimit account={account.usage} />
-              <div className="exec-env__actions">
-                  <button type="button" aria-label={`Details for the ${account.name} account`} onClick={() => onNavigate("account", account.id)}>
-                    Details
-                  </button>
-                {account.registered ? <>
-                  <button type="button" aria-label={`Use ${account.name}`} disabled={!account.canUse || model.saving}
-                    onClick={() => onUsePoolAccount(account.id)}>Use this account</button>
-                  {account.canSignIn ? (
-                    <button type="button" aria-label={`Sign in to ${account.name}`} disabled={model.saving}
-                      onClick={() => account.tool === "gh"
-                        ? setDialog({ kind: "copilot", accountId: account.id })
-                        : onSignInPoolAccount(account.id)}>{account.signedIn ? "Sign in again" : "Sign in"}</button>
-                  ) : null}
-                  <button type="button" aria-label={`Move ${account.name} up`} disabled={!account.canMoveUp || model.saving}
-                    onClick={() => onMovePoolAccount(account.id, "up")}>Up</button>
-                  <button type="button" aria-label={`Move ${account.name} down`} disabled={!account.canMoveDown || model.saving}
-                    onClick={() => onMovePoolAccount(account.id, "down")}>Down</button>
-                  <button type="button" className="exec-env__danger" aria-label={`Delete ${account.name}`}
-                    disabled={Boolean(account.deleteBlockedReason) || model.saving}
-                    onClick={() => setDialog({ kind: "delete", accountId: account.id })}>Delete</button>
-                </> : null}
-              </div>
-              {account.deleteBlockedReason ? <p className="exec-env__reason">{account.deleteBlockedReason}</p> : null}
-            </li>
-          ))}
-          </ul>
-        </section>
-      ))}
-      <AccountSessions sessions={model.activeSessions || []} accounts={accounts} saving={model.saving} onResume={onResumeNextPoolAccount} />
-      <section className="exec-env__manage" aria-label="Manage">
-        <div className="exec-env__manage-row">
-          <button type="button" onClick={onOpenToolManagement}>Tool management</button>
-          <p>Installing or updating a tool is separate from its account.</p>
-        </div>
-      </section>
-      {login ? (
-        <AccountLogin login={login} account={accounts.find(account => account.id === login.accountId)}
-          error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
-      ) : dialog?.kind === "add" ? (
-        <AddPoolAccount options={model.poolProviders} saving={model.saving} error={model.error} onAdd={onAddPoolAccount} onSaveCopilot={saveCopilot} onDismiss={closeDialog} />
-      ) : deleting && dialog.kind === "copilot" ? (
-        <CopilotSignIn account={deleting} saving={model.saving} onSave={saveCopilot} onDismiss={closeDialog} />
-      ) : deleting ? (
-        <DeletePoolAccount account={deleting} onDismiss={closeDialog} onDelete={() => { closeDialog(); onDeletePoolAccount(deleting.id); }} />
-      ) : null}
     </>
   );
 }
 
-function AccountDetail({ model, account, headingRef, onNavigate, renderAccountUsage, onSetUsageCollection }) {
-  const slotRef = useRef(null);
-  const usage = account?.usage || null;
-  const readable = usage && usage.status.kind !== "unknown";
-  // The windows, credits and consumption card is still drawn by the
-  // unmigrated usage renderer; refresh it whenever the rows change.
-  useEffect(() => {
-    if (readable) fillLegacySlot(slotRef.current, element => renderAccountUsage(element, usage.provider, usage.poolAccountId));
-  });
-  if (!account) {
+// launch-profile-candidate-pool FR-4153: which file, where, and what to do.
+function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
+  return (
+    <section className="exec-env__detail" aria-label="Settings file" data-settings-problem>
+      <h2>{`${tool} cannot read its settings file`}</h2>
+      <dl className="exec-env__facts">
+        <div><dt>File</dt><dd><code>{problem.path}</code></dd></div>
+        <div><dt>What is wrong</dt><dd>{problem.line ? `${problem.reason} Look at line ${problem.line}.` : problem.reason}</dd></div>
+      </dl>
+      <p className="exec-env__hint">Open the file, correct it and save it. gwt does not change it.</p>
+      <div className="exec-env__actions"><button type="button" disabled={saving} onClick={onCheckAgain}>Check again</button></div>
+    </section>
+  );
+}
+
+function Detail({ model, row, headingRef, actions }) {
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
+  if (!row) {
     return (
       <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => onNavigate("accounts")}>← Accounts</button>
+        {back}
         <h1 ref={headingRef} tabIndex={-1}>Account</h1>
-        <p className="exec-env__lead">{model.loaded ? "This account is no longer registered." : "Loading account…"}</p>
+        <p className="exec-env__lead">{model.loaded ? "This account no longer exists." : "Loading account…"}</p>
       </div>
     );
   }
+  const { environment, account, usage } = row;
+  // An account is used or not as a whole; another tool on its plan is left to
+  // the Project Manager's own list.
+  const place = (model.column || []).find(item => item.id === row.id);
+  const onlyForPm = row.listed && new Set((model.rows || []).filter(item => item.listed).map(item => item.environment.id)).size === 1;
+  const planOf = item => item.account?.id || item.environment.accountId;
+  const sharing = (model.rows || []).filter(item => item.id !== row.id && planOf(item) === planOf(row));
+  const usageKnown = usage && usage.status.kind !== "unknown";
+  // What is left is told by nobody, but this computer may know what was used.
+  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
+  const save = change => {
+    const runtime = environment.runtime || {};
+    onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
+  };
   return (
     <>
       <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => onNavigate("accounts")}>← Accounts</button>
-        <h1 ref={headingRef} tabIndex={-1}>{`${account.name} account`}</h1>
-        <p className="exec-env__lead">{[account.signIn.label, usage?.status.label].filter(Boolean).join(" · ")}</p>
+        {back}
+        <h1 ref={headingRef} tabIndex={-1}>{place ? [place.maker, place.product].filter(Boolean).join(" ") : row.name}</h1>
+        {place || row.state.label ? <p className="exec-env__lead" data-state={row.state.kind}>{[place?.who, row.state.label].filter(Boolean).join(" · ")}</p> : null}
       </div>
-      <section className="exec-env__detail" aria-label="Usage and limits">
-        <h2>Usage and limits</h2>
-        {readable ? (
-          <div className="exec-env__usage-slot" ref={slotRef} data-usage-slot={`${usage.provider}:${usage.poolAccountId}`} />
-        ) : (
-          <UsageLine account={usage} />
-        )}
-        <LastLimit account={usage} />
-      </section>
-      {usage?.provider === "claude_code" ? (
-        <section className="exec-env__detail" aria-label="Usage collection">
-          <h2>Usage collection</h2>
-          <label className="settings-toggle">
-            <input
-              type="checkbox"
-              checked={usage.collectionEnabled}
-              onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)}
-            />
-            <span>Show Claude Code account usage (5-hour / weekly)</span>
-          </label>
-          <p className="exec-env__hint">
-            Off by default (opt-in). When enabled, Claude account usage reads each account's OAuth token from the
-            Keychain / credentials file and requests usage from the Anthropic API (polled at most once every 3 minutes
-            per account). While disabled, no Keychain read or network request happens. Per-session token usage is read
-            locally and is not affected by this setting.
-          </p>
-        </section>
-      ) : usage?.provider === "codex" ? (
-        <p className="exec-env__hint">Codex usage is read from the local session files of this account's conversations.</p>
+      {environment.settingsProblem ? (
+        <SettingsProblem tool={row.toolName} problem={environment.settingsProblem} saving={model.saving} onCheckAgain={onCheckAgain} />
       ) : null}
+      <EnvironmentName key={`${row.id}:${place ? place.named : row.name}`} name={place ? place.named || "" : row.name} automatic={place?.who} onSave={name => onRename(row.id, name)} />
+      <section className="exec-env__detail" aria-label="Tool and connection">
+        <dl className="exec-env__facts">
+          <div>
+            <dt>Tool</dt>
+            <dd>
+              {[row.toolName, environment.toolVersion].filter(Boolean).join(" ")}
+              {environment.updateAvailable || row.state.kind === "not_installed" ? (
+                <> <button type="button" onClick={() => onNavigate(row.state.kind === "not_installed" ? "tools" : "tool", row.tool)}>{environment.updateAvailable ? "Tool update available" : "Install the tool"}</button></>
+              ) : null}
+            </dd>
+          </div>
+          {row.hookNote ? <div data-without-hooks><dt>Safety checks</dt><dd>{row.hookNote}</dd></div> : null}
+          <div><dt>Connects to</dt><dd>{row.connection}</dd></div>
+          {account ? <div><dt>Sign-in</dt><dd>{[account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ")}</dd></div> : null}
+          {!place && environment.projects.length ? (
+            <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
+          ) : null}
+        </dl>
+        {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.`}</p> : null}
+        {account ? (
+          <div className="exec-env__actions">
+            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
+            {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? "See its cost" : "Open the plan's page"}</a> : null}
+          </div>
+        ) : null}
+        {place ? (
+          <>
+            <label className="settings-toggle">
+              <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
+              <span>Use this account on this computer</span>
+            </label>
+            {place.paid ? <p className="exec-env__hint" data-paid>{place.paid}.</p> : null}
+            {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
+          </>
+        ) : (
+          <>
+            <label className="settings-toggle">
+              <input type="checkbox" className="settings-checkbox settings-switch" checked={row.listed} disabled={onlyForPm || model.saving} onChange={() => onUseForPm(row.id, !row.listed)} />
+              <span>The Project Manager uses this</span>
+            </label>
+            {onlyForPm ? <p className="exec-env__hint">The Project Manager needs at least one tool.</p> : null}
+          </>
+        )}
+      </section>
+      {account ? (
+        <section className="exec-env__detail" aria-label="Usage and limits">
+          <h2>Usage and limits</h2>
+          {usageKnown ? (
+            <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
+              <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
+            </div>
+          ) : (
+            <>
+              <p className="exec-env__hint">{`${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>
+              {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
+            </>
+          )}
+          {usage?.windows.some(window => window.forecast) ? (
+            <p className="exec-env__hint">
+              The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
+            </p>
+          ) : null}
+          <LastLimit usage={usage} />
+          {usage?.provider === "claude_code" ? (
+            <>
+              <label className="settings-toggle">
+                <input type="checkbox" className="settings-checkbox settings-switch" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
+                <span>Read how much of the Claude plan is left</span>
+              </label>
+              <p className="exec-env__hint">
+                Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
+                While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
+              </p>
+            </>
+          ) : usage?.provider === "codex" ? (
+            <p className="exec-env__hint">Read from the session files Codex keeps on this computer.</p>
+          ) : null}
+        </section>
+      ) : null}
+      <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} account={account?.id ?? row.id} saving={model.saving} onResume={actions.onResumeNextPoolAccount} />
+      {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
+      {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
+      {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
+      <details className="exec-env__detail">
+        <summary>Advanced</summary>
+        {environment.readOnlyReason ? null : (
+          <EnvironmentRuntime environment={environment} model={model} onSave={save} />
+        )}
+        <WhereItRuns runtime={environment.runtime || {}} shellSupported={Boolean(model.definitions?.windows_shell_supported)} onSave={save} />
+      </details>
+      <p className="exec-env__status" role="status">{model.saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
+      {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
       <div className="exec-env__actions">
-        <button type="button" onClick={() => onNavigate("environments")}>View execution environments</button>
+        <button type="button" className="exec-env__danger" disabled={Boolean(row.deleteBlockedReason) || model.saving}
+          aria-describedby={row.deleteBlockedReason ? "exec-env-delete-reason" : undefined} onClick={() => onDelete(row)}>Delete</button>
+        {row.deleteBlockedReason ? <p className="exec-env__reason" id="exec-env-delete-reason">{row.deleteBlockedReason}</p> : null}
       </div>
     </>
   );
 }
 
+// monitor/launch-resolver FR-026, in the words of the list.
+const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
+
+// Projects that chose this account and no other.
+const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
+
+// Which open projects use the account, and why (tools-and-accounts FR-032).
+function AccountProjects({ id, on, projects }) {
+  if (!projects.length) return null;
+  const used = on ? "so it is used" : "but the account is turned off on this computer";
+  return (
+    <section className="exec-env__detail" aria-label="Projects">
+      <h2>Projects</h2>
+      <ul className="gwt-env__choices gwt-account__tools">
+        {projects.map(project => (
+          <li key={project.id} data-project={project.id}>
+            <span><b>{project.title}</b><span>{project.same ? `Same as this computer, ${used}` : project.accounts.includes(id) ? `Chosen, ${used}` : "Not chosen, so it is not used"}</span></span>
+            {project.url ? <a className="wizard-button" href={project.url} aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const nothing = () => {};
+
 export function ExecutionEnvironments({
-  store,
-  renderAccountUsage = () => {},
-  onNavigate = () => {},
-  onOpenToolManagement = () => {},
-  onSetUsageCollection = () => {},
-  onAdd = () => {},
-  onUpdate = () => {},
-  onDelete = () => {},
-  onSetProjectEnvironments = () => {},
-  onAddPoolAccount = () => {},
-  onSignInPoolAccount = () => {},
-  onSaveCopilotAccount = () => {},
-  onMovePoolAccount = () => {},
-  onUsePoolAccount = () => {},
-  onDeletePoolAccount = () => {},
-  onResumeNextPoolAccount = () => {},
-  onMountLoginTerminal = () => {},
-  onCloseLogin = () => {},
+  store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
+  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing,
+  onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
+  onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
+  onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
+  onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
 }) {
   const model = useStoreSelector(store, selectModel, { frame: true }) || {};
   const view = model.view || { name: "environments", key: null };
+  const [dialog, setDialog] = useState(null);
   const headingRef = useRef(null);
   const shownRef = useRef(null);
+  const inTools = view.name === "tools" || view.name === "tool";
   const viewKey = `${view.name}:${view.key || ""}`;
   // Moving between views replaces the whole body, so keyboard focus follows
   // to the new heading. The first render leaves focus where the user had it.
@@ -398,39 +306,53 @@ export function ExecutionEnvironments({
     if (shownRef.current !== null && shownRef.current !== viewKey) focusElement(headingRef.current);
     shownRef.current = viewKey;
   }, [viewKey]);
-  const account = (model.pools || []).flatMap(pool => pool.accounts).find(item => item.id === view.key) || null;
-  const environment = (model.environments || []).find(item => item.id === view.key) || null;
+  const { login } = model;
+  useEffect(() => { if (login) setDialog(null); }, [login]);
+  // A dialog or a session names an account as the list does.
+  const titles = new Map((model.column || []).map(item => [item.id, item.title]));
+  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
+  const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
+  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.server) : null;
+  const target = rows.find(item => item.id === dialog?.id);
+  const closeDialog = () => setDialog(null);
+  // Copilot has no sign-in command to run here; it takes a token instead.
+  const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
   return (
-    <section className="exec-env" aria-label="Execution environments" data-view={view.name}>
-      {view.name === "accounts" ? (
-        <Accounts
-          model={model} headingRef={headingRef} onNavigate={onNavigate} onOpenToolManagement={onOpenToolManagement}
-          onAddPoolAccount={onAddPoolAccount} onSignInPoolAccount={onSignInPoolAccount} onSaveCopilotAccount={onSaveCopilotAccount}
-          onMovePoolAccount={onMovePoolAccount} onUsePoolAccount={onUsePoolAccount}
-          onDeletePoolAccount={onDeletePoolAccount} onResumeNextPoolAccount={onResumeNextPoolAccount}
-          onMountLoginTerminal={onMountLoginTerminal} onCloseLogin={onCloseLogin}
-        />
-      ) : view.name === "account" ? (
-        <AccountDetail
-          model={model}
-          account={account}
-          headingRef={headingRef}
-          onNavigate={onNavigate}
-          renderAccountUsage={renderAccountUsage}
-          onSetUsageCollection={onSetUsageCollection}
-        />
-      ) : view.name === "add" ? (
-        <AddEnvironment model={model} headingRef={headingRef} onNavigate={onNavigate} onAdd={onAdd} />
-      ) : view.name === "edit" ? (
-        <EditEnvironment model={model} environment={environment} headingRef={headingRef} onNavigate={onNavigate} onUpdate={onUpdate} />
-      ) : view.name === "delete" ? (
-        <DeleteEnvironment model={model} environment={environment} headingRef={headingRef} onNavigate={onNavigate} onDelete={onDelete} />
+    <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
+      <ToolNavigation current={inTools ? "tools" : "envs"} attention={(model.tools || []).filter(needsAttention).length} detail={!["environments", "tools"].includes(view.name)}
+        actions={{ ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }} />
+      {view.name === "add" ? (
+        <AddAccount key={view.key || ""} tool={view.key} model={model} headingRef={headingRef} actions={{ onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer }} />
+      ) : view.name === "tools" ? (
+        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }} />
+      ) : view.name === "tool" ? (
+        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate }} />
+      ) : server ? (
+        <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
+      ) : view.name === "detail" ? (
+        <Detail model={model} row={row} headingRef={headingRef} actions={{
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
+          onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
+        }} />
       ) : (
-        <Environments
-          model={model} headingRef={headingRef} onNavigate={onNavigate} onOpenToolManagement={onOpenToolManagement}
-          onSetProjectEnvironments={onSetProjectEnvironments}
-        />
+        <Accounts model={model} headingRef={headingRef} actions={{
+          onNavigate, onMove, onUse, onResumeNextPoolAccount,
+          onSignIn: id => signIn(rows.find(item => item.id === id)),
+          rows,
+        }} />
       )}
+      {login ? (
+        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
+      ) : target && dialog.kind === "copilot" ? (
+        <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
+          onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />
+      ) : target ? (
+        <DeleteRow row={target} onlyIn={onlyIn(model.projectAccounts, target.id)} onDismiss={closeDialog} onDelete={() => {
+          closeDialog();
+          if (target.account) onDeletePoolAccount(target.id);
+          else onDelete(target.id);
+        }} />
+      ) : null}
     </section>
   );
 }

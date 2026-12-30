@@ -18,6 +18,9 @@ docker-compose.yaml text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 
+# Built from crates/gwt/web-react/src; collapsed in diffs, still merged as text.
+crates/gwt/web/react/islands.js linguist-generated=true
+
 # Fixed diagnostic hashes compare checkout bytes with canonical Git blob bytes.
 .github/workflows/windows-diagnostic.yml text eol=lf
 .github/diagnostics/windows/4777-restore-f351-v1/* text eol=lf

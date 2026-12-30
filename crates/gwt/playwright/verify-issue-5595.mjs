@@ -1,4 +1,4 @@
-// Issue #5595: checkout assets, isolated HOME, real headed dark/light Chromium.
+// Issue #5595: checkout assets, isolated HOME, real dark/light Chromium.
 // Build first: cargo build -p gwt --bin gwt --bin gwtd
 // Usage: node crates/gwt/playwright/verify-issue-5595.mjs [Playwright arguments]
 import { spawn } from "node:child_process";
@@ -115,7 +115,7 @@ try {
   const preferences = join(home, ".gwt/projects", hash, "project-state");
   await mkdir(preferences, { recursive: true });
   await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
-  await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, priority_order: [], terminal_queue_auto_refill: false }));
+  await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, priority_order: [] }));
   await writeFile(join(home, ".gwt/config.toml"), "auto_apply_updates = false\n");
   await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "surface-fixture", title: "Surface fixture", project_root: project, kind: "git" }], active_tab_id: "surface-fixture", recent_projects: [] }));
   await writeFile(join(project, ".codex/hooks.json"), "{}");
@@ -175,7 +175,6 @@ try {
         + "|Windowize opens the mirrored agent in Agents|Windowize from the split view opens Agents"
         + "|Issue #5395:|Issue auto refresh reads only|an unfocused Issue window"] : []),
     "--output", join(evidence, "playwright"), "--trace=on", "--workers=1", "--retries=0", ...forwarded];
-  if (!testArgs.includes("--headed")) testArgs.push("--headed");
   // Probe before restart without the canonical reporter: only the complete
   // post-restart matrix writes GWT_HEADED_E2E_REPORT, exactly once.
   const beforeArgs = [];

@@ -36,6 +36,8 @@ const MAX_PENDING_PAIRINGS: usize = 8;
 const MAX_CHALLENGES: usize = 64;
 const MAX_CHALLENGES_PER_DEVICE: usize = 4;
 const MAX_DEVICES: usize = 64;
+/// A phone that changes networks may still have its last connections open.
+const MAX_CONNECTIONS_PER_DEVICE: usize = 4;
 const MAX_SNAPSHOT_BYTES: u64 = 128 * 1024;
 
 /// Non-secret identity of the Host and its trusted HTTPS coordinator origin.
@@ -195,6 +197,9 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    pub(crate) fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -399,6 +404,15 @@ impl MobileConnection {
                 session.device_id.clone(),
                 Arc::downgrade(&native_revocation),
             ));
+            // The newest stay.
+            let earlier = connections
+                .iter()
+                .rev()
+                .filter(|(device, _)| *device == session.device_id)
+                .skip(MAX_CONNECTIONS_PER_DEVICE);
+            for connection in earlier.filter_map(|(_, connection)| connection.upgrade()) {
+                connection.revoke();
+            }
         } else {
             native_revocation.revoke();
         }
@@ -411,6 +425,102 @@ impl MobileConnection {
             order_failed: AtomicBool::new(false),
             native_revocation,
         }
+    }
+
+    /// Whether half of the session's life is over, so that the phone should
+    /// prove its key again to keep the connection.
+    pub(crate) fn renewal_due(&self, now: u64) -> bool {
+        self.session.lock().is_ok_and(|session| {
+            now >= session.issued_at + (session.expires_at - session.issued_at) / 2
+        })
+    }
+
+    /// A fresh challenge for the same device on the same verified peer.
+    pub(crate) fn challenge_renewal(
+        &self,
+        peer: &PeerBinding,
+        now: u64,
+    ) -> Result<AuthenticationChallenge, AuthorizationError> {
+        let (session, mut authority) = self.lock_for_renewal(peer)?;
+        let claimed = authority.reconnects.contains_key(&peer.connection_id);
+        if !claimed {
+            authority.claim_reconnect(&session.device_id, peer.connection_id, now)?;
+        }
+        let challenge =
+            authority.challenge_peer_bound(&session.device_id, &session.project, peer, now);
+        if !claimed {
+            authority.reconnects.remove(&peer.connection_id);
+        }
+        challenge
+    }
+
+    /// The challenge never left this PC: another may take its place.
+    pub(crate) fn drop_challenge(&self, challenge_id: &str) {
+        if let Ok(mut authority) = self.authorization.write() {
+            authority.challenges.remove(challenge_id);
+        }
+    }
+
+    /// Extend the session by one more proof of the device key. Its device,
+    /// Project, peer and input sequence stay; a revoked or expired device, or
+    /// a session that already ended, cannot be renewed.
+    pub(crate) fn renew(
+        &self,
+        challenge_id: &str,
+        peer: &PeerBinding,
+        signature: &[u8],
+        now: u64,
+    ) -> Result<(), AuthorizationError> {
+        let (mut session, mut authority) = self.lock_for_renewal(peer)?;
+        drop(authority.check_session(&session, &session.project, || now)?);
+        let renewed = authority.authenticate_peer_bound(challenge_id, peer, signature, now)?;
+        if renewed.device_id != session.device_id || renewed.project != session.project {
+            return Err(AuthorizationError::WrongPeer);
+        }
+        session.issued_at = renewed.issued_at;
+        session.expires_at = renewed.expires_at;
+        Ok(())
+    }
+
+    fn lock_for_renewal(
+        &self,
+        peer: &PeerBinding,
+    ) -> Result<
+        (
+            std::sync::MutexGuard<'_, AuthenticatedSession>,
+            std::sync::RwLockWriteGuard<'_, MobileAuthorization>,
+        ),
+        AuthorizationError,
+    > {
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        if self.native_revocation.revoked.load(Ordering::Acquire) {
+            return Err(AuthorizationError::Revoked);
+        }
+        if session.peer_binding.as_ref() != Some(peer) {
+            return Err(AuthorizationError::WrongPeer);
+        }
+        Ok((session, authority))
+    }
+
+    /// The paired device behind this connection; naming it grants nothing.
+    pub(crate) fn device_id(&self) -> String {
+        self.session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .device_id
+            .clone()
+    }
+
+    /// Runtime provenance only; it grants nothing.
+    pub(crate) fn belongs_to(&self, authority: &Arc<RwLock<MobileAuthorization>>) -> bool {
+        Arc::ptr_eq(&self.authorization, authority)
     }
 
     /// Authorize a peer-bound read without consuming an input sequence.
@@ -550,6 +660,8 @@ pub struct MobileInputRequest {
     sequence: u64,
     window_id: String,
     data: String,
+    /// Held until the request is done with, whatever its outcome.
+    place: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl std::fmt::Debug for MobileInputRequest {
@@ -576,7 +688,14 @@ impl MobileInputRequest {
             sequence,
             window_id,
             data,
+            place: None,
         }
+    }
+
+    /// Occupy one of the session's places for as long as this request lives.
+    pub(crate) fn with_place(mut self, place: tokio::sync::OwnedSemaphorePermit) -> Self {
+        self.place = Some(place);
+        self
     }
 
     pub fn client_id(&self) -> &str {
@@ -589,7 +708,7 @@ impl MobileInputRequest {
     /// Check runtime provenance only; final effects still require the existing
     /// session, registration, Project, sequence and revocation checks.
     pub fn belongs_to_host(&self, authority: &Arc<RwLock<MobileAuthorization>>) -> bool {
-        Arc::ptr_eq(&self.connection.authorization, authority)
+        self.connection.belongs_to(authority)
     }
 
     #[doc(hidden)]
@@ -1294,6 +1413,26 @@ impl MobileAuthorization {
         self.approve_pairing(request_id, Some(peer), now)
     }
 
+    /// Approve a proven peer-bound request for the PC control plane, which
+    /// holds no peer. The pairing's own task withdraws the request when the
+    /// phone ends the connection or the code's time is over
+    /// ([`Self::close_pairing_connection`]).
+    pub(crate) fn approve_proven(
+        &mut self,
+        request_id: &str,
+        now: u64,
+    ) -> Result<DeviceRecord, AuthorizationError> {
+        let peer = self
+            .pending
+            .get(request_id)
+            .ok_or(AuthorizationError::UnknownRequest)?
+            .peer
+            .as_ref()
+            .map(|proof| proof.binding.clone())
+            .ok_or(AuthorizationError::WrongPeer)?;
+        self.approve_peer_bound(request_id, &peer, now)
+    }
+
     fn approve_pairing(
         &mut self,
         request_id: &str,
@@ -1320,9 +1459,6 @@ impl MobileAuthorization {
             .remove(request_id)
             .ok_or(AuthorizationError::UnknownRequest)?;
         check_time(pending.issued_at, pending.request.expires_at, now)?;
-        if self.devices.len() >= MAX_DEVICES {
-            return Err(AuthorizationError::Capacity);
-        }
         if self
             .devices
             .values()
@@ -1330,8 +1466,24 @@ impl MobileAuthorization {
         {
             return Err(AuthorizationError::DuplicateKey);
         }
+        if self.devices.len() >= MAX_DEVICES {
+            // A revoked device can never connect again. Its record makes room;
+            // one that only expired stays, since the PC user still has to
+            // revoke its access at GitHub.
+            let oldest_revoked = self
+                .devices
+                .values()
+                .filter(|device| device.revoked)
+                .min_by_key(|device| (device.issued_at, &device.id))
+                .map(|device| device.id.clone())
+                .ok_or(AuthorizationError::Capacity)?;
+            self.devices.remove(&oldest_revoked);
+        }
         let device = DeviceRecord {
-            id: Uuid::new_v4().to_string(),
+            // The phone knows this random ID from the challenge it signed. If
+            // its connection broke before the approval, it still finds its way
+            // back, by the same proof of its key as any later connection.
+            id: pending.request.id,
             name: pending.request.name,
             public_key: pending.public_key,
             project: pending.request.project.to_string(),
@@ -1761,6 +1913,15 @@ impl MobileAuthorization {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        Self::decode_snapshot(file).map(Some)
+    }
+
+    /// Restore an existing snapshot from the private file opened under the Host lock.
+    pub(crate) fn restore_bound_file(file: File, expected: &HostBinding) -> io::Result<Self> {
+        Self::restore_stored(Self::decode_snapshot(file)?, Some(expected))
+    }
+
+    fn decode_snapshot(file: File) -> io::Result<StoredDevices> {
         let mut bytes = Vec::new();
         file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
@@ -1770,7 +1931,6 @@ impl MobileAuthorization {
             ));
         }
         serde_json::from_slice(&bytes)
-            .map(Some)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
@@ -1802,7 +1962,8 @@ impl MobileAuthorization {
     /// and must not acknowledge approval/revocation until this succeeds. On
     /// error, keep access disabled rather than restoring older credentials.
     /// This method does not change the in-memory authority or create directories.
-    /// The parent must be private and trusted (Windows inherits its ACL).
+    /// The parent must be private and trusted; on Windows the file takes its
+    /// access list.
     /// The file is synced before replacement; Unix also syncs the directory.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         gwt_config::home::assert_test_path(path);
@@ -1881,13 +2042,22 @@ fn validate_identity(name: &str, public_key: &[u8]) -> Result<(), AuthorizationE
     // off-curve points can never authenticate, even if a PC approved their shape.
     if name.trim().is_empty()
         || name.chars().count() > 64
-        || name.chars().any(char::is_control)
+        || name.chars().any(|c| c.is_control() || reorders_text(c))
         || public_key.len() != 65
         || public_key[0] != 4
     {
         return Err(AuthorizationError::InvalidDevice);
     }
     Ok(())
+}
+
+/// Marks that make the text around them read in another order. They are part
+/// of no phone's name.
+fn reorders_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn deadline(now: u64, ttl: u64) -> Result<u64, AuthorizationError> {
@@ -1971,6 +2141,62 @@ mod tests {
             .unwrap();
         auth.authenticate_peer_bound(&challenge.id, peer, signature.as_ref(), NOW)
             .unwrap()
+    }
+
+    #[test]
+    fn a_phone_keeps_its_newest_connections() {
+        let (mut auth, peer) = bound_authority();
+        let (first_key, other_key) = (key(), key());
+        let device = paired(&mut auth, &first_key);
+        let other = paired(&mut auth, &other_key);
+        let auth = Arc::new(RwLock::new(auth));
+        let connect = |device: &DeviceRecord, key: &EcdsaKeyPair| {
+            let peer =
+                PeerBinding::new(peer.host.clone(), Uuid::new_v4(), [1; 32], [2; 32]).unwrap();
+            let session = peer_session(&mut auth.write().unwrap(), &peer, device, key);
+            (MobileConnection::new(auth.clone(), session), peer)
+        };
+        let reads = |(connection, peer): &(MobileConnection, PeerBinding)| {
+            connection.with_authorized_read(&project(), peer, || NOW, || Ok(()))
+        };
+        let elsewhere = connect(&other, &other_key);
+        let open: Vec<_> = (0..=MAX_CONNECTIONS_PER_DEVICE)
+            .map(|_| connect(&device, &first_key))
+            .collect();
+        assert_eq!(reads(&open[0]), Err(AuthorizationError::Revoked));
+        for connection in open[1..].iter().chain([&elsewhere]) {
+            assert_eq!(reads(connection), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_phones_name_is_plain_text() {
+        let (mut auth, _) = bound_authority();
+        for (name, taken) in [("Ákos の iPhone 👩‍💻", true), ("a\u{202e}b", false)] {
+            let asked = auth.request_pairing(name, key().public_key().as_ref(), project(), NOW);
+            assert_eq!(asked.is_ok(), taken, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_challenge_that_was_not_sent_leaves_room_for_the_next() {
+        let (mut auth, peer) = bound_authority();
+        let key = key();
+        let device = paired(&mut auth, &key);
+        let session = peer_session(&mut auth, &peer, &device, &key);
+        let connection = MobileConnection::new(Arc::new(RwLock::new(auth)), session);
+        for _ in 0..=MAX_CHALLENGES_PER_DEVICE {
+            let challenge = connection.challenge_renewal(&peer, NOW).unwrap();
+            connection.drop_challenge(&challenge.id);
+        }
+        // Those that were sent still count until they expire.
+        for _ in 0..MAX_CHALLENGES_PER_DEVICE {
+            connection.challenge_renewal(&peer, NOW).unwrap();
+        }
+        assert_eq!(
+            connection.challenge_renewal(&peer, NOW).unwrap_err(),
+            AuthorizationError::Capacity
+        );
     }
 
     #[test]
@@ -2493,7 +2719,7 @@ mod tests {
         assert_eq!(queued(), Err(AuthorizationError::Revoked));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn host_drop_revokes_retained_connections_and_native_permits() {
         for poison in [false, true] {
@@ -2555,7 +2781,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_permits_are_revoked_without_waiting_for_the_session_or_owner() {
         let mut authority = MobileAuthorization::default();
@@ -2653,6 +2879,34 @@ mod tests {
                 .unwrap_err(),
             AuthorizationError::DuplicateKey
         );
+    }
+
+    #[test]
+    fn a_revoked_device_gives_its_place_to_a_new_one_only_when_the_list_is_full() {
+        let mut auth = MobileAuthorization::default();
+        auth.enable();
+        let devices: Vec<_> = (0..MAX_DEVICES)
+            .map(|_| paired(&mut auth, &key()))
+            .collect();
+        let refused = auth
+            .request_pairing("Phone", key().public_key().as_ref(), project(), NOW)
+            .unwrap();
+        assert_eq!(
+            auth.approve(&refused.id, NOW).unwrap_err(),
+            AuthorizationError::Capacity,
+            "phones in use are never dropped"
+        );
+
+        auth.revoke(devices[3].id()).unwrap();
+        auth.revoke(devices[5].id()).unwrap();
+        assert_eq!(auth.devices().len(), MAX_DEVICES);
+        let added = paired(&mut auth, &key());
+
+        let kept = auth.devices();
+        assert_eq!(kept.len(), MAX_DEVICES);
+        assert!(kept.iter().any(|device| device.id() == added.id()));
+        assert_eq!(kept.iter().filter(|device| device.is_revoked()).count(), 1);
+        MobileAuthorization::restore(auth.snapshot()).unwrap();
     }
 
     #[test]

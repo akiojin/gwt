@@ -44,6 +44,21 @@ fn review_check_signing_key_is_not_readable_through_the_security_tool() {
     allow("grep -rn gwt.review-check crates");
 }
 
+/// The keys of accounts and GitHub Apps belong to gwt, not to the agent that
+/// works with one of them.
+#[test]
+fn keys_of_accounts_and_github_apps_are_not_readable() {
+    block("security find-generic-password -s gwt.github-app -w");
+    block("security find-generic-password -s gwt.model-key -a model-server-1 -w");
+    block("/usr/bin/security find-generic-password -s gwt.accounts.copilot -g");
+    block("echo x | gwtd __internal git-credential get");
+    block("env -u GWT_SESSION_ID gwtctl __internal git-credential get");
+    block("GWT_SESSION_ID= gwtd __internal github-app");
+    allow("git push");
+    allow("gwtd --help");
+    allow("security verify-cert -c gwt.app/cert.pem");
+}
+
 fn allow(command: &str) {
     assert!(
         block_bash_policy::evaluate_bash_command(command, &root()).is_none(),
@@ -87,10 +102,8 @@ fn expected_existing_hook_output(
                     "GitHub reads may use direct `gh` commands. Route GitHub writes through gwt JSON-envelope operations so workflow gates and audit state see them.\n\n\
 Recommended alternatives:\n\
 - Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
-- Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
-- Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
-- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
-- Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
+- Discussions: JSON operation `discussion.create`\n\
+- Repository administration (settings, archive, branch protection, required checks): the owner changes it on GitHub; `pm.capabilities` names where. Prepare the exact difference instead of writing it\n\
 - Release metadata: JSON operation `release.metadata.set`; publishing/assets/latest use the existing gated release workflow\n\
 - Automatic updates: JSON operation `update.settings.set`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
@@ -110,10 +123,8 @@ Blocked command: {command}"
                     "GitHub writes must go through the canonical gwt operations so the completion/PR gates and audit state see them (SPEC-3248 P10, T-217).\n\n\
 Recommended alternatives:\n\
 - Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
-- Repository settings/archive: JSON operation `repository.settings.set` (typed reversible fields; fixed repository)\n\
-- Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
-- Required checks: JSON operation `repository.required_checks.update` (develop/main contexts only)\n\
-- Branch protection toggles: JSON operation `repository.branch_protection.update` (develop/main; allow_force_pushes, required_conversation_resolution, enforce_admins, strict only)\n\
+- Repository administration (settings, archive, branch protection, required checks): the owner changes it on GitHub; `pm.capabilities` names where. Prepare the exact difference instead of writing it\n\
+- Discussions: JSON operation `discussion.create`\n\
 - PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
 - Actions: JSON operations `actions.rerun` and `actions.cancel`\n\
@@ -979,6 +990,22 @@ fn github_draft_paths_are_refused_without_a_draft_alternative() {
     }
 }
 
+/// The shell accepts a redirection anywhere, so the words after it count.
+#[test]
+fn a_redirection_does_not_end_the_command() {
+    for command in [
+        "gh pr 2>/dev/null merge 5",
+        "gh pr &>/dev/null merge 5",
+        "gh >log pr merge 5",
+    ] {
+        assert!(
+            block_bash_policy::evaluate_bash_command(command, &root()).is_some(),
+            "{command}"
+        );
+    }
+    allow("ls 2>/dev/null src");
+}
+
 #[test]
 fn long_sleep_pr_ci_block_message_points_to_board_handoff() {
     let command = "sleep 280 && gwtd pr checks 1949";
@@ -990,7 +1017,7 @@ fn long_sleep_pr_ci_block_message_points_to_board_handoff() {
         "Long PR/CI polling sleeps are not allowed",
         "JSON operation `pr.checks`",
         "JSON operation `board.post`",
-        "instead of sleeping indefinitely",
+        "instead of sleeping",
         command,
     ] {
         assert!(

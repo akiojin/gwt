@@ -15,6 +15,42 @@ use std::{
 
 use crate::error::{GwtError, Result};
 
+/// The person's own `Path` setting as it is now, with its variables filled in.
+/// A program that runs already has the one of when it was started.
+#[cfg(windows)]
+pub fn windows_user_path() -> Option<String> {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
+    };
+    let read = |buffer: Option<*mut core::ffi::c_void>, bytes: &mut u32| {
+        // SAFETY: `buffer` is null or holds `bytes` bytes, and both outlive the
+        // call. The names are constants that end in a zero.
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Environment"),
+                w!("Path"),
+                RRF_RT_REG_SZ,
+                None,
+                buffer,
+                Some(bytes),
+            )
+        }
+        .is_ok()
+    };
+    let mut bytes = 0;
+    if !read(None, &mut bytes) {
+        return None;
+    }
+    let mut value = vec![0u16; (bytes as usize).div_ceil(2)];
+    if !read(Some(value.as_mut_ptr().cast()), &mut bytes) {
+        return None;
+    }
+    let end = value.iter().position(|unit| *unit == 0)?;
+    Some(String::from_utf16_lossy(&value[..end]))
+}
+
 /// Convert a completed process `Output` into a trimmed stdout `String`,
 /// returning an error when the exit status is non-zero.
 fn capture_output(cmd: &str, output: Output) -> Result<String> {
@@ -60,9 +96,6 @@ pub fn run_command_with_env(cmd: &str, args: &[&str], env: &[(String, String)]) 
 // need to change their downstream logic.
 // =====================================================================
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static GIT_SPAWN_COUNTER: AtomicU64 = AtomicU64::new(1);
 static GIT_COMMAND_OBSERVER: std::sync::OnceLock<fn(&str, u64)> = std::sync::OnceLock::new();
 
 /// Observe logged Git completions on any thread: command label and wall time in ms.
@@ -77,9 +110,28 @@ pub(crate) fn notify_git_command_finished(label: &str, duration_ms: u64) {
     }
 }
 
-fn next_git_spawn_id() -> u64 {
+/// Puts `$ git …` on the hub, so the Console window shows the command instead
+/// of a number (SPEC-2809).
+fn start_logged_git(
+    args: &[&str],
+    current_dir: Option<&std::path::Path>,
+) -> crate::process_console::RunningCommand {
     note_thread_git_spawn();
-    GIT_SPAWN_COUNTER.fetch_add(1, Ordering::Relaxed)
+    let running = crate::process_console::RunningCommand::start(
+        &crate::process_console::global(),
+        crate::process_console::ProcessKind::Git,
+        crate::process_console::redact_line(&format!("git {}", args.join(" "))),
+        current_dir,
+    );
+    tracing::info!(
+        target: "gwt.process.summary",
+        kind = "git",
+        spawn_id = running.spawn_id(),
+        label = %running.label(),
+        phase = "start",
+        "process start",
+    );
+    running
 }
 
 thread_local! {
@@ -137,29 +189,7 @@ fn run_git_logged_inner(
     current_dir: Option<&std::path::Path>,
     scrub: bool,
 ) -> std::io::Result<std::process::Output> {
-    let spawn_id = next_git_spawn_id();
-    let label = format!("git {}", args.join(" "));
-    let started_at = std::time::Instant::now();
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "start",
-        "process start",
-    );
-
-    // SPEC-2809 (revised) — push the actual command line as a banner
-    // into the hub so the Console window shows `$ git rev-parse ...`
-    // instead of an opaque `spawn_id=N` marker. The frontend detects
-    // the `$ ` prefix and styles it as an invocation header.
-    push_command_banner_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        current_dir,
-    );
+    let running = start_logged_git(args, current_dir);
 
     let mut command = hidden_command("git");
     command.args(args);
@@ -169,47 +199,13 @@ fn run_git_logged_inner(
     if scrub {
         scrub_git_env(&mut command);
     }
+    command.envs(crate::github_identity::git_push_environment(
+        args,
+        current_dir,
+    )?);
     let result = command.output();
 
-    let (exit_code, success, stdout_lines, stderr_lines) = match &result {
-        Ok(output) => {
-            forward_git_lines(spawn_id, &output.stdout, &output.stderr);
-            let stdout_lines = String::from_utf8_lossy(&output.stdout).lines().count() as u64;
-            let stderr_lines = String::from_utf8_lossy(&output.stderr).lines().count() as u64;
-            (
-                output.status.code(),
-                output.status.success(),
-                stdout_lines,
-                stderr_lines,
-            )
-        }
-        Err(_) => (None, false, 0, 0),
-    };
-
-    let duration_ms = started_at.elapsed().as_millis() as u64;
-    THREAD_GIT_DURATION_MS.with(|total| total.set(total.get().saturating_add(duration_ms)));
-    push_command_summary_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        exit_code,
-        duration_ms,
-    );
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "end",
-        exit_code = exit_code.map(|c| c as i64),
-        duration_ms = duration_ms,
-        stdout_lines = stdout_lines,
-        stderr_lines = stderr_lines,
-        success = success,
-        "process end",
-    );
-
+    finish_logged_git(running, &result);
     result
 }
 
@@ -223,24 +219,7 @@ pub fn run_git_logged_with_stdin(
 ) -> std::io::Result<std::process::Output> {
     use std::io::Write;
 
-    let spawn_id = next_git_spawn_id();
-    let label = format!("git {}", args.join(" "));
-    let started_at = std::time::Instant::now();
-
-    tracing::info!(
-        target: "gwt.process.summary",
-        kind = "git",
-        spawn_id = spawn_id,
-        label = %label,
-        phase = "start",
-        "process start",
-    );
-    push_command_banner_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        current_dir,
-    );
+    let running = start_logged_git(args, current_dir);
 
     let mut command = hidden_command("git");
     command.args(args);
@@ -253,27 +232,43 @@ pub fn run_git_logged_with_stdin(
         .stderr(std::process::Stdio::piped());
     let result = (|| {
         let mut child = command.spawn()?;
-        let written = match child.stdin.take() {
-            Some(mut pipe) => pipe.write_all(stdin),
-            None => Ok(()),
-        };
-        if let Err(error) = written {
-            if error.kind() != std::io::ErrorKind::BrokenPipe {
-                return Err(error);
-            }
+        let pipe = child.stdin.take();
+        // Git answers while it still reads. Writing all of stdin before the
+        // first read of stdout stops both sides once a pipe buffer is full.
+        let (written, output) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || match pipe {
+                Some(mut pipe) => pipe.write_all(stdin),
+                None => Ok(()),
+            });
+            let output = child.wait_with_output();
+            let written = writer
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("git stdin writer panicked")));
+            (written, output)
+        });
+        let output = output?;
+        match written {
             // An early argument rejection can close stdin before our write.
             // Keep its exit status/stderr so callers can handle that refusal.
-            let output = child.wait_with_output()?;
-            return if output.status.success() {
+            Err(error)
+                if error.kind() != std::io::ErrorKind::BrokenPipe || output.status.success() =>
+            {
                 Err(error)
-            } else {
-                Ok(output)
-            };
+            }
+            _ => Ok(output),
         }
-        child.wait_with_output()
     })();
 
-    let (exit_code, success, stdout_lines, stderr_lines) = match &result {
+    finish_logged_git(running, &result);
+    result
+}
+
+fn finish_logged_git(
+    running: crate::process_console::RunningCommand,
+    result: &std::io::Result<std::process::Output>,
+) {
+    let (spawn_id, label) = (running.spawn_id(), running.label().to_string());
+    let (exit_code, success, stdout_lines, stderr_lines) = match result {
         Ok(output) => {
             forward_git_lines(spawn_id, &output.stdout, &output.stderr);
             let stdout_lines = String::from_utf8_lossy(&output.stdout).lines().count() as u64;
@@ -285,18 +280,14 @@ pub fn run_git_logged_with_stdin(
                 stderr_lines,
             )
         }
-        Err(_) => (None, false, 0, 0),
+        Err(error) => {
+            running.say(&format!("git did not finish: {error}"));
+            (None, false, 0, 0)
+        }
     };
 
-    let duration_ms = started_at.elapsed().as_millis() as u64;
+    let duration_ms = running.end(exit_code);
     THREAD_GIT_DURATION_MS.with(|total| total.set(total.get().saturating_add(duration_ms)));
-    push_command_summary_to_hub(
-        crate::process_console::ProcessKind::Git,
-        spawn_id,
-        &label,
-        exit_code,
-        duration_ms,
-    );
     tracing::info!(
         target: "gwt.process.summary",
         kind = "git",
@@ -310,58 +301,6 @@ pub fn run_git_logged_with_stdin(
         success = success,
         "process end",
     );
-
-    result
-}
-
-/// Shared helper: push a synthetic banner line (the command string
-/// prefixed with `$ `) as the first line of a new spawn. Used by
-/// `run_git_logged` and `spawn_logged` so the Console window can render
-/// a per-invocation header without needing a separate metadata channel.
-pub fn push_command_banner_to_hub(
-    kind: crate::process_console::ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    current_dir: Option<&std::path::Path>,
-) {
-    let hub = crate::process_console::global();
-    let banner = match current_dir {
-        Some(dir) => format!("$ {} (cwd={})", label, dir.display()),
-        None => format!("$ {label}"),
-    };
-    hub.push(crate::process_console::ProcessLine::new(
-        kind,
-        spawn_id,
-        crate::process_console::ProcessStream::Stdout,
-        banner,
-    ));
-}
-
-/// Shared helper: push a synthetic summary line at spawn end with the
-/// exit code + duration so the Console window shows a closing footer
-/// per command.
-pub fn push_command_summary_to_hub(
-    kind: crate::process_console::ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-) {
-    if kind == crate::process_console::ProcessKind::Git {
-        notify_git_command_finished(label, duration_ms);
-    }
-    let hub = crate::process_console::global();
-    let exit = match exit_code {
-        Some(code) => code.to_string(),
-        None => "?".to_string(),
-    };
-    let footer = format!("→ exit={exit} ({duration_ms}ms)");
-    hub.push(crate::process_console::ProcessLine::new(
-        kind,
-        spawn_id,
-        crate::process_console::ProcessStream::Stdout,
-        footer,
-    ));
 }
 
 fn forward_git_lines(spawn_id: u64, stdout: &[u8], stderr: &[u8]) {
@@ -389,11 +328,18 @@ fn forward_bytes_to_hub(
     if bytes.is_empty() {
         return;
     }
-    let text = String::from_utf8_lossy(bytes);
-    for piece in text.split(['\n', '\r']) {
-        if piece.is_empty() {
-            continue;
-        }
+    // The Console keeps the newest lines only, so of an output that is longer
+    // than that (the patches of a whole history) the start is not even cleaned
+    // up: it would be gone before anyone looks (Issue #8631).
+    let is_end = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let mut newest = bytes
+        .rsplit(is_end)
+        .filter(|piece| !piece.is_empty())
+        .take(hub.capacity())
+        .collect::<Vec<_>>();
+    newest.reverse();
+    for piece in newest {
+        let piece = &String::from_utf8_lossy(piece);
         // Match the redact + ANSI strip discipline of the async
         // `spawn_logged` path so the hub never sees raw secrets or
         // ANSI sequences.
@@ -422,6 +368,7 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[allow(clippy::disallowed_methods)]
     let mut command = Command::new(program.as_ref());
     configure_hidden_command(&mut command);
+    apply_scoped_env(&mut command);
     scrub_git_env(&mut command);
     if is_git_program(program.as_ref()) {
         command.env(GIT_OPTIONAL_LOCKS, "0");
@@ -433,11 +380,29 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     command
 }
 
+/// Hands the caller thread's environment overrides (SPEC #4072) to the child,
+/// which would otherwise inherit only the process environment. Applied first,
+/// so the Git scrub and the caller's explicit `env` / `env_remove` win. HOME
+/// stays with the readers that resolve it through `gwt_home()`: a child
+/// receives it only when the caller passes it explicitly.
+fn apply_scoped_env(command: &mut Command) {
+    for (key, value) in crate::env::overrides().iter() {
+        // Override keys are already upper-cased on Windows.
+        if key == "HOME" {
+            continue;
+        }
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
 /// Authentication must fail instead of opening a terminal or credential GUI.
 /// Keep inherited settings and append an empty helper to the highest-priority
 /// inherited configuration, including Git -c settings propagated into hooks.
 pub fn noninteractive_git_environment() -> [(String, String); 4] {
-    let mut parameters = std::env::var("GIT_CONFIG_PARAMETERS").unwrap_or_default();
+    let mut parameters = crate::env::var("GIT_CONFIG_PARAMETERS").unwrap_or_default();
     if !parameters.is_empty() {
         parameters.push(' ');
     }
@@ -475,6 +440,9 @@ pub fn resolved_tokio_command(
     #[allow(clippy::disallowed_methods)]
     let mut command = tokio::process::Command::new(&plan.program);
     configure_hidden_tokio_command(&mut command);
+    // Same order as `hidden_command`: the caller's pins first, so the scrub
+    // and the plan's removals and explicit values win.
+    apply_scoped_env(command.as_std_mut());
     for key in GIT_ENV_SCRUB_KEYS {
         command.env_remove(key);
     }
@@ -675,6 +643,51 @@ mod tests {
         assert!(
             output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "isolated Git fixture failed: {output:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_output_leaves_its_newest_lines_in_the_console() {
+        use crate::process_console::{ProcessConsoleHub, ProcessKind, ProcessStream};
+        let hub = ProcessConsoleHub::with_capacity(3);
+        let mut lines = hub.subscribe();
+        forward_bytes_to_hub(
+            &hub,
+            7,
+            ProcessStream::Stdout,
+            b"1\n2\r\n\n3\n\x1b[31m4\x1b[0m\n5",
+        );
+        let kept = hub.snapshot_kind(ProcessKind::Git);
+        let kept = kept.iter().map(|line| line.message.as_str());
+        assert_eq!(kept.collect::<Vec<_>>(), ["3", "4", "5"]);
+        assert_eq!(lines.try_recv().unwrap().message, "3");
+    }
+
+    /// Git prints while it still reads, so neither side may wait for the other
+    /// to finish.
+    #[test]
+    fn git_stdin_and_output_larger_than_a_pipe_both_pass() {
+        let _lock = crate::test_support::env_lock().lock().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        assert!(run_git_logged(&["init", "-q"], Some(repo.path()))
+            .unwrap()
+            .status
+            .success());
+        let mut input = String::new();
+        for number in 0..20_000 {
+            input.push_str(&format!("{number:040x}\n"));
+        }
+        let output = run_git_logged_with_stdin(
+            &["cat-file", "--batch-check"],
+            Some(repo.path()),
+            input.as_bytes(),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout.split(|byte| *byte == b'\n').count(),
+            20_001,
+            "one answer a line"
         );
     }
 
@@ -1010,6 +1023,69 @@ mod tests {
         } else {
             assert_eq!(hidden_creation_flags(), 0);
         }
+    }
+
+    /// SPEC #4072: a fixture pins child-visible variables for its own thread,
+    /// so the common child-process boundary has to hand them over.
+    #[test]
+    fn hidden_command_hands_the_callers_env_overrides_to_the_child() {
+        let _pinned = crate::env::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::env::ScopedEnvOverride::unset("GWT_SPEC_4072_CHILD_HIDDEN");
+        let _home = crate::env::ScopedEnvOverride::set("HOME", "fixture-home");
+
+        let command = hidden_command("git");
+        let child_env = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .map(|(_, value)| value.map(OsStr::to_os_string))
+        };
+
+        assert_eq!(
+            child_env("GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("pinned".into()))
+        );
+        assert_eq!(child_env("GWT_SPEC_4072_CHILD_HIDDEN"), Some(None));
+        // HOME reaches a child only when the caller passes it explicitly.
+        assert_eq!(child_env("HOME"), None);
+    }
+
+    /// The Tokio adapter resolves with the caller's pins, so its child has to
+    /// receive the same values as the synchronous adapter's child.
+    #[test]
+    fn resolved_tokio_command_hands_the_callers_env_overrides_to_the_child() {
+        let _pinned = crate::env::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::env::ScopedEnvOverride::unset("GWT_SPEC_4072_CHILD_HIDDEN");
+        let _home = crate::env::ScopedEnvOverride::set("HOME", "fixture-home");
+
+        let child_env = |command: &tokio::process::Command, name: &str| {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .map(|(_, value)| value.map(OsStr::to_os_string))
+        };
+
+        let request = || ProcessPlanRequest::new(std::env::current_exe().expect("test binary"));
+        let command = resolved_tokio_command(request()).expect("resolve the test binary");
+        assert_eq!(
+            child_env(&command, "GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("pinned".into()))
+        );
+        assert_eq!(
+            child_env(&command, "GWT_SPEC_4072_CHILD_HIDDEN"),
+            Some(None)
+        );
+        assert_eq!(child_env(&command, "HOME"), None);
+
+        // An explicit request value still wins over the pin.
+        let explicit =
+            resolved_tokio_command(request().env("GWT_SPEC_4072_CHILD_PROBE", "explicit"))
+                .expect("resolve the test binary");
+        assert_eq!(
+            child_env(&explicit, "GWT_SPEC_4072_CHILD_PROBE"),
+            Some(Some("explicit".into()))
+        );
     }
 
     /// Regression test for Issue #3293: a child spawned through

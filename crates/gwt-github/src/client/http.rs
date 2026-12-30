@@ -24,14 +24,21 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod board_topics;
+pub use board_topics::{
+    BoardProbe, BoardReplies, BoardRepository, BoardThread, BoardTopicActivity, BoardTopicDelta,
+    BoardTopicHead,
+};
+
 use gwt_core::timestamp::UtcTimestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::client::{
-    ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
-    CommitComparisonStatus, CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient,
-    IssueCloseReason, IssueFieldsPatch, IssueNumber, IssueSnapshot, IssueState, LabelAssignment,
+    graphql_author_is_trusted, graphql_author_login, ApiError, CollectionGeneration, CommentId,
+    CommentOrigin, CommentSnapshot, CommitComparison, CommitComparisonStatus, CompleteCollection,
+    CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason, IssueFieldsPatch,
+    IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState, LabelAssignment,
     MergedPullRequest, OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient,
     RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity,
     RepositoryIssue, RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter,
@@ -495,22 +502,6 @@ fn execute_reqwest(
 // HttpIssueClient
 // ---------------------------------------------------------------------------
 
-/// A repository-trusted Discussion containing a potential Board root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardDiscussion {
-    pub id: String,
-    pub number: u64,
-    pub body: String,
-}
-
-/// One page of repository Discussions before Board marker decoding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardDiscussionsPage {
-    pub discussions: Vec<BoardDiscussion>,
-    pub cursor: Option<String>,
-    pub has_next_page: bool,
-}
-
 /// A repository-trusted top-level Discussion comment and its server identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscussionComment {
@@ -518,15 +509,6 @@ pub struct DiscussionComment {
     pub body: String,
     pub author: String,
     pub created_at: UtcTimestamp,
-}
-
-/// One page of top-level comments from a GitHub Discussion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscussionCommentsPage {
-    pub discussion_id: String,
-    pub comments: Vec<DiscussionComment>,
-    pub cursor: Option<String>,
-    pub has_next_page: bool,
 }
 
 /// Identity returned after creating a Discussion in this client's repository.
@@ -866,12 +848,19 @@ pub struct HttpIssueClient<T: HttpTransport = ReqwestTransport> {
         gwt_core::github_budget::BudgetLedger,
         &'static gwt_core::github_quota::QuotaGate,
     )>,
+    /// Listings' worth of pages that a theme read covers beyond the first.
+    further_theme_reads: std::sync::atomic::AtomicUsize,
+    fewer_themes: std::sync::atomic::AtomicBool,
 }
 
+/// How GitHub starts the token of an App's installation.
+const APP_TOKEN_PREFIX: &str = "ghs_";
 /// The argv shape the budget classifies this client's GraphQL calls as.
 const GRAPHQL_BUDGET_ARGS: [&str; 2] = ["api", "graphql"];
 /// The argv shape the budget classifies this client's REST mutations as.
 const REST_BUDGET_ARGS: [&str; 2] = ["api", "repos"];
+/// GitHub's primary window. A longer wait can only come from a skewed clock.
+const RATE_LIMIT_WINDOW_SECS: u64 = 60 * 60;
 
 impl HttpIssueClient<ReqwestTransport> {
     /// Unattended callers must not enter gh's UI-capable keyring fallback.
@@ -910,7 +899,7 @@ impl HttpIssueClient<ReqwestTransport> {
     /// Construct an [`HttpIssueClient`] using `gh auth token` for credentials
     /// and the default [`ReqwestTransport`].
     pub fn from_gh_auth(owner: &str, repo: &str) -> Result<Self, ApiError> {
-        let token = resolve_gh_token(OsStr::new("gh"))?;
+        let token = resolve_gh_token(OsStr::new("gh"), Some(&format!("{owner}/{repo}")))?;
         let transport = ReqwestTransport::new().map_err(|e| ApiError::Network(e.to_string()))?;
         Ok(Self::with_transport(transport, token, owner, repo).with_global_budget())
     }
@@ -921,7 +910,11 @@ impl HttpIssueClient<ReqwestTransport> {
         deadline: &ResolutionDeadline,
     ) -> Result<Self, ApiError> {
         deadline.remaining("owner client construction")?;
-        let token = resolve_gh_token_with_deadline(OsStr::new("gh"), deadline)?;
+        let token = resolve_gh_token_with_deadline(
+            OsStr::new("gh"),
+            Some(&format!("{owner}/{repo}")),
+            deadline,
+        )?;
         let transport =
             ReqwestTransport::new().map_err(|error| ApiError::Network(error.to_string()))?;
         deadline.remaining("owner client construction")?;
@@ -976,6 +969,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             rest_base: "https://api.github.com".to_string(),
             graphql_url: "https://api.github.com/graphql".to_string(),
             budget: None,
+            further_theme_reads: Default::default(),
+            fewer_themes: Default::default(),
         }
     }
 
@@ -1003,6 +998,10 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// — the in-process gate's or the one another process persisted — before
     /// it is sent, and otherwise count it on the ledger.
     fn admit(&self, args: &[&str]) -> Result<(), ApiError> {
+        self.admit_from(args, &http_source_for(args, None))
+    }
+
+    fn admit_from(&self, args: &[&str], source: &str) -> Result<(), ApiError> {
         let Some((budget, gate)) = &self.budget else {
             return Ok(());
         };
@@ -1015,11 +1014,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 .map(|block| u64::try_from(block.retry_after_secs(now)).unwrap_or(0));
             return Err(ApiError::RateLimited { retry_after });
         }
-        budget.record_spawn_from(
-            gwt_core::github_quota::classify_gh_args(args),
-            &gwt_core::github_budget::http_source(args),
-            now,
-        );
+        budget.record_spawn_from(gwt_core::github_quota::classify_gh_args(args), source, now);
         Ok(())
     }
 
@@ -1031,21 +1026,42 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         };
         let quota = gwt_core::github_quota::classify_gh_args(args);
         let now = SystemTime::now().into();
+        self.settle_sign_in(budget, &result);
         match &result {
             Ok(_) => {
                 gate.record_success(quota);
                 budget.clear_block(quota);
             }
-            Err(ApiError::RateLimited { .. }) => {
-                let block = budget.record_block(
-                    &gwt_core::github_quota::block_from_probe(quota, None, now),
-                    now,
-                );
-                gate.record_exhaustion(block);
+            Err(ApiError::RateLimited { retry_after }) => {
+                let mut refusal = gwt_core::github_quota::block_from_probe(quota, None, now);
+                if let Some(secs) = retry_after {
+                    let named = SystemTime::now()
+                        + Duration::from_secs((*secs).min(RATE_LIMIT_WINDOW_SECS));
+                    refusal.reset_at = refusal.reset_at.max(named.into());
+                }
+                gate.record_exhaustion(budget.record_block(&refusal, now));
             }
             Err(_) => {}
         }
         result
+    }
+
+    /// Remember what the answer showed about the person's own sign-in.
+    fn settle_sign_in<V>(
+        &self,
+        budget: &gwt_core::github_budget::BudgetLedger,
+        result: &Result<V, ApiError>,
+    ) {
+        use gwt_core::github_sign_in::{self as sign_in, SignInProblem};
+        if !sign_in::is_persons_token(&self.token) || sign_in::environment_has_token() {
+            return;
+        }
+        match result {
+            Ok(_) => sign_in::accepted(budget),
+            Err(ApiError::Unauthorized) => sign_in::record(budget, Some(SignInProblem::SignedOut)),
+            Err(ApiError::PermissionDenied { message }) => sign_in::refused(budget, message),
+            Err(_) => {}
+        }
     }
 
     /// Point an explicitly test-mode debug client at loopback endpoints.
@@ -1482,198 +1498,6 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         )
     }
 
-    /// Discover repository-trusted Board roots through the shared GraphQL budget.
-    pub fn board_discussions(&self, after: Option<&str>) -> Result<BoardDiscussionsPage, ApiError> {
-        let operation = "board discussions";
-        let invalid = |message: &str| ApiError::Parse {
-            operation: operation.to_string(),
-            message: message.to_string(),
-        };
-        let value = self.graphql(
-            r#"query($owner: String!, $repo: String!, $after: String) {
-                repository(owner: $owner, name: $repo) {
-                    discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
-                        nodes { id number body authorAssociation }
-                        pageInfo { endCursor hasNextPage }
-                    }
-                }
-                rateLimit { cost remaining resetAt }
-            }"#,
-            json!({"owner": self.owner, "repo": self.repo, "after": after}),
-        )?;
-        let connection = value
-            .pointer("/data/repository/discussions")
-            .filter(|connection| connection.is_object())
-            .ok_or_else(|| invalid("repository.discussions missing or invalid"))?;
-        let nodes = connection
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("repository.discussions.nodes missing or invalid"))?;
-        let discussions = nodes
-            .iter()
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
-            .map(|node| {
-                let id = required_string(node, "id", operation)?;
-                if id.is_empty() {
-                    return Err(invalid("discussion.id is empty"));
-                }
-                Ok(BoardDiscussion {
-                    id,
-                    number: required_u64(node, "number", operation)?,
-                    body: required_string(node, "body", operation)?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let page_info = connection
-            .get("pageInfo")
-            .ok_or_else(|| invalid("repository.discussions.pageInfo missing"))?;
-        let has_next_page = page_info
-            .get("hasNextPage")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| {
-                invalid("repository.discussions.pageInfo.hasNextPage missing or invalid")
-            })?;
-        let cursor = match page_info.get("endCursor") {
-            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-            Some(Value::Null) if !has_next_page => None,
-            _ => {
-                return Err(invalid(
-                    "repository.discussions.pageInfo.endCursor missing or invalid",
-                ))
-            }
-        };
-        Ok(BoardDiscussionsPage {
-            discussions,
-            cursor,
-            has_next_page,
-        })
-    }
-
-    /// Read top-level Discussion comments through the shared GraphQL budget.
-    pub fn discussion_comments(
-        &self,
-        number: u64,
-        after: Option<&str>,
-    ) -> Result<DiscussionCommentsPage, ApiError> {
-        let operation = "discussion comments";
-        let invalid = |message: &str| ApiError::Parse {
-            operation: operation.to_string(),
-            message: message.to_string(),
-        };
-        let value = self.graphql(
-            r#"query($owner: String!, $repo: String!, $number: Int!, $after: String) {
-                repository(owner: $owner, name: $repo) {
-                    discussion(number: $number) {
-                        id
-                        comments(first: 100, after: $after) {
-                            nodes { id body author { login } createdAt authorAssociation }
-                            pageInfo { endCursor hasNextPage }
-                        }
-                    }
-                }
-                rateLimit { cost remaining resetAt }
-            }"#,
-            json!({"owner": self.owner, "repo": self.repo, "number": number, "after": after}),
-        )?;
-        let discussion = value
-            .pointer("/data/repository/discussion")
-            .filter(|discussion| discussion.is_object())
-            .ok_or_else(|| invalid("discussion missing or invalid"))?;
-        let discussion_id = required_string(discussion, "id", operation)?;
-        if discussion_id.is_empty() {
-            return Err(invalid("discussion.id is empty"));
-        }
-        let comments = discussion
-            .get("comments")
-            .filter(|comments| comments.is_object())
-            .ok_or_else(|| invalid("discussion.comments missing or invalid"))?;
-        let nodes = comments
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("discussion.comments.nodes missing or invalid"))?;
-        let trusted_comments = nodes
-            .iter()
-            // Payload metadata is not proof of authority: importing a blocked
-            // or resolving post mutates local escalations and PM wake input.
-            .filter(|node| {
-                matches!(
-                    node.get("authorAssociation").and_then(Value::as_str),
-                    Some("OWNER" | "MEMBER" | "COLLABORATOR")
-                )
-            })
-            .map(|node| {
-                let id = required_string(node, "id", operation)?;
-                let author = node
-                    .pointer("/author/login")
-                    .and_then(Value::as_str)
-                    .filter(|author| !author.is_empty())
-                    .ok_or_else(|| invalid("comment.author.login missing or invalid"))?;
-                if id.is_empty() {
-                    return Err(invalid("comment.id is empty"));
-                }
-                let created_at = required_string(node, "createdAt", operation)?;
-                let created_at = UtcTimestamp::parse_rfc3339(&created_at)
-                    .ok_or_else(|| invalid("comment.createdAt invalid"))?;
-                Ok(DiscussionComment {
-                    id,
-                    body: required_string(node, "body", operation)?,
-                    author: author.to_string(),
-                    created_at,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let page_info = comments
-            .get("pageInfo")
-            .ok_or_else(|| invalid("discussion.comments.pageInfo missing"))?;
-        let has_next_page = page_info
-            .get("hasNextPage")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| {
-                invalid("discussion.comments.pageInfo.hasNextPage missing or invalid")
-            })?;
-        let cursor = match page_info.get("endCursor") {
-            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-            Some(Value::Null) if !has_next_page => None,
-            _ => {
-                return Err(invalid(
-                    "discussion.comments.pageInfo.endCursor missing or invalid",
-                ))
-            }
-        };
-        Ok(DiscussionCommentsPage {
-            discussion_id,
-            comments: trusted_comments,
-            cursor,
-            has_next_page,
-        })
-    }
-
-    /// Add a top-level Discussion comment through the shared GraphQL budget.
-    pub fn add_discussion_comment(&self, discussion_id: &str, body: &str) -> Result<(), ApiError> {
-        let value = self.graphql(
-            r#"mutation($discussionId: ID!, $body: String!) {
-                addDiscussionComment(input: {discussionId: $discussionId, body: $body}) {
-                    comment { id }
-                }
-            }"#,
-            json!({"discussionId": discussion_id, "body": body}),
-        )?;
-        value
-            .pointer("/data/addDiscussionComment/comment/id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| ApiError::Parse {
-                operation: "add discussion comment".to_string(),
-                message: "created comment.id missing or invalid".to_string(),
-            })?;
-        Ok(())
-    }
-
     /// Create a Discussion only after resolving its category in this repository.
     pub fn create_github_discussion(
         &self,
@@ -1781,23 +1605,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     /// Read the dedicated required-status-check protection for develop or main.
     pub fn required_status_checks(&self, branch: &str) -> Result<Value, ApiError> {
         let path = self.required_status_checks_path(branch)?;
-        self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(
-            &REST_BUDGET_ARGS,
-            (|| {
-                let response = self
-                    .transport
-                    .execute(HttpRequest {
-                        method: HttpMethod::Get,
-                        url: format!("{}{}", self.rest_base, path),
-                        headers: self.auth_headers(),
-                        body: None,
-                    })
-                    .map_err(|error| ApiError::Network(error.to_string()))?;
-                check_status(&response)?;
-                parse_status_checks_response(&response.body)
-            })(),
-        )
+        parse_status_checks_response(&self.rest_get(&path)?.body)
     }
 
     /// Patch only required status checks, retaining the supplied app bindings.
@@ -1842,11 +1650,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             ),
             _ => unreachable!("validated operation"),
         };
-        let body = self.workflow_get(
-            format!("{}{path}", self.rest_base),
-            "application/vnd.github+json",
-        )?;
-        let value: Value = serde_json::from_str(&body)
+        let response = self.rest_get(&path)?;
+        let value: Value = serde_json::from_str(&response.body)
             .map_err(|_| pm_settings_error(operation, "invalid settings response JSON"))?;
         self.pm_settings_projection(operation, params, &value)
     }
@@ -1883,6 +1688,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 )
             }
             "pr.review.submit" => {
+                // The person could otherwise approve their own pull request
+                // with their own App (github-identity-separation FR-049). The
+                // token counts too: this client keeps the one it started with
+                // when the project goes back to the person's login.
+                let with_app = self.token.starts_with(APP_TOKEN_PREFIX)
+                    || gwt_core::github_identity::writes_with_app();
+                if params["event"] == "APPROVE" && with_app {
+                    return Err(ApiError::PermissionDenied {
+                        message: "gwt's GitHub App does not approve pull requests. Approve it on \
+                                  GitHub yourself, or send REQUEST_CHANGES or COMMENT."
+                            .into(),
+                    });
+                }
                 let mut patch = params.clone();
                 patch
                     .as_object_mut()
@@ -2150,8 +1968,8 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(after)
     }
 
-    fn resolve_duplicate_issue_id(&self, number: IssueNumber) -> Result<u64, ApiError> {
-        let operation = "resolve duplicate issue ID";
+    /// The id GitHub's REST writes name an Issue by, which is not its number.
+    fn resolve_issue_id(&self, number: IssueNumber, operation: &str) -> Result<u64, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
         self.settle(
             &REST_BUDGET_ARGS,
@@ -2180,7 +1998,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 if id == 0 || issue["number"].as_u64() != Some(number.0) {
                     return Err(ApiError::Parse {
                         operation: operation.into(),
-                        message: format!("invalid identity for duplicate target {number}"),
+                        message: format!("invalid identity for {number}"),
                     });
                 }
                 Ok(id)
@@ -2267,19 +2085,39 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         Ok(resp)
     }
 
-    fn rest_delete(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_get(&self, path: &str) -> Result<HttpResponse, ApiError> {
         self.admit(&REST_BUDGET_ARGS)?;
-        self.settle(&REST_BUDGET_ARGS, self.rest_delete_unbudgeted(path))
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Get, path, None),
+        )
     }
 
-    fn rest_delete_unbudgeted(&self, path: &str) -> Result<HttpResponse, ApiError> {
+    fn rest_delete(&self, path: &str, body: Option<Value>) -> Result<HttpResponse, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.rest_unbudgeted(HttpMethod::Delete, path, body),
+        )
+    }
+
+    fn rest_unbudgeted(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<HttpResponse, ApiError> {
+        let mut headers = self.auth_headers();
+        if body.is_some() {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
         let resp = self
             .transport
             .execute(HttpRequest {
-                method: HttpMethod::Delete,
+                method,
                 url: format!("{}{}", self.rest_base, path),
-                headers: self.auth_headers(),
-                body: None,
+                headers,
+                body: body.map(|body| body.to_string()),
             })
             .map_err(|e| ApiError::Network(e.to_string()))?;
         check_status(&resp)?;
@@ -2287,17 +2125,34 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value, ApiError> {
-        self.admit(&GRAPHQL_BUDGET_ARGS)?;
+        self.graphql_for(None, query, variables)
+    }
+
+    /// [`Self::graphql`] with the calling feature named in the budget
+    /// breakdown, so its share of the points stays readable on its own.
+    fn graphql_for(
+        &self,
+        caller: Option<&str>,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, caller);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
         let result = self.graphql_unbudgeted(query, variables);
+        self.settle_graphql(&source, result)
+    }
+
+    /// [`Self::settle`] for a GraphQL call admitted under `source`.
+    fn settle_graphql(
+        &self,
+        source: &str,
+        result: Result<Value, ApiError>,
+    ) -> Result<Value, ApiError> {
         if let (Ok(value), Some((budget, _))) = (&result, &self.budget) {
             // SPEC #4093 FR-001: settle the points the query cost and refresh
             // the window from the same response.
             if let Some(rate_limit) = gwt_core::github_budget::parse_graphql_rate_limit(value) {
-                budget.record_graphql_response(
-                    &gwt_core::github_budget::http_source(&GRAPHQL_BUDGET_ARGS),
-                    &rate_limit,
-                    SystemTime::now().into(),
-                );
+                budget.record_graphql_response(source, &rate_limit, SystemTime::now().into());
             }
         }
         self.settle(&GRAPHQL_BUDGET_ARGS, result)
@@ -2326,18 +2181,30 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // These numbered reads use the shared Issue/PR namespace. Only
             // a NOT_FOUND at that exact resource path proves absence;
             // permission, rate-limit and other GraphQL failures stay intact.
-            if matches!(query, FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY)
+            if matches!(
+                query,
+                FETCH_ISSUE_QUERY | FETCH_ISSUE_UPDATED_AT_QUERY | FETCH_ISSUE_PLACEMENT_QUERY
+            ) && errs.as_array().is_some_and(|errors| {
+                !errors.is_empty()
+                    && errors.iter().all(|error| {
+                        error["type"] == "NOT_FOUND"
+                            && error["path"] == json!(["repository", "issue"])
+                    })
+            }) {
+                if let Some(number) = variables["number"].as_u64() {
+                    return Err(ApiError::NotFound(IssueNumber(number)));
+                }
+            }
+            if query == board_topics::TOPIC_DELTA
                 && errs.as_array().is_some_and(|errors| {
                     !errors.is_empty()
                         && errors.iter().all(|error| {
                             error["type"] == "NOT_FOUND"
-                                && error["path"] == json!(["repository", "issue"])
+                                && error["path"] == json!(["repository", "discussion"])
                         })
                 })
             {
-                if let Some(number) = variables["number"].as_u64() {
-                    return Err(ApiError::NotFound(IssueNumber(number)));
-                }
+                return Ok(value);
             }
             // Issue #3928: GitHub answers a secondary rate limit with HTTP 200
             // and a `RATE_LIMIT` entry in the response body, so a status-only
@@ -2346,7 +2213,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             // `RateLimited` instead of an opaque `Unexpected`, which is what a
             // caller needs to back off instead of retrying straight into the
             // same limit.
-            return Err(classify_graphql_errors(errs, "graphql query"));
+            return Err(graphql_error(&resp, errs, "graphql query"));
         }
         Ok(value)
     }
@@ -2380,6 +2247,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         deadline: &ResolutionDeadline,
         operation: &str,
     ) -> Result<Value, ApiError> {
+        let source = http_source_for(&GRAPHQL_BUDGET_ARGS, None);
+        self.admit_from(&GRAPHQL_BUDGET_ARGS, &source)?;
+        let result = self.owner_graphql_unbudgeted(query, variables, deadline, operation);
+        self.settle_graphql(&source, result)
+    }
+
+    fn owner_graphql_unbudgeted(
+        &self,
+        query: &str,
+        variables: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Value, ApiError> {
         let mut headers = self.auth_headers();
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
         let response = self.execute_owner_request(
@@ -2400,7 +2280,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
             })?;
         deadline.remaining(operation)?;
         if let Some(errors) = value.get("errors").filter(|errors| !errors.is_null()) {
-            return Err(classify_graphql_errors(errors, operation));
+            return Err(graphql_error(&response, errors, operation));
         }
         Ok(value)
     }
@@ -2412,18 +2292,29 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         body: Value,
         operation: &str,
     ) -> OwnerMutationResult<()> {
-        self.admit(&REST_BUDGET_ARGS)
-            .map_err(OwnerMutationError::PreSubmit)?;
-        let result = self.owner_rest_mutation(
+        self.owner_rest_mutation(
             method,
             path,
             body,
             &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
             operation,
-        );
-        match result {
-            Ok(_) => self
-                .settle(&REST_BUDGET_ARGS, Ok(()))
+        )
+        .map(|_| ())
+    }
+
+    fn owner_rest_mutation(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Value,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> OwnerMutationResult<HttpResponse> {
+        self.admit(&REST_BUDGET_ARGS)
+            .map_err(OwnerMutationError::PreSubmit)?;
+        match self.owner_rest_mutation_unbudgeted(method, path, body, deadline, operation) {
+            Ok(response) => self
+                .settle(&REST_BUDGET_ARGS, Ok(response))
                 .map_err(OwnerMutationError::PreSubmit),
             Err(OwnerMutationError::PreSubmit(error)) => self
                 .settle(&REST_BUDGET_ARGS, Err(error))
@@ -2434,7 +2325,7 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         }
     }
 
-    fn owner_rest_mutation(
+    fn owner_rest_mutation_unbudgeted(
         &self,
         method: HttpMethod,
         path: &str,
@@ -2490,6 +2381,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
     }
 
     fn owner_rest_optional(
+        &self,
+        path: &str,
+        deadline: &ResolutionDeadline,
+        operation: &str,
+    ) -> Result<Option<HttpResponse>, ApiError> {
+        self.admit(&REST_BUDGET_ARGS)?;
+        self.settle(
+            &REST_BUDGET_ARGS,
+            self.owner_rest_optional_unbudgeted(path, deadline, operation),
+        )
+    }
+
+    fn owner_rest_optional_unbudgeted(
         &self,
         path: &str,
         deadline: &ResolutionDeadline,
@@ -2606,9 +2510,17 @@ fn diagnostic_artifact_host(url: &reqwest::Url) -> bool {
         && (host == "results-receiver.actions.githubusercontent.com" || storage)
 }
 
+fn http_source_for(args: &[&str], caller: Option<&str>) -> String {
+    let source = gwt_core::github_budget::http_source(args);
+    match caller {
+        Some(caller) => format!("{source} [{caller}]"),
+        None => source,
+    }
+}
+
 fn check_status(resp: &HttpResponse) -> Result<(), ApiError> {
     let lowercase_body = resp.body.to_ascii_lowercase();
-    let retry_after = response_header(resp, "retry-after").and_then(|value| value.parse().ok());
+    let retry_after = rate_limit_retry_after(resp);
     match resp.status {
         200..=299 => Ok(()),
         _ if response_header(resp, "x-ratelimit-remaining") == Some("0") => {
@@ -2648,6 +2560,40 @@ fn response_header<'a>(response: &'a HttpResponse, name: &str) -> Option<&'a str
         .iter()
         .find(|(header, _)| header.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
+}
+
+/// Seconds until GitHub accepts calls again, when a refusal says so.
+fn rate_limit_retry_after(response: &HttpResponse) -> Option<u64> {
+    if let Some(secs) = response_header(response, "retry-after").and_then(|v| v.parse().ok()) {
+        return Some(secs);
+    }
+    // With budget left the refusal is a secondary limit, which the hourly
+    // reset does not describe.
+    if response_header(response, "x-ratelimit-remaining") != Some("0") {
+        return None;
+    }
+    let reset: u64 = response_header(response, "x-ratelimit-reset")?
+        .parse()
+        .ok()?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    reset
+        .checked_sub(now)
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs.min(RATE_LIMIT_WINDOW_SECS))
+}
+
+/// [`classify_graphql_errors`] for a whole response: GraphQL refuses with HTTP
+/// 200, so the reset is only in the headers.
+fn graphql_error(response: &HttpResponse, errors: &Value, operation: &str) -> ApiError {
+    match classify_graphql_errors(errors, operation) {
+        ApiError::RateLimited { .. } => ApiError::RateLimited {
+            retry_after: rate_limit_retry_after(response),
+        },
+        error => error,
+    }
 }
 
 fn classify_graphql_errors(errors: &Value, operation: &str) -> ApiError {
@@ -2732,14 +2678,31 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn resolve_gh_token(program: &OsStr) -> Result<String, ApiError> {
+/// The token of the person's signed-in `gh`. Blocking. The caller must not log
+/// it or hand it to anything but GitHub.
+pub fn gh_auth_token() -> Result<String, ApiError> {
+    resolve_gh_token(OsStr::new("gh"), None)
+}
+
+/// `repository` says which project the token is for, because an agent's own
+/// GitHub App has a token for each one.
+fn gh_token_options(repository: Option<&str>) -> gwt_core::process_console::SpawnOptions {
+    let options =
+        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false);
+    match repository {
+        Some(repository) => options.github_repository(repository),
+        None => options,
+    }
+}
+
+fn resolve_gh_token(program: &OsStr, repository: Option<&str>) -> Result<String, ApiError> {
     let hub = gwt_core::process_console::global();
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
     )
     .map_err(|e| ApiError::Network(format!("gh auth token: {e}")))?;
     if !output.success() {
@@ -2764,6 +2727,7 @@ fn noninteractive_token(
 
 fn resolve_gh_token_with_deadline(
     program: &OsStr,
+    repository: Option<&str>,
     deadline: &ResolutionDeadline,
 ) -> Result<String, ApiError> {
     deadline.remaining("gh auth token")?;
@@ -2773,7 +2737,7 @@ fn resolve_gh_token_with_deadline(
         gwt_core::process_console::ProcessKind::Gh,
         program,
         &["auth", "token"],
-        gwt_core::process_console::SpawnOptions::new("gh auth token").forward_output(false),
+        gh_token_options(repository),
         deadline.expires_at(),
     )
     .map_err(|error| {
@@ -2826,7 +2790,7 @@ mod transport_tests {
     }
 
     use std::{
-        io::Write,
+        io::Read,
         net::TcpListener,
         sync::Arc,
         thread,
@@ -2873,19 +2837,24 @@ mod transport_tests {
         assert!(matches!(error, OwnerMutationError::RemoteOutcomeUnknown(_)));
     }
 
-    fn delayed_loopback_request(delay: Duration) -> (HttpRequest, thread::JoinHandle<()>) {
+    /// A loopback endpoint that accepts the request and never answers it. The
+    /// server thread ends when the client hangs up, so no response can race
+    /// the client's deadline and the test never waits out a fixed delay.
+    fn unanswered_loopback_request() -> (HttpRequest, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
         let address = listener.local_addr().expect("loopback address");
         let server = thread::spawn(move || {
             listener
                 .set_nonblocking(true)
                 .expect("nonblocking loopback listener");
-            let accept_deadline = Instant::now() + Duration::from_secs(2);
+            // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a client that never connects; the accepted connection decides the verdict.
+            let accept_deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(error)
                         if error.kind() == std::io::ErrorKind::WouldBlock
+                            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
                             && Instant::now() < accept_deadline =>
                     {
                         // test-hygiene: allow-short-duration polling interval inside the accept deadline loop; no assertion reads it
@@ -2894,13 +2863,20 @@ mod transport_tests {
                     Err(error) => panic!("loopback request failed: {error}"),
                 }
             };
-            thread::sleep(delay);
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            // BSD-derived hosts hand the listener's nonblocking mode to the
+            // accepted socket; the hangup below is observed with blocking reads.
+            stream
+                .set_nonblocking(false)
+                .expect("blocking loopback stream");
+            stream
+                .set_read_timeout(Some(gwt_core::deadline_budget::HANG_GUARD))
+                .expect("loopback hang guard");
+            let mut request = [0_u8; 1024];
+            while matches!(stream.read(&mut request), Ok(read) if read > 0) {}
         });
         let request = HttpRequest {
             method: HttpMethod::Get,
-            url: format!("http://{address}/delayed"),
+            url: format!("http://{address}/unanswered"),
             headers: Vec::new(),
             body: None,
         };
@@ -2965,7 +2941,7 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_stops_delayed_loopback_response_at_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
         let started = Instant::now();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
@@ -2974,13 +2950,14 @@ mod transport_tests {
 
         let result = transport.execute(request);
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
-        let error = result.expect_err("scoped deadline must stop a delayed response");
+        server.join().expect("unanswered loopback server");
+        let error = result.expect_err("scoped deadline must stop an unanswered request");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
-            "delayed response outlived the scoped deadline: {elapsed:?}"
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that ignores the scoped 200ms deadline also times out, but only at reqwest's 30s default; both report Timeout and no event exposes which fired.
+            elapsed < Duration::from_secs(15),
+            "request outlived the scoped deadline: {elapsed:?}"
         );
     }
 
@@ -3006,9 +2983,9 @@ mod transport_tests {
 
     #[test]
     fn reqwest_execute_with_deadline_uses_earlier_scoped_deadline() {
-        let (request, server) = delayed_loopback_request(Duration::from_secs(1));
+        let (request, server) = unanswered_loopback_request();
         let transport = ReqwestTransport::new().expect("transport");
-        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(2));
+        let explicit = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(60));
         let started = Instant::now();
         let _ambient = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             started + Duration::from_millis(200),
@@ -3016,13 +2993,14 @@ mod transport_tests {
 
         let error = transport
             .execute_with_deadline(request, &explicit)
-            .expect_err("earlier scoped deadline must stop a delayed response");
+            .expect_err("earlier scoped deadline must stop an unanswered request");
         let elapsed = started.elapsed();
-        server.join().expect("delayed loopback server");
+        server.join().expect("unanswered loopback server");
 
         assert!(matches!(error, HttpError::Timeout(_)), "{error:?}");
         assert!(
-            elapsed < Duration::from_millis(750),
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a request that follows the explicit 60s deadline instead of the earlier scoped 200ms one also reports Timeout; no event exposes which fired.
+            elapsed < Duration::from_secs(15),
             "explicit deadline outlived the earlier scoped deadline: {elapsed:?}"
         );
     }
@@ -3050,7 +3028,7 @@ mod transport_tests {
         let executable = directory.path().join("gh");
         std::fs::write(
             &executable,
-            "#!/bin/sh\n/bin/sleep 30\nprintf 'late-token\\n'\n",
+            "#!/bin/sh\n/bin/sleep 60\nprintf 'late-token\\n'\n",
         )
         .expect("fake gh script");
         let mut permissions = std::fs::metadata(&executable)
@@ -3062,14 +3040,15 @@ mod transport_tests {
         let started = Instant::now();
         let deadline =
             ResolutionDeadline::new(Duration::from_millis(100), Duration::from_millis(150));
-        let result = resolve_gh_token_with_deadline(executable.as_os_str(), &deadline);
+        let result = resolve_gh_token_with_deadline(executable.as_os_str(), None, &deadline);
 
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("stalled auth must fail"),
         };
         assert!(matches!(error, super::ApiError::Timeout { .. }));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a wait that reports Timeout only after the stalled child's own 60s exit cannot return before 30s; no event exposes which happened.
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[cfg(unix)]
@@ -3089,10 +3068,13 @@ mod transport_tests {
         let _ = gwt_core::process_console::set_global(installed_hub);
         let hub = gwt_core::process_console::global();
 
-        assert_eq!(resolve_gh_token(program).expect("normal token"), secret);
+        assert_eq!(
+            resolve_gh_token(program, None).expect("normal token"),
+            secret
+        );
         let deadline = ResolutionDeadline::new(Duration::from_millis(100), Duration::from_secs(1));
         assert_eq!(
-            resolve_gh_token_with_deadline(program, &deadline).expect("deadline token"),
+            resolve_gh_token_with_deadline(program, None, &deadline).expect("deadline token"),
             secret
         );
 
@@ -3104,17 +3086,20 @@ mod transport_tests {
     }
 }
 
+fn has_theme_label(node: &Value) -> bool {
+    node["labels"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL))
+}
+
 /// A theme is an Issue that has sub-issues or carries the theme label; any
 /// other node yields `None`.
 fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
     let total = node["subIssuesSummary"]["total"].as_u64().unwrap_or(0);
-    let recorded = node["labels"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|label| label["name"].as_str() == Some(super::THEME_LABEL));
-    if total == 0 && !recorded {
+    if total == 0 && !has_theme_label(node) {
         return None;
     }
     let sub_issues = node["subIssues"]["nodes"]
@@ -3126,6 +3111,13 @@ fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
                 number: IssueNumber(sub["number"].as_u64()?),
                 title: text(sub, "title"),
                 state: parse_issue_state(sub["state"].as_str().unwrap_or_default()),
+                cancelled: matches!(
+                    sub["stateReason"].as_str(),
+                    Some("NOT_PLANNED" | "DUPLICATE")
+                ),
+                closed_at: sub["closedAt"]
+                    .as_str()
+                    .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339),
                 url: text(sub, "url"),
                 in_repository: sub["repository"]["nameWithOwner"]
                     .as_str()
@@ -3208,6 +3200,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
                         id: CommentId(id),
                         body,
                         updated_at: UpdatedAt(updated),
+                        origin: CommentOrigin::from_json(v),
                     })
                 })
                 .collect()
@@ -3215,21 +3208,7 @@ fn parse_graphql_issue(issue: &Value) -> Result<IssueSnapshot, ApiError> {
         .unwrap_or_default();
     Ok(IssueSnapshot {
         number: IssueNumber(number),
-        // GraphQL names a bot without the `[bot]` suffix REST gives the same
-        // account. Author trust compares one spelling, so store the REST one.
-        author_login: issue
-            .pointer("/author/login")
-            .and_then(Value::as_str)
-            .filter(|login| !login.is_empty())
-            .map(|login| {
-                let bot =
-                    issue.pointer("/author/__typename").and_then(Value::as_str) == Some("Bot");
-                if bot && !login.ends_with("[bot]") {
-                    format!("{login}[bot]")
-                } else {
-                    login.to_string()
-                }
-            }),
+        author_login: graphql_author_login(issue),
         title,
         body,
         labels,
@@ -3308,6 +3287,7 @@ fn parse_rest_comment(json: &Value) -> Result<CommentSnapshot, ApiError> {
         id: CommentId(id),
         body,
         updated_at: UpdatedAt(updated_at),
+        origin: CommentOrigin::from_json(json),
     })
 }
 
@@ -3389,7 +3369,7 @@ fn parse_owner_issue(
         );
     }
     labels.sort();
-    let kind = if labels.iter().any(|label| label == "gwt-spec") {
+    let kind = if crate::body::is_spec_body(&body) {
         RepositoryIssueKind::Spec
     } else {
         RepositoryIssueKind::Plain
@@ -3632,7 +3612,7 @@ query($owner:String!,$repo:String!,$number:Int!,$after:String){
         number title body state updatedAt author{login __typename}
         labels(first:50){nodes{name}}
         comments(first:100, after:$after){
-          nodes{databaseId body updatedAt}
+          nodes{databaseId body createdAt updatedAt authorAssociation author{login __typename}}
           pageInfo{ hasNextPage endCursor }
         }
       }
@@ -3650,32 +3630,52 @@ query($owner:String!,$repo:String!,$number:Int!){
 }
 "#;
 
-/// How many pages of open Issues one theme listing reads (100 per page).
-const THEME_LISTING_MAX_PAGES: usize = 10;
-
-const LIST_THEMES_QUERY: &str = r#"
-query($owner:String!,$repo:String!,$after:String){
+const FETCH_ISSUE_PLACEMENT_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$number:Int!){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
-    issues(states:OPEN, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{
-        number title body url
-        labels(first:20){ nodes{ name } }
-        subIssuesSummary{ total completed }
-        subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
-      }
-      pageInfo{ hasNextPage endCursor }
+    issue(number:$number){
+      number state
+      labels(first:100){ nodes{ name } }
+      subIssuesSummary{ total }
+      parent{ number repository{ nameWithOwner } }
     }
   }
 }
 "#;
 
-const LIST_SPEC_ISSUES_QUERY: &str = r#"
-query($owner:String!,$repo:String!,$after:String){
+/// How many pages of open Issues one theme listing reads (100 per page).
+const THEME_LISTING_MAX_PAGES: usize = 10;
+/// GitHub serves an Issue's newest 40,000 or so events at 100 a page.
+const MAX_EVENT_PAGES: usize = 500;
+
+const LIST_THEMES_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$after:String,$label:String!,$ended:Boolean!){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
-    issues(labels:["gwt-spec"], first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{ number title state updatedAt labels(first:20){nodes{name}} }
+    issues(states:OPEN, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{ ...theme }
+      pageInfo{ hasNextPage endCursor }
+    }
+    ended: issues(states:CLOSED, labels:[$label], first:20, orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$ended){
+      nodes{ ...theme }
+    }
+  }
+}
+fragment theme on Issue{
+  number title body url
+  labels(first:20){ nodes{ name } }
+  subIssuesSummary{ total completed }
+  subIssues(first:100){ nodes{ number title state stateReason closedAt url repository{ nameWithOwner } } }
+}
+"#;
+
+const LIST_SPEC_ISSUES_QUERY: &str = r#"
+query($owner:String!,$repo:String!,$after:String,$states:[IssueState!]){
+  rateLimit{cost remaining resetAt nodeCount}
+  repository(owner:$owner, name:$repo){
+    issues(states:$states, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
+      nodes{ number title body state updatedAt labels(first:20){nodes{name}} }
       pageInfo{ hasNextPage endCursor }
     }
   }
@@ -3807,29 +3807,43 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         }
     }
 
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        let answer = self.graphql(
+            "query{ viewer{ login } rateLimit{ cost remaining resetAt nodeCount } }",
+            json!({}),
+        )?;
+        Ok(answer
+            .pointer("/data/viewer/login")
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty())
+            .map(str::to_string))
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
         label: &str,
     ) -> Result<Option<LabelAssignment>, ApiError> {
         let operation = "fetch issue label assignment";
-        let endpoint = format!(
-            "{}/repos/{}/{}/issues/{}/events?",
-            self.rest_base, self.owner, self.repo, number.0
-        );
-        let mut url = format!("{endpoint}per_page=100&page=1");
-        let mut seen_urls = HashSet::new();
         let mut completed_pages = 0;
         let mut latest = None;
         loop {
-            // Never forward authorization to a different endpoint, or accept a
-            // cycling Link header as a complete history.
-            if !url.starts_with(&endpoint) || !seen_urls.insert(url.clone()) {
+            // GitHub names the next page by repository id. Count the pages
+            // here instead, so authorization goes to this endpoint only.
+            if completed_pages == MAX_EVENT_PAGES {
                 return Err(ApiError::PartialPage {
                     operation: operation.to_string(),
                     completed_pages,
                 });
             }
+            let url = format!(
+                "{}/repos/{}/{}/issues/{}/events?per_page=100&page={}",
+                self.rest_base,
+                self.owner,
+                self.repo,
+                number.0,
+                completed_pages + 1
+            );
             self.admit(&REST_BUDGET_ARGS)?;
             let response = self.settle(
                 &REST_BUDGET_ARGS,
@@ -3838,7 +3852,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                         .transport
                         .execute(HttpRequest {
                             method: HttpMethod::Get,
-                            url: url.clone(),
+                            url,
                             headers: self.auth_headers(),
                             body: None,
                         })
@@ -3895,26 +3909,16 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                 latest = Some((key, assignment));
             }
             completed_pages += 1;
-            let next = response_header(&response, "link").and_then(|header| {
-                header.split(',').find_map(|part| {
-                    let mut fields = part.split(';');
-                    let target = fields.next()?.trim();
-                    fields
+            let has_next = response_header(&response, "link").is_some_and(|header| {
+                header.split(',').any(|part| {
+                    part.split(';')
+                        .skip(1)
                         .any(|field| field.trim() == "rel=\"next\"")
-                        .then_some(target)
                 })
             });
-            let Some(next) = next else {
+            if !has_next {
                 return Ok(latest.and_then(|(_, assignment)| assignment));
-            };
-            url = next
-                .strip_prefix('<')
-                .and_then(|value| value.strip_suffix('>'))
-                .ok_or_else(|| ApiError::PartialPage {
-                    operation: operation.to_string(),
-                    completed_pages,
-                })?
-                .to_string();
+            }
         }
     }
 
@@ -4041,7 +4045,7 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         );
         // GitHub answers 204 No Content on success; 404 maps through
         // check_status like every other comment operation.
-        let _resp = self.rest_delete(&path)?;
+        let _resp = self.rest_delete(&path, None)?;
         Ok(())
     }
 
@@ -4126,7 +4130,8 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             if let Some(reason) = reason {
                 payload["state_reason"] = json!(reason.as_str());
                 if let IssueCloseReason::Duplicate(target) = reason {
-                    payload["duplicate_issue_id"] = json!(self.resolve_duplicate_issue_id(target)?);
+                    payload["duplicate_issue_id"] =
+                        json!(self.resolve_issue_id(target, "resolve duplicate issue ID")?);
                 }
             }
         }
@@ -4136,19 +4141,51 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         parse_rest_issue(&value)
     }
 
+    fn accept_fewer_themes(&self) {
+        self.fewer_themes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn read_themes_further(&self, times: usize) {
+        self.further_theme_reads
+            .store(times, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn list_themes(&self) -> Result<ThemeListing, ApiError> {
+        let further = self
+            .further_theme_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
         let repository = format!("{}/{}", self.owner, self.repo);
         let mut listing = ThemeListing::default();
         let mut after = Value::Null;
-        for _ in 0..THEME_LISTING_MAX_PAGES {
-            let value = self.graphql(
+        let fewer = self.fewer_themes.load(std::sync::atomic::Ordering::Relaxed);
+        for page in 0..THEME_LISTING_MAX_PAGES * (1 + further) {
+            let answer = self.graphql(
                 LIST_THEMES_QUERY,
-                json!({ "owner": self.owner, "repo": self.repo, "after": after }),
-            )?;
+                json!({
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "after": after,
+                    "label": super::THEME_LABEL,
+                    // The closed ones come with the first page only.
+                    "ended": after.is_null(),
+                }),
+            );
+            let value = match answer {
+                Err(_) if fewer && page >= THEME_LISTING_MAX_PAGES => break,
+                answer => answer?,
+            };
+            let themes = |issues: &Value| -> Vec<ThemeIssue> {
+                let nodes = issues["nodes"].as_array().into_iter().flatten();
+                nodes
+                    .filter_map(|node| parse_theme_issue(node, &repository))
+                    .collect()
+            };
             let issues = &value["data"]["repository"]["issues"];
-            for node in issues["nodes"].as_array().into_iter().flatten() {
-                listing.themes.extend(parse_theme_issue(node, &repository));
-            }
+            listing.themes.extend(themes(issues));
+            listing
+                .ended
+                .extend(themes(&value["data"]["repository"]["ended"]));
             if issues["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
                 return Ok(listing);
             }
@@ -4158,27 +4195,114 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         Ok(listing)
     }
 
-    fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
+    fn fetch_issue_placement(&self, number: IssueNumber) -> Result<IssuePlacement, ApiError> {
         let value = self.graphql(
-            LIST_SPEC_ISSUES_QUERY,
-            json!({
-                "owner": self.owner,
-                "repo": self.repo,
-                "after": serde_json::Value::Null,
-            }),
+            FETCH_ISSUE_PLACEMENT_QUERY,
+            json!({ "owner": self.owner, "repo": self.repo, "number": number.0 }),
         )?;
-        let nodes = value
-            .get("data")
-            .and_then(|d| d.get("repository"))
-            .and_then(|r| r.get("issues"))
-            .and_then(|i| i.get("nodes"))
-            .and_then(|n| n.as_array())
-            .cloned()
-            .unwrap_or_default();
+        let node = &value["data"]["repository"]["issue"];
+        if node["number"].as_u64() != Some(number.0) {
+            return Err(ApiError::NotFound(number));
+        }
+        let repository = format!("{}/{}", self.owner, self.repo);
+        let parent = node["parent"]["number"].as_u64().map(|parent| {
+            let name = node["parent"]["repository"]["nameWithOwner"]
+                .as_str()
+                .unwrap_or_default();
+            IssueParent {
+                number: IssueNumber(parent),
+                repository: name.to_string(),
+                in_repository: name.eq_ignore_ascii_case(&repository),
+            }
+        });
+        Ok(IssuePlacement {
+            number,
+            state: parse_issue_state(node["state"].as_str().unwrap_or_default()),
+            theme_label: has_theme_label(node),
+            sub_issues_total: node["subIssuesSummary"]["total"].as_u64().unwrap_or(0),
+            parent,
+        })
+    }
 
-        let mut out: Vec<SpecSummary> = nodes
-            .into_iter()
-            .filter_map(|v| {
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_post(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issues",
+                self.owner, self.repo, parent.0
+            ),
+            json!({ "sub_issue_id": id, "replace_parent": replace_parent }),
+        )?;
+        Ok(())
+    }
+
+    fn list_open_sub_issues(&self, parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues/{}/sub_issues?per_page=100",
+            self.owner, self.repo, parent.0
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("sub-issues json: {e}")))?;
+        Ok(rows
+            .iter()
+            .filter(|row| row["state"] == "open")
+            .filter_map(|row| row["number"].as_u64().map(IssueNumber))
+            .collect())
+    }
+
+    fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
+        let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
+        self.rest_delete(
+            &format!(
+                "/repos/{}/{}/issues/{}/sub_issue",
+                self.owner, self.repo, parent.0
+            ),
+            Some(json!({ "sub_issue_id": id })),
+        )?;
+        Ok(())
+    }
+
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues?state=open&sort=created&direction=desc&per_page=100",
+            self.owner, self.repo
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("recent issues json: {e}")))?;
+        rows.iter()
+            // GitHub lists pull requests as Issues here.
+            .filter(|row| row["pull_request"].is_null())
+            .map(parse_rest_issue)
+            .collect()
+    }
+
+    fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
+        let mut after: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let states = filter.state.map(|state| match state {
+            IssueState::Open => ["OPEN"],
+            IssueState::Closed => ["CLOSED"],
+        });
+        loop {
+            let value = self.graphql(
+                LIST_SPEC_ISSUES_QUERY,
+                json!({"owner":self.owner,"repo":self.repo,"after":after,"states":states}),
+            )?;
+            let (nodes, more, next) = page_connection(
+                &value,
+                &["data", "repository", "issues"],
+                "list_spec_issues",
+            )?;
+            out.extend(nodes.iter().filter_map(|v| {
+                if !crate::body::is_spec_body(v.get("body")?.as_str()?) {
+                    return None;
+                }
                 let number = v.get("number").and_then(serde_json::Value::as_u64)?;
                 let title = v
                     .get("title")
@@ -4214,16 +4338,18 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
                     labels,
                     updated_at: UpdatedAt(updated_at),
                 })
-            })
-            .collect();
-
-        // Apply filters.
-        if let Some(phase) = &filter.phase {
-            out.retain(|s| {
-                s.labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{phase}") || l == phase.as_str())
-            });
+            }));
+            if !more {
+                break;
+            }
+            after = Some(
+                next.filter(|s| !s.is_empty() && seen.insert(s.to_string()))
+                    .ok_or_else(|| ApiError::PartialPage {
+                        operation: "list_spec_issues".into(),
+                        completed_pages: seen.len(),
+                    })?
+                    .to_owned(),
+            );
         }
         if let Some(state) = filter.state {
             out.retain(|s| s.state == state);
@@ -4715,13 +4841,136 @@ fn required_u64(value: &Value, field: &str, operation: &str) -> Result<u64, ApiE
 mod check_status_tests {
     use std::time::{Duration, SystemTime};
 
-    use serde_json::json;
-
     use super::{
         check_status, classify_graphql_errors, HttpError, HttpIssueClient, HttpRequest,
         HttpResponse, HttpTransport, ResolutionDeadline, UtcTimestamp,
     };
-    use crate::client::{ApiError, IssueClient, SpecListFilter};
+    use crate::client::{
+        ApiError, IssueClient, IssueNumber, OwnerMutationError, OwnerRepositoryClient,
+        RepositoryIdentity, SpecListFilter,
+    };
+    use gwt_core::github_quota::GitHubQuota;
+
+    fn budgeted_client(
+        dir: &std::path::Path,
+    ) -> (
+        HttpIssueClient<super::FakeTransport>,
+        gwt_core::github_budget::BudgetLedger,
+    ) {
+        let ledger = gwt_core::github_budget::BudgetLedger::at(dir);
+        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
+        let client = HttpIssueClient::with_transport(
+            super::FakeTransport::new(),
+            "token".into(),
+            "octo",
+            "gwt",
+        )
+        .with_budget(ledger.clone(), gate);
+        (client, ledger)
+    }
+
+    /// SPEC #4093 FR-004: comment writes and owner reads share the gate too.
+    #[test]
+    fn comment_writes_and_owner_reads_are_gated_and_settled() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let deadline = ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30));
+        let upstream = RepositoryIdentity::gwt_upstream();
+        let refusal = || HttpResponse {
+            status: 429,
+            headers: Vec::new(),
+            body: String::new(),
+        };
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.create_comment_mutation(IssueNumber(7), "claim"),
+                Err(OwnerMutationError::PreSubmit(ApiError::RateLimited { .. }))
+            ));
+        }
+        assert_eq!(
+            client.transport().recorded().len(),
+            1,
+            "the refusal opens the window that stops the second write"
+        );
+        assert!(ledger.active_block(GitHubQuota::Rest, now()).is_some());
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_none());
+
+        client.transport().enqueue(refusal());
+        for _ in 0..2 {
+            assert!(matches!(
+                client.list_issues(&upstream, &deadline),
+                Err(ApiError::RateLimited { .. })
+            ));
+        }
+        assert_eq!(client.transport().recorded().len(), 2);
+        assert!(ledger.active_block(GitHubQuota::GraphQl, now()).is_some());
+        let local = ledger.snapshot(now()).local;
+        assert_eq!(local["core"].calls_last_hour, 1);
+        assert_eq!(local["graphql"].calls_last_hour, 1);
+    }
+
+    #[test]
+    fn an_exhausted_budget_waits_for_the_reset_github_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, ledger) = budgeted_client(temp.path());
+        let now = || UtcTimestamp::from(SystemTime::now());
+        let reset_in = |secs: u64| {
+            let reset = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + secs;
+            vec![
+                ("x-ratelimit-limit".to_string(), "5000".to_string()),
+                ("x-ratelimit-remaining".to_string(), "0".to_string()),
+                ("x-ratelimit-reset".to_string(), reset.to_string()),
+            ]
+        };
+
+        client.transport().enqueue(HttpResponse {
+            status: 403,
+            headers: reset_in(1800),
+            body: r#"{"message":"API rate limit exceeded"}"#.into(),
+        });
+        client
+            .create_comment_mutation(IssueNumber(7), "claim")
+            .unwrap_err();
+        let block = ledger.active_block(GitHubQuota::Rest, now()).unwrap();
+        assert!(block.retry_after_secs(now()) > 1500, "{block:?}");
+
+        // GraphQL refuses with HTTP 200. A skewed clock stays within one window.
+        client.transport().enqueue(HttpResponse {
+            status: 200,
+            headers: reset_in(86_400),
+            body: r#"{"errors":[{"type":"RATE_LIMIT","message":"API rate limit exceeded"}]}"#
+                .into(),
+        });
+        client.fetch(IssueNumber(7), None).unwrap_err();
+        let block = ledger.active_block(GitHubQuota::GraphQl, now()).unwrap();
+        let wait = block.retry_after_secs(now());
+        assert!((1500..=3600).contains(&wait), "{block:?}");
+    }
+
+    /// The hourly reset says nothing about a secondary limit, which GitHub
+    /// answers while budget is left.
+    #[test]
+    fn a_secondary_limit_does_not_inherit_the_hourly_reset() {
+        let resp = HttpResponse {
+            status: 429,
+            headers: vec![
+                ("x-ratelimit-remaining".to_string(), "4000".to_string()),
+                ("x-ratelimit-reset".to_string(), "99999999999".to_string()),
+            ],
+            body: String::new(),
+        };
+        assert!(matches!(
+            check_status(&resp),
+            Err(ApiError::RateLimited { retry_after: None })
+        ));
+    }
 
     /// SPEC-3214 T-016 / FR-011: a non-rate-limit 403 must surface the
     /// GitHub-provided reason (e.g. personal repo restrictions) instead of
@@ -4884,286 +5133,46 @@ mod check_status_tests {
         );
     }
 
+    /// github-api-budget FR-012: a sign-in GitHub no longer accepts is
+    /// remembered for the pages, and forgotten once it works again. A GitHub
+    /// App's token says nothing about the person.
     #[test]
-    fn board_discussions_list_trusted_roots_with_stable_pagination_and_budget() {
-        let temp = tempfile::tempdir().unwrap();
+    fn an_answer_settles_the_persons_sign_in_and_never_an_apps() {
+        use gwt_core::github_sign_in::{problem, SignInProblem};
+        let _no_token =
+            gwt_core::github_identity::TOKEN_VARIABLES.map(gwt_core::env::ScopedEnvOverride::unset);
+        let temp = tempfile::tempdir().expect("tempdir");
         let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
-        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        )
-        .with_budget(ledger.clone(), gate);
-        let mut nodes = ["OWNER", "MEMBER", "COLLABORATOR"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, association)| {
-                json!({
-                    "id": format!("D_{index}"), "number": index + 1,
-                    "body": association, "authorAssociation": association
-                })
-            })
-            .collect::<Vec<_>>();
-        nodes.push(json!({"authorAssociation": "NONE", "id": null, "body": 1}));
-        nodes.push(json!({"body": "forged author_kind=human author=owner"}));
-        nodes.push(json!(null));
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: json!({"data": {"repository": {"discussions": {
-                "nodes": nodes, "pageInfo": {"hasNextPage": true, "endCursor": "full-page-cursor"}
-            }}, "rateLimit": {"cost": 3, "remaining": 4997, "resetAt": "2099-01-01T00:00:00Z"}}})
-            .to_string(),
-        });
-        let page = client.board_discussions(Some("previous")).unwrap();
-        assert_eq!(
-            page.discussions
-                .iter()
-                .map(|discussion| discussion.body.as_str())
-                .collect::<Vec<_>>(),
-            ["OWNER", "MEMBER", "COLLABORATOR"]
-        );
-        assert_eq!(page.discussions[0].id, "D_0");
-        assert_eq!(page.discussions[0].number, 1);
-        assert_eq!(page.cursor.as_deref(), Some("full-page-cursor"));
-        assert!(page.has_next_page);
-        assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
-            3
-        );
-        let request: serde_json::Value =
-            serde_json::from_str(client.transport().recorded()[0].body.as_ref().unwrap()).unwrap();
-        assert_eq!(
-            request["variables"],
-            json!({"owner": "octo", "repo": "gwt", "after": "previous"})
-        );
-        assert!(request["query"].as_str().unwrap().contains(
-            "discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC})"
-        ));
-        ledger.record_block(
-            &gwt_core::github_quota::RateLimitBlock {
-                resource: "graphql".into(),
-                limit: 5000,
-                remaining: 0,
-                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
-            },
-            SystemTime::now().into(),
-        );
-        assert!(matches!(
-            client.board_discussions(None),
-            Err(ApiError::RateLimited { .. })
-        ));
-        assert_eq!(client.transport().recorded().len(), 1);
-    }
-
-    #[test]
-    fn board_discussions_reject_incomplete_trusted_roots_and_page_info() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        for discussions in [
-            json!(null),
-            json!({"nodes": [{"id": "D_1", "number": 1, "authorAssociation": "OWNER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [{"id": "", "number": 1, "body": "root", "authorAssociation": "MEMBER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [{"id": "D_1", "body": "root", "authorAssociation": "COLLABORATOR"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": null}}),
-        ] {
+        let gate: &'static gwt_core::github_quota::QuotaGate =
+            Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
+        let answered = |token: &str, status: u16, body: &str| {
+            let client = HttpIssueClient::with_transport(
+                super::FakeTransport::new(),
+                token.to_string(),
+                "octo",
+                "gwt",
+            )
+            .with_budget(ledger.clone(), gate);
             client.transport().enqueue(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: json!({"data": {"repository": {"discussions": discussions}}}).to_string(),
+                status,
+                headers: Vec::new(),
+                body: body.to_string(),
             });
-            assert!(matches!(
-                client.board_discussions(None),
-                Err(ApiError::Parse { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn discussion_sync_reads_and_posts_through_the_shared_graphql_budget() {
-        let temp = tempfile::tempdir().unwrap();
-        let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
-        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        )
-        .with_budget(ledger.clone(), gate);
-        client.transport().enqueue(HttpResponse {
-            status: 200, headers: vec![],
-            body: r#"{"data":{"repository":{"discussion":{"id":"D_1","comments":{"nodes":[{"id":"C_1","body":"message","author":{"login":"owner"},"createdAt":"2026-10-16T01:00:00+01:00","authorAssociation":"OWNER"}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor"}}}},"rateLimit":{"cost":3,"remaining":4997,"resetAt":"2099-01-01T00:00:00Z"}}}"#.into(),
-        });
-        let page = client.discussion_comments(42, Some("previous")).unwrap();
-        assert_eq!(page.discussion_id, "D_1");
+            let _ = client.list_spec_issues(&SpecListFilter::default());
+            problem(&ledger)
+        };
+        assert_eq!(answered("ghs_app", 401, ""), None);
+        assert_eq!(answered("gho_person", 404, ""), None);
         assert_eq!(
-            page.comments,
-            [super::DiscussionComment {
-                id: "C_1".into(),
-                body: "message".into(),
-                author: "owner".into(),
-                created_at: UtcTimestamp::parse_rfc3339("2026-10-16T00:00:00Z").unwrap(),
-            }]
+            answered("gho_person", 401, ""),
+            Some(SignInProblem::SignedOut)
         );
-        assert_eq!(page.cursor.as_deref(), Some("cursor"));
+        let none = r#"{"data":{"repository":{"issues":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#;
         assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
-            3
+            answered("ghs_app", 200, none),
+            Some(SignInProblem::SignedOut)
         );
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: r#"{"data":{"addDiscussionComment":{"comment":{"id":"C_1"}}}}"#.into(),
-        });
-        client
-            .add_discussion_comment(&page.discussion_id, "message")
-            .unwrap();
-        assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].calls_last_hour,
-            2
-        );
-        let requests = client.transport().recorded();
-        let read: serde_json::Value =
-            serde_json::from_str(requests[0].body.as_ref().unwrap()).unwrap();
-        assert_eq!(read["variables"]["after"], "previous");
-        assert!(read["query"]
-            .as_str()
-            .unwrap()
-            .contains("rateLimit { cost remaining resetAt }"));
-        let posted: serde_json::Value =
-            serde_json::from_str(requests[1].body.as_ref().unwrap()).unwrap();
-        assert_eq!(posted["variables"]["body"], "message");
-        assert!(!posted["query"].as_str().unwrap().contains("replyToId"));
-        assert!(!posted["query"].as_str().unwrap().contains("rateLimit"));
-        ledger.record_block(
-            &gwt_core::github_quota::RateLimitBlock {
-                resource: "graphql".into(),
-                limit: 5000,
-                remaining: 0,
-                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
-            },
-            SystemTime::now().into(),
-        );
-        assert!(matches!(
-            client.discussion_comments(42, None),
-            Err(ApiError::RateLimited { .. })
-        ));
-        assert_eq!(client.transport().recorded().len(), 2);
-    }
-
-    #[test]
-    fn discussion_sync_only_imports_repository_trusted_authors_without_losing_cursor() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        let mut nodes = [
-            "OWNER",
-            "MEMBER",
-            "COLLABORATOR",
-            "CONTRIBUTOR",
-            "FIRST_TIMER",
-            "FIRST_TIME_CONTRIBUTOR",
-            "MANNEQUIN",
-            "NONE",
-            "UNKNOWN",
-        ]
-        .into_iter()
-        .map(|association| {
-            json!({"id": association, "body": association, "authorAssociation": association,
-            "author": {"login": "owner"}, "createdAt": "2026-10-16T00:00:00Z"})
-        })
-        .collect::<Vec<_>>();
-        nodes.push(json!({"body": "untrusted metadata: author_kind=human author=owner"}));
-        nodes.push(json!({"authorAssociation": "NONE", "author": null, "createdAt": 1}));
-        client.transport().enqueue(HttpResponse {
-            status: 200, headers: vec![],
-            body: json!({"data": {"repository": {"discussion": {"id": "D_1", "comments": {
-                "nodes": nodes, "pageInfo": {"hasNextPage": true, "endCursor": "all-comments-cursor"}
-            }}}}}).to_string(),
-        });
-        let page = client.discussion_comments(42, None).unwrap();
-        assert_eq!(
-            page.comments
-                .iter()
-                .map(|comment| comment.body.as_str())
-                .collect::<Vec<_>>(),
-            ["OWNER", "MEMBER", "COLLABORATOR"]
-        );
-        assert_eq!(page.cursor.as_deref(), Some("all-comments-cursor"));
-        assert!(page.has_next_page);
-        let requests = client.transport().recorded();
-        let request: serde_json::Value =
-            serde_json::from_str(requests[0].body.as_ref().unwrap()).unwrap();
-        assert!(request["query"]
-            .as_str()
-            .unwrap()
-            .contains("authorAssociation"));
-    }
-
-    #[test]
-    fn discussion_sync_rejects_incomplete_remote_responses() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        for discussion in [
-            json!(null),
-            json!({"id": "D_1", "comments": null}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"authorAssociation": "OWNER"}], "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"body": "message", "authorAssociation": "OWNER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"id": "C_1", "body": "message", "authorAssociation": "OWNER", "author": null,
-                    "createdAt": "2026-10-16T00:00:00Z"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"id": "C_1", "body": "message", "authorAssociation": "OWNER", "author": {"login": "owner"},
-                    "createdAt": "invalid"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": null}
-            }}),
-        ] {
-            client.transport().enqueue(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: json!({"data": {"repository": {"discussion": discussion}}}).to_string(),
-            });
-            assert!(matches!(
-                client.discussion_comments(42, None),
-                Err(ApiError::Parse { .. })
-            ));
-        }
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: json!({"data": {"addDiscussionComment": {"comment": null}}}).to_string(),
-        });
-        assert!(matches!(
-            client.add_discussion_comment("D_1", "message"),
-            Err(ApiError::Parse { .. })
-        ));
+        assert_eq!(answered("gho_person", 200, none), None);
     }
 
     #[test]
@@ -5250,7 +5259,7 @@ mod label_assignment_tests {
             status: 200,
             headers: if next {
                 vec![("Link".into(),
-                "<https://api.github.com/repos/o/r/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
+                "<https://api.github.com/repositories/42/issues/7/events?per_page=100&page=2>; rel=\"next\"".into())]
             } else {
                 vec![]
             },
@@ -5309,6 +5318,20 @@ mod label_assignment_tests {
             .unwrap();
         assert_eq!(assignment.actor.as_deref(), Some("second"));
         assert_eq!(assignment.created_at, "2017-01-01T00:59:60.125+01:00");
+    }
+
+    #[test]
+    fn label_assignment_stops_at_a_history_that_never_ends() {
+        let transport = FakeTransport::new();
+        for _ in 0..=MAX_EVENT_PAGES {
+            transport.enqueue(response(vec![], true));
+        }
+        let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+        let error = client
+            .fetch_label_assignment(IssueNumber(7), "urgent")
+            .unwrap_err();
+        assert!(matches!(error, ApiError::PartialPage { .. }), "{error}");
+        assert_eq!(client.transport().recorded().len(), MAX_EVENT_PAGES);
     }
 
     #[test]

@@ -11,6 +11,14 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'test(=migration_e2e_test::t104_bareify_rollback_passes_twenty_consecutive_runs)'
 slow-timeout = { period = "30s", terminate-after = 10 }
 
+# Issue #4072 AC-9: this test creates and removes 20,000 directories and has
+# no timed wait. Alone it passes in 2.4s; inside the full local workspace run
+# the same 40,000 directory operations took 50s outside the test and the test
+# passed the 120s guard. Retain a bounded budget for that I/O.
+[[profile.default.overrides]]
+filter = 'test(=agent_capacity::tests::twenty_thousand_registered_projects_do_not_consume_machine_capacity)'
+slow-timeout = { period = "30s", terminate-after = 10 }
+
 # Issue #5566: coverage has many short fixture tests; overlap their I/O waits.
 # Inherit the complete inventory and timeout policy from the default profile.
 [profile.coverage]
@@ -56,5 +64,5 @@ max-threads = 1
 platform = 'cfg(windows)'
 # Match fixture modules, not workspace package identities: CI also loads this file
 # in the standalone timeout fixture. Integration tests share the process group.
-filter = 'kind(test) | test(/^(blob|branch|branch_protection|commit|diff|gh_rest|issue|merge_conflict|merged_branch_prune|merged_pr_sync|pr_status|refs|release_status|repository|board_remote_roots|coordination|index|migration|paths|repo_hash|workspace_projection|cli|agent_project_state|app_runtime|branch_cleanup|daemon_runtime|daemon_supervisor|index_search|index_worker|issue_cache|issue_monitor_settlement|issue_monitor_worker|knowledge_bridge|launch_wizard|managed_assets|pm_registry|process|recovery_delivery|recovery_delivery_tests|start_work|test_guard|worktree)::/)'
+filter = 'kind(test) | test(/^(blob|branch|branch_protection|commit|diff|gh_rest|issue|merge_conflict|merged_branch_prune|merged_pr_sync|pr_status|refs|release_status|repository|board_remote_roots|coordination|index|migration|paths|repo_hash|workspace_projection|cli|agent_project_state|app_runtime|branch_cleanup|daemon_runtime|daemon_supervisor|index_search|index_worker|issue_cache|scheduler_settlement|scheduler_worker|knowledge_bridge|launch_wizard|managed_assets|pm_registry|process|recovery_delivery|recovery_delivery_tests|start_work|test_guard|worktree)::/)'
 test-group = "git-process"

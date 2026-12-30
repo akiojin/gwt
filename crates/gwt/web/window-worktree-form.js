@@ -66,38 +66,8 @@ export function windowWorktreeBadgeView(windowData) {
   };
 }
 
-export function applyWindowWorktreeData(element, windowData) {
-  if (!element) {
-    return;
-  }
-  const view = windowWorktreeBadgeView(windowData);
-  element.dataset.worktreeForm = view.form;
-  element.dataset.worktreeLabel = view.label;
-  element.dataset.worktreeSymbol = view.symbol;
-}
-
-export function renderWindowWorktreeBadge(badgeElement, windowData) {
-  if (!badgeElement) {
-    return;
-  }
-  if (!shouldShowWindowWorktreeBadge(windowData)) {
-    badgeElement.hidden = true;
-    badgeElement.textContent = "";
-    delete badgeElement.dataset.worktreeForm;
-    delete badgeElement.dataset.worktreeLabel;
-    delete badgeElement.dataset.worktreeSymbol;
-    badgeElement.removeAttribute("role");
-    badgeElement.removeAttribute("aria-label");
-    badgeElement.removeAttribute("title");
-    return;
-  }
-  const view = windowWorktreeBadgeView(windowData);
-  badgeElement.hidden = false;
-  badgeElement.textContent = view.shortLabel;
-  badgeElement.dataset.worktreeForm = view.form;
-  badgeElement.dataset.worktreeLabel = view.label;
-  badgeElement.dataset.worktreeSymbol = view.symbol;
-  badgeElement.setAttribute("role", "img");
-  badgeElement.setAttribute("aria-label", view.ariaLabel);
-  badgeElement.title = view.title;
+// What the window itself carries for its styles.
+export function windowWorktreeData(windowData) {
+  const { form, label, symbol } = windowWorktreeBadgeView(windowData);
+  return { worktreeForm: form, worktreeLabel: label, worktreeSymbol: symbol };
 }

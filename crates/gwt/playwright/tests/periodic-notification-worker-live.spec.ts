@@ -7,7 +7,7 @@ import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helper
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-const HANDLERS = ["ProviderUsageSnapshot", "IssueMonitorCapacityChanged"];
+const HANDLERS = ["ProviderUsageSnapshot", "SchedulerCapacityChanged"];
 type Fixture = { project: string; repo_hash: string; pid: number; started_at: string; git_head: string; sha256: Record<string, string> };
 type LogRow = { file: string; raw: string; record: any };
 
@@ -34,8 +34,8 @@ test.describe("Periodic notification worker (live backend)", () => {
         await gotoLiveGwt(page, BASE, { enableTestBridge: true });
         await expect(page.locator("#close-project-button")).toBeVisible();
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-        await page.locator(".op-rail").getByRole("button", { name: "Issues", exact: true }).click();
-        const monitor = page.locator('.split-pane[data-active="true"][data-surface="issues"] .workspace-window[data-preset="issue"]');
+        await page.locator('.project-screens [data-surface="issues"]').click();
+        const monitor = page.locator('.split-pane[data-surface="issues"] .workspace-window[data-preset="issue"]');
         await expect(monitor).toBeVisible();
         windowId = await monitor.getAttribute("data-id") ?? undefined;
         await page.waitForFunction(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -114,7 +114,7 @@ async function requireFixture(): Promise<Fixture> {
   expect(await realpath(fixture.project)).toBe(await realpath(process.env.GWT_PLAYWRIGHT_PROJECT_ROOT!));
   expect(fixture.pid).toBe(Number(process.env.GWT_PLAYWRIGHT_PID));
   const state = join(HOME, ".gwt/projects", fixture.repo_hash, "project-state");
-  expect(JSON.parse(await readFile(join(state, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(HOME, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(state, "issue-monitor.json"), "utf8")).enabled).toBe(false);
   expect(new URL(BASE).origin).toBe(new URL((await readFile(join(HOME, "url.txt"), "utf8")).trim()).origin);
   return fixture;

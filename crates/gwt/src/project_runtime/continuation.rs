@@ -9,7 +9,10 @@ use crate::project_runtime::launch_finalization::{
 use crate::project_runtime::launch_payload::PendingContinueWorkExecution;
 use crate::session_launch::launch_config_from_persisted_session;
 use crate::session_launch::recovery::bind_durable_launch_recovery_session_identity;
-use crate::{agent_capability::AgentCapabilityIssuer, launch_runtime::resolve_launch_worktree};
+use crate::{
+    agent_capability::AgentCapabilityIssuer,
+    launch_runtime::{resolve_and_hold_launch_worktree, LaunchWorktreeHold},
+};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,13 +22,15 @@ use std::{
     sync::OnceLock,
 };
 
+/// The returned hold keeps the resolved worktree; the caller keeps it until
+/// the launch that follows holds the worktree itself.
 pub fn prepare_manual_successor_before_pane(
     project_root: &Path,
     sessions_dir: &Path,
     issuer: Option<&AgentCapabilityIssuer>,
     config: &mut gwt_agent::LaunchConfig,
     require_existing_attempt: bool,
-) -> Result<(), String> {
+) -> Result<Option<LaunchWorktreeHold>, String> {
     let gwt_agent::ExecutionLaunchIntent::ManualSuccessor {
         operation_id,
         expected_binding,
@@ -34,9 +39,9 @@ pub fn prepare_manual_successor_before_pane(
         predecessor_kind,
     } = config.execution_intent.clone()
     else {
-        return Ok(());
+        return Ok(None);
     };
-    resolve_launch_worktree(project_root, config)?;
+    let worktree_hold = resolve_and_hold_launch_worktree(project_root, config)?;
     let worktree = config
         .working_dir
         .clone()
@@ -219,7 +224,7 @@ pub fn prepare_manual_successor_before_pane(
             return Err("Manual successor handoff reservation was lost".to_string());
         }
     }
-    result
+    result.map(|()| worktree_hold)
 }
 
 /// Cancel only this worker's Prepared Manual launch before a Session exists.
@@ -449,18 +454,18 @@ pub fn prepare_fresh_execution_launch_session_start(
     }
     let saved_switch_work = if let Some(feedback) =
         pending.launch_feedback_context.as_ref().filter(|feedback| {
-            feedback.issue_monitor_launch_binding_issue_number() == Some(pending.owner.number)
-                && feedback.issue_monitor_delivery_id.is_some()
+            feedback.scheduler_launch_binding_issue_number() == Some(pending.owner.number)
+                && feedback.scheduler_delivery_id.is_some()
         }) {
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+        let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
             &pending.project_root,
         ))
         .map_err(|error| error.to_string())?;
         prefs
             .saved_switch_resume(pending.owner.number)
             .map(|intent| {
-                if intent.stage != gwt::issue_monitor::AgentSwitchStage::Resuming
-                    || intent.resume_delivery_id != feedback.issue_monitor_delivery_id
+                if intent.stage != gwt::scheduler::AgentSwitchStage::Resuming
+                    || intent.resume_delivery_id != feedback.scheduler_delivery_id
                     || intent.resume_delivery_id.is_none()
                 {
                     return Err("Saved Work resume delivery changed before readiness");
@@ -832,11 +837,9 @@ pub fn finalize_fresh_execution_launch(
                         .launch_feedback_context
                         .as_ref()
                         .is_some_and(|context| {
-                            context
-                                .issue_monitor_launch_binding_issue_number()
-                                .is_some()
-                                && context.issue_monitor_delivery_id.is_some()
-                                && context.issue_monitor_autonomous_handoff.is_none()
+                            context.scheduler_launch_binding_issue_number().is_some()
+                                && context.scheduler_delivery_id.is_some()
+                                && context.scheduler_autonomous_handoff.is_none()
                         });
                 if !monitor_startup_failure {
                     if let Err(error) =
@@ -1290,7 +1293,7 @@ pub fn finalize_continue_work_launch(
             return Ok(false);
         }
         let work_readback =
-            gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
                 .ok()
                 .flatten()
                 .is_some_and(|projection| {
@@ -1451,7 +1454,7 @@ pub fn continue_work_commit_readback_matches(pending: &PendingContinueWork) -> b
     {
         return false;
     }
-    gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
+    gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
         .ok()
         .flatten()
         .is_some_and(|projection| {
@@ -1650,60 +1653,61 @@ pub fn fresh_execution_readiness_receipt(
     {
         return Err(fresh_execution_readiness_conflict());
     }
-    let work_id = gwt_core::workspace_projection::load_workspace_work_items(&pending.project_root)
-        .ok()
-        .flatten()
-        .and_then(|works| {
-            let work_id = gwt_core::workspace_projection::current_work_id(
-                &works,
-                &pending.project_root,
-                Some(&pending.session_identity.branch),
-                Some(&pending.worktree_path),
-            )?;
-            works
-                .work_items
-                .iter()
-                .find(|work| {
-                    if work.id != work_id || work.is_terminal() {
-                        return false;
-                    }
-                    let owner_matches = projection_only_continue_owner(work).is_ok_and(|owner| {
-                        owner.number == pending.owner.number
-                            && owner
-                                .declared_kind
-                                .is_none_or(|kind| kind == pending.owner.kind)
-                    });
-                    // Fresh activation already proved this local target. Other
-                    // hosts' historical containers need not exist on this host.
-                    let target_matches = work.execution_containers.iter().any(|container| {
-                        container
-                            .worktree_path
-                            .as_deref()
-                            .is_some_and(|path| path_matches(path, &pending.worktree_path))
-                            && container.branch.as_deref().is_some_and(|branch| {
-                                crate::launch_runtime::normalize_branch_name(branch)
-                                    == crate::launch_runtime::normalize_branch_name(
-                                        &pending.session_identity.branch,
-                                    )
+    let work_id =
+        gwt_core::workspace_projection::load_shared_workspace_work_items(&pending.project_root)
+            .ok()
+            .flatten()
+            .and_then(|works| {
+                let work_id = gwt_core::workspace_projection::current_work_id(
+                    &works,
+                    &pending.project_root,
+                    Some(&pending.session_identity.branch),
+                    Some(&pending.worktree_path),
+                )?;
+                works
+                    .work_items
+                    .iter()
+                    .find(|work| {
+                        if work.id != work_id || work.is_terminal() {
+                            return false;
+                        }
+                        let owner_matches =
+                            projection_only_continue_owner(work).is_ok_and(|owner| {
+                                owner.number == pending.owner.number
+                                    && owner
+                                        .declared_kind
+                                        .is_none_or(|kind| kind == pending.owner.kind)
+                            });
+                        // Fresh activation already proved this local target. Other
+                        // hosts' historical containers need not exist on this host.
+                        let target_matches = work.execution_containers.iter().any(|container| {
+                            container
+                                .worktree_path
+                                .as_deref()
+                                .is_some_and(|path| path_matches(path, &pending.worktree_path))
+                                && container.branch.as_deref().is_some_and(|branch| {
+                                    crate::launch_runtime::normalize_branch_name(branch)
+                                        == crate::launch_runtime::normalize_branch_name(
+                                            &pending.session_identity.branch,
+                                        )
+                                })
+                        });
+                        let mut sessions = work.agents.iter().filter(|agent| {
+                            agent.session_id == pending.session_identity.session_id
+                        });
+                        owner_matches
+                            && target_matches
+                            && sessions.next().is_some_and(|agent| {
+                                work_agent_ref_authenticates_agent(
+                                    agent,
+                                    &pending.session_identity.agent_id,
+                                )
                             })
-                    });
-                    let mut sessions = work
-                        .agents
-                        .iter()
-                        .filter(|agent| agent.session_id == pending.session_identity.session_id);
-                    owner_matches
-                        && target_matches
-                        && sessions.next().is_some_and(|agent| {
-                            work_agent_ref_authenticates_agent(
-                                agent,
-                                &pending.session_identity.agent_id,
-                            )
-                        })
-                        && sessions.next().is_none()
-                })
-                .map(|work| work.id.clone())
-        })
-        .ok_or_else(fresh_execution_readiness_conflict)?;
+                            && sessions.next().is_none()
+                    })
+                    .map(|work| work.id.clone())
+            })
+            .ok_or_else(fresh_execution_readiness_conflict)?;
     Ok(gwt::AgentExecutionContinuationReceipt {
         schema_version: gwt::AGENT_EXECUTION_CONTINUATION_SCHEMA_VERSION,
         operation_id,
@@ -3769,7 +3773,7 @@ impl ContinueWorkCoordinator<'_> {
             }
         };
         if outcome == gwt::ContinueWorkOutcomeKind::StartedWithHandoff {
-            config.args.push(handoff_context(
+            config.append_initial_prompt(handoff_context(
                 &target.resume_context,
                 &work_id,
                 &predecessor_binding,
@@ -4424,8 +4428,15 @@ pub fn provider_conversation_availability_with_grok_home(
     }
     let path = match session.agent_id {
         gwt_agent::AgentId::ClaudeCode => {
-            let Some(home) = gwt_core::usage::claude::claude_home() else {
-                return ProviderConversationAvailability::Unknown;
+            if !session
+                .execution_account
+                .as_ref()
+                .is_some_and(crate::account_homes::claude_conversation_owner_confirmed)
+            {
+                return ProviderConversationAvailability::Foreign;
+            }
+            let Some(home) = crate::account_homes::claude_session_home(session) else {
+                return ProviderConversationAvailability::Missing;
             };
             gwt_core::usage::claude::transcript_for_session(&home, conversation_id)
         }
@@ -4497,8 +4508,7 @@ pub fn configure_provider_continuation_with_grok_home(
     if exact_resume_is_safe {
         return gwt::ContinueWorkOutcomeKind::ContinuedConversation;
     }
-    config.session_mode = gwt_agent::SessionMode::Normal;
-    config.resume_session_id = None;
+    config.start_over();
     gwt::ContinueWorkOutcomeKind::StartedWithHandoff
 }
 
@@ -5218,6 +5228,16 @@ pub fn classify_nonlocal_active_owner_liveness_batch_at<'a>(
                 continue;
             }
             match gwt_agent::SessionRuntimeState::load(&sidecar.path()) {
+                // Another process took over the PID after a restart.
+                Ok(runtime)
+                    if runtime
+                        .host_started_at
+                        .filter(|started| *started > 0)
+                        .zip(gwt::process::host_process_start_time(host_pid))
+                        .is_some_and(|(recorded, current)| recorded != current) =>
+                {
+                    state.saw_dead_runtime = true;
+                }
                 Ok(runtime)
                     if matches!(
                         runtime.status,

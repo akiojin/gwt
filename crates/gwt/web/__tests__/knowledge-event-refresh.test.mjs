@@ -5,17 +5,7 @@ import { readFileSync } from "node:fs";
 async function surfaceModule() {
   const source = readFileSync(process.env.KNOWLEDGE_MEASURE_SOURCE ||
     new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8")
-    .replace('from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"')
-    .replace('from "./launch-pending-controller.js"',
-      `from "${new URL("../launch-pending-controller.js", import.meta.url).href}"`)
-    .replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"',
-      `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`)
-    .replace('from "./control-explanations.js"',
-      `from "${new URL("../control-explanations.js", import.meta.url).href}"`)
-    .replace('from "./ui-state-store.js"',
-      `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"',
-      `from "${new URL("../ui-content.js", import.meta.url).href}"`);
+    .replace(/from "\.?\/([^"]+)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
   return import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 }
 
@@ -93,7 +83,7 @@ test("Issue #5395: association and monitor bursts share a two-second debounce an
   h.visible.delete("issue-2"); // inactive project tab
   h.setProjection({ active_works: [{ ...h.projection.active_works[0], linked_issue_numbers: [2] }] });
   h.surface.scheduleKnowledgeRelatedWorkRefresh();
-  h.surface.scheduleIssueMonitorProjectionRefresh();
+  h.surface.scheduleSchedulerProjectionRefresh();
   timer.advance(1999);
   assert.equal(h.loads().length, 0);
   timer.advance(1);
@@ -142,7 +132,7 @@ test("Issue #5395: a cache revision load consumes earlier hidden event invalidat
   const state = h.surface.knowledgeBridgeStateMap.get("issue-0");
   state.cacheRevision = "before";
   h.visible.clear();
-  h.surface.scheduleIssueMonitorProjectionRefresh();
+  h.surface.scheduleSchedulerProjectionRefresh();
   state.autoRefreshDirty = true;
   timer.advance(2000);
   assert.equal(h.loads().length, 0);
@@ -155,7 +145,7 @@ test("Issue #5395: a cache revision load consumes earlier hidden event invalidat
   timer.advance(2000);
   assert.equal(h.loads().length, 1, "the revision load already consumed the earlier event");
 
-  h.surface.scheduleIssueMonitorProjectionRefresh();
+  h.surface.scheduleSchedulerProjectionRefresh();
   timer.advance(2000);
   assert.equal(h.loads().length, 2, "a later event still starts a fresh load");
 });
@@ -173,7 +163,7 @@ test("Issue #5395: measures one minute of eight-agent event traffic", async t =>
   const projectionLoads = h.loads().length;
   for (let event = 0; event < 96; event++) {
     h.surface.scheduleKnowledgeRelatedWorkRefresh();
-    h.surface.scheduleIssueMonitorProjectionRefresh();
+    h.surface.scheduleSchedulerProjectionRefresh();
     timer.advance(625);
   }
   timer.advance(2000);

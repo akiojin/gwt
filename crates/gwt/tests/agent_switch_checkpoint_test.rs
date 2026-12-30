@@ -2,7 +2,7 @@
 use gwt_core::process::{resolved_command, ProcessPlanRequest};
 use std::path::Path;
 
-use gwt::issue_monitor::verify_switch_git_checkpoint;
+use gwt::scheduler::verify_switch_git_checkpoint;
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = resolved_command(ProcessPlanRequest::new("git"))
@@ -105,21 +105,18 @@ fn switch_cwd_observation_counts_the_provider_in_a_worktree_subdirectory() {
         .read_line(&mut ready)
         .unwrap();
     assert_eq!(ready, "ready\n");
-    let observation = gwt::issue_monitor::observe_agent_switch_cwd(temp.path());
+    let observation = gwt::scheduler::observe_agent_switch_cwd(temp.path());
     assert!(observation.matching_pids.contains(&child.0.id()));
     assert!(
         !observation.is_clear(),
         "an idle provider still owns its cwd"
     );
     let started_at = gwt::process::host_process_start_time(child.0.id()).unwrap();
-    let checkpoint = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
-        temp.path(),
-        child.0.id(),
-        started_at,
-    );
+    let checkpoint =
+        gwt::scheduler::observe_agent_switch_checkpoint_cwd(temp.path(), child.0.id(), started_at);
     assert!(!checkpoint.matching_pids.contains(&child.0.id()));
     assert!(!checkpoint.unknown_pids.contains(&child.0.id()));
-    let reused = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
+    let reused = gwt::scheduler::observe_agent_switch_checkpoint_cwd(
         temp.path(),
         child.0.id(),
         started_at + 1,
@@ -130,7 +127,7 @@ fn switch_cwd_observation_counts_the_provider_in_a_worktree_subdirectory() {
     );
     let parent_pid = std::process::id();
     let parent_started_at = gwt::process::host_process_start_time(parent_pid).unwrap();
-    let with_child = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
+    let with_child = gwt::scheduler::observe_agent_switch_checkpoint_cwd(
         temp.path(),
         parent_pid,
         parent_started_at,
@@ -157,20 +154,17 @@ fn switch_checkpoint_cwd_exempts_only_the_exact_sources_live_threads() {
             let _ = released.recv();
         });
         let tid = observed.recv().unwrap();
-        let strict = gwt::issue_monitor::observe_agent_switch_cwd(&directory);
+        let strict = gwt::scheduler::observe_agent_switch_cwd(&directory);
         assert!(strict.matching_pids.contains(&tid));
         let checkpoint =
-            gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(&directory, pid, started_at);
+            gwt::scheduler::observe_agent_switch_checkpoint_cwd(&directory, pid, started_at);
         assert!(
             !checkpoint.matching_pids.contains(&tid),
             "the exact source's own thread must not self-block checkpoint delivery"
         );
         assert!(!checkpoint.unknown_pids.contains(&tid));
-        let reused = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
-            &directory,
-            pid,
-            started_at + 1,
-        );
+        let reused =
+            gwt::scheduler::observe_agent_switch_checkpoint_cwd(&directory, pid, started_at + 1);
         assert!(reused.matching_pids.contains(&tid));
         assert!(!reused.complete);
         drop(release);
@@ -179,7 +173,7 @@ fn switch_checkpoint_cwd_exempts_only_the_exact_sources_live_threads() {
 
 #[test]
 fn switch_cwd_unknown_or_incomplete_observation_never_proves_clear() {
-    use gwt::issue_monitor::AgentSwitchCwdObservation;
+    use gwt::scheduler::AgentSwitchCwdObservation;
     let mut observation = AgentSwitchCwdObservation {
         matching_pids: Vec::new(),
         unknown_pids: Vec::new(),
@@ -192,8 +186,7 @@ fn switch_cwd_unknown_or_incomplete_observation_never_proves_clear() {
     observation.complete = false;
     assert!(!observation.is_clear());
     assert!(
-        !gwt::issue_monitor::observe_agent_switch_cwd(Path::new("/missing-switch-worktree"))
-            .is_clear()
+        !gwt::scheduler::observe_agent_switch_cwd(Path::new("/missing-switch-worktree")).is_clear()
     );
 }
 
@@ -278,7 +271,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
         pr_state: None,
     });
     record_workspace_work_event(&source, event.clone()).unwrap();
-    assert!(gwt::issue_monitor::verify_switch_continuation(
+    assert!(gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         operation,
@@ -294,7 +287,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
     event.board_entry_id = Some(board.id.clone());
     record_workspace_work_event(&source, event.clone()).unwrap();
     assert!(
-        gwt::issue_monitor::verify_switch_continuation(
+        gwt::scheduler::verify_switch_continuation(
             &source,
             &session.id,
             operation,
@@ -308,7 +301,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
     event.next_action = Some("Resume the remaining acceptance scenario".into());
     record_workspace_work_event(&source, event.clone()).unwrap();
     assert!(
-        gwt::issue_monitor::verify_switch_continuation(
+        gwt::scheduler::verify_switch_continuation(
             &source,
             &session.id,
             operation,
@@ -322,7 +315,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
     event.kind = WorkEventKind::Pause;
     event.status_category = Some(WorkspaceStatusCategory::Idle);
     record_workspace_work_event(&source, event.clone()).unwrap();
-    gwt::issue_monitor::verify_switch_continuation(
+    gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         operation,
@@ -330,7 +323,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
         &board.id,
     )
     .unwrap();
-    assert!(gwt::issue_monitor::verify_switch_continuation(
+    assert!(gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         "00000000-0000-4000-8000-000000000034",
@@ -338,7 +331,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
         &board.id
     )
     .is_err());
-    assert!(gwt::issue_monitor::verify_switch_continuation(
+    assert!(gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         operation,
@@ -352,7 +345,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
     event.id = uuid::Uuid::new_v4().to_string();
     event.board_entry_id = Some(board.id.clone());
     record_workspace_work_event(&source, event.clone()).unwrap();
-    assert!(gwt::issue_monitor::verify_switch_continuation(
+    assert!(gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         operation,
@@ -367,7 +360,7 @@ fn switch_continuation_requires_the_source_work_and_correlated_board_handoff() {
     event.id = uuid::Uuid::new_v4().to_string();
     event.board_entry_id = Some(board.id.clone());
     record_workspace_work_event(&source, event).unwrap();
-    assert!(gwt::issue_monitor::verify_switch_continuation(
+    assert!(gwt::scheduler::verify_switch_continuation(
         &source,
         &session.id,
         operation,

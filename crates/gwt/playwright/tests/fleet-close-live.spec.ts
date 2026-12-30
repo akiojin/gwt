@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 test.skip(!BASE, "requires browser-check isolated checkout instance");
 
 test("fleet close refuses an unauthenticated browser without removing its pane", async ({ page }, testInfo) => {

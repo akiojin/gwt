@@ -12,6 +12,6 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "linkedom": "0.18.12"
+    "linkedom": "0.18.15"
   }
 }

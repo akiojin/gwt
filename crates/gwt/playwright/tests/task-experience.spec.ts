@@ -1,4 +1,5 @@
 /* SPEC #7007 T-022, Issue #7640: Home decisions and direct Notifications on an isolated checkout. */
+import { seedFixturePm } from './_helpers/pm-state.cjs';
 import { expect, test } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -15,9 +16,9 @@ type Fixture = { home: string; project: string; preferences: string };
 function seedStoppedPm({ home, project, preferences }: Fixture, session: string, windowId: string) {
   const at = new Date().toISOString();
   mkdirSync(preferences, { recursive: true });
-  writeFileSync(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false }, registration: {
+  seedFixturePm(preferences, { registration: {
     session_id: session, agent_id: 'codex', worktree_path: project, created_at: at,
-  } }));
+  } });
   writeFileSync(join(preferences, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
   writeFileSync(join(preferences, '../workspace.json'), JSON.stringify({ viewport: { x: 0, y: 0, zoom: 1 },
     windows: [{ id: windowId, title: 'PM', preset: 'agent', geometry: { x: 30, y: 30, width: 1050, height: 720 },
@@ -87,16 +88,16 @@ test.describe('T-022 PM view retirement (isolated checkout)', () => {
       const projectUrl = page.url();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('.workspace-window .pm-chat')).toHaveCount(0);
-      const pmEntry = page.locator('#app-head-nav').getByRole('button', { name: /^Project Manager/ });
+      const pmEntry = page.locator('#app-head-nav').getByRole('button', { name: /^Needs you/ });
       await expect(pmEntry).toBeVisible();
       await pmEntry.click({ timeout: 15_000 });
       await expect(page).toHaveURL(/\?view=decisions$/);
-      await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
       const decision = page.locator('[data-home-topic]').filter({ hasText: first.question });
       await expect(decision).toHaveCount(1);
       await decision.getByRole('button', { name: 'Keep the current layout', exact: true }).click();
       await expect(decision).toHaveCount(0);
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('No decisions waiting');
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('No decision needs you');
       const answered = gwtdCall('decision.list', { include_closed: true }).decisions
         .find((row: { id: string }) => row.id === first.id);
       expect(answered.answer.text).toBe('1. Keep the current layout');
@@ -132,7 +133,7 @@ test.describe('T-022 PM view retirement (isolated checkout)', () => {
       expect(Number.isFinite(Date.parse((await time.getAttribute('datetime'))!))).toBe(true);
       await expect(time).not.toContainText('T');
       const details = rows.locator('.notification-center__details');
-      await details.locator('summary').click();
+      await rows.getByRole('button', { name: 'Show details' }).click();
       await expect(details.locator('.notification-center__details-content')).toHaveText(raw);
       expect(errors, 'console / page errors').toEqual([]);
     } finally {

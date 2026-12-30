@@ -167,18 +167,21 @@ pub fn finalize_exact_close(
         incarnation,
         pty,
         window_id,
+        gwt_agent::AgentStatus::Stopped,
         Some(false),
         None,
     )
 }
 
 /// A lifetime stop preserves the latest saved restore decision under the same exact lease.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_exact_close_with_restore_policy(
     sessions_dir: &Path,
     identity: &gwt_agent::SessionExecutionIdentity,
     incarnation: u64,
     pty: &PtyHandle,
     window_id: &str,
+    ended: gwt_agent::AgentStatus,
     desired_restore_on_startup: Option<bool>,
     exit_receipt: Option<&gwt_agent::SessionExitReceipt>,
 ) -> std::io::Result<Option<()>> {
@@ -188,6 +191,7 @@ pub(crate) fn finalize_exact_close_with_restore_policy(
         incarnation,
         pty,
         window_id,
+        ended,
         desired_restore_on_startup,
         exit_receipt,
         false,
@@ -203,6 +207,7 @@ pub(crate) fn finalize_exact_close_if(
     incarnation: u64,
     pty: &PtyHandle,
     window_id: &str,
+    ended: gwt_agent::AgentStatus,
     desired_restore_on_startup: Option<bool>,
     exit_receipt: Option<&gwt_agent::SessionExitReceipt>,
     settled_auto_close: bool,
@@ -257,7 +262,7 @@ pub(crate) fn finalize_exact_close_if(
                 sessions_dir,
                 identity,
                 incarnation,
-                gwt_agent::AgentStatus::Stopped,
+                ended,
             )? {
                 return Err(std::io::Error::other(
                     "holder Session changed before terminal proof persistence",
@@ -627,7 +632,11 @@ pub fn persist_terminal_after_exit(
         incarnation,
         window_id,
     };
-    thread::spawn(move || {
+    // The finalizer resolves the same home as its caller, so it installs the
+    // caller's environment overrides (SPEC #4072; none in production).
+    let env_overrides = gwt_core::env::overrides();
+    gwt_core::named_thread::spawn("gwt-session-end", move || {
+        let _env_overrides = env_overrides.install();
         let started = Instant::now();
         let mut last_failure = None;
         let mut exited = false;

@@ -105,7 +105,7 @@ fn parse_compose_content(content: &str) -> Result<Vec<ComposeService>> {
 }
 
 /// Extract depends_on which can be either a list of strings or a mapping.
-fn extract_depends_on(service: &Value) -> Vec<String> {
+pub(crate) fn extract_depends_on(service: &Value) -> Vec<String> {
     match service.get("depends_on") {
         Some(Value::Sequence(seq)) => seq
             .iter()

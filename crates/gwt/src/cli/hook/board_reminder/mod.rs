@@ -65,8 +65,8 @@ use crate::board_audience::current_session_board_scope_from_projection;
 // concurrent host load. Keep a 100ms ceiling inside the 200ms prompt budget;
 // limiting decoded rows is what makes the successful read independent of size.
 const USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE: Duration = Duration::from_millis(100);
-const USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET: Duration = Duration::from_millis(100);
 
+pub(super) use format::{with_short_post_rules, without_oldest_posts};
 pub use plan::{plan_reminder, ReminderInputs, ReminderPlan};
 
 use plan::plan_event;
@@ -103,30 +103,26 @@ pub(crate) fn handle_with_input_for_session(
     let Some(plan) = compute_plan(event, session, UtcTimestamp::now())? else {
         return Ok(HookOutput::Silent);
     };
-    if prompt_reminder_write_has_budget(event, gwt_core::operation_deadline::current()) {
-        let written = timed_substage(event, "board-reminder/reminders-write", || {
-            write_reminders_state_for_repo_hash(
-                &session.worktree_path,
-                session.repo_hash.as_deref(),
-                &session.id,
-                &plan.next_reminders,
-            )
-        });
-        // Issue #3777: the sidecar only throttles how often a reminder repeats,
-        // and its atomic replace now gives up at the prompt deadline instead of
-        // sleeping through it. Losing one update may repeat a reminder; failing
-        // the hook over it would cost the agent the whole prompt, so the write
-        // is fatal only outside the deadline-bounded prompt path.
-        match written {
-            Ok(()) => {}
-            Err(error) if event == "UserPromptSubmit" => {
-                tracing::warn!(
-                    ?error,
-                    "reminder sidecar write skipped within prompt budget"
-                );
-            }
-            Err(error) => return Err(error.into()),
+    // The reading position and the throttle marks live in this sidecar, so it is
+    // written however little of the prompt budget is left: a terminal that is
+    // always late would otherwise repeat the same reminder on every prompt.
+    // The write neither flushes nor outlives the deadline (Issue #3777).
+    let written = timed_substage(event, "board-reminder/reminders-write", || {
+        write_reminders_state_for_repo_hash(
+            &session.worktree_path,
+            session.repo_hash.as_deref(),
+            &session.id,
+            &plan.next_reminders,
+        )
+    });
+    match written {
+        Ok(()) => {}
+        // Losing one update may repeat a reminder; failing the hook over it
+        // would cost the agent the whole prompt.
+        Err(error) if event == "UserPromptSubmit" => {
+            tracing::warn!(?error, "reminder sidecar write failed");
         }
+        Err(error) => return Err(error.into()),
     }
     debug_assert_eq!(intent_event, plan_event(&plan.output));
     Ok(plan.output)
@@ -145,10 +141,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook board-reminder: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -214,7 +210,7 @@ fn agent_title_summary_missing_in_projection(
     // Work, so `workspace.update` is permanently rejected there — the same
     // unfollowable-instruction case as the detached-HEAD probe below, only
     // known up front from the launch marker instead of from git.
-    if crate::issue_monitor_review::review_dispatch_session_active() {
+    if crate::scheduler_review::review_dispatch_session_active() {
         return Ok(false);
     }
     // Issue #4442: the resident PM window is the other `suppress_execution_control`
@@ -598,14 +594,6 @@ fn timed_substage<T>(event: &str, handler: &'static str, work: impl FnOnce() -> 
     value
 }
 
-fn prompt_reminder_write_has_budget(event: &str, deadline: Option<Instant>) -> bool {
-    event != "UserPromptSubmit"
-        || deadline.is_none_or(|deadline| {
-            deadline.saturating_duration_since(Instant::now())
-                > USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-        })
-}
-
 fn load_user_prompt_board_read_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead> + Send + 'static,
 ) -> PromptBoardReadOutcome {
@@ -657,6 +645,7 @@ fn load_user_prompt_board_read_inline_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead>,
 ) -> PromptBoardReadOutcome {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline Synthetic inherited deadline for the inline forced-provider read; tests that need the read to succeed pin the operation clock, the rest fail open.
         Instant::now() + USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,
     );
     match load() {
@@ -1003,8 +992,8 @@ fn resolve_narrative_language() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::test_support::ScopedEnvVar;
     use gwt_agent::AgentId;
+    use gwt_core::test_support::ScopedEnvOverride;
     use gwt_core::{
         coordination::{post_entry, AuthorKind, BoardEntry, BoardEntryKind},
         workspace_projection::{
@@ -1024,7 +1013,7 @@ mod tests {
     fn register_pm(session: &Session) {
         crate::pm_registry::save_pm_prefs(
             &crate::board_read_receipts::project_store(&session.worktree_path)
-                .join("project-state/pm.json"),
+                .join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.id.clone(),
@@ -1580,6 +1569,12 @@ mod tests {
         use gwt_core::coordination::CoordinationEvent;
         use std::{fs::OpenOptions, io::Write};
 
+        // Every read has to succeed: what is asserted is the cursor, not the
+        // host's speed. The deadline tests below cover a read that is late.
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let _provider = crate::board_provider::test_provider_override::force_prompt_provider(
+            std::rc::Rc::new(gwt_core::coordination::LocalProvider),
+        );
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("project");
@@ -1830,6 +1825,7 @@ mod tests {
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Upper bound on the inherited deadline; elapsed time only shrinks what is left.
                 deadline.saturating_duration_since(std::time::Instant::now())
                     <= USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE
             );
@@ -1859,29 +1855,25 @@ mod tests {
         release.send(()).expect("decoder must still be waiting");
     }
 
+    /// A terminal that always comes this far after the deadline used to repeat
+    /// the same reminder on every prompt, because its marks were never saved.
     #[test]
-    fn user_prompt_reminder_state_write_requires_settlement_budget() {
-        // Both sides derive from the production minimum. Time passing between
-        // building a deadline and reading it only shrinks what is left, so the
-        // refusal cannot flip, and the accepted case leaves an hour of slack.
-        assert!(!prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
-            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            Some(
-                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
-                Instant::now()
-                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-                    + std::time::Duration::from_secs(3600)
-            ),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "SessionStart",
-            Some(Instant::now()),
-        ));
+    fn a_late_prompt_still_saves_what_the_reminder_showed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let session = make_session(dir.path(), "feature/me", "Codex");
+        std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+        std::fs::write(dir.path().join("tasks/memory.md"), "# Memory\n").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Already expired; elapsed time cannot change that.
+        let _late = gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+        let reminded = || {
+            let output = handle_with_input_for_session("UserPromptSubmit", "", &session).unwrap();
+            matches!(output, HookOutput::HookSpecificAdditionalContext { text, .. }
+                if text.contains("# Memory Reminder"))
+        };
+        assert!(reminded());
+        assert!(!reminded(), "the six hour mark must survive a late prompt");
     }
 
     #[test]
@@ -2299,18 +2291,19 @@ mod tests {
         projection.agents.push(agent);
         save_workspace_projection(&repo, &projection).expect("save projection");
 
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
+        let _ordinary = gwt_core::test_support::ScopedEnvOverride::unset(
+            crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
+        );
         assert!(
             agent_title_summary_missing(&session).expect("ordinary session title check"),
             "an ordinary agent without a title must still be reminded"
         );
 
-        std::env::set_var(
+        let _pm = gwt_core::test_support::ScopedEnvOverride::set(
             crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV,
             temp.path().join("pm-scratch"),
         );
         let pm_result = agent_title_summary_missing(&session);
-        std::env::remove_var(crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV);
 
         assert!(
             !pm_result.expect("pm session title check"),
@@ -2608,6 +2601,7 @@ mod tests {
                     id: gwt_github::CommentId(1234),
                     body: "Handoff: focused tests passed; finish the PR".into(),
                     updated_at: gwt_github::UpdatedAt(old.to_rfc3339()),
+                    origin: None,
                 }],
             })
             .unwrap();
@@ -2712,8 +2706,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(repo.join(".gwt/work")).expect("repo work dir");
         // Memory source present so the memory reminder is in play for intake too.
@@ -2785,8 +2778,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo_a = home.path().join("repo-a");
         let repo_b = home.path().join("repo-b");
         init_repo(&repo_a, "https://github.com/example/repo-a.git");
@@ -2796,7 +2788,7 @@ mod tests {
         session
             .save(&gwt_core::paths::gwt_sessions_dir())
             .expect("save session");
-        let _session_env = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+        let _session_env = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let now = UtcTimestamp::now();
 
         post_entry(
@@ -2838,8 +2830,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -2896,8 +2887,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", dir.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", dir.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
         let session = make_session(dir.path(), "feature/me", "Codex");
         save_projection(
             dir.path(),
@@ -3450,8 +3440,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let fixture = crate::cli::verification_record::tests::WorkEventGitFixture::tracked();
         fixture.append_event("terminal-update-awaiting-delivery");
         crate::cli::verification_record::save_work_event_settlement_record(

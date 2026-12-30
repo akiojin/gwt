@@ -207,7 +207,7 @@ fn has_node_options(assignments: &[(String, String)]) -> bool {
             key == "NODE_OPTIONS" || (cfg!(windows) && key.eq_ignore_ascii_case("NODE_OPTIONS"))
         })
         .map_or_else(
-            || std::env::var_os("NODE_OPTIONS").is_some_and(|value| !value.is_empty()),
+            || gwt_core::env::var_os("NODE_OPTIONS").is_some_and(|value| !value.is_empty()),
             |(_, value)| !value.is_empty(),
         )
 }
@@ -1007,7 +1007,7 @@ impl HolderDiagnostics {
                 self_hold: holder_is_self(
                     status,
                     caller_target,
-                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                    gwt_core::env::var("GWT_SESSION_ID").ok().as_deref(),
                 ),
             };
         };
@@ -1043,7 +1043,7 @@ impl HolderDiagnostics {
                 && holder_is_self(
                     status,
                     caller_target,
-                    std::env::var("GWT_SESSION_ID").ok().as_deref(),
+                    gwt_core::env::var("GWT_SESSION_ID").ok().as_deref(),
                 ),
         }
     }
@@ -1277,9 +1277,9 @@ fn status() -> Result<LeaseStatusSnapshot, SpecOpsError> {
 
 /// Observe the same pool and legacy holders as `verify.lease.status`, without
 /// entering admission. An unreadable pool remains unknown rather than empty.
-pub fn capacity_snapshot() -> Option<crate::issue_monitor::VerificationCapacity> {
+pub fn capacity_snapshot() -> Option<crate::scheduler::VerificationCapacity> {
     let snapshot = status().ok()?;
-    Some(crate::issue_monitor::VerificationCapacity {
+    Some(crate::scheduler::VerificationCapacity {
         capacity: snapshot.capacity?,
         running: snapshot.running,
         available: snapshot.available,
@@ -1634,22 +1634,32 @@ impl BuildArtifactGuard {
                 ),
             ));
         }
-        let file = fs::OpenOptions::new()
+        let caller = std::panic::Location::caller();
+        let holder = |file: Option<&fs::File>| {
+            format!("pid {} {file:?}; acquired at {caller}", std::process::id())
+        };
+        claims.insert(lock_path.clone(), holder(None));
+        // Never hold this registry mutex while waiting on the disk or on a
+        // kernel lock: unrelated targets must remain independent (Issue #5106
+        // AC-4, Issue #9051).
+        drop(claims);
+        let opened = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(&lock_path)?;
-        claims.insert(
-            lock_path.clone(),
-            format!(
-                "pid {} {file:?}; acquired at {}",
-                std::process::id(),
-                std::panic::Location::caller()
-            ),
-        );
-        // Never hold this registry mutex while waiting on a kernel lock:
-        // unrelated targets must remain independent (Issue #5106 AC-4).
+            .open(&lock_path);
+        let mut claims = artifact_claims()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) => {
+                claims.remove(&lock_path);
+                return Err(error);
+            }
+        };
+        claims.insert(lock_path.clone(), holder(Some(&file)));
         Ok(Self {
             file,
             lock_path,
@@ -2280,7 +2290,7 @@ mod tests {
             "[build]\ntarget-dir='configured-target'\n",
         )
         .unwrap();
-        let _target = gwt_core::test_support::ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = gwt_core::test_support::ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         assert_eq!(
             super::effective_cargo_target(&root, "cargo test --workspace", false).unwrap(),
             Some(root.join("configured-target"))
@@ -2338,7 +2348,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         for command in [
             "rustc --version",
             "git diff --check",
@@ -2391,7 +2401,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         for command in [
             "node --test \"scripts/coverage-summary.test.mjs\"",
             "node.exe --test ./scripts/coverage-summary.test.mjs",
@@ -2418,8 +2428,10 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options =
-            gwt_core::test_support::ScopedEnvVar::set("NODE_OPTIONS", "--require=./wrapper.cjs");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::set(
+            "NODE_OPTIONS",
+            "--require=./wrapper.cjs",
+        );
         for command in [
             "node scripts/check-coverage-threshold.mjs summary.json 90",
             "node --test scripts/coverage-summary.test.mjs",
@@ -2654,11 +2666,11 @@ mod tests {
             .unwrap();
         assert!(child.try_wait().unwrap().is_none(), "holder must be alive");
         let result = SystemReclaimer::new(worktree.path()).terminate(child.id(), false);
-        let deadline = Instant::now() + Duration::from_secs(10);
         let exited = loop {
             match child.try_wait() {
                 Ok(Some(_)) => break true,
-                Ok(None) if result.is_ok() && Instant::now() < deadline => {
+                // A confirmed termination always ends in the exit this observes.
+                Ok(None) if result.is_ok() => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 _ => break false,

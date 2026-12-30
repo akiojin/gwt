@@ -137,19 +137,17 @@ mod launch_publication_tests {
 /// overview like an agent. Shell Works carry the window id as their identity
 /// (no agent session) and reuse the agent canonical Work id derivation via the
 /// shell's branch / worktree, so a shell groups into the same Work row as an
-/// agent on the same branch. `retain_live_agents_keep_shells` drops only dead
-/// agents (FR-429): launching the shell never prunes other live or paused
-/// shells.
+/// agent on the same branch. A completed Shell launch establishes only its
+/// own membership. Other owners can register live agents under the same
+/// project lock between this launch and its projection write.
 pub fn save_shell_work_projection(
     project_root: &Path,
     window_id: &str,
     worktree_path: Option<std::path::PathBuf>,
     branch: Option<String>,
-    live_session_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let now = UtcTimestamp::now();
     gwt_core::workspace_projection::mutate_workspace_projection(project_root, |projection| {
-        projection.retain_live_agents_keep_shells(live_session_ids.iter().map(String::as_str), now);
         let summary = gwt_core::workspace_projection::WorkspaceAgentSummary::shell_work(
             window_id.to_string(),
             worktree_path,
@@ -403,12 +401,14 @@ pub fn apply_workspace_launch_for_current_work(
                 )));
             }
             if resolved.work_items.iter().any(|item| {
+                // The Session check comes first: the group key resolves the
+                // repository identity from disk for each Work it is asked for.
                 item.is_terminal()
-                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
                     && item
                         .agents
                         .iter()
                         .any(|agent| agent.session_id == session.session_id)
+                    && Some(workspace_group_key_for_item(project_root, item)) == canonical_id
             }) {
                 return Err(gwt_core::error::GwtError::Other(format!(
                     "Session {} belongs to a terminal Work; start a new Session for the successor",
@@ -706,21 +706,17 @@ pub fn validate_superseded_member_runtimes(
                 _ => continue,
             }
         }
-        // Legacy/missing Sessions have no exact identity to classify. Only
-        // total sidecar absence proves that no Host is running one.
-        let namespaces = match std::fs::read_dir(sessions_dir.join("runtime")) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for namespace in namespaces {
-            if namespace?
-                .path()
-                .join(format!("{session_id}.json"))
-                .try_exists()?
-            {
-                return Err(refuse());
-            }
+        // Issue #8582: a missing Session has no exact identity to classify,
+        // so its sidecars are matched by Session id. One left by a dead Host
+        // proves that nothing is running it; a reachable Host still refuses.
+        if matches!(
+            crate::cli::execution_state::classify_unrecorded_session_runtime(
+                sessions_dir,
+                session_id
+            )?,
+            ExactSessionRuntimeDisposition::Live | ExactSessionRuntimeDisposition::Unknown
+        ) {
+            return Err(refuse());
         }
     }
     Ok(())
@@ -964,43 +960,28 @@ pub fn paused_work_record_task(
                     .or_else(|| agent.current_focus.clone())
             })
             .filter(|value| !value.trim().is_empty());
-        let board_refs = projection
-            .as_ref()
-            .map(|projection| projection.board_refs.clone())
-            .unwrap_or_default();
+        // The Session's own launch facts, never the repository-shared
+        // projection: with several running agents it names another Work.
         let branch = agent_summary
             .and_then(|agent| agent.branch.clone())
-            .or_else(|| {
-                projection
-                    .as_ref()
-                    .and_then(|projection| projection.git_details.as_ref())
-                    .and_then(|details| details.branch.clone())
-            })
             .or(Some(fallback_branch))
             .filter(|value| !value.trim().is_empty());
         let worktree_path = agent_summary
             .and_then(|agent| agent.worktree_path.clone())
-            .or_else(|| {
-                projection
-                    .as_ref()
-                    .and_then(|projection| projection.git_details.as_ref())
-                    .and_then(|details| details.worktree_path.clone())
-            })
             .or(Some(fallback_worktree_path));
+        // The Git details are shared per repository and may describe another
+        // running Work. Only its own branch's PR belongs to this record.
         let git_details = projection
             .as_ref()
-            .and_then(|projection| projection.git_details.clone());
+            .and_then(|projection| projection.git_details.as_ref())
+            .filter(|details| details.branch.is_some() && details.branch == branch);
         let execution_container = (branch.is_some() || worktree_path.is_some()).then(|| {
             gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
                 branch,
                 worktree_path,
-                pr_number: git_details.as_ref().and_then(|details| details.pr_number),
-                pr_url: git_details
-                    .as_ref()
-                    .and_then(|details| details.pr_url.clone()),
-                pr_state: git_details
-                    .as_ref()
-                    .and_then(|details| details.pr_state.clone()),
+                pr_number: git_details.and_then(|details| details.pr_number),
+                pr_url: git_details.and_then(|details| details.pr_url.clone()),
+                pr_state: git_details.and_then(|details| details.pr_state.clone()),
             }
         });
         let lookup_branch = execution_container
@@ -1012,9 +993,10 @@ pub fn paused_work_record_task(
         // #3065: resolve identity from the session's own Work item. The
         // works.json IO already happens on this background thread for the
         // record itself, so the lookup adds no UI-loop cost.
-        let works = gwt_core::workspace_projection::load_workspace_work_items(&work_items_root)
-            .ok()
-            .flatten();
+        let works =
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&work_items_root)
+                .ok()
+                .flatten();
         let work_id = assigned_work_id
             .filter(|work_id| {
                 works
@@ -1022,6 +1004,12 @@ pub fn paused_work_record_task(
                     .is_some_and(|works| works.work_items.iter().any(|item| item.id == *work_id))
             })
             .unwrap_or(fallback_work_id);
+        // Current may describe another Work in the same project.
+        let board_refs = projection
+            .as_ref()
+            .filter(|current| current.id == work_id)
+            .map(|current| current.board_refs.as_slice())
+            .unwrap_or_default();
         let own_item = works.as_ref().and_then(|works| {
             gwt_core::workspace_projection::find_work_item_for_container(
                 works,
@@ -1046,7 +1034,7 @@ pub fn paused_work_record_task(
             title.as_deref(),
             summary.as_deref(),
             owner.as_deref(),
-            &board_refs,
+            board_refs,
             execution_container,
             Some(&session_id),
             updated_at,
@@ -1060,4 +1048,97 @@ pub fn paused_work_record_task(
             );
         }
     }))
+}
+
+#[cfg(test)]
+mod superseded_member_runtime_tests {
+    use super::*;
+
+    fn occupied_by(session_id: &str) -> gwt_core::workspace_projection::WorkItem {
+        let now = UtcTimestamp::now();
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Start,
+            "work-occupied",
+            now,
+        );
+        event.agent_session_id = Some(session_id.to_string());
+        serde_json::from_value(serde_json::json!({
+            "id": "work-occupied",
+            "title": "occupied successor",
+            "status_category": gwt_core::workspace_projection::WorkspaceStatusCategory::Idle,
+            "created_at": now,
+            "updated_at": now,
+            "events": [event],
+        }))
+        .expect("minimal Work item")
+    }
+
+    fn write_sidecar(sessions_dir: &Path, host_pid: u32, session_id: &str, started_at: u64) {
+        let mut session = gwt_agent::Session::new(
+            sessions_dir.join("moved-away"),
+            "work/issue-8582",
+            gwt_agent::AgentId::Codex,
+        );
+        session.id = session_id.to_string();
+        session.repo_hash = Some("0123456789abcdef".to_string());
+        session.linked_issue_number = Some(8582);
+        session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+            schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            repo_hash: "0123456789abcdef".to_string(),
+            owner_kind: "issue".to_string(),
+            owner_number: 8582,
+            identity: gwt_agent::ExecutionBindingIdentity {
+                generation_id: "gen-of-the-replaced-ledger".to_string(),
+                binding_id: "binding-of-the-replaced-ledger".to_string(),
+                ledger_head_hash: "0".repeat(64),
+            },
+            capability_generation: 1,
+        });
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        gwt_agent::SessionRuntimeState::for_execution_process(
+            gwt_agent::AgentStatus::Running,
+            &identity,
+            82,
+            started_at,
+            host_pid,
+            started_at,
+        )
+        .save(&gwt_agent::runtime_state_path_for_pid(
+            sessions_dir,
+            host_pid,
+            session_id,
+        ))
+        .unwrap();
+    }
+
+    /// Issue #8582: the member's Session record is gone, but the sidecar its
+    /// dead Host left behind proves that nothing is running it.
+    #[test]
+    fn missing_member_session_is_superseded_once_its_host_is_dead() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-without-a-session-record";
+        write_sidecar(sessions.path(), i32::MAX as u32, session_id, 1);
+
+        validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect("a dead Host cannot be running the member");
+    }
+
+    #[test]
+    fn missing_member_session_still_refuses_while_its_process_runs() {
+        let sessions = tempfile::tempdir().unwrap();
+        let session_id = "member-still-running";
+        let live_pid = std::process::id();
+        let started_at = crate::process::host_process_start_time(live_pid).unwrap();
+        write_sidecar(sessions.path(), live_pid, session_id, started_at);
+
+        let error = validate_superseded_member_runtimes(sessions.path(), &occupied_by(session_id))
+            .expect_err("a running member keeps the occupancy");
+        assert!(
+            error.to_string().contains("live or unprovable runtime"),
+            "{error}"
+        );
+    }
 }

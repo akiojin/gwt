@@ -1,5 +1,6 @@
 /* Issue #4975 / SPEC #3431: real PM launch and snapshot-only prompt hooks.
  * POSIX Chromium evidence does not verify native Windows startup latency. */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -31,9 +32,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
         chmodSync(gh, 0o755);
       },
       async beforeStart({ preferences }) {
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-          auto_start: false, launch_profile: { agent_id: "codex" },
-        } }));
+        seedFixturePm(preferences, { launch_profile: { agent_id: "codex" } });
       },
     });
     const errors: string[] = [];
@@ -45,7 +44,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", info.project.name.includes("light") ? "light" : "dark");
       await writeFile(config, `${healthy}\n[core\n`);
-      await page.locator("#op-pm-entry").click();
+      await page.locator('.project-screens [data-surface="agents"]').click();
       const notices = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "issue_monitor_toast" && payload.message?.includes("Git needs attention"))
         .map(({ payload }: any) => payload.message as string));
@@ -56,11 +55,11 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       const pmStatusCount = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
         .filter(({ payload }: any) => payload.kind === "pm_status").length);
       const previousStatusCount = await pmStatusCount();
-      await page.locator("#op-pm-entry").click();
+      await page.locator('.project-screens [data-surface="agents"]').click();
       await expect.poll(pmStatusCount).toBeGreaterThan(previousStatusCount);
       expect(await notices()).toHaveLength(1);
       await writeFile(config, healthy);
-      await page.locator("#op-pm-entry").click();
+      await page.locator('.project-screens [data-surface="agents"]').click();
       await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(1, { timeout: 90_000 });
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       expect(await readFile(config, "utf8")).toBe(healthy);
@@ -132,9 +131,7 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       },
       async beforeStart(context) {
         preferences = context.preferences;
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-          auto_start: false, paused: true, launch_profile: { agent_id: "codex" },
-        } }));
+        seedFixturePm(preferences, { paused: true, launch_profile: { agent_id: "codex" } });
       },
     });
     const errors: string[] = [];
@@ -145,15 +142,15 @@ test.describe("PM startup responsiveness (isolated checkout)", () => {
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(0);
-      await page.locator("#op-pm-entry").click();
+      await page.locator('.project-screens [data-surface="agents"]').click();
       const pane = page.locator('.workspace-window[data-pm="true"]');
       await expect(pane).toHaveCount(1, { timeout: 90_000 });
       await expect(pane).toBeVisible();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
-      const prefs = async () => JSON.parse(await readFile(join(preferences, "pm.json"), "utf8"));
+      const prefs = async () => JSON.parse(await readFile(join(preferences, "agents.json"), "utf8"));
       await expect.poll(async () => (await prefs()).registration?.session_id).toBe(launch.gwt_session_id);
-      expect((await prefs()).settings.auto_start).toBe(false);
+      expect(JSON.parse(await readFile(join(fixture.home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
       expect(JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8")).enabled).toBe(false);
       const registration = (await prefs()).registration;
       const worktree = join(dirname(preferences), "pm", "worktree");

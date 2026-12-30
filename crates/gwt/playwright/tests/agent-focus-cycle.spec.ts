@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { agentTerminal, openTasks } from "./_helpers/agent-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 // browser-check supplies a fresh checkout server. Keep the deterministic
 // protocol fixture in both modes, but never replace that server's UI assets.
@@ -23,7 +25,35 @@ test.describe("Agent-prioritized focus cycling", () => {
   test.setTimeout(60_000);
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 900 } });
 
-  test("cycles canonical live Works in runtime priority order and reuses the native terminal", async ({ page }, testInfo) => {
+  test("a session link from Home opens that session and leaves a plain project address", async ({ page }) => {
+    await openFixture(page, "?issue=12&window=agent-waiting");
+    await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("");
+  });
+
+  test("a roster link opens the exact Session, and an ended Session leads to its Issue", async ({ page }) => {
+    await openFixture(page, "?issue=4777&session=agent-waiting-session");
+    await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    expect(new URL(page.url()).search).toBe("");
+    // A window ID is not a Session ID: nothing similar may open instead.
+    await openFixture(page, "?issue=4777&session=agent-waiting");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
+    await expect(agentTile(page, "agent-waiting")).toBeHidden();
+    expect(new URL(page.url()).search).toBe("");
+  });
+
+  test("a session link waits for the project's windows when the project list arrives first", async ({ page }) => {
+    await page.addInitScript(() => { (window as any).__agentFocusCycleHubFirst = true; });
+    for (const query of ["window=agent-waiting", "session=agent-waiting-session"]) {
+      await openFixture(page, `?issue=4777&${query}`);
+      await expect(agentTile(page, "agent-waiting")).toBeVisible();
+    }
+    await openFixture(page, "?issue=4777&session=ended-session");
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
+    await expect(agentTile(page, "agent-waiting")).toBeHidden();
+  });
+
+  test("cycles the live agents in runtime priority order and reuses the native terminal", async ({ page }, testInfo) => {
     const problems = recordErrors(page);
     await openFixture(page);
     await expect(windowById(page, "shell-topmost")).toHaveClass(/focused/);
@@ -46,16 +76,15 @@ test.describe("Agent-prioritized focus cycling", () => {
     await expect.poll(() => focusTargets(page)).toEqual(["agent-running", "agent-starting-hidden", "agent-waiting", "agent-live-future",
       "agent-waiting", "agent-starting-hidden", "agent-running", "agent-live-future", "agent-running"]);
     await agentTile(page, "agent-running").locator(".xterm").evaluate(node => { (window as any).__focusCycleTerminal = node; });
-    await expect(page.locator('.work-row[data-window-id="pm-window"]')).toHaveCount(1);
-    await expect(page.locator('.work-row[data-window-id="shell-topmost"], .work-row[data-window-id="agent-stopped-tab-peer"]')).toHaveCount(0);
-    await page.locator('.works-full [data-action="back"]').click();
+    await openTasks(page);
+    await expect(agentTile(page, "agent-running")).toBeHidden();
     await page.evaluate(() => (window as any).__agentFocusCycleSocket().emit({
       kind: "terminal_output", id: "agent-running", data_base64: btoa("LIVE AFTER BACK\r\n"),
     }));
-    await expect(page.locator('.work-row[data-window-id="agent-running"] .work-tail > pre')).toContainText("LIVE AFTER BACK");
     await pressFocusCycle(page, "ArrowRight", "Control"); await expectAgentWorkFocus(page, "agent-starting-hidden");
     await pressFocusCycle(page, "ArrowLeft", "Meta"); await expectAgentWorkFocus(page, "agent-running");
     expect(await agentTile(page, "agent-running").locator(".xterm").evaluate(node => node === (window as any).__focusCycleTerminal)).toBe(true);
+    await expect(agentTile(page, "agent-running").locator(".xterm-rows")).toContainText("LIVE AFTER BACK");
     await page.keyboard.press("q");
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "terminal_input"))
       .toEqual([{ kind: "terminal_input", id: "agent-running", data: "q" }]);
@@ -66,7 +95,7 @@ test.describe("Agent-prioritized focus cycling", () => {
     await page.screenshot({ path: testInfo.outputPath("agent-cycle-selected.png") });
   });
 
-  test("legacy grouped focus opens Works immediately and later state keeps split selection", async ({ page }) => {
+  test("legacy grouped focus opens the agent immediately and later state keeps the selection", async ({ page }) => {
     const problems = recordErrors(page);
     await openFixture(page);
     await expect(windowById(page, "shell-topmost")).toHaveClass(/focused/);
@@ -80,32 +109,22 @@ test.describe("Agent-prioritized focus cycling", () => {
     await page.getByRole("button", { name: "Focus codex process 301", exact: true }).click();
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "activate_window_tab"))
       .toEqual([]);
-    await expect(page.locator(".works-full-name")).toHaveText("Elm");
     await expect(agentTile(page, "agent-starting-hidden")).toBeVisible();
     await expect(windowById(page, "agent-starting-hidden")).toHaveClass(/focused/);
 
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await left.getByRole("combobox", { name: "Left pane surface" }).selectOption("issues");
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(left).toHaveAttribute("data-surface", "issues");
-    await expect(right).toHaveAttribute("data-surface", "works");
-    // Start in the sibling pane: cycling must activate the existing Agents
-    // pane rather than replace Issues with a second Agents surface.
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await expect(left).toHaveAttribute("data-active", "true");
+    // Start on another surface: cycling must bring the agent back.
+    const main = page.getByRole("region", { name: "Main pane", exact: true });
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await expect(main).toHaveAttribute("data-surface", "issues");
     await settleAndClearMessages(page);
     await pressFocusCycle(page, "ArrowRight", "Control");
     await expectAgentWorkFocus(page, "agent-waiting");
 
-    const catalogVersion = await right.locator(".works-surface").getAttribute("data-catalog-version");
+    const catalogVersion = await page.locator(".split-pane").getAttribute("data-catalog-version");
     await page.evaluate(() => (window as any).__emitAgentFocusCycleFutureState("running"));
-    await expect(right.locator(".works-surface")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
+    await expect(page.locator(".split-pane")).not.toHaveAttribute("data-catalog-version", catalogVersion!);
     await expect(page.locator("#split-surfaces")).toBeVisible();
-    await expect(left).toHaveAttribute("data-surface", "issues");
-    await expect(right).toHaveAttribute("data-surface", "works");
-    await expect(right).toHaveAttribute("data-active", "true");
+    await expect(main).toHaveAttribute("data-surface", "agent");
     await expectAgentWorkFocus(page, "agent-waiting");
     await expect.poll(() => focusTargets(page)).toEqual(["agent-waiting"]);
     expectNavigationOnly(await sentMessages(page));
@@ -114,10 +133,10 @@ test.describe("Agent-prioritized focus cycling", () => {
   });
 });
 
-async function openFixture(page: Page): Promise<void> {
+async function openFixture(page: Page, search = ""): Promise<void> {
   if (!process.env.GWT_PLAYWRIGHT_BASE_URL) await installEmbeddedRoutes(page);
   await installFocusCycleBackend(page);
-  await page.goto(focusAppUrl);
+  await page.goto(`${focusAppUrl}${search}`);
 }
 
 function recordErrors(page: Page): string[] {
@@ -132,11 +151,10 @@ function windowById(page: Page, id: string) {
 }
 
 function agentTile(page: Page, id: string) {
-  return page.locator(`.works-surface:not(.works-surface--preview) .works-terminal[data-window-id='${id}']`);
+  return agentTerminal(page, id);
 }
 
 async function expectAgentWorkFocus(page: Page, id: string): Promise<void> {
-  await expect(page.locator(".works-full-name")).toHaveText(agentNames[id]);
   await expect(agentTile(page, id)).toBeVisible();
   await expect(agentTile(page, id).locator(".xterm-helper-textarea")).toBeFocused();
 }
@@ -224,8 +242,8 @@ async function installFocusCycleBackend(page: Page): Promise<void> {
         agent_id: null,
         z_index: 3,
       }),
-      surfaceWindow("board-window", {
-        preset: "board",
+      surfaceWindow("logs-window", {
+        preset: "logs",
         agent_id: null,
         z_index: 4,
       }),
@@ -329,7 +347,11 @@ async function installFocusCycleBackend(page: Page): Promise<void> {
         setTimeout(() => {
           this.readyState = FixtureWebSocket.OPEN;
           this.dispatchEvent(new Event("open"));
-          this.emit(workspaceState());
+          if ((window as any).__agentFocusCycleHubFirst) {
+            this.emit({ kind: "hub_state", hub: { app_version: "playwright", recent_projects: [], projects: [{ id: "tab-1",
+              title: "Agent Focus Cycle Fixture", kind: "git", project_key: location.pathname.split("/").filter(Boolean).at(-1) }] } });
+          }
+          setTimeout(() => this.emit(workspaceState()), (window as any).__agentFocusCycleHubFirst ? 300 : 0);
           this.emit({ kind: "active_work_projection", projection: { id: "focus-fixture-local-live", active_works: [], local_agent_activity: {
             project_key: location.pathname.split("/").filter(Boolean).at(-1), host_id: "focus-fixture", observed_at: new Date().toISOString(), agents: [
               { window_id: "pm-window", session_id: "pm-window-session", runtime_incarnation: 1, is_pm: true, issue_number: null },

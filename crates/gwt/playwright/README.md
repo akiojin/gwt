@@ -28,7 +28,8 @@ and #7791).
 bash scripts/run-visual-tests.sh
 ```
 
-The default embedded run is headless. The native-hide cases in
+Local embedded and live tests default to headless. Suites and verification
+wrappers inherit the runner’s display mode. The native-hide cases in
 `pm-terminal-rendering.spec.ts` and the native attention branch of
 `kanban.spec.ts` need a real foreground and background Chromium. They run in
 WebView CI on Xvfb and skip in the local headless run.
@@ -51,7 +52,9 @@ the terminal-rendering suite's passing cases, including native hide/show.
 | `tests/kanban.spec.ts` | SPEC-2017 Knowledge Bridge list/detail behavior | embedded-frontend fixture |
 | `tests/index-status.spec.ts` | SPEC-1939 Phase 13 Index status surface (per-tab dot / Settings.Index / per-cell rebuild) | embedded-frontend fixture |
 | `tests/home-conversation.spec.ts` | Issue #7639 Home (PM conversation) / Projects view of the page at `/` | embedded-frontend fixture |
+| `tests/all-notices.spec.ts` | The bell of `/` and the notices of every project (notification-toast-center FR-033 to FR-037) | embedded-frontend fixture |
 | `tests/first-run-setup.spec.ts` | Issue #7731 first-run setup on the page at `/` (tool gate, Project Manager row, reopening a step from Settings) | embedded-frontend fixture |
+| `tests/initial-setup.spec.ts` | The first setup in two steps (checks, Project Manager and agents, editing one) and opening a project (choose, look inside), pictured at four widths | embedded-frontend fixture |
 | `tests/agent-history-plans.spec.ts` | Issue #7649 agent history and planned assignments on the project's Agents screen; the ledger shows neither | embedded-frontend fixture |
 | `tests/task-experience.spec.ts` | SPEC #7007 T-022 (Issue #7640) verifies Home decisions, PM conversation history, the Agents terminal and direct Notifications | isolated checkout (`GWT_PLAYWRIGHT_TASK_EXPERIENCE=1`, real `decision.*` gwtd operations) |
 | `tests/v3-regression.spec.ts` | SPEC #7007 T-036 (Issue #7654) drives every v3 screen, checks that decision counts agree across header, Decisions, Home and status bar before and after an answer, and that the PM view is gone | isolated checkout (`GWT_PLAYWRIGHT_TASK_EXPERIENCE=1`, real `decision.*` gwtd operations) |
@@ -81,6 +84,7 @@ GWT_PLAYWRIGHT_TASK_EXPERIENCE=1 bash scripts/run-visual-tests.sh --headed --wor
   crates/gwt/playwright/tests/first-run-setup.spec.ts \
   crates/gwt/playwright/tests/agent-history-plans.spec.ts \
   crates/gwt/playwright/tests/project-themes.spec.ts \
+  crates/gwt/playwright/tests/project-specs.spec.ts \
   crates/gwt/playwright/tests/provider-usage.spec.ts
 ```
 

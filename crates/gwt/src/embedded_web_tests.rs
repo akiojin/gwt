@@ -40,10 +40,14 @@ fn window_runtime_state_js() -> &'static str {
     root_js_module_source("/window-runtime-state.js")
 }
 
+fn status_strip_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/StatusStrip.jsx")
+}
+
 #[test]
 fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     for source in [
-        index_html(),
+        status_strip_jsx(),
         styles_components_css(),
         root_js_module_source("/operator-shell.js"),
     ] {
@@ -53,8 +57,6 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     }
     assert!(!app_js().contains("counts.done"));
     assert!(!app_js().contains("counts?.done"));
-    assert!(index_html().contains("id=\"op-briefing\""));
-    assert!(index_html().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
 
@@ -63,21 +65,22 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
 /// abbreviations and the encoded `Q9 A3/6` monitor value must not come back.
 #[test]
 fn embedded_web_status_strip_and_tab_title_use_plain_words() {
-    let html = index_html();
-    let strip_start = html
-        .find("id=\"op-status-strip\"")
-        .expect("status strip markup");
-    let strip_end = strip_start + html[strip_start..].find("</footer>").expect("strip end");
-    let strip = &html[strip_start..strip_end];
-    assert!(strip.contains("data-role=\"connection-label\">Connected</span>"));
-    for label in [
-        "Project", "Running", "Idle", "Blocked", "Errors", "Work", "Auto-run", "Load",
-    ] {
+    let strip = status_strip_jsx();
+    assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
+    for label in ["Project", "Run automatically", "Load"] {
         assert!(
             strip.contains(&format!(
-                "<span class=\"op-status-strip__label\">{label}</span>"
+                "<span className=\"op-status-strip__label\">{label}</span>"
             )),
             "status strip must label `{label}` in plain words"
+        );
+    }
+    // The numbers carry their words for a screen reader (gui-full-refresh FR-009).
+    // They count tasks, with the words the navigation has for them.
+    for label in ["Running", "Needs you", "Error", "Idle"] {
+        assert!(
+            strip.contains(&format!("label=\"{label}\"")),
+            "status strip must name `{label}` in plain words"
         );
     }
     for abbreviation in [
@@ -97,7 +100,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
         );
     }
     let metadata = root_js_module_source("/project-page-metadata.js");
-    assert!(metadata.contains("${running} running · ${blocked} blocked"));
+    assert!(metadata
+        .contains(r#"${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you"#));
     assert!(!metadata.contains("RUN ${running}"));
     let shell = root_js_module_source("/operator-shell.js");
     assert!(!shell.contains("Q${queue} A${active}"));
@@ -127,16 +131,13 @@ fn protocol_enums_js() -> &'static str {
     root_js_module_source("/protocol-enums.js")
 }
 
-fn workspace_resume_picker_js() -> &'static str {
-    root_js_module_source("/workspace-resume-picker-modal.js")
-}
-
 fn launch_wizard_surface_js() -> &'static str {
     root_js_module_source("/launch-wizard-surface.js")
 }
 
-fn workspace_kanban_surface_js() -> &'static str {
-    root_js_module_source("/issue-other-surface.js")
+// The list and the detail of work without an Issue, as React draws them.
+fn work_detail_jsx() -> &'static str {
+    include_str!("../web-react/src/surfaces/IssueOther.jsx")
 }
 
 fn styles_components_css() -> &'static str {
@@ -187,9 +188,6 @@ fn frontend_bundle_source() -> &'static str {
         "\n",
         include_str!("../web/frontend-route.js"),
         "\n",
-        include_str!("../web/branch-list-state.js"),
-        "\n",
-        include_str!("../web/board-surface.js"),
         "\n",
         include_str!("../web/agent-kanban-surface.js"),
         "\n",
@@ -218,13 +216,13 @@ fn frontend_bundle_source() -> &'static str {
         // app.js.
         include_str!("../web/launch-wizard-surface.js"),
         "\n",
-        // SPEC-3064 Phase 3 (E6b) — Branches window & cleanup surface moved
-        // out of app.js.
+        // SPEC-3064 Phase 3 (E6b) — branch cleanup moved out of app.js.
         include_str!("../web/branches-cleanup-surface.js"),
         "\n",
-        // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface moved out
+        // SPEC-3064 Phase 3 (E6c) — Logs window surface moved out
         // of app.js.
-        include_str!("../web/board-logs-surface.js"),
+        include_str!("../web/logs-surface.js"),
+        include_str!("../web/message-storage.js"),
         "\n",
         // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window
         // surface moved out of app.js.
@@ -294,7 +292,7 @@ fn embedded_web_terminal_copy_shortcut_module_is_registered() {
 }
 
 #[test]
-fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
+fn embedded_web_scheduler_is_integrated_into_the_issue_surface() {
     let paths: Vec<&str> = root_js_module_assets()
         .iter()
         .map(|asset| asset.path)
@@ -306,7 +304,7 @@ fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
 
     let html = app_js();
     assert!(
-        !html.contains("createIssueMonitorSurface"),
+        !html.contains("createSchedulerSurface"),
         "app.js must not import or instantiate the retired monitor presenter"
     );
     assert!(
@@ -323,13 +321,13 @@ fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
     );
     let surface_js = root_js_module_source("/knowledge-kanban-surface.js");
     assert!(
-        surface_js.contains("applyIssueMonitorStatus")
-            && surface_js.contains("scheduleIssueMonitorProjectionRefresh")
+        surface_js.contains("applySchedulerStatus")
+            && surface_js.contains("scheduleSchedulerProjectionRefresh")
             && surface_js.contains("monitorStateView"),
         "the canonical Issue surface must own monitor status, invalidation, and row rendering"
     );
     assert!(
-        html.contains("applyKnowledgeIssueMonitorStatus(event.status || {})"),
+        html.contains("applyKnowledgeSchedulerStatus(event.status || {})"),
         "status events must update the canonical Issue surface"
     );
     assert!(
@@ -363,7 +361,10 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
             && settings_js.contains("set_project_autonomy")
             && !surface_js.contains("set_issue_monitor_enabled")
             && !settings_js.contains("set_issue_monitor_enabled")
-            && !settings_js.contains("set_issue_monitor_max_active_agents"),
+            && settings_js.contains("update_machine_settings")
+            && !settings_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("set_issue_monitor_max_active_agents")
+            && !surface_js.contains("update_machine_settings"),
         "Issues must delegate project controls to Settings without duplicate capacity editing"
     );
     assert!(
@@ -382,39 +383,12 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings")
-            && surface_js.contains("Project Agent settings")
-            && surface_js.contains("issue_monitor_configure_profile"),
-        "Issue surface must retain row Agent settings and shortcut configuration"
+        surface_js.contains("howItRuns(detail.work"),
+        "the details of a task must say how it runs"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
         "Issue rows must show exclusion reasons and preserve unknown monitor states"
-    );
-}
-
-#[test]
-fn embedded_web_issue_monitor_allowed_labels_reuses_operator_controls() {
-    let surface_js = root_js_module_source("/knowledge-kanban-surface.js");
-    let settings_js = settings_surface_js();
-    assert!(
-        settings_js.contains("set_issue_monitor_allowed_labels")
-            && settings_js.contains("allowed_labels")
-            && surface_js.contains("label_excluded_count")
-            && surface_js.contains("label_excluded_issues"),
-        "Settings must edit allowed labels while Issues retains server exclusion evidence"
-    );
-    assert!(
-        settings_js.contains(r#"labels.setAttribute("role", "group")"#)
-            && settings_js.contains(r#"checkbox.type = "checkbox""#)
-            && settings_js.contains("settings-label-options")
-            && settings_js.contains("createRepositoryLabelChip")
-            && settings_js.contains("get_repository_labels")
-            && settings_js.contains("settings-field")
-            && !settings_js.contains(r#"field(group("Target"), "Allowed labels", "text""#)
-            && !surface_js
-                .contains(r#"<details class="knowledge-monitor-labels knowledge-monitor-candidate">"#),
-        "allowed labels must use existing Operator Settings controls instead of inline Issue details"
     );
 }
 
@@ -471,7 +445,7 @@ fn embedded_web_terminal_clipboard_fallback_restores_terminal_focus() {
         "expected clipboard fallback to invoke restoreFocus after textarea copy",
     );
     assert!(
-        html.contains("writeClipboardText(selection") && html.contains("runtime.terminal.focus()"),
+        html.contains("writeClipboardText(selection") && html.contains("focusTerminal("),
         "expected selection copy path to pass terminal focus restoration",
     );
 }
@@ -487,28 +461,6 @@ fn embedded_web_terminal_clipboard_async_path_restores_focus() {
     assert!(
         async_copy.is_match(html),
         "expected async clipboard success path to restore terminal focus before returning",
-    );
-}
-
-#[test]
-fn embedded_web_terminal_overlay_text_is_copyable() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("className = \"overlay-copy-button\"")
-            && html.contains("Copy")
-            && html.contains("copyTerminalOverlayMessage"),
-        "expected terminal overlay to expose an explicit copy button wired to the overlay message",
-    );
-    assert!(
-        html.contains(".terminal-overlay.visible")
-            && html.contains("user-select: text")
-            && html.contains("pointer-events: auto"),
-        "expected visible terminal overlays to allow normal text selection",
-    );
-    assert!(
-        html.contains("writeClipboardText(messageEl.textContent"),
-        "expected overlay copy to reuse the shared clipboard writer",
     );
 }
 
@@ -601,7 +553,7 @@ fn embedded_web_terminal_file_drop_sends_attach_files_event() {
         "browser file drops must not read every dropped file concurrently",
     );
     assert!(
-        html.contains("terminal.focus();"),
+        html.contains("focusTerminal(terminal)"),
         "expected file drop paths to restore terminal focus after sending",
     );
 }
@@ -647,7 +599,7 @@ fn embedded_web_terminal_context_menu_pastes_text_and_images() {
         "expected Paste to use async clipboard text and item APIs",
     );
     assert!(
-        context_menu_source.contains("textContent = \"Paste\""),
+        include_str!("../web-react/src/surfaces/TerminalParts.jsx").contains(">Paste</MenuItem>"),
         "terminal context menu user-facing action must be English",
     );
     assert!(
@@ -674,7 +626,7 @@ fn embedded_web_terminal_writes_refresh_viewport_after_xterm_parse() {
         )
         .expect("valid regex");
     let streaming_write = regex::Regex::new(
-            r"(?s)const terminalOutputBatcher = createTerminalOutputBatcher\(\{[\s\S]*?write:\s*\(windowId,\s*text,\s*onWritten\)\s*=>\s*\{[\s\S]*?runtime\.outputWrites\+\+;\s*try\s*\{\s*runtime\.terminal\.write\(text,\s*\(\)\s*=>\s*\{\s*runtime\.outputWrites--;\s*onWritten\(\);\s*\}\);[\s\S]*?onFlush:\s*\(windowId\)\s*=>\s*\{[\s\S]*?scheduleTerminalViewportRefresh\(windowId\);[\s\S]*?\},[\s\S]*?\}\);",
+            r"(?s)const terminalOutputBatcher = createTerminalOutputBatcher\(\{[\s\S]*?write:\s*\(windowId,\s*text,\s*onWritten\)\s*=>\s*\{[\s\S]*?runtime\.outputWrites\+\+;\s*try\s*\{\s*writeTerminal\(runtime\.terminal, text,\s*\(\)\s*=>\s*\{\s*runtime\.outputWrites--;\s*onWritten\(\);\s*\}\);[\s\S]*?onFlush:\s*\(windowId\)\s*=>\s*\{[\s\S]*?scheduleTerminalViewportRefresh\(windowId\);[\s\S]*?\},[\s\S]*?\}\);",
         )
         .expect("valid regex");
     // SPEC-2008 Phase 26.B / FR-056: snapshot replays must force the
@@ -792,8 +744,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     let html = frontend_bundle_source();
     // The initial-fit reservation must dispatch to completeInitialFitHandshake,
     // including when rAF stalls, keeping the handshake gated on real layout (see helper
-    // below). Works caches keep a layout box while hidden; ordinary hidden
-    // windows still wait for reveal. Inlining replay before fit would
+    // below). Hidden windows wait for reveal. Inlining replay before fit would
     // defeat the bounded output queue (CodeRabbit PR #2693 concern).
     let create_runtime_handshake = regex::Regex::new(
             r#"(?s)isReady: false,[\s\S]*?handshakeAttempts: 0,[\s\S]*?\};\s*terminalMap\.set\(windowId, runtime\);\s*if \(typeof reconcileAttachmentProgress === "function"\) reconcileAttachmentProgress\(\);\s*decoderMap\.set\(windowId, new TextDecoder\(\)\);[\s\S]*?scheduleInitialFitHandshake\(windowId\);\s*if \(replacedSession\) requestSocketSnapshots\(\);\s*return runtime;"#,
@@ -803,10 +754,9 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
             r#"(?s)function scheduleInitialFitHandshake\(windowId\) \{[\s\S]*?runtime\.initialFitCancel = scheduleTerminalInitialFit\(\(\) => \{\s*runtime\.initialFitCancel = null;\s*if \(terminalMap\.get\(windowId\) === runtime\) completeInitialFitHandshake\(windowId\);"#,
         )
         .expect("valid regex");
-    // The helper must (a) bail on hidden windows outside the measurable
-    // Works cache layout, and (b) mark ready only after activation succeeds.
+    // The helper must (a) bail on hidden windows, and (b) mark ready only after activation succeeds.
     let handshake_helper = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!runtime \|\| runtime\.isReady\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?const activation = runTerminalActivationSequence\(\{[\s\S]*?\}\);\s*if \(!activation\.ran\) \{[\s\S]*?retryInitialFitHandshake\(windowId, runtime,[\s\S]*?return;[\s\S]*?\}\s*runtime\.handshakeAttempts = 0;\s*runtime\.isReady = true;[\s\S]*?if \(pendingSnapshotMap\.has\(windowId\)\) \{\s*runtime\.snapshotWriteCoordinator\.start\(\);\s*\}[\s\S]*?terminalOutputBatcher\.schedulePending\(windowId\);"#,
         )
         .expect("valid regex");
     // Hidden → visible activation path also needs to drive the
@@ -835,7 +785,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
         );
     assert!(
             handshake_helper.is_match(html),
-            "expected completeInitialFitHandshake to defer ordinary hidden windows, permit measurable Works caches, and only set isReady=true after activation succeeds (FR-057)",
+            "expected completeInitialFitHandshake to defer hidden windows, and only set isReady=true after activation succeeds (FR-057)",
         );
     assert!(
             reveal_completes_handshake.is_match(html),
@@ -877,7 +827,7 @@ fn embedded_web_terminal_runtime_buffers_writes_until_initial_fit_handshake() {
     // resize-recovers-on-move signature documented in
     // .gwt/work/memory.md 2026-05-13.
     let layout_box_gate = regex::Regex::new(
-            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!\(worksHost && worksSurface\?\.contains\(windowId\)\) && !canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
+            r#"(?s)function completeInitialFitHandshake\(windowId\) \{[\s\S]*?if \(!canRefreshTerminalViewport\(windowId\)\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?if \(!terminalContainerHasLayoutBox\(windowId\)\) \{\s*retryInitialFitHandshake\(windowId, runtime,[\s\S]*?\);\s*return;\s*\}"#,
         )
         .expect("valid regex");
     assert!(
@@ -1177,6 +1127,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
         ("/styles/typography.css", CSS, MUTABLE),
         ("/styles/components.css", CSS, MUTABLE),
         ("/styles/works-agents.css", CSS, MUTABLE),
+        ("/styles/task-conversation.css", CSS, MUTABLE),
         ("/styles/app.css", CSS, MUTABLE),
         ("/assets/fonts/MonaSans.woff2", FONT, IMMUTABLE),
         ("/assets/fonts/HubotSans-Regular.woff2", FONT, IMMUTABLE),
@@ -1444,15 +1395,14 @@ fn embedded_web_project_bar_omits_index_status_badge() {
     assert!(
         // SPEC-3064 Phase 3 (E3): setIndexStatus moved to the extracted
         // Project Index surface module; app.js keeps the receive() case.
-        project_index_search_surface_js().contains("function setIndexStatus(projectRoot, status)")
+        project_index_search_surface_js()
+            .contains("function setIndexStatus(projectRoot, status, missingTools = null)")
             && js.contains("case \"project_index_status\""),
         "frontend must still consume project_index_status events for the Index Health tab",
     );
     assert!(
-            // SPEC-3064 Phase 3 (E4): the Settings window renderer moved to
-            // the extracted settings surface module.
-            !settings_surface_js().contains("buildSettingsTab(\"index\"")
-                && settings_surface_js().contains("renderIndexSettingsPanel({"),
+            !include_str!("../web-react/src/surfaces/SettingsWindow.jsx").contains("[\"index\"")
+                && project_index_search_surface_js().contains("indexSettingsProps({"),
             "SPEC-1939 Phase 15: Settings must drop Index while the Index window keeps the health panel",
         );
     assert!(!index_html().contains("id=\"project-tabs\""));
@@ -1518,26 +1468,17 @@ fn embedded_web_agent_color_styles_define_palette_and_accent_surfaces() {
 }
 
 #[test]
-fn embedded_web_agent_color_is_bound_for_windows_wizard_and_board() {
+fn embedded_web_agent_color_is_bound_for_windows_and_wizard() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("if (windowData.agent_color)")
-            && html.contains("element.dataset.agentColor = windowData.agent_color"),
+        html.contains("agentColor: windowData.agent_color")
+            && include_str!("../web-react/src/hosts/window-element.js").contains("\"agentColor\""),
         "expected embedded bundle to bind workspace window colors from windowData.agent_color",
     );
     assert!(
-        html.contains("card.dataset.agentColor = entry.agent_color"),
-        "expected embedded bundle to bind board cards from entry.agent_color",
-    );
-    assert!(
-        html.contains("if (entry.agent_color)")
-            && html.contains("createNode(\"span\", \"agent-dot\")"),
-        "expected embedded bundle to render board entry agent dots when agent_color is present",
-    );
-    assert!(
-        html.contains("if (option.color)")
-            && html.contains("button.dataset.agentColor = option.color"),
+        include_str!("../web-react/src/surfaces/LaunchWizard.jsx")
+            .contains("data-agent-color={option.color || undefined}"),
         "expected embedded bundle to bind launch wizard agent colors from option.color",
     );
 }
@@ -1628,30 +1569,29 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
         "Environment variables",
         "Logs",
         "Issue",
-        "Board",
     ] {
         assert!(
             js.contains(label),
             "expected presetRoleLabel to cover {label}",
         );
     }
-    // SPEC-3671 FR-014 / 受け入れシナリオ 9: `issue` / `issue_monitor` / `spec`
+    // SPEC-3671 FR-014 / 受け入れシナリオ 9: `issue` / `scheduler` / `spec`
     // used to collapse into a single "Issue" badge, so an open window could not
     // say which face it was. Each face now carries its own label.
     assert!(
-        js.contains(r#"issue: "Issue""#)
-            && js.contains(r#"issue_monitor: "Issues""#)
+        js.contains(r#"issue: "Tasks""#)
+            && js.contains(r#"issue_monitor: "Scheduler""#)
             && js.contains(r#"spec: "SPEC""#),
         "expected the three Issue-family presets to carry distinguishable role labels",
     );
     // SPEC-3885: legacy Work presets now open the Issue surface.
     assert!(
-        js.contains(r#"work: "Issue""#) && js.contains(r#"workspace: "Issue""#),
+        js.contains(r#"work: "Tasks""#) && js.contains(r#"workspace: "Tasks""#),
         "expected legacy Work presets to identify the Issue surface",
     );
     assert!(
         js.contains("function shouldShowRuntimeStatus(windowData)")
-            && js.contains("runtimeChip.hidden = !shouldShowRuntimeStatus(windowData)"),
+            && js.contains("shown: shouldShowRuntimeStatus(windowData)"),
         "expected non-terminal panels to hide runtime status chips",
     );
 }
@@ -1685,8 +1625,8 @@ fn embedded_web_window_worktree_form_module_is_registered_and_wired() {
         "worktree form adapter must translate the legacy wire fixture to semantic values"
     );
     assert!(
-        js.contains("applyWindowWorktreeData(element, windowData)")
-            && js.contains("renderWindowWorktreeBadge"),
+        js.contains("...windowWorktreeData(windowData)")
+            && js.contains("windowWorktreeBadgeView(windowData)"),
         "app.js must put data-worktree-form and the titlebar worktree badge on workspace windows"
     );
     assert!(
@@ -1728,7 +1668,7 @@ fn embedded_web_apply_status_keeps_catalog_and_badges_in_sync() {
         .next()
         .expect("applyStatus body");
     let apply_status = regex::Regex::new(
-            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);\s*publishWindowCatalogRuntime\(windowId, status\);.*?if \(!element\) \{\s*return;.*?label\.textContent = windowRuntimeLabel\(runtimeState\);"#,
+            r#"(?s)const runtimeState = normalizeWindowRuntimeState\(status,\s*windowData\?\.preset\);.*?windowRuntimeStateMap\.set\(windowId,\s*status\);.*?publishWindowCatalogRuntime\(windowId, status, runtimeState === "waiting" && effectiveDetail \|\| undefined,\s*HALTED_RUNTIME_STATES\.has\(runtimeState\) && effectiveDetail \|\| undefined,\s*unheardView\(effectiveDetail\) \? effectiveDetail : undefined\);.*?if \(!element\) \{\s*return;.*?const label = windowRuntimeLabel\(runtimeState\);.*?windowViews\.get\(windowId\)\?\.set\("#,
         )
         .expect("valid regex");
 
@@ -1823,7 +1763,7 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
         "expected socket transport bootstrap helper in embedded html",
     );
     assert!(
-            html.contains("socket = projectKey ? new WebSocket(websocketUrl(projectKey)) : hubSocket;")
+            html.contains("socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;")
                 && html.contains("setConnectionState(false);")
                 && html.contains("installSocketEventHandlers(socket, force === true);"),
             "expected socket bootstrap to create the websocket, reset connection state, and install handlers",
@@ -1839,7 +1779,10 @@ fn embedded_web_socket_open_replays_frontend_ready_before_flushing_pending_messa
     assert!(
         index.contains("socket.send('{\"kind\":\"frontend_ready\"}');")
             && index.contains("hold(\"__gwtEarlyHubSocket\", origin + \"/ws\", null);")
-            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1], match[1]);"),
+            && index.contains("hold(\"__gwtEarlyProjectSocket\", origin + \"/ws?repo_hash=\" + match[1] + \"&projection_splice=2\", match[1]);")
+            // Issue #8121: the early Project connection asks for the same
+            // spliced projection frames as the one app.js would open.
+            && index.contains("if (projectKey) socket.binaryType = \"arraybuffer\";"),
         "expected the entrypoint to open the Hub and Project connections early, in that order",
     );
     assert!(
@@ -1963,18 +1906,19 @@ fn embedded_web_workspace_state_renders_active_workspace_through_app_state_helpe
 #[test]
 fn embedded_web_project_bar_includes_app_version_surface() {
     let html = frontend_bundle_source();
+    let footer = include_str!("../web-react/src/surfaces/FooterInfo.jsx");
 
     assert!(
-        html.contains("id=\"app-version\""),
-        "expected embedded html to expose a project bar surface for the app version",
+        footer.contains("id=\"app-version\""),
+        "expected the bar at the bottom to expose the app version",
     );
     assert!(
         html.contains("function formatVersionLabel()"),
         "expected version label formatting to live in a named helper",
     );
     assert!(
-        html.contains("function renderAppVersion()"),
-        "expected project bar version rendering to live in a named helper",
+        html.contains("footerInfo.setVersion(formatVersionLabel())"),
+        "expected the version to reach the bar through one model",
     );
     assert!(
         html.contains("function setVersionState(current, latest = null)"),
@@ -1991,26 +1935,9 @@ fn embedded_web_project_bar_includes_app_version_surface() {
 }
 
 #[test]
-fn embedded_web_branches_surface_includes_scope_filter_controls() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("data-branch-filter=\"local\""),
-        "expected Local branch filter control in embedded html",
-    );
-    assert!(
-        html.contains("data-branch-filter=\"remote\""),
-        "expected Remote branch filter control in embedded html",
-    );
-    assert!(
-        html.contains("data-branch-filter=\"all\""),
-        "expected All branch filter control in embedded html",
-    );
-}
-
-#[test]
 fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
     let html = frontend_bundle_source();
+    let dialog = include_str!("../web-react/src/surfaces/BranchCleanupModal.jsx");
 
     assert!(
         html.contains("branch-cleanup-modal"),
@@ -2025,11 +1952,14 @@ fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
         "expected branch cleanup result handler in embedded html",
     );
     assert!(
-        html.contains("target.reference"),
+        dialog.contains("target.reference"),
         "expected branch cleanup copy to render the actual merge target ref from the wire payload",
     );
     assert!(
-        !html.contains("merged to main") && !html.contains("merged to develop"),
+        [html, dialog]
+            .iter()
+            .all(|source| !source.contains("merged to main")
+                && !source.contains("merged to develop")),
         "expected cleanup copy to stop collapsing merge targets into abstract labels",
     );
     assert!(
@@ -2039,32 +1969,6 @@ fn embedded_web_branches_surface_includes_cleanup_flow_contract() {
     assert!(
         !html.contains("BRANCH_CLEANUP_TIMEOUT_MS"),
         "expected branch cleanup to avoid a hard-coded frontend failure timeout"
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_remains_branch_browser() {
-    // SPEC-3064 Phase 3 (E6b): the Branches mount moved into the branches
-    // cleanup surface module (mountBranchesWindow), so the render block is
-    // anchored on the extracted function instead of the app.js dispatch.
-    let html = frontend_bundle_source();
-    let branches_block = html
-        .split("function mountBranchesWindow(")
-        .nth(1)
-        .and_then(|tail| tail.split("function clearBranchCleanupForWindow(").next())
-        .expect("branches render block");
-
-    assert!(
-        branches_block.contains("Repository branches")
-            && branches_block.contains("branch-list")
-            && branches_block.contains("open-branch-cleanup"),
-        "expected Branches surface to stay branch-list oriented",
-    );
-    assert!(
-        !branches_block.contains("Planning Session")
-            && !branches_block.contains("active_work_projection")
-            && !branches_block.contains("workspace-card"),
-        "expected Branches surface not to render Workspace or Planning Session cards",
     );
 }
 
@@ -2119,7 +2023,6 @@ fn embedded_web_root_js_module_registry_covers_app_imports() {
         "/branch-cleanup-modal.js",
         "/close-project-confirm-modal.js",
         "/migration-modal.js",
-        "/board-surface.js",
         "/update-cta.js",
         "/theme-manager.js",
         "/theme-toggle.js",
@@ -2129,104 +2032,12 @@ fn embedded_web_root_js_module_registry_covers_app_imports() {
         "/terminal-context-menu.js",
         "/terminal-copy-shortcut.js",
         "/terminal-wheel-scroll.js",
-        "/custom-agent-env-editor.js",
     ] {
         assert!(
             registry_paths.contains(&module_path),
             "expected root JS registry to include {module_path}",
         );
     }
-}
-
-#[test]
-fn embedded_web_branches_surface_keeps_loading_while_cleanup_hydration_is_pending() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("!entry.cleanup_ready"),
-        "expected embedded html to branch on cleanup hydration readiness",
-    );
-    assert!(
-        html.contains("const phase = String(event.phase || \"hydrated\").toLowerCase();"),
-        "expected branch entries handler to normalize the explicit event phase before using it",
-    );
-    assert!(
-        html.contains("state.loading = phase !== \"hydrated\";"),
-        "expected branch entries handler to derive loading state from the normalized phase",
-    );
-    assert!(
-        html.contains("Loading branch details"),
-        "expected embedded html to surface loading copy while branch hydration continues",
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_explains_detail_check_state() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("branchLoadStatusSummary"),
-        "expected Branches bundle to derive a compact load status summary",
-    );
-    for expected in [
-        "Checking branch details",
-        // SPEC-2009 FR-066: the interrupted detail check now self-heals on
-        // reconnect, so the copy is reassuring rather than alarming.
-        "Reconnecting branch details",
-        "Recovering automatically",
-        "Safety unknown",
-    ] {
-        assert!(
-            html.contains(expected),
-            "expected Branches bundle to include clarity copy: {expected}",
-        );
-    }
-    // FR-066: the manual "Refresh to verify cleanup safety" banner copy is
-    // gone — the detail check recovers without a user-driven refresh.
-    assert!(
-        !html.contains("Refresh to verify cleanup safety"),
-        "expected the manual-refresh detail-check banner copy to be removed",
-    );
-    assert!(
-        !html.contains("Cleanup status unavailable"),
-        "expected Branches bundle to avoid ambiguous cleanup unavailable copy",
-    );
-}
-
-#[test]
-fn embedded_web_branches_surface_animates_only_checking_detail_state() {
-    let html = frontend_bundle_source();
-
-    for expected in [
-        "@keyframes branch-detail-check-sweep",
-        "@keyframes branch-cleanup-checking-pulse",
-        r#".branch-notice[data-branch-status="checking"]::before"#,
-        ".branch-cleanup-badge.loading",
-        "prefers-reduced-motion: reduce",
-    ] {
-        assert!(
-            html.contains(expected),
-            "expected Branches bundle to include checking animation contract: {expected}",
-        );
-    }
-}
-
-#[test]
-fn embedded_web_branches_surface_keeps_inventory_failures_blocking_until_fresh_rows_arrive() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("state.receivedFreshEntries = false;"),
-        "expected each branch load request to reset fresh-entry tracking",
-    );
-    assert!(
-        html.contains("state.receivedFreshEntries = true;"),
-        "expected branch entries handler to mark when the current request delivered fresh rows",
-    );
-    assert!(
-        html.contains("if (state.receivedFreshEntries) {"),
-        "expected branch errors to downgrade to notices only after fresh rows were delivered",
-    );
 }
 
 #[test]
@@ -2246,12 +2057,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected knowledge bridge detail selection event in embedded html",
     );
     assert!(
-        html.contains("open_issue_launch_wizard"),
-        "expected issue launch wizard event in embedded html",
-    );
-    assert!(
-        html.contains("Refresh cached knowledge"),
-        "expected knowledge bridge refresh affordance to describe cache-backed reloads",
+        html.contains("createStartByHand({"),
+        "a task must open the sheet that starts it by hand",
     );
     assert!(
         !html.contains("data-knowledge-scope="),
@@ -2262,12 +2069,13 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected Kanban bridge requests to omit legacy issue list scope",
     );
     assert!(
-        html.contains("Loading cache-backed data"),
-        "expected knowledge bridge loading copy to describe cache-backed reads",
+        html.contains("Reading the tasks…")
+            && html.contains("Reading the tasks is taking longer than usual."),
+        "a list that is still being read must say so instead of showing nothing",
     );
     assert!(
-        html.contains("No cached items"),
-        "expected knowledge bridge empty copy to stay cache-backed",
+        html.contains("The tasks could not be read"),
+        "a failed read must say so instead of looking like an empty list",
     );
     assert!(
         !html.contains("gh issue") && !html.contains("gh pr"),
@@ -2297,15 +2105,9 @@ fn embedded_web_knowledge_bridge_surface_uses_semantic_search_contract() {
         html.contains("request_id"),
         "expected semantic search requests to carry request ids for stale-response guards",
     );
-    let knowledge_status_block = html
-        .split("function renderKnowledgeStatusOnly")
-        .nth(1)
-        .and_then(|tail| tail.split("function renderIssueRow").next())
-        .expect("knowledge status renderer");
     assert!(
-        knowledge_status_block.contains("!issueSurface && state.searching")
-            && knowledge_status_block.contains("Searching semantic index"),
-        "expected semantic progress to stay invisible on the Issue/SPEC surface",
+        !html.contains("Searching semantic index"),
+        "expected semantic progress to stay invisible on the Issue surface",
     );
     let direct_send_block = js_braced_block_after(html, "function sendKnowledgeSemanticSearchNow(")
         .expect("semantic direct-send helper");
@@ -2330,8 +2132,8 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("data-cmd=\"open-index\""),
-        "expected sidebar to expose the Index command",
+        html.contains("case \"open-index\":"),
+        "expected the page to answer the Index command",
     );
     assert!(
         html.contains("search_project_index"),
@@ -2345,33 +2147,31 @@ fn embedded_web_index_window_exposes_project_index_search_contract() {
         html.contains("index-search-root"),
         "expected a dedicated Index window surface instead of overloading Settings",
     );
+    let window = include_str!("../web-react/src/surfaces/SearchWindow.jsx");
     assert!(
-        html.contains("data-index-tab=\"health\""),
+        window.contains("data-index-panel=\"health\"") && window.contains("<IndexSettings"),
         "expected Index window to host the existing health/rebuild table",
     );
     assert!(
-        html.contains(".index-search-panel[hidden]")
-            && html.contains(".index-health-panel[hidden]")
-            && html.contains("display: none !important"),
-        "Index tabs must hide inactive Search/Health panels even when panel CSS sets display"
+        window.contains("index-search-toolbar")
+            && window.contains("index-health-toolbar")
+            && window.contains("index-health-table"),
+        "Index Search and Health controls must be visually separated instead of sharing one toolbar"
     );
     assert!(
-            html.contains("index-search-toolbar")
-                && html.contains("index-health-toolbar")
-                && html.contains("index-health-table"),
-            "Index Search and Health controls must be visually separated instead of sharing one toolbar"
-        );
+        window.contains("event.key === \"Enter\"")
+            && html.contains("% match")
+            && window.contains("Worktree to search files in"),
+        "Index Search must search on Enter and show friendly match scores and file-only worktree context"
+    );
     assert!(
-            html.contains("index-run-button")
-                && html.contains("formatIndexSearchMatch")
-                && html.contains("File worktree"),
-            "Index Search must expose an explicit search action, friendly match scores, and file-only worktree context"
-        );
+        window.contains("{result.openable ? <button type=\"button\""),
+        "only a result that has a screen may offer Open"
+    );
     assert!(
-        html.contains("classList.toggle(\"is-empty\"")
-            && html.contains(".index-search-layout.is-empty")
-            && html.contains(".index-search-layout.is-empty .index-result-detail"),
-        "Index Search must collapse the unused detail pane when there are no results"
+        html.contains(".index-search-panel:has(.index-result-detail)")
+            && html.contains("@container (max-width: 719px)"),
+        "Index Search must show the text beside the list only where it fits"
     );
     assert!(
         html.contains("INDEX_SEARCH_DEFAULT_SCOPES")
@@ -2492,108 +2292,6 @@ fn embedded_web_knowledge_bridge_correlates_detail_selection_without_resetting_r
     );
 }
 
-#[test]
-fn embedded_web_board_surface_uses_cache_backed_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("board-root"),
-        "expected Board root scaffold in embedded html",
-    );
-    assert!(
-        html.contains("load_board"),
-        "expected Board load event in embedded html",
-    );
-    assert!(
-        html.contains("post_board_entry"),
-        "expected Board post event in embedded html",
-    );
-    assert!(
-        html.contains("runtime_hook_event") && html.contains("coordination_event"),
-        "expected Board surface to react to live coordination hook events",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_textarea_keeps_scroll_surface_marker() {
-    // SPEC-2008 FR-032 retired the per-class wheel whitelist; the
-    // `.board-scroll-surface` marker is now informational only but is
-    // still applied to the composer textarea so any future Board-specific
-    // styling can hang off it without reintroducing the whitelist.
-    // SPEC-3064 Phase 3 (E6c): the Board composer renderer moved into the
-    // extracted board & logs surface module.
-    let js = root_js_module_source("/board-logs-surface.js");
-
-    assert!(
-        js.contains("board-textarea board-scroll-surface"),
-        "expected Board composer textarea to retain its scroll surface marker class",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_uses_chat_first_layout() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("board-chat-shell")
-            && html.contains("board-timeline-scroll")
-            && html.contains("board-composer-bar"),
-        "expected Board scaffold to be a chat timeline with a bottom-fixed composer",
-    );
-    assert!(
-        html.contains("board-message user")
-            && html.contains("board-message agent")
-            && html.contains("board-message system"),
-        "expected Board entries to render through user/agent/system chat message classes",
-    );
-    assert!(
-        !html.contains("board-side-pane"),
-        "expected Board v1 GUI to avoid the old dashboard sidebar",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_exposes_audience_reply_and_notification_ui() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("board-for-you-filter")
-            && html.contains("board-audience-badge")
-            && html.contains("board-reply-button")
-            && html.contains("board-reply-banner")
-            && html.contains("board-reply-quote")
-            && html.contains("showBoardMentionNotification")
-            && html.contains("Jump to original"),
-        "expected Board UI to expose mention audience, reply, quote, and notification affordances",
-    );
-}
-
-#[test]
-fn embedded_web_board_surface_does_not_render_workspace_or_planning_cards() {
-    // SPEC-3064 Phase 3 (E6c): the Board mount moved into the board & logs
-    // surface module (mountBoardWindow), so the render block is anchored on
-    // the extracted function instead of the app.js dispatch.
-    let html = frontend_bundle_source();
-    let board_block = html
-        .split("function mountBoardWindow(")
-        .nth(1)
-        .and_then(|tail| tail.split("function mountLogsWindow(").next())
-        .expect("board render block");
-
-    assert!(
-        board_block.contains("board-chat-shell")
-            && board_block.contains("board-timeline")
-            && board_block.contains("board-composer"),
-        "expected Board surface to remain a chat/event log",
-    );
-    assert!(
-        !board_block.contains("Planning Session")
-            && !board_block.contains("workspace-card")
-            && !board_block.contains("active_work_projection"),
-        "expected Board surface not to render Workspace or Planning Session cards",
-    );
-}
-
 /// SPEC-2359 Phase W-12 Slice 3 (FR-351): the sidebar Active Works overview
 /// is removed and the Work surface (Workspace Overview / Kanban) is now the
 /// single home for Work lifecycle. The legacy sidebar render entrypoints and
@@ -2627,29 +2325,30 @@ fn embedded_web_active_work_sidebar_css_is_removed() {
 /// / Discarded).
 #[test]
 fn embedded_web_work_surface_renders_lifecycle_state_badge() {
-    let html = frontend_bundle_source();
+    let badge = "<Lifecycle lifecycle={row.lifecycle} />";
 
     assert!(
-        html.contains("workspace-overview-lifecycle") && html.contains("formatLifecycleStateLabel"),
+        work_detail_jsx().contains("workspace-overview-lifecycle")
+            && work_detail_jsx().contains(badge),
         "Work surface must render a lifecycle_state badge on each Work card",
     );
 }
 
 #[test]
 fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
         js.contains("workspace-detail-work-action-rail")
             && js.contains("workspace-detail-work-primary-action")
             && js.contains("Open session")
-            && js.contains("No previous session to open. Continue work can start a new one."),
+            && js.contains("No previous session to open. \"Continue work\" starts a new one."),
         "embedded Work detail must keep producing continuation on Work while historical sessions reopen with input enabled",
     );
     assert!(
-        js.contains("createNode(\"button\", \"wizard-button\", \"Launch Agent\")")
-            && !js.contains("createNode(\"button\", \"wizard-button primary\", \"Launch Agent\")"),
+        js.contains("className=\"wizard-button\" data-action=\"launch-workspace\"")
+            && js.matches("wizard-button primary").count() == 1,
         "Continue work must remain the sole producing primary action",
     );
     assert!(
@@ -2662,13 +2361,13 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
 
 #[test]
 fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operator_tokens() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
     let css = styles_components_css();
 
     assert!(
-        js.contains("section.dataset.section = \"execution-diagnosis\"")
-            && js.contains("settlement_severity")
-            && js.contains("available_recoveries"),
+        js.contains("name=\"execution-diagnosis\"")
+            && root_js_module_source("/issue-other-surface.js").contains("settlement_severity")
+            && root_js_module_source("/issue-other-surface.js").contains("available_recoveries"),
         "execution diagnosis must render from the backend contract in the existing Work detail",
     );
     assert!(
@@ -2697,126 +2396,17 @@ fn embedded_web_work_detail_execution_diagnosis_uses_existing_surface_and_operat
 
 #[test]
 fn embedded_web_board_entry_ids_are_diagnostics_only() {
-    let js = workspace_kanban_surface_js();
+    let js = work_detail_jsx();
 
     assert!(
-        js.contains("details.dataset.section = \"board-diagnostics\"")
-            && js.contains("appendBoardDiagnostics(body, boardDiagnosticRefs(workspace))"),
+        js.contains("data-section=\"board-diagnostics\"")
+            && js.contains("<BoardRefs refs={linked.refs}"),
         "raw Board entry ids must be routed through the collapsed Diagnostics disclosure",
     );
     assert!(
-        !js.contains("event?.kind || event?.board_entry_id")
-            && !js.contains("appendMetaText(meta, event.board_entry_id)"),
+        !root_js_module_source("/issue-other-surface.js")
+            .contains("said(event.kind, event.updated_at, event.board_entry_id"),
         "raw Board entry ids must not leak into lifecycle titles or metadata",
-    );
-}
-
-#[test]
-fn embedded_web_board_messages_put_user_on_right_and_agent_on_left() {
-    let html = frontend_bundle_source();
-    fn css_block<'a>(html: &'a str, selector: &str) -> &'a str {
-        let start = html.find(selector).expect("expected CSS block");
-        let rest = &html[start..];
-        let end = rest.find('}').expect("expected CSS block end");
-        &rest[..=end]
-    }
-
-    let user_block = css_block(html, ".board-message.user {");
-    assert!(
-        user_block.contains("align-self: flex-end")
-            && user_block.contains("border-bottom-right-radius"),
-        "expected user messages to render on the right, got: {user_block}",
-    );
-
-    let agent_block = css_block(html, ".board-message.agent {");
-    assert!(
-        agent_block.contains("align-self: flex-start")
-            && agent_block.contains("border-bottom-left-radius"),
-        "expected agent messages to render on the left, got: {agent_block}",
-    );
-}
-
-#[test]
-fn embedded_web_board_message_body_renders_markdown_with_plaintext_fallback() {
-    // SPEC-2963: the body is authored in Markdown and rendered from the
-    // server-sanitized `body_html`; only the plaintext fallback keeps
-    // pre-wrap to preserve author-provided newlines.
-    let html = frontend_bundle_source();
-    let plaintext_block = {
-        let start = html
-            .find(".board-message-body.is-plaintext {")
-            .expect("expected Board plaintext-fallback CSS block");
-        let rest = &html[start..];
-        let end = rest.find('}').expect("expected CSS block end");
-        &rest[..=end]
-    };
-
-    assert!(
-        plaintext_block.contains("white-space: pre-wrap"),
-        "Board plaintext fallback must preserve newlines, got: {plaintext_block}",
-    );
-    assert!(
-        html.contains("renderUiContent(document, entry.content, \"board-message-body\")"),
-        "Board body must render via the shared Markdown renderer",
-    );
-    assert!(
-        html.contains("createNode(\"div\", \"board-message-title\", entry.title)"),
-        "Board card must render the optional post title",
-    );
-    assert!(
-        html.contains(".board-message-title {"),
-        "Board title styling must exist",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_is_body_first_and_resets_after_post() {
-    let html = frontend_bundle_source();
-    let anchor = html
-        .find("Share a Board update")
-        .expect("expected Board composer anchor copy");
-    let composer_start = anchor.saturating_sub(500);
-    let composer_end = html.len().min(anchor + 1_500);
-    let composer_snippet = &html[composer_start..composer_end];
-
-    assert!(
-        composer_snippet.contains("Share a Board update"),
-        "expected Board composer to expose body-first posting copy",
-    );
-    assert!(
-        html.contains("pendingSubmit: null")
-            && html.contains("existingEntryIds: new Set")
-            && html.contains("const pendingSubmit = state.pendingSubmit;")
-            && html.contains("const completedSubmit = Boolean(pendingSubmit")
-            && html.contains("!pendingSubmit.existingEntryIds.has(entry.id)")
-            && html.contains("state.composerBody = \"\";")
-            && html.contains("state.pendingSubmit = null;")
-            && html.contains("state.pendingSelfPostScroll = true;"),
-        "expected Board post success to clear drafts only after matching submitted entry appears",
-    );
-    assert!(
-        !composer_snippet.contains("Post update")
-            && !composer_snippet.contains("Topics</span>")
-            && !composer_snippet.contains("Owners</span>"),
-        "expected Board composer to keep kind/topics/owners out of the primary posting path",
-    );
-}
-
-#[test]
-fn embedded_web_board_composer_shift_enter_submits_without_ime_conflict() {
-    let html = frontend_bundle_source();
-    let keydown_start = html
-        .find("bodyInput.addEventListener(\"keydown\"")
-        .expect("expected Board composer textarea keydown handler");
-    let keydown_block = &html[keydown_start..html.len().min(keydown_start + 700)];
-
-    assert!(
-        keydown_block.contains("event.key === \"Enter\"")
-            && keydown_block.contains("event.shiftKey")
-            && keydown_block.contains("event.isComposing")
-            && keydown_block.contains("event.preventDefault()")
-            && keydown_block.contains("submitBoardEntry(windowId)"),
-        "expected Shift+Enter to submit while guarding IME composition, got: {keydown_block}",
     );
 }
 
@@ -2848,10 +2438,11 @@ fn embedded_web_does_not_expose_removed_memo_surface() {
 #[test]
 fn embedded_web_profile_surface_uses_config_backed_contract() {
     let html = frontend_bundle_source();
+    let view = include_str!("../web-react/src/surfaces/ProfileWindow.jsx");
 
     assert!(
-        html.contains("profile-root"),
-        "expected Profile root scaffold in embedded html",
+        view.contains("profile-root") && html.contains("mountIsland(\"profile-window\""),
+        "expected the Profile root to be drawn by its React island",
     );
     assert!(
         html.contains("load_profile"),
@@ -2866,34 +2457,22 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected Profile surface to expose selection, CRUD, active-switch, and save events",
     );
     assert!(
-        html.contains("role=\"heading\" aria-level=\"2\">Environment variables")
-            && html.contains("Use OS")
-            && html.contains("Override")
-            && html.contains("Disabled")
-            && html.contains("Result")
-            && html.contains("+ Add variable"),
-        "expected Profile surface to render a single environment variable grid",
+        view.contains("aria-level={3}>Environment variables")
+            && view.contains("Variables in ")
+            && view.contains("Not passed")
+            && view.contains("From this computer")
+            && view.contains("+ Add variable"),
+        "expected Profile surface to group variables by what the set does with them",
     );
     assert!(
-        !html.contains("Save now")
-            && !html.contains("Profile variables")
-            && !html.contains("Disabled OS variables")
-            && !html.contains("Merged preview"),
-        "expected Profile Metadata lower content to be unified into the grid",
+        !view.contains("Save now")
+            && !view.contains("Profile variables")
+            && !view.contains("Disabled OS variables")
+            && !view.contains("Merged preview"),
+        "expected the retired Profile sections to stay gone",
     );
     assert!(
-        html.contains("const hasNewerDraft =")
-            && html.contains("state.draft && profileDraftIsDirty(state)")
-            && html.contains("profileDraftIsDirty(state)")
-            && html.contains(
-                "((wasSaveInFlight && profileHasEditableFocus(windowId)) || hasNewerDraft)",
-            ),
-        "expected delayed Profile save snapshots to preserve newer draft edits before re-rendering",
-    );
-    assert!(
-        html.contains("row.dataset.envKey")
-            && html.contains("row.dataset.envKind")
-            && html.contains("row.dataset.envKey = normalizeProfileEnvKey(keyInput.value);"),
+        view.contains("data-env-kind=") && view.contains("data-env-key="),
         "expected Profile env rows to expose stable row identity for browser automation",
     );
 }
@@ -2903,7 +2482,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
     let html = frontend_bundle_source();
 
     assert!(
-        html.contains("logs-root"),
+        root_js_module_source("/react/islands.js").contains("logs-root"),
         "expected Logs root scaffold in embedded html",
     );
     assert!(
@@ -2915,7 +2494,7 @@ fn embedded_web_logs_surface_uses_cache_backed_contract() {
         "expected Logs surface to accept both snapshot and live append events",
     );
     assert!(
-        html.contains("logs-unread-button"),
+        root_js_module_source("/react/islands.js").contains("logs-unread-button"),
         "expected Logs surface to expose an unread warning/error badge control",
     );
 }
@@ -2937,8 +2516,8 @@ fn embedded_web_sidebar_replaces_retired_window_navigation() {
     }
     for command in ["open-logs", "open-index", "open-profile"] {
         assert!(
-            html.contains(&format!("data-cmd=\"{command}\"")),
-            "sidebar must expose {command}"
+            app_js().contains(&format!("case \"{command}\":")),
+            "the page must answer {command}"
         );
     }
 }
@@ -2950,129 +2529,48 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
             r#"function sendWizardAction\(action,\s*\{\s*queueIfDisconnected\s*=\s*true\s*\}\s*=\s*\{\}\)\s*\{\s*const message\s*=\s*\{\s*kind:\s*"launch_wizard_action",\s*action,\s*\};"#,
         )
         .expect("valid regex");
-    let footer_close_control = regex::Regex::new(
-        r#"wizardCancelButton\.addEventListener\("click",\s*closeLaunchWizardFromChrome\);"#,
-    )
-    .expect("valid regex");
-    let submit_button = regex::Regex::new(
-            r#"function\s+handleLaunchWizardSubmitFromChrome\(\)\s*\{[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?launchWizardOpenError[\s\S]*?(?:flushWizardBranchDraft|frontendUnits\.launchWizardSurface\.flushBranchDraft)\(\);[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{\s*kind:\s*"submit"\s*\}\);\s*\}"#,
-        )
-        .expect("valid regex");
-    let chrome_guard_release = regex::Regex::new(
-            r#"function\s+releaseWizardInteractionGuardForChromeAction\(\)\s*\{[\s\S]*?wizardInteractionGuard\.isActive\(\)[\s\S]*?wizardInteractionGuard\.release\(\)[\s\S]*?return\s+Boolean\(launchWizard\s*\|\|\s*launchWizardOpenError\);"#,
-        )
-        .expect("valid regex");
-    let guarded_submit_button = regex::Regex::new(
-            r#"function\s+handleLaunchWizardSubmitFromChrome\(\)[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?(?:flushWizardBranchDraft|frontendUnits\.launchWizardSurface\.flushBranchDraft)\(\);[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{\s*kind:\s*"submit"\s*\}\);"#,
-        )
-        .expect("valid regex");
-    let guarded_start_method_button = regex::Regex::new(
-            r#"const\s+handleStartMethodLaunchAction\s*=\s*\(\)\s*=>\s*\{[\s\S]*?releaseWizardInteractionGuardForChromeAction\(\)[\s\S]*?setLaunchWizardPendingAction\(\{[\s\S]*?kind:\s*"use_start_method"[\s\S]*?(?:sendWizardAction|frontendUnits\.launchWizardSurface\.sendAction)\(\{[\s\S]*?kind:\s*"use_start_method""#,
-        )
-        .expect("valid regex");
-    let submit_pointer_fallback = regex::Regex::new(
-            r#"wizardSubmitButton\.addEventListener\("pointerup"[\s\S]*?handleLaunchWizardSubmitFromChrome\(\)"#,
-        )
-        .expect("valid regex");
-    let start_method_pointer_fallback = regex::Regex::new(
-        r#"button\.addEventListener\("pointerup"[\s\S]*?handleStartMethodLaunchAction\(\)"#,
-    )
-    .expect("valid regex");
 
+    let start_by_hand = root_js_module_source("/start-by-hand.js");
     assert!(
-        html.contains("function openIssueLaunchWizard(windowId, issueNumber)"),
-        "expected issue-launch entrypoint helper in embedded html",
-    );
-    assert!(
-        html.contains("kind: \"open_issue_launch_wizard\"")
-            && html.contains("issue_number: issueNumber"),
-        "expected issue launch wizard entrypoint to send the canonical frontend event payload",
+        start_by_hand.contains("kind: \"start_by_hand\"")
+            && !html.contains("kind: \"open_issue_launch_wizard\"")
+            && !html.contains("kind: \"open_launch_wizard\""),
+        "every start by hand must go through the one sheet",
     );
     assert!(
             submit_action.is_match(html),
             "expected wizard actions to be normalized through launch_wizard_action without layout coordinates",
         );
+}
+
+// The page keeps an empty dialog and React draws everything in it. What the
+// wizard shows and sends is tested on the drawn dialog, in
+// web/__tests__/launch-wizard-*.test.mjs.
+#[test]
+fn embedded_web_launch_wizard_is_drawn_by_react_into_an_empty_dialog() {
+    let html = index_html();
+    let dialog = html
+        .split_once("id=\"wizard-modal\"")
+        .expect("wizard modal")
+        .1;
+    let shell = dialog.split_once("></div>").expect("empty wizard dialog").0;
     assert!(
-        !html.contains(r#"id="wizard-close-button""#) && !html.contains("wizardCloseButton"),
-        "expected Launch Wizard to avoid a duplicate header Close control",
+        shell.contains("class=\"modal-shell is-wizard\"")
+            && shell.contains("aria-labelledby=\"wizard-title\"")
+            && shell.matches('<').count() == 1,
+        "expected the wizard dialog to hold nothing before React draws it, got: {shell}",
     );
     assert!(
-        footer_close_control.is_match(html),
-        "expected footer dismiss control to own the wizard close helper",
-    );
-    assert!(
-        html.contains(r#"id="wizard-back-button""#)
-            && html.contains("show_back_button")
-            && html.contains("wizardBackButton.addEventListener(\"click\"")
-            && html.contains("kind: \"back\""),
-        "expected footer Back control to be backend-gated and dispatch the canonical back action",
-    );
-    assert!(
-            // SPEC-3064 Phase 3 (E5): the close helper lives in the launch
-            // wizard surface module and calls the injected transport
-            // directly instead of going through the frontendUnits registry.
-            html.contains("function closeLaunchWizardFromChrome()")
-                && html.contains("closeLaunchWizardLocal();")
-                && html.contains("sendWizardAction({ kind: \"cancel\" });"),
-            "expected close helper to local-close error-only state and send cancel for normal wizard state",
-        );
-    assert!(
-            submit_button.is_match(html),
-            "expected submit control to ignore error-only state and flush branch draft before dispatching submit",
-        );
-    assert!(
-            chrome_guard_release.is_match(html)
-                && html.contains("if (!releaseWizardInteractionGuardForChromeAction())")
-                && guarded_submit_button.is_match(html),
-            "expected Launch Wizard chrome actions to release pending interaction guard state before dispatch",
-        );
-    assert!(
-            html.contains("launchWizardPendingAction")
-                && html.contains("launch_materialization_pending")
-                && html.contains("is-launch-pending")
-                && html.contains("Preparing worktree...")
-                && guarded_start_method_button.is_match(html)
-                && submit_pointer_fallback.is_match(html)
-                && start_method_pointer_fallback.is_match(html),
-            "expected Launch Wizard launch actions to expose local pending feedback and pointer-safe Start method dispatch",
-        );
-    assert!(
-        !html.contains("event.target === wizardModal")
-            || !html.contains("closeLaunchWizardFromChrome();"),
-        "expected wizard backdrop clicks to stop dismissing the wizard",
-    );
-    // Issue #2698 PR 1 (B7) — the launch_wizard_state flow defers via
-    // `wizardInteractionGuard.defer(...)` before mutating launchWizard.
-    // SPEC-3064 Phase 3 (E5): the guarded mutation lives in the launch
-    // wizard surface applier; app.js keeps the case arm as a thin
-    // delegate. A null tombstone must not clear an open-error modal
-    // during reconnect.
-    let wizard_state = regex::Regex::new(
-        r#"function applyLaunchWizardStateEvent\(event\)\s*\{[\s\S]*?wizardInteractionGuard\.defer\([\s\S]*?if\s*\(shouldClearLaunchWizardPendingAction\(event\.wizard\)\)\s*\{\s*clearLaunchWizardPendingAction\(\);\s*\}\s*clearLaunchWizardOpening\(\);\s*if\s*\(event\.wizard\)\s*\{[\s\S]*?launchWizardOpenError\s*=\s*null;[\s\S]*?\}\s*launchWizard\s*=\s*event\.wizard;\s*publishLaunchWizardVisibility\(\);\s*renderLaunchWizard\(\);"#,
-    )
-    .expect("valid regex");
-    let wizard_state_delegate = regex::Regex::new(
-            r#"case\s*"launch_wizard_state":[\s\S]{0,300}?launchWizardStateModel\.update\([\s\S]{0,120}?\);\s*break;"#,
-        )
-        .expect("valid regex");
-    assert!(
-        wizard_state.is_match(html)
-            && wizard_state_delegate.is_match(html)
-            && html.contains("const launchWizardStateModel = createUiStateStore(null);")
-            && js_braced_block_after(
-                html,
-                "launchWizardStateModel.subscribe(state => state, state => "
-            )
-            .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
-        "expected launch wizard state updates to hydrate the shared wizard renderer",
+        launch_wizard_surface_js().contains("mountIsland(\"launch-wizard\"")
+            && include_str!("../web-react/src/islands/index.js")
+                .contains("\"launch-wizard\": LaunchWizard"),
+        "expected the launch wizard to be a React island",
     );
 }
 
-// SPEC-3245 Stage E: the Intake-only command route is retired while the shared
-// Launch Wizard renderer and its generic controls remain available.
+// SPEC-3245 Stage E: the Intake-only command route is retired.
 #[test]
-fn embedded_web_has_no_legacy_intake_route_and_keeps_shared_wizard_renderer() {
+fn embedded_web_has_no_legacy_intake_route() {
     let html = frontend_bundle_source();
 
     assert!(
@@ -3084,106 +2582,6 @@ fn embedded_web_has_no_legacy_intake_route_and_keeps_shared_wizard_renderer() {
         !html.contains(r#"case "start-work":"#) && !html.contains(r#"kind: "open_start_work""#),
         "Start Work command wiring must be removed",
     );
-    assert!(
-        html.contains("launchWizard.show_branch_controls !== false")
-            && html.contains("Plan Agent launch"),
-        "expected the wizard renderer to suppress branch controls and use Plan Agent meta copy",
-    );
-    assert!(
-        !html.contains("isStartWorkMode")
-            && !html.contains(r#"wizardModal.classList.toggle("is-drawer""#),
-        "expected the wizard mode to share the centered Launch Wizard modal",
-    );
-    assert!(
-        html.contains("launchWizard.show_agent_settings") && html.contains("\"Agent\""),
-        "expected the existing Agent settings renderer to stay available",
-    );
-}
-
-#[test]
-fn embedded_web_launch_wizard_start_methods_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("wizard-progress-rail")
-            && html.contains("wizard-main")
-            && html.contains("wizard-content-pane"),
-        "expected Launch Wizard to render a split progress/content layout",
-    );
-    assert!(
-            html.contains("progress_steps")
-                && html.contains("start_methods")
-                && html.contains("show_start_methods")
-                && html.contains("primary_action_label"),
-            "expected Launch Wizard renderer to follow backend progress, start methods, and footer label",
-        );
-    assert!(
-            html.contains("\"Start methods\"")
-                && html.contains("start_methods")
-                && html.contains(r#"kind: "use_start_method""#)
-                && !html.contains("\"Quick start\"")
-                && !html.contains(r#"kind: "select_quick_start""#)
-                && !html.contains("quick-start-actions"),
-            "expected Start methods to render direct actions instead of the old Quick Start selection model",
-        );
-}
-
-#[test]
-fn embedded_web_launch_wizard_runtime_confirmation_summary_contract() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("const isRuntimeConfirmation = Boolean(")
-            && html.contains("launchWizard.runtime_context_resolved")
-            && html.contains("launchWizard.show_runtime_confirmation"),
-        "expected Launch Wizard to derive a dedicated Runtime confirmation state",
-    );
-    assert!(
-        html.contains(
-            "const showSetupForms = showManualSetup && !isRuntimeConfirmation && !planStage;"
-        ),
-        "expected setup form rendering to be disabled during Runtime confirmation and the stages of an Issue launch (Issue #7771)",
-    );
-    assert!(
-            html.contains("renderWizardSummary();")
-                && html.contains("const showStartMethods = Boolean(")
-                && html.contains("if (showStartMethods)"),
-            "expected Runtime confirmation to keep the read-only summary while hiding selection/setup rows",
-        );
-    assert!(
-        html.contains("(showSetupForms || planStage === \"plan\")")
-            && html.contains("&& launchWizard.show_branch_controls !== false")
-            && html.contains("showSetupForms && launchWizard.show_linked_issue"),
-        "expected branch and linked issue controls to be gated to setup forms \
-             (linked issue uses dedicated show_linked_issue flag per SPEC-2014 FR-057)",
-    );
-}
-
-// SPEC-2014 Amendment 2026-05-20 (US-25 / FR-057-059 / SC-032)
-// The Launch Wizard "Linked issue" section must render through the
-// `show_linked_issue` gate and must not contain an editable input that
-// dispatches `set_linked_issue` / `clear_linked_issue` from the UI. The
-// value is rendered as static read-only text.
-#[test]
-fn embedded_web_launch_wizard_linked_issue_is_readonly_for_issue_bridge() {
-    let html = frontend_bundle_source();
-
-    assert!(
-        html.contains("showSetupForms && launchWizard.show_linked_issue"),
-        "expected Linked issue section to be gated by show_linked_issue (FR-057)",
-    );
-    assert!(
-        !html.contains(r#"kind: "set_linked_issue""#),
-        "expected the frontend to stop dispatching set_linked_issue from the wizard UI (FR-058)",
-    );
-    assert!(
-        !html.contains(r#"kind: "clear_linked_issue""#),
-        "expected the frontend to stop dispatching clear_linked_issue from the wizard UI (FR-058)",
-    );
-    assert!(
-        html.contains("launchWizard.linked_issue_number") && html.contains("Issue number"),
-        "expected the Linked issue section to render the issue number as static read-only text",
-    );
 }
 
 #[test]
@@ -3192,11 +2590,10 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
     let japanese_scripts = regex::Regex::new(r"[ぁ-んァ-ン一-龯]").expect("valid regex");
 
     assert!(
-            html.contains("Open a project")
-                && html.contains("Restore previous work or choose a new folder.")
+            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("This project is not open")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
-                && html.contains("Reconnecting"),
+                && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
             "expected shared frontend bundle to keep the browser and native user-facing copy on the English contract",
         );
     // SPEC-1933 NFR-005 exception: the System Settings > Language select
@@ -3228,13 +2625,9 @@ fn embedded_web_frontend_units_group_stateful_surfaces() {
                 && html.contains("projectWorkspaceShell,")
                 && html.contains("workspaceWindowManager,")
                 && html.contains("terminalHost,")
-                && html.contains("launchWizardSurface,")
-                && html.contains("branchesFileTreeSurface,")
-                && html.contains("profileSurface,")
-                && html.contains("boardSurface,")
                 && html.contains("logsSurface,")
                 && html.contains("knowledgeSettingsSurface,"),
-            "expected frontend unit registry to expose the extracted transport, workspace, terminal, wizard, branches, Profile, Board, Logs, and knowledge/settings surfaces",
+            "expected frontend unit registry to expose the extracted transport, workspace, terminal, Logs, and knowledge/settings surfaces",
         );
     assert!(
         !html.contains("window.__POC__"),
@@ -3263,23 +2656,8 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
         r#"case\s*"profile_snapshot":[\s\S]{0,300}?applyProfileReceiveEvent\(event\);\s*break;"#,
     )
     .expect("valid regex");
-    // Issue #2698 PR 1 (B7) — wizard_state / wizard_open_error
-    // defer through `wizardInteractionGuard.defer(...)` before
-    // mutating module state. SPEC-3064 Phase 3 (E5): the guarded
-    // mutation lives in the launch wizard surface appliers; the
-    // receive() updates the state/error models, whose subscribers delegate to
-    // the same guarded surface applier. A null
-    // tombstone must not clear an open-error modal during reconnect.
-    let wizard_event = regex::Regex::new(
-        r#"function applyLaunchWizardStateEvent\(event\)[\s\S]*?if\s*\(shouldClearLaunchWizardPendingAction\(event\.wizard\)\)\s*\{\s*clearLaunchWizardPendingAction\(\);\s*\}\s*clearLaunchWizardOpening\(\);\s*if\s*\(event\.wizard\)\s*\{[\s\S]*?launchWizardOpenError\s*=\s*null;[\s\S]*?\}\s*launchWizard\s*=\s*event\.wizard;\s*publishLaunchWizardVisibility\(\);\s*renderLaunchWizard\(\);"#,
-    )
-    .expect("valid regex");
     let wizard_event_delegate = regex::Regex::new(
             r#"case\s*"launch_wizard_state":[\s\S]{0,300}?launchWizardStateModel\.update\([\s\S]{0,120}?\);\s*break;"#,
-        )
-        .expect("valid regex");
-    let wizard_open_error_event = regex::Regex::new(
-            r#"function applyLaunchWizardOpenErrorEvent\(event\)[\s\S]*?launchWizard\s*=\s*null;[\s\S]*?launchWizardOpenError\s*=\s*\{[\s\S]*?renderLaunchWizard\(\);"#,
         )
         .expect("valid regex");
     let wizard_open_error_delegate = regex::Regex::new(
@@ -3323,28 +2701,26 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
     assert!(
         profile_model.is_match(html)
             && html.contains("profileModel.update(")
-            && html.contains("profileModel.subscribe(")
+            && html.contains("store: profileModel")
             && profile_event_delegate.is_match(html),
-        "expected profile snapshot events to flow through shared model subscriptions in the dedicated surface",
+        "expected profile snapshot events to flow through the shared model of the dedicated surface",
     );
     assert!(
-        wizard_event.is_match(html)
-            && wizard_event_delegate.is_match(html)
+        wizard_event_delegate.is_match(html)
             && html.contains("const launchWizardStateModel = createUiStateStore(null);")
             && js_braced_block_after(
                 html,
                 "launchWizardStateModel.subscribe(state => state, state => "
             )
             .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
+            .contains("applyLaunchWizardStateEvent(state);"),
         "expected launch wizard state events to render through the wizard surface unit",
     );
     assert!(
-        wizard_open_error_event.is_match(html)
-            && wizard_open_error_delegate.is_match(html)
+        wizard_open_error_delegate.is_match(html)
             && html.contains("const launchWizardOpenErrorModel = createUiStateStore(null);")
             && wizard_open_error_subscription
-                .contains("if (error) applyLaunchWizardOpenErrorEvent(error);"),
+                .contains("applyLaunchWizardOpenErrorEvent(error);"),
         "expected launch wizard open errors to render through shared state and the wizard surface unit",
     );
 }
@@ -3388,8 +2764,6 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
     let html = frontend_styles_bundle();
 
     let panel_surfaces = [
-        ".surface-branches",
-        ".surface-board",
         ".surface-logs",
         ".surface-knowledge",
         ".surface-mock",
@@ -3398,11 +2772,11 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 
     for (anchor, role) in [
         (
-            ".workspace-window.surface-branches,",
+            ".workspace-window.surface-logs,",
             "workspace-window background",
         ),
-        (".surface-branches .titlebar,", "titlebar background"),
-        (".surface-branches .window-body,", "window-body background"),
+        (".surface-logs .titlebar,", "titlebar background"),
+        (".surface-logs .window-body,", "window-body background"),
     ] {
         let rule_start = html
             .find(anchor)
@@ -3427,26 +2801,15 @@ fn embedded_web_panel_surfaces_share_opaque_window_chrome_and_body() {
 }
 
 /// SPEC-2008 FR-034: shared layout primitives must exist in CSS so panel
-/// surfaces stop reinventing their own toolbar/scroll/split/empty-state
-/// blocks. The four primitives below carry only the shared properties;
+/// surfaces stop reinventing their own scroll/split/empty-state
+/// blocks. The three primitives below carry only the shared properties;
 /// surface-specific deltas (grid template columns, padding) layer on top
 /// through the surface's own class.
 #[test]
 fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
     let html = frontend_styles_bundle();
 
-    let primitives: [(&str, &[&str]); 4] = [
-        (
-            ".workspace-toolbar {",
-            &[
-                "display: flex",
-                "align-items: center",
-                "justify-content: space-between",
-                "gap: 12px",
-                "padding: 10px 12px",
-                "border-bottom: 1px solid",
-            ],
-        ),
+    let primitives: [(&str, &[&str]); 3] = [
         (
             ".workspace-scroll {",
             &["flex: 1", "min-height: 0", "overflow: auto"],
@@ -3459,10 +2822,10 @@ fn embedded_web_workspace_layout_primitives_define_shared_contracts() {
             ".workspace-empty-state {",
             // SPEC-2356 — empty state typography flows through tokens so
             // the surface respects dual-theme text colour and the body
-            // font scale. The numeric pixel value moved into `--type-sm`.
+            // font scale. The numeric pixel value moved into `--type-base`.
             &[
                 "padding: 16px 12px",
-                "font-size: var(--type-sm)",
+                "font-size: var(--type-base)",
                 "color: var(--color-text-muted)",
             ],
         ),
@@ -3514,64 +2877,23 @@ fn embedded_web_profile_root_is_constrained_to_window_body() {
 
 /// SPEC-2008 FR-034: every panel surface must adopt the shared layout
 /// primitives in its rendered HTML so paddings, scrollbars, and splits
-/// stay in lockstep. The toolbar misnomer `.knowledge-toolbar` (which was
-/// reused by Profile/Logs/Board as the generic toolbar block) is
-/// retired in favour of `.workspace-toolbar`. Stacked toolbars (multi-row
-/// content with search and filter chips) opt into the
-/// `.workspace-toolbar.is-stacked` modifier rather than carrying a
-/// surface-specific override.
+/// stay in lockstep. Each screen draws its own controls, so there is no
+/// shared toolbar.
 #[test]
 fn embedded_web_panel_surfaces_compose_with_layout_primitives() {
-    let html = frontend_styles_bundle();
-    // SPEC-3064 Phase 3 (E6): window mounts moved into per-window surface
-    // modules, so the layout-primitive adoption contract checks the full
-    // shipped JS bundle instead of app.js alone.
-    let js = frontend_bundle_source();
-
+    let window = include_str!("../web-react/src/surfaces/IssueWindow.jsx");
     assert!(
-            !js.contains("knowledge-toolbar"),
-            "expected `.knowledge-toolbar` misnomer to be replaced by `.workspace-toolbar` everywhere it was used as a generic toolbar",
-        );
-    assert!(
-        !html.contains(".knowledge-toolbar"),
-        "expected `.knowledge-toolbar` CSS rules to be migrated to `.workspace-toolbar`",
+        window.contains(r#"className="knowledge-split workspace-split "#),
+        "expected the Tasks window to compose the split primitive so split layouts share it",
     );
 
-    // Each panel surface must reference the `.workspace-toolbar` primitive
-    // through its window-mount output. Surface-specific deltas may be
-    // layered alongside (e.g. `.branch-toolbar`).
-    let toolbar_count = js.matches("class=\"workspace-toolbar").count();
-    assert!(
-            toolbar_count >= 6,
-            "expected at least 6 panel surfaces to mount with the `.workspace-toolbar` primitive, found {toolbar_count}",
-        );
-
-    // Stacked modifier replaces the old `.knowledge-toolbar` override.
-    assert!(
-            html.contains(".workspace-toolbar.is-stacked"),
-            "expected the stacked toolbar modifier `.workspace-toolbar.is-stacked` to be defined for multi-row toolbars",
-        );
-
-    let split_adopters = [
-        "knowledge-split workspace-split",
-        "profile-layout workspace-split",
-        "logs-layout workspace-split",
-    ];
-    for needle in split_adopters {
-        assert!(
-                js.contains(needle),
-                "expected window-mount output to compose `{needle}` so split layouts share the primitive",
-            );
-    }
-
-    let scroll_adopters = [
+    let scroll_adopters = [(
+        include_str!("../web-react/src/surfaces/IssueDetail.jsx"),
         "knowledge-detail-scroll workspace-scroll",
-        "board-timeline-scroll board-scroll-surface workspace-scroll",
-        "branch-scroll workspace-scroll",
-    ];
-    for needle in scroll_adopters {
+    )];
+    for (source, needle) in scroll_adopters {
         assert!(
-                js.contains(needle),
+                source.contains(needle),
                 "expected window-mount output to compose `{needle}` so scroll regions share the primitive",
             );
     }
@@ -3611,7 +2933,7 @@ fn embedded_web_modal_frame_primitives_define_shared_contracts() {
                 "max-height: calc(100vh - 48px)",
                 "overflow: auto",
                 "border-radius: var(--radius-lg)",
-                "background: var(--color-surface-elevated)",
+                "background: var(--color-raised)",
                 "border: 1px solid",
             ],
         ),
@@ -3619,7 +2941,9 @@ fn embedded_web_modal_frame_primitives_define_shared_contracts() {
             ".modal-header {",
             &["display: flex", "align-items: flex-start"],
         ),
-        (".modal-body {", &["flex: 1", "min-height: 0"]),
+        // operator-design-system FR-086: the middle keeps its height, so the
+        // buttons never lie on a field.
+        (".modal-body {", &["flex: 1 0 auto"]),
         (
             ".modal-footer {",
             &["display: flex", "justify-content: flex-end"],
@@ -3663,10 +2987,10 @@ fn embedded_web_window_surface_enum_aligns_with_js_preset_surface() {
 
     let pairs: &[(WindowSurface, &str)] = &[
         (WindowSurface::Terminal, "terminal"),
+        // Nothing draws the Board any more; saved Board windows are dropped.
         // Branches and Work redirect to Knowledge in JS. Their enum variants
         // remain for persisted backend compatibility without a separate UI.
         (WindowSurface::Profile, "profile"),
-        (WindowSurface::Board, "board"),
         (WindowSurface::Logs, "logs"),
         (WindowSurface::Knowledge, "knowledge"),
         (WindowSurface::Index, "index"),
@@ -3725,26 +3049,17 @@ fn embedded_web_existing_modals_compose_with_modal_shell_primitive() {
 }
 
 #[test]
-fn embedded_web_project_picker_exposes_github_clone_action_and_modal() {
+fn embedded_web_project_picker_leads_to_the_screen_that_opens_a_project() {
     let html = index_html();
+    let entry = include_str!("../web-react/src/surfaces/ProjectEntry.jsx");
 
     assert!(
-        html.contains("id=\"picker-open-project\"") && html.contains("Open Folder…"),
-        "Project Picker must expose the Open Folder action"
+        entry.contains("id=\"picker-open-project\"") && entry.contains("onClick={onAdd}"),
+        "a page without a project must lead to the screen that opens one"
     );
     assert!(
-        html.contains("id=\"picker-clone-project\"") && html.contains("Clone from GitHub…"),
-        "Project Picker must expose the GitHub clone action next to Open Folder"
-    );
-    assert!(
-        html.contains("id=\"clone-project-modal\"")
-            && html.contains("aria-labelledby=\"clone-project-modal-title\"")
-            && html.contains("id=\"clone-project-modal-title\""),
-        "Clone Project modal must be present in embedded HTML with dialog labels"
-    );
-    assert!(
-        html.contains("data-clone-mode=\"url\"") && html.contains("data-clone-mode=\"search\""),
-        "Clone Project modal must expose URL and Search modes"
+        !html.contains("clone-project-modal") && !entry.contains("Clone from GitHub"),
+        "folders and clones are chosen on that screen only"
     );
 }
 
@@ -3952,12 +3267,8 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
     // Issue #3410 (AC-2): the observation-only Inspection launch mode is
     // removed as a mechanism. No shipped first-party asset may carry the
     // concept — neither the blocking copy nor the execution-intent value.
-    let sources: [(&str, &str); 3] = [
+    let sources: [(&str, &str); 2] = [
         ("frontend bundle", frontend_bundle_source()),
-        (
-            "workspace-resume-picker-modal.js",
-            workspace_resume_picker_js(),
-        ),
         (
             "styles/components.css",
             include_str!("../web/styles/components.css"),
@@ -3984,22 +3295,17 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
 
 #[test]
 fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
-    let picker = workspace_resume_picker_js();
     let wizard = launch_wizard_surface_js();
 
+    let start_methods = include_str!("../web-react/src/surfaces/LaunchWizard.jsx");
     assert!(
-        picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && picker.contains("row.dataset.executionIntent = \"resume\""),
-        "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
-    );
-    assert!(
-        wizard.contains("function launchWizardStartMethodIntent")
-            && wizard.contains("button.dataset.executionIntent = startMethodIntent")
-            && !wizard.contains("History only"),
+        wizard.contains("open_session_picker: \"resume\"")
+            && start_methods.contains("data-execution-intent={method.intent}")
+            && !start_methods.contains("History only"),
         "expected legacy conversation methods in the Launch Wizard to reopen conversations without an observation-only notice",
     );
     assert!(
-        !picker.contains("kind: \"continue_work\"") && !wizard.contains("kind: \"continue_work\""),
+        !wizard.contains("kind: \"continue_work\""),
         "Resume surfaces must never synthesize the producing Continue work request",
     );
 }
@@ -4061,23 +3367,12 @@ fn embedded_web_issue_related_work_resume_is_correlated_and_recoverable() {
                 .next()
         })
         .expect("bounded workspace Resume error case");
-    let picker = error_case
-        .find("workspaceResumePicker.handleError(event)")
-        .expect("picker error handler");
     let exact_settle = regex::Regex::new(
         r"const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*launchPending\.settleAck\(event\)",
     )
     .expect("exact settle regex")
     .captures(error_case)
     .expect("retained exact-settle result");
-    let settle = exact_settle
-        .get(0)
-        .expect("exact settle expression")
-        .start();
-    assert!(
-        picker < settle,
-        "the shipped picker handler must consume the local error before settlement rerenders it",
-    );
     let settled_name = exact_settle.get(1).expect("exact settle binding").as_str();
     let settled_guard = format!("if ({settled_name})");
     let settled_feedback =
@@ -4159,7 +3454,7 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
     );
 
     // The replacement is wired: registered + imported, bell in the header, and
-    // the autonomous fan-out records into the notification center history.
+    // the notices gwt keeps reach the notification center.
     assert!(
         root_js_module_assets()
             .iter()
@@ -4168,8 +3463,8 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
     );
     assert!(
         js.contains("from \"/notification-center.js\"")
-            && js.contains("notificationCenter.mount(document.body)"),
-        "SPEC #3206 v2: app.js must import and mount the notification center on <body>",
+            && js.contains("onNotificationsHost: host => notificationCenter.setHost(host)"),
+        "SPEC #3206: app.js must import the notification center and host its screen",
     );
     assert!(
         module_graph.contains("view.elementId = \"op-notifications-button\"")
@@ -4177,35 +3472,28 @@ fn embedded_web_retires_the_autonomous_notifications_log_region() {
         "SPEC #3206 FR-009 / Issue #7740: the shared header must carry the notification bell",
     );
     assert!(
-        js.contains("case \"issue_monitor_toast\"") && js.contains("kind: \"issue-monitor\""),
-        "SPEC #3206 FR-011: issue_monitor_toast must record into the notification center",
+        js.contains("case \"notice_list\"") && js.contains("kept: { list: noticeList"),
+        "notification-toast-center FR-038: the center shows the notices gwt keeps",
     );
 }
 
 #[test]
-fn embedded_web_issue_monitor_candidate_pool_contract() {
+fn embedded_web_issues_settings_offer_no_launch_candidates() {
+    // Issue #4777 AC-CAND1: the Agents list decides who starts first.
     let surface = settings_surface_js();
-    for contract in [
-        "settings-section",
-        "settings-field",
-        "issue_monitor_profiles_set",
+    for removed in [
+        "issue_monitor_profiles",
         "Add candidate",
         "prefer_for",
-        "agent_member_id",
-        "Only selected members using that tool are tried in order",
-        "tools never switch automatically",
+        "data-settings-candidates",
+        "Usage threshold (%)",
     ] {
-        assert!(
-            surface.contains(contract),
-            "missing pool contract: {contract}"
-        );
+        assert!(!surface.contains(removed), "removed setting: {removed}");
     }
-    assert!(!surface.contains("usage_threshold_percent"));
-    assert!(!surface.contains("Usage threshold (%)"));
     let css = static_asset_text("/styles/components.css");
     let control_styles = js_braced_block_after(css, ":root[data-theme] .settings-input")
         .expect("Settings input styles");
-    assert!(control_styles.contains("var(--color-border)"));
+    assert!(control_styles.contains("var(--color-border-strong)"));
     assert!(control_styles.contains("var(--type-"));
     assert!(!control_styles.contains("rgba("));
     assert!(!control_styles.contains("rgb("));
@@ -4234,25 +3522,17 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
 #[test]
 fn embedded_web_pm_windows_mount_only_the_terminal() {
     let js = app_js();
-    assert!(!js.contains("createPmChat"));
-    assert!(js.contains("function openHomeDecisions("));
-    assert!(js.contains("HUB_DECISIONS_URL_PATH"));
+    assert!(!js.contains("PmChat"));
+    // The project's page has the chat and the decisions as tabs of its own.
+    assert!(js.contains("createProjectChat({"));
+    assert!(js.contains("openDecisions: () => openSurface(\"needs\")"));
 }
 
 #[test]
-fn embedded_web_pm_tasks_uses_the_shared_model_and_operator_tokens() {
-    let pm_chat = root_js_module_source("/pm-chat.js");
-    assert!(pm_chat.contains("requestTasks"));
-    assert!(pm_chat.contains("pm-chat__tasks"));
-    assert!(pm_chat.contains("showTasks"));
-    let styles = styles_components_css();
-    let tasks = styles.split(".pm-chat__tasks").nth(1).expect("Task styles");
-    let block = tasks.split('}').next().unwrap();
-    assert!(block.contains("var(--"));
-    assert!(!block.contains('#'));
-    assert!(!block.contains("rgb("));
-    assert!(!block.contains("rgba("));
-    assert!(!block.contains("position: fixed"));
+fn embedded_web_carries_no_pm_window_view() {
+    assert!(!root_js_module_source("/pm-chat.js").contains("mountIsland"));
+    assert!(!root_js_module_source("/react/islands.js").contains("pm-chat"));
+    assert!(!styles_components_css().contains(".pm-chat"));
 }
 
 /// SPEC #6943 AC-3: the React bundle is self-contained. It must not import
@@ -4267,6 +3547,7 @@ fn embedded_web_react_bundle_is_self_contained() {
     for primitive in [
         "import(",
         "from\"",
+        "from \"",
         "from '",
         "fetch(",
         "XMLHttpRequest",
@@ -4284,4 +3565,57 @@ fn embedded_web_react_bundle_is_self_contained() {
         root_js_module_source("/workspace-state-notice.js").contains("from \"./react/islands.js\""),
         "the notice surface must mount through the embedded same-origin bundle"
     );
+}
+
+/// The page draws a terminal and the server keeps a copy of it for snapshots.
+/// Both have to give every character the same number of columns.
+#[test]
+fn embedded_web_terminal_widths_match_the_server_terminal() {
+    let source = root_js_module_source("/terminal-widths.js");
+    let listed = |name: &str| -> Vec<String> {
+        let table = source
+            .split_once(&format!("const {name} = `"))
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .unwrap_or_else(|| panic!("terminal-widths.js must hold {name}"))
+            .0;
+        table.split_whitespace().map(str::to_string).collect()
+    };
+
+    let mut parser = vt100::Parser::new(1, 8, 0);
+    let mut counted: std::collections::BTreeMap<u16, Vec<(u32, u32)>> = Default::default();
+    for character in ('\0'..=char::MAX).filter(|character| !character.is_control()) {
+        parser.process(b"\r");
+        parser.process(character.encode_utf8(&mut [0; 4]).as_bytes());
+        let ranges = counted
+            .entry(parser.screen().cursor_position().1)
+            .or_default();
+        let codepoint = u32::from(character);
+        match ranges.last_mut() {
+            Some((_, end)) if *end + 1 == codepoint => *end = codepoint,
+            _ => ranges.push((codepoint, codepoint)),
+        }
+    }
+    counted.remove(&1);
+    assert_eq!(
+        counted.keys().copied().collect::<Vec<_>>(),
+        [0, 2],
+        "terminal-widths.js lists characters of these widths"
+    );
+    for (width, name) in [(0, "NO_COLUMN"), (2, "TWO_COLUMNS")] {
+        let expected: Vec<String> = counted[&width]
+            .iter()
+            .map(|(start, end)| {
+                if start == end {
+                    format!("{start:x}")
+                } else {
+                    format!("{start:x}-{end:x}")
+                }
+            })
+            .collect();
+        assert!(
+            listed(name) == expected,
+            "put these into {name} in terminal-widths.js: {}",
+            expected.join(" ")
+        );
+    }
 }

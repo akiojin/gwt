@@ -65,6 +65,7 @@ fn sample_issue_snapshot(number: u64, labels: &[&str]) -> gwt_github::client::Is
             id: gwt_github::client::CommentId(9),
             body: "comment".to_string(),
             updated_at: gwt_github::client::UpdatedAt::new("2026-04-20T00:01:00Z"),
+            origin: None,
         }],
     }
 }
@@ -120,12 +121,12 @@ match args.as_slice() {
         println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\"}}]");
         ExitCode::SUCCESS
     }
-    [run, view, run_id, log_flag] if run == "run" && view == "view" && log_flag == "--log" => {
+    [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {
         println!("run log {run_id}");
         ExitCode::SUCCESS
     }
-    [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews" => {
-        println!("[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]");
+    [api, _, _, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews?per_page=100" => {
+        println!("[[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]]");
         ExitCode::SUCCESS
     }
     [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12" => {
@@ -285,10 +286,10 @@ fn with_fake_gh<T>(test: impl FnOnce(&Path) -> T) -> T {
     let repo_path = temp.path().join("repo");
     fs::create_dir_all(&repo_path).expect("create repo");
     let outcome = {
-        let _path = crate::cli::test_support::ScopedEnvVar::set("PATH", joined_path);
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", joined_path);
         // Issue #3675: mark the fake as installed so the unsandboxed-gh spawn
         // guard lets ProcessKind::Gh spawns through inside this scope.
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&repo_path)))
     };
     assert_eq!(
@@ -342,6 +343,31 @@ fn lazy_issue_client_defers_resolution_until_first_issue_call() {
         Err(gwt_github::client::ApiError::Unauthorized)
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// The trait answers "unsupported" for what a wrapper forgets to forward, and
+/// `gwtd` reaches GitHub only through these wrappers.
+#[test]
+fn cli_clients_forward_the_theme_operations() {
+    fn unsupported(client: &dyn IssueClient) -> Vec<String> {
+        let (theme, issue) = (IssueNumber(1), IssueNumber(2));
+        [
+            client.list_themes().map(drop),
+            client.fetch_issue_placement(theme).map(drop),
+            client.add_sub_issue(theme, issue, false),
+            client.remove_sub_issue(theme, issue),
+            client.list_recent_open_issues().map(drop),
+        ]
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .filter(|error| error.contains("unsupported"))
+        .collect()
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lazy = LazyIssueClient::new_with_factory("akiojin", "gwt", failing_factory(calls));
+    assert!(unsupported(&lazy).is_empty());
+    let fake = FakeIssueClient::new();
+    assert!(unsupported(&ClientRef { inner: &fake }).is_empty());
 }
 
 #[test]
@@ -630,7 +656,7 @@ fn release_policy_checkout_bootstrap_uses_the_existing_host_proof_with_inspectio
     use axum::{http::HeaderMap, routing::post, Json};
     use gwt_core::{
         pm_authorization::{self as authority, OperationIntent},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
     use serde_json::{json, Value};
     use std::sync::atomic::AtomicBool;
@@ -665,7 +691,7 @@ fn release_policy_checkout_bootstrap_uses_the_existing_host_proof_with_inspectio
         session.execution_binding.is_none(),
         "PM inspection is not producing authority"
     );
-    let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session.id);
+    let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
     let prefs = serde_json::from_value(json!({"registration":{
         "session_id":session.id, "agent_id":"codex", "worktree_path":repo.path(),
     }}))
@@ -712,8 +738,8 @@ fn release_policy_checkout_bootstrap_uses_the_existing_host_proof_with_inspectio
         listener.local_addr().unwrap()
     );
     runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _url = ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, bridge);
-    let _token = ScopedEnvVar::set(
+    let _url = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, bridge);
+    let _token = ScopedEnvOverride::set(
         gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
         "release-policy-fixture",
     );
@@ -764,7 +790,7 @@ fn release_policy_checkout_bootstrap_uses_the_existing_host_proof_with_inspectio
         gwt_core::repo_hash::detect_repo_hash(repo.path()).map(|hash| hash.as_str().to_owned());
     session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
     {
-        let _foreign_session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "unregistered-fixture");
+        let _foreign_session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "unregistered-fixture");
         assert!(run(&mut env, &intent.operation, params.clone()).is_err());
     }
     malformed.store(true, Ordering::SeqCst);
@@ -810,7 +836,7 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     use axum::http::{HeaderMap, Method, StatusCode, Uri};
     use gwt_core::{
         pm_authorization::{self as authority, OperationIntent},
-        test_support::{ScopedEnvVar, ScopedGwtHome},
+        test_support::{ScopedEnvOverride, ScopedGwtHome},
     };
     use gwt_github::client::http::{HttpIssueClient, ReqwestTransport};
     use serde_json::{json, Value};
@@ -820,7 +846,7 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().unwrap();
     let _home = ScopedGwtHome::set(home.path());
-    let _session = ScopedEnvVar::set(GWT_SESSION_ID_ENV, "pm-settings-loopback");
+    let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-settings-loopback");
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         assert!(gwt_core::process::hidden_command("git")
@@ -849,21 +875,13 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     )
     .unwrap();
 
-    let checks_before = json!({"strict":true,"checks":[
-        {"context":"Rust","app_id":73},{"context":"Old","app_id":-1}
-    ]});
-    let checks_after = json!({"strict":true,"checks":[
-        {"context":"Rust","app_id":73},{"context":"Frontend","app_id":null}
-    ]});
     let audit_path = authority::audit_path(repo.path());
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = requests.clone();
-    let initial_checks = checks_before.clone();
     let server_audit_path = audit_path.clone();
     let app = axum::Router::new().fallback(
         move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
             let captured = captured.clone();
-            let initial_checks = initial_checks.clone();
             let audit_path = server_audit_path.clone();
             async move {
                 let payload: Value = if body.is_empty() {
@@ -889,29 +907,12 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
                             "pageInfo":{"endCursor":null,"hasNextPage":false}
                         }
                     }}}),
-                    (
-                        "GET",
-                        "/repos/akiojin/gwt/branches/develop/protection/required_status_checks",
-                    ) => initial_checks,
-                    (
-                        "PATCH",
-                        "/repos/akiojin/gwt/branches/develop/protection/required_status_checks",
-                    ) => {
-                        let mut updated = initial_checks;
-                        updated["checks"] = payload["checks"].clone();
-                        for check in updated["checks"].as_array_mut().unwrap() {
-                            if check.get("app_id").is_none() { check["app_id"] = Value::Null; }
-                        }
-                        updated
-                    },
                     ("GET", "/repos/akiojin/gwt/pulls/7") => json!({"number":7,"state":"closed","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("PATCH", "/repos/akiojin/gwt/pulls/7") => json!({"number":7,"state":"open","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("GET", "/repos/akiojin/gwt/pulls/8") => json!({"number":8,"state":"open","merged":false,"base":{"repo":{"full_name":"akiojin/gwt"}}}),
                     ("POST", "/repos/akiojin/gwt/pulls/8/reviews") => json!({"id":29,"state":"COMMENTED","body":"Review notes","pull_request_url":"https://api.github.com/repos/akiojin/gwt/pulls/8"}),
                     ("GET", "/repos/akiojin/gwt/releases/tags/v1") => json!({"id":17,"url":"https://api.github.com/repos/akiojin/gwt/releases/17","tag_name":"v1","target_commitish":"main","draft":false,"body":"Old notes"}),
                     ("PATCH", "/repos/akiojin/gwt/releases/17") => json!({"id":17,"url":"https://api.github.com/repos/akiojin/gwt/releases/17","tag_name":"v1","target_commitish":"main","draft":false,"body":"Corrected notes"}),
-                    ("GET", "/repos/akiojin/gwt") => json!({"id":42,"full_name":"akiojin/gwt","description":"Old","has_discussions":false,"allow_merge_commit":true}),
-                    ("PATCH", "/repos/akiojin/gwt") => json!({"id":42,"full_name":"akiojin/gwt","description":"Updated","has_discussions":true,"allow_merge_commit":true}),
                     _ => Value::Null,
                 };
                 let status = if response.is_null() {
@@ -974,45 +975,60 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     let discussion = OperationIntent {
         operation: "discussion.create".into(),
         params: json!({"title":"Coordination","body":"Board updates",
-            "category":"General","sync_board":true}),
+            "category":"General"}),
     };
     let approval = approve(&discussion);
     let (code, output) = run(&mut env, &discussion, &approval.id).unwrap();
     assert_eq!(code, 0);
     let discussion_result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(
-        discussion_result["before"],
-        json!({"provider":"local","github_discussion":null})
-    );
-    assert_eq!(
-        discussion_result["after"]["board_binding"]["status"],
-        "bound"
-    );
-    let config = gwt_config::ProjectBoardConfig::load_from_work_dir(
-        &gwt_core::paths::gwt_repo_local_work_dir(repo.path()),
-    );
-    let binding = config.github_discussion.unwrap();
-    assert_eq!(
+    assert_eq!(discussion_result["after"]["discussion"]["number"], 17);
+
+    // Issue #8617: repository administration never reaches GitHub from here,
+    // not even with a recorded approval, and leaves that approval unused.
+    let request_count = requests.lock().unwrap().len();
+    for (operation, params) in [
         (
-            binding.owner.as_str(),
-            binding.repo.as_str(),
-            binding.number
+            "repository.required_checks.update",
+            json!({"branch":"develop","add":["Frontend"],"remove":["Old"]}),
         ),
-        ("akiojin", "gwt", 17)
-    );
+        (
+            "repository.required_checks.update",
+            json!({"branch":"develop","add":["Frontend"]}),
+        ),
+        (
+            "repository.branch_protection.update",
+            json!({"branch":"develop","allow_force_pushes":false}),
+        ),
+        (
+            "repository.settings.set",
+            json!({"description":"Updated","has_discussions":true}),
+        ),
+        ("repository.settings.set", json!({"description":"Updated"})),
+    ] {
+        let intent = OperationIntent {
+            operation: operation.into(),
+            params,
+        };
+        let approval = approve(&intent);
+        let refused = run(&mut env, &intent, &approval.id)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("refused") && refused.contains("The owner"),
+            "{refused}"
+        );
+        assert!(
+            !authority::approvals(repo.path())
+                .unwrap()
+                .iter()
+                .find(|entry| entry.id == approval.id)
+                .unwrap()
+                .consumed
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), request_count);
 
-    let checks = OperationIntent {
-        operation: "repository.required_checks.update".into(),
-        params: json!({"branch":"develop","add":["Frontend"],"remove":["Old"]}),
-    };
-    let approval = approve(&checks);
-    let (code, output) = run(&mut env, &checks, &approval.id).unwrap();
-    assert_eq!(code, 0);
-    let checks_result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(checks_result["before"], checks_before);
-    assert_eq!(checks_result["after"], checks_after);
-
-    let mut results = vec![discussion_result, checks_result];
+    let mut results = vec![discussion_result];
     for (operation, params, changed_key, expected) in [
         ("pr.reopen", json!({"number":7}), "state", json!("open")),
         (
@@ -1026,12 +1042,6 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
             json!({"tag":"v1","body":"Corrected notes"}),
             "body",
             json!("Corrected notes"),
-        ),
-        (
-            "repository.settings.set",
-            json!({"description":"Updated","has_discussions":true}),
-            "description",
-            json!("Updated"),
         ),
     ] {
         let intent = OperationIntent {
@@ -1109,22 +1119,12 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         vec![
             ("POST", "/graphql"),
             ("POST", "/graphql"),
-            (
-                "GET",
-                "/repos/akiojin/gwt/branches/develop/protection/required_status_checks"
-            ),
-            (
-                "PATCH",
-                "/repos/akiojin/gwt/branches/develop/protection/required_status_checks"
-            ),
             ("GET", "/repos/akiojin/gwt/pulls/7"),
             ("PATCH", "/repos/akiojin/gwt/pulls/7"),
             ("GET", "/repos/akiojin/gwt/pulls/8"),
             ("POST", "/repos/akiojin/gwt/pulls/8/reviews"),
             ("GET", "/repos/akiojin/gwt/releases/tags/v1"),
             ("PATCH", "/repos/akiojin/gwt/releases/17"),
-            ("GET", "/repos/akiojin/gwt"),
-            ("PATCH", "/repos/akiojin/gwt"),
         ]
     );
     assert_eq!(
@@ -1135,27 +1135,17 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
         requests[1].3["variables"],
         json!({"repositoryId":"R_gwt","categoryId":"C_general","title":"Coordination","body":"Board updates"})
     );
+    assert_eq!(requests[3].3, json!({"state":"open"}));
     assert_eq!(
-        requests[3].3,
-        json!({"checks":[{"context":"Rust","app_id":73},{"context":"Frontend"}]})
-    );
-    assert_eq!(requests[5].3, json!({"state":"open"}));
-    assert_eq!(
-        requests[7].3,
+        requests[5].3,
         json!({"event":"COMMENT","body":"Review notes"})
     );
-    assert_eq!(requests[9].3, json!({"body":"Corrected notes"}));
-    assert_eq!(
-        requests[11].3,
-        json!({"description":"Updated","has_discussions":true})
-    );
+    assert_eq!(requests[7].3, json!({"body":"Corrected notes"}));
     for (index, operation) in [
         (1, "discussion.create"),
-        (3, "repository.required_checks.update"),
-        (5, "pr.reopen"),
-        (7, "pr.review.submit"),
-        (9, "release.metadata.set"),
-        (11, "repository.settings.set"),
+        (3, "pr.reopen"),
+        (5, "pr.review.submit"),
+        (7, "release.metadata.set"),
     ] {
         assert_eq!(
             requests[index].4["event"], "authorized",
@@ -1202,16 +1192,19 @@ fn owner_runtime_override_requires_complete_explicit_loopback_environment() {
         "GWT_OWNER_GITHUB_GRAPHQL_URL",
         "GWT_OWNER_GITHUB_TOKEN",
     ];
-    for key in KEYS {
-        env::remove_var(key);
-    }
-    env::set_var("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
-    env::set_var("GWT_OWNER_GITHUB_REST_BASE", "http://127.0.0.1:43123");
-    env::set_var(
+    let _cleared = KEYS.map(gwt_core::test_support::ScopedEnvOverride::unset);
+    let _mode =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_OWNER_GITHUB_TEST_MODE", "loopback-v1");
+    let _rest = gwt_core::test_support::ScopedEnvOverride::set(
+        "GWT_OWNER_GITHUB_REST_BASE",
+        "http://127.0.0.1:43123",
+    );
+    let _graphql = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_OWNER_GITHUB_GRAPHQL_URL",
         "http://localhost:43123/graphql",
     );
-    env::set_var("GWT_OWNER_GITHUB_TOKEN", "test-token");
+    let _token =
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_OWNER_GITHUB_TOKEN", "test-token");
     let deadline = ResolutionDeadline::new(Duration::from_secs(1), Duration::from_secs(5));
 
     let loopback = gwt_github::client::http::HttpIssueClient::from_owner_environment_with_deadline(
@@ -1219,7 +1212,10 @@ fn owner_runtime_override_requires_complete_explicit_loopback_environment() {
     );
     assert!(loopback.is_ok());
 
-    env::set_var("GWT_OWNER_GITHUB_REST_BASE", "https://example.com");
+    let _remote_rest = gwt_core::test_support::ScopedEnvOverride::set(
+        "GWT_OWNER_GITHUB_REST_BASE",
+        "https://example.com",
+    );
     let remote = gwt_github::client::http::HttpIssueClient::from_owner_environment_with_deadline(
         "akiojin", "gwt", &deadline,
     );
@@ -1227,9 +1223,6 @@ fn owner_runtime_override_requires_complete_explicit_loopback_environment() {
         remote,
         Err(gwt_github::client::ApiError::TestOverrideRejected { .. })
     ));
-    for key in KEYS {
-        env::remove_var(key);
-    }
 }
 
 #[test]
@@ -1484,7 +1477,7 @@ fn dispatch_json_envelope_hook_health_returns_managed_health_json() {
     ));
     write_executable_fixture(&stable_hook_bin, "test binary");
     let _hook_bin =
-        crate::cli::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
     gwt_skills::generate_settings_local(temp.path()).expect("claude hooks");
     gwt_skills::generate_codex_hooks(temp.path()).expect("codex hooks");
     let runtime_path = temp.path().join("runtime-state.json");
@@ -1543,9 +1536,9 @@ fn dispatch_json_envelope_hook_health_returns_managed_health_json() {
     let before: Vec<_> = paths.iter().map(|path| fs::read(path).unwrap()).collect();
     let runtime_bin = temp.path().join("runtime-gwtd");
     let _runtime_bin =
-        crate::cli::test_support::ScopedEnvVar::set("GWT_BIN_PATH", runtime_bin.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_BIN_PATH", runtime_bin.as_os_str());
     let opt_in_profile = temp.path().join("opt-in-profile.jsonl");
-    let _profile = crate::cli::test_support::ScopedEnvVar::set(
+    let _profile = gwt_core::test_support::ScopedEnvOverride::set(
         "GWT_HOOK_PROFILE_PATH",
         opt_in_profile.as_os_str(),
     );
@@ -1640,7 +1633,7 @@ fn hook_doctor_managed_browser_fails_closed_without_current_source() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::tempdir().unwrap();
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join(".gwt"));
-    let _session = crate::cli::test_support::ScopedEnvVar::unset("GWT_SESSION_ID");
+    let _session = gwt_core::test_support::ScopedEnvOverride::unset("GWT_SESSION_ID");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     env.stdin = serde_json::json!({"schema_version":1, "operation":"hook.doctor", "params":{"purpose":"managed_browser"}}).to_string();
     assert_eq!(dispatch(&mut env, &["gwtd".to_string()]), 0);
@@ -1658,16 +1651,16 @@ fn hook_doctor_reports_codex_trust_command_mismatch_without_registering_it() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::tempdir().expect("tempdir");
-    let _runtime = crate::cli::test_support::ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
+    let _runtime = gwt_core::test_support::ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
     let codex_home = temp.path().join("codex-home");
     let _codex_home =
-        crate::cli::test_support::ScopedEnvVar::set("CODEX_HOME", codex_home.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", codex_home.as_os_str());
     let stable_hook_bin = temp
         .path()
         .join(format!("stable-gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_fixture(&stable_hook_bin, "test binary");
     let _hook_bin =
-        crate::cli::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
     gwt_skills::generate_codex_hooks(temp.path()).unwrap();
     let hooks_path = temp.path().join(".codex/hooks.json");
     let mut hooks: serde_json::Value =
@@ -1797,7 +1790,7 @@ fn hook_doctor_keeps_unmaterialized_worktree_inactive_with_shared_hooks() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _hook_bin = gwt_skills::settings_local::ScopedHookBin::set("gwtd");
     let temp = tempfile::tempdir().unwrap();
-    let _runtime = crate::cli::test_support::ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
+    let _runtime = gwt_core::test_support::ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
     let repo = temp.path().join("project");
     let gitdir = repo.join("project.git/worktrees/linked");
     let worktree = repo.join("work/linked");
@@ -1810,7 +1803,7 @@ fn hook_doctor_keeps_unmaterialized_worktree_inactive_with_shared_hooks() {
     .unwrap();
     let codex_home = temp.path().join("codex-home");
     let _codex_home =
-        crate::cli::test_support::ScopedEnvVar::set("CODEX_HOME", codex_home.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", codex_home.as_os_str());
     gwt_skills::generate_codex_hooks_for_mode(
         &worktree,
         gwt_skills::CodexHookDiscoveryMode::WorkspaceHome,
@@ -1947,17 +1940,17 @@ fn dispatch_json_envelope_hook_doctor_can_repair_missing_managed_configs() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _runtime_path =
-        crate::cli::test_support::ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
     let temp = tempfile::tempdir().expect("tempdir");
     let codex_home = temp.path().join("codex-home");
     let _codex_home =
-        crate::cli::test_support::ScopedEnvVar::set("CODEX_HOME", codex_home.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", codex_home.as_os_str());
     let stable_hook_bin = temp
         .path()
         .join(format!("stable-gwtd{}", std::env::consts::EXE_SUFFIX));
     write_executable_fixture(&stable_hook_bin, "test binary");
     let _hook_bin =
-        crate::cli::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
+        gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", stable_hook_bin.as_os_str());
     fs::create_dir_all(temp.path().join(".codex")).expect("codex dir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     env.stdin = serde_json::json!({
@@ -2037,12 +2030,12 @@ fn hook_doctor_repair_does_not_persist_path_local_build_binary() {
             .chain(std::env::split_paths(&old_path)),
     )
     .expect("PATH");
-    let _path = crate::cli::test_support::ScopedEnvVar::set("PATH", joined);
+    let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", joined);
     assert_eq!(
-        which::which("gwtd").expect("PATH-local gwtd candidate"),
+        crate::cli::gwtd_resolver::hook_binary_on_path("gwtd").expect("PATH-local gwtd candidate"),
         local_bin
     );
-    let _hook_bin = crate::cli::test_support::ScopedEnvVar::set("GWT_HOOK_BIN", "");
+    let _hook_bin = gwt_core::test_support::ScopedEnvOverride::set("GWT_HOOK_BIN", "");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     env.stdin = serde_json::json!({
         "schema_version": 1,
@@ -2222,7 +2215,7 @@ fn dispatch_json_envelope_pr_create_uses_body_param() {
     let _lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let temp = tempfile::tempdir().expect("tempdir");
     for args in [
         vec!["init", "-q"],
@@ -2302,7 +2295,7 @@ fn issue_3693_recorded_argv(path: &Path) -> Vec<String> {
 fn issue_4323_pr_view_names_a_confirmed_issue_and_preserves_other_failures() {
     crate::cli::test_support::with_fake_gh("issue-4323", |repo_path| {
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo_path.join("home"));
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let mut env = DefaultCliEnv::new("akiojin", "gwt", repo_path.to_path_buf());
 
         let error = env.fetch_pr(4323).unwrap_err().to_string();
@@ -2329,9 +2322,10 @@ fn issue_4323_pr_view_names_a_confirmed_issue_and_preserves_other_failures() {
 fn issue_4323_successful_pr_view_does_not_probe_the_issue_endpoint() {
     crate::cli::test_support::with_fake_gh("issue-4323", |repo_path| {
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo_path.join("home"));
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let log_path = repo_path.join("gh-argv");
-        let _log = crate::cli::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
+        let _log =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
         let mut env = DefaultCliEnv::new("akiojin", "gwt", repo_path.to_path_buf());
 
         assert_eq!(env.fetch_pr(12).unwrap().number, 12);
@@ -2345,12 +2339,14 @@ fn issue_4323_successful_pr_view_does_not_probe_the_issue_endpoint() {
 fn issue_3693_base_only_edit_reaches_rest_patch_through_default_env() {
     crate::cli::test_support::with_fake_gh("issue-3693-success", |repo_path| {
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo_path.join("home"));
-        let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let log_path = repo_path.join("gh-argv");
         fs::write(&log_path, "").expect("initialize argument log");
-        let _log = crate::cli::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
-        let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+        let _log =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
+        let state_path =
+            gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
         fs::write(&state_path, "main").expect("seed the mistakenly selected base");
         let command =
             crate::cli::parse_pr_args(&["edit", "12", "--base", "develop"].map(str::to_string))
@@ -2393,13 +2389,15 @@ fn issue_3693_base_only_edit_reaches_rest_patch_through_default_env() {
 fn issue_3693_close_records_optional_comment_before_rest_close_without_deleting_branch() {
     crate::cli::test_support::with_fake_gh("issue-3693-success", |repo_path| {
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo_path.join("home"));
-        let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let log_path = repo_path.join("gh-argv");
-        let _log = crate::cli::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
+        let _log =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
         for comment in [None, Some("Wrong base=main.\nRecreate against develop.")] {
             fs::write(&log_path, "").expect("initialize argument log");
-            let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+            let state_path =
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
             fs::write(state_path, "open").expect("reset PR state");
             let mut args = vec!["close".to_string(), "12".to_string()];
             if let Some(comment) = comment {
@@ -2458,10 +2456,11 @@ fn issue_3693_close_records_optional_comment_before_rest_close_without_deleting_
 fn issue_3693_recovery_transport_failures_propagate_without_later_mutations() {
     crate::cli::test_support::with_fake_gh("issue-3693-success", |repo_path| {
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo_path.join("home"));
-        let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
-        let _sandbox = crate::cli::test_support::ScopedEnvVar::set("GWT_TEST_GH_SANDBOX", "1");
+        let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
         let log_path = repo_path.join("gh-argv");
-        let _log = crate::cli::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
+        let _log =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log_path);
         for (mode, args, expected_error) in [
             (
                 "issue-3693-edit-failure",
@@ -2480,9 +2479,10 @@ fn issue_3693_recovery_transport_failures_propagate_without_later_mutations() {
             ),
         ] {
             fs::write(&log_path, "").expect("initialize argument log");
-            let state_path = env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
+            let state_path =
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").expect("fake PR state path");
             fs::write(&state_path, "main").expect("seed the mistakenly selected base");
-            let _mode = crate::cli::test_support::ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
+            let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
             let args: Vec<String> = args.into_iter().map(str::to_string).collect();
             let command = crate::cli::parse_pr_args(&args).expect("parse recovery operation");
             let mut env = issue_3693_transport_env(repo_path);
@@ -2540,8 +2540,10 @@ fn default_cli_env_routes_gh_backed_methods_and_internal_dispatch() {
 
         {
             let log = repo_path.join("completion-pr-argv");
-            let _ambient = gwt_core::test_support::ScopedEnvVar::set("GH_REPO", "other/unrelated");
-            let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log);
+            let _ambient =
+                gwt_core::test_support::ScopedEnvOverride::set("GH_REPO", "other/unrelated");
+            let _log =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log);
             let snapshot = env.fetch_completion_pr(12).expect("completion snapshot");
             assert_eq!(snapshot.inventory.number, 12);
             let argv = fs::read_to_string(log).unwrap();
@@ -2657,7 +2659,8 @@ fn default_cli_env_routes_gh_backed_methods_and_internal_dispatch() {
 
         {
             let log = repo_path.join("refused-rerun-argv");
-            let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log);
+            let _log =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log);
             for target in [
                 crate::cli::ActionsRerunTarget::Run {
                     run_id: 92,
@@ -2697,7 +2700,8 @@ fn default_cli_env_routes_gh_backed_methods_and_internal_dispatch() {
         );
         {
             let log = repo_path.join("ordinary-job-rerun-argv");
-            let _log = gwt_core::test_support::ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &log);
+            let _log =
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &log);
             assert!(other
                 .rerun_actions(crate::cli::ActionsRerunTarget::Job { job_id: 91 })
                 .is_ok());
@@ -2734,7 +2738,7 @@ fn default_cli_env_routes_gh_backed_methods_and_internal_dispatch() {
 #[test]
 fn client_ref_forwards_issue_client_methods_to_the_underlying_fake_client() {
     let client = FakeIssueClient::new();
-    client.seed(sample_issue_snapshot(7, &["gwt-spec", "phase/in-progress"]));
+    client.seed(sample_issue_snapshot(7, &[]));
     let client_ref = ClientRef { inner: &client };
 
     assert!(matches!(
@@ -2742,7 +2746,10 @@ fn client_ref_forwards_issue_client_methods_to_the_underlying_fake_client() {
         gwt_github::client::FetchResult::Updated(_)
     ));
     client_ref
-        .patch_body(IssueNumber(7), "Updated body")
+        .patch_body(
+            IssueNumber(7),
+            "<!-- gwt-spec id=7 version=1 -->\nUpdated body",
+        )
         .expect("patch body");
     client_ref
         .patch_title(IssueNumber(7), "Updated title")
@@ -2805,7 +2812,7 @@ fn dispatch_does_not_escalate_a_pm_pane_governance_refusal() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let home = tempfile::tempdir().expect("home");
     let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&home.path().join("repo"));
@@ -2828,7 +2835,7 @@ fn dispatch_escalates_a_governance_refusal_to_the_board() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     env.stdin = r#"{"schema_version":1,"operation":"execution.adopt","params":{"reason":"crash recovery"}}"#
@@ -2872,7 +2879,7 @@ fn dispatch_does_not_escalate_an_ordinary_operation_failure() {
     let _env_lock = crate::env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _session = crate::cli::test_support::ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session = gwt_core::test_support::ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     env.stdin =
@@ -2964,4 +2971,90 @@ fn program_name_falls_back_to_gwt_for_unusable_args() {
     assert_eq!(program_name(&[]), "gwt");
     assert_eq!(program_name(&[String::new()]), "gwt");
     assert_eq!(program_name(&["/".to_string()]), "gwt");
+}
+
+/// Issue #5909: an operation that names another project talks to that
+/// project's GitHub repository, never to the caller's.
+#[test]
+fn a_named_project_owns_the_github_part_of_the_operation() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let repository = |remote: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init"]);
+        if let Some(remote) = remote {
+            git(&["remote", "add", "origin", remote]);
+        }
+        dir
+    };
+    let caller = repository(Some("https://github.com/example/caller.git"));
+    let other = repository(Some("https://github.com/example/other.git"));
+    let local_only = repository(None);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let factory: Arc<IssueClientFactory> = Arc::new(move |owner, repo| {
+        seen.lock().unwrap().push(format!("{owner}/{repo}"));
+        Err(gwt_github::client::ApiError::Network("fixture".into()))
+    });
+    let named = |project: &std::path::Path| {
+        DefaultCliEnv::new_with_client_factory(
+            "example",
+            "caller",
+            caller.path().to_path_buf(),
+            factory.clone(),
+        )
+        .for_named_project_with_factory(project, factory.clone())
+    };
+    let ask = |env: &DefaultCliEnv| {
+        let error = env.client().list_recent_open_issues().unwrap_err();
+        (
+            std::mem::take(&mut *asked.lock().unwrap()),
+            error.to_string(),
+        )
+    };
+    let subdirectory = caller.path().join("docs");
+    fs::create_dir_all(&subdirectory).unwrap();
+
+    for own in [
+        caller.path(),
+        subdirectory.as_path(),
+        std::path::Path::new("docs"),
+    ] {
+        let env = named(own);
+        assert_eq!(ask(&env).0, ["example/caller"], "{}", own.display());
+        assert_eq!(
+            env.cache_root(),
+            crate::issue_cache::issue_cache_root_for_repo_path(caller.path()).unwrap()
+        );
+    }
+
+    let env = named(other.path());
+    assert_eq!(ask(&env).0, ["example/other"]);
+    assert_eq!(
+        env.client_repository(),
+        Some(("example".into(), "other".into()))
+    );
+    assert_eq!(
+        env.cache_root(),
+        crate::issue_cache::issue_cache_root_for_repo_path(other.path()).unwrap()
+    );
+    assert_eq!(env.repo_path(), caller.path(), "the caller does not move");
+
+    // No repository to talk to is an error, not a reason to use the caller's.
+    for unusable in [local_only.path(), &caller.path().join("missing/project")] {
+        let env = named(unusable);
+        let (asked, error) = ask(&env);
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(error.contains("no usable GitHub repository"), "{error}");
+        assert_eq!(env.client_repository(), None);
+    }
 }

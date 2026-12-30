@@ -17,10 +17,31 @@ const REQUIREMENTS_SOURCE: &str = include_str!("../runtime/project_index_require
 const INDEX_PATH_POLICY_FILE: &str = "index_path_policy.json";
 const REQUIREMENTS_FILE: &str = "project_index_requirements.txt";
 const RUNTIME_MANIFEST_FILE: &str = "project_index_runtime_manifest.json";
+/// Exists from the start of an install until it succeeded, and holds why the
+/// last try failed.
+const INSTALL_MARKER_FILE: &str = "search_tools_installing";
+const DOWNLOADS_DIR: &str = "search_tools_downloads";
+/// Free space an install needs to start: what it took on the computer that
+/// was measured (Linux: 6.4 GB of tools and 3.2 GB of downloads), rounded up.
+/// Elsewhere there are no GPU libraries for other computers in it.
+const INSTALL_FREE_BYTES: u64 = if cfg!(target_os = "linux") {
+    12_000_000_000
+} else {
+    5_000_000_000
+};
 const VERSIONED_RUNNER_DIR: &str = "runners";
 const VERSIONED_VENV_DIR: &str = "venvs";
+/// Reports the version, then the executable that is really running.
 const PYTHON_VERSION_SNIPPET: &str =
-    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')";
+    "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}'); print(sys.executable)";
+/// Python minors that `project_index_requirements.txt` can be installed on.
+///
+/// Issue #8954: the newest interpreter on PATH may have no onnxruntime wheel
+/// yet, and a venv made with it can never become usable. Raise the upper bound
+/// only after every pinned requirement resolves on that Python version.
+const SUPPORTED_PYTHON_MINORS: std::ops::RangeInclusive<u32> = 10..=14;
+/// What the search needs, as a person reads it.
+pub const SUPPORTED_PYTHON_VERSIONS: &str = "Python 3.10 to 3.14";
 const PROJECT_INDEX_RUNTIME_ERROR_PREFIX: &str = "[gwt-project-index-runtime]";
 const PROJECT_INDEX_PYTHON_INSTALL_REQUIRED_PREFIX: &str = "[gwt-project-index-python-install]";
 
@@ -68,6 +89,30 @@ pub fn ensure_project_index_runtime() -> Result<ProjectIndexRuntimeReport> {
 /// `~/.gwt/runtime/chroma_index_runner.py`. Newer code executes this versioned
 /// copy after `ensure_project_index_runtime`, so concurrent older processes
 /// cannot downgrade the runner underneath an in-flight search.
+/// The tools that search needs are not in place on this computer yet. The
+/// first install is large and takes minutes, so a screen says so meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MissingSearchTools {
+    /// Why the last try failed; `None` before it and while one runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+pub fn missing_search_tools() -> Option<MissingSearchTools> {
+    missing_search_tools_in(&crate::paths::gwt_home())
+}
+
+fn missing_search_tools_in(gwt_home: &Path) -> Option<MissingSearchTools> {
+    let marker = crate::paths::gwt_runtime_dir_from(gwt_home).join(INSTALL_MARKER_FILE);
+    let told = std::fs::read_to_string(marker).ok();
+    if told.is_none() && venv_python_path(&project_index_venv_dir_from(gwt_home)).exists() {
+        return None;
+    }
+    Some(MissingSearchTools {
+        failure: told.filter(|reason| !reason.is_empty()),
+    })
+}
+
 pub fn project_index_runner_path() -> PathBuf {
     project_index_runner_path_from(&crate::paths::gwt_home())
 }
@@ -92,6 +137,8 @@ trait RuntimeProvisioner {
     fn find_python(&self) -> Result<BootstrapPython>;
     fn create_venv(&self, python: &BootstrapPython, venv_dir: &Path) -> Result<()>;
     fn install_requirements(&self, venv_python: &Path, requirements: &Path) -> Result<()>;
+    /// `None` when the free space is not known.
+    fn free_bytes(&self, dir: &Path) -> Option<u64>;
     fn probe_chromadb(&self, venv_python: &Path) -> Result<()>;
     fn probe_runner(&self, venv_python: &Path, runner_script: &Path) -> Result<()>;
 }
@@ -114,6 +161,9 @@ impl RuntimeProvisioner for RealProvisioner {
     }
 
     fn install_requirements(&self, venv_python: &Path, requirements: &Path) -> Result<()> {
+        // The downloads are as large as half of what they install. They stay
+        // for another try after a failure, and go once the tools are in.
+        let downloads = requirements.with_file_name(DOWNLOADS_DIR);
         run_checked(
             venv_python,
             &[
@@ -121,11 +171,19 @@ impl RuntimeProvisioner for RealProvisioner {
                 OsString::from("pip"),
                 OsString::from("install"),
                 OsString::from("--disable-pip-version-check"),
+                OsString::from("--cache-dir"),
+                downloads.as_os_str().to_os_string(),
                 OsString::from("-r"),
                 requirements.as_os_str().to_os_string(),
             ],
             "pip install -r",
-        )
+        )?;
+        let _ = std::fs::remove_dir_all(&downloads);
+        Ok(())
+    }
+
+    fn free_bytes(&self, dir: &Path) -> Option<u64> {
+        fs2::available_space(dir).ok()
     }
 
     fn probe_chromadb(&self, venv_python: &Path) -> Result<()> {
@@ -180,9 +238,72 @@ fn ensure_project_index_runtime_with(
         &runtime_manifest_contents(&report),
     )?;
 
-    let mut venv_python = venv_python_path(&venv_dir);
-    let mut needs_install = report.requirements_updated;
+    let venv_python = venv_python_path(&venv_dir);
 
+    // Phase 70 FR-393 (Issue #3264): successful probes are cached for 24h
+    // keyed by runner hash / requirements hash / venv python identity, so
+    // every status / bootstrap / search stops paying two cold Python starts.
+    let probe_cache = runtime_dir.join(PROBE_CACHE_FILE);
+    if !report.requirements_updated && probe_cache_is_valid(&probe_cache, &report, &venv_python) {
+        report.runner_smoke_tested = true;
+        return Ok(report);
+    }
+    // Cross-process single-flight: hold the kernel probe lock while creating,
+    // installing, probing, and rebuilding, so that no other process finds a
+    // half-made venv and deletes it. Revalidate the cache after acquiring it —
+    // another process may have finished the same work while we waited.
+    let _probe_lock = acquire_probe_lock(&runtime_dir)?;
+    if probe_cache_is_valid(&probe_cache, &report, &venv_python) {
+        report.runner_smoke_tested = true;
+        return Ok(report);
+    }
+    let _ = std::fs::remove_file(&probe_cache);
+    if missing_search_tools_in(gwt_home).is_some() {
+        std::fs::write(runtime_dir.join(INSTALL_MARKER_FILE), "")?;
+    }
+    let provisioned = provision_search_tools(
+        gwt_home,
+        provisioner,
+        &runtime_dir,
+        &requirements_path,
+        &runner_path,
+        &mut report,
+    );
+    if let Err(error) = &provisioned {
+        if missing_search_tools_in(gwt_home).is_some() {
+            let reason = short_reason(&project_index_runtime_error_text(error));
+            let _ = std::fs::write(runtime_dir.join(INSTALL_MARKER_FILE), reason);
+        }
+    }
+    let venv_python = provisioned?;
+    report.runner_smoke_tested = true;
+    write_probe_cache(&probe_cache, &report, &venv_python);
+
+    Ok(report)
+}
+
+/// Make the tools whole: create, install, probe, and rebuild once what does
+/// not answer. The caller holds the probe lock.
+fn provision_search_tools(
+    gwt_home: &Path,
+    provisioner: &impl RuntimeProvisioner,
+    runtime_dir: &Path,
+    requirements_path: &Path,
+    runner_path: &Path,
+    report: &mut ProjectIndexRuntimeReport,
+) -> Result<PathBuf> {
+    let venv_dir = project_index_venv_dir_from(gwt_home);
+    let mut venv_python = venv_python_path(&venv_dir);
+    // An install that was cut off left its marker, and tools that are not whole.
+    let marker = runtime_dir.join(INSTALL_MARKER_FILE);
+    let mut needs_install = report.requirements_updated || marker.exists();
+    let install = |venv_python: &Path| -> Result<()> {
+        std::fs::write(&marker, "")?;
+        ensure_install_space(provisioner.free_bytes(runtime_dir))?;
+        provisioner.install_requirements(venv_python, requirements_path)?;
+        std::fs::remove_file(&marker)?;
+        Ok(())
+    };
     if !venv_python.exists() {
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
@@ -190,44 +311,22 @@ fn ensure_project_index_runtime_with(
         needs_install = true;
         venv_python = venv_python_path(&venv_dir);
     }
-
     if needs_install {
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.dependencies_installed = true;
     }
 
-    // Phase 70 FR-393 (Issue #3264): successful probes are cached for 24h
-    // keyed by runner hash / requirements hash / venv python identity, so
-    // every status / bootstrap / search stops paying two cold Python starts.
-    let probe_cache = runtime_dir.join(PROBE_CACHE_FILE);
-    if !report.venv_created
-        && !report.dependencies_installed
-        && probe_cache_is_valid(&probe_cache, &report, &venv_python)
-    {
-        report.runner_smoke_tested = true;
-        return Ok(report);
-    }
-    // Cross-process probe single-flight: hold the kernel probe lock while
-    // probing / rebuilding, and revalidate the cache after acquiring it —
-    // another process may have finished the same probe while we waited.
-    let _probe_lock = acquire_probe_lock(&runtime_dir)?;
-    if !report.venv_created
-        && !report.dependencies_installed
-        && probe_cache_is_valid(&probe_cache, &report, &venv_python)
-    {
-        report.runner_smoke_tested = true;
-        return Ok(report);
-    }
-    let _ = std::fs::remove_file(&probe_cache);
-
     if let Err(first_probe_error) = provisioner.probe_chromadb(&venv_python) {
+        if probe_ran_out_of_time(&first_probe_error) {
+            return Err(first_probe_error);
+        }
         if venv_dir.exists() {
             remove_runtime_dir_for_rebuild(&venv_dir)?;
         }
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
         venv_python = venv_python_path(&venv_dir);
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.venv_rebuilt = true;
         report.dependencies_installed = true;
         provisioner
@@ -235,30 +334,55 @@ fn ensure_project_index_runtime_with(
             .map_err(|_| first_probe_error)?;
     }
 
-    if let Err(first_probe_error) = provisioner.probe_runner(&venv_python, &runner_path) {
+    if let Err(first_probe_error) = provisioner.probe_runner(&venv_python, runner_path) {
+        if probe_ran_out_of_time(&first_probe_error) {
+            return Err(first_probe_error);
+        }
         if venv_dir.exists() {
             remove_runtime_dir_for_rebuild(&venv_dir)?;
         }
         let python = provisioner.find_python()?;
         provisioner.create_venv(&python, &venv_dir)?;
         venv_python = venv_python_path(&venv_dir);
-        provisioner.install_requirements(&venv_python, &requirements_path)?;
+        install(&venv_python)?;
         report.venv_rebuilt = true;
         report.dependencies_installed = true;
         if provisioner.probe_chromadb(&venv_python).is_err() {
             return Err(first_probe_error);
         }
-        if provisioner
-            .probe_runner(&venv_python, &runner_path)
-            .is_err()
-        {
+        if provisioner.probe_runner(&venv_python, runner_path).is_err() {
             return Err(first_probe_error);
         }
     }
-    report.runner_smoke_tested = true;
-    write_probe_cache(&probe_cache, &report, &venv_python);
+    Ok(venv_python)
+}
 
-    Ok(report)
+/// An expired caller deadline says nothing about the venv, which other
+/// processes may be using, so it must never trigger a rebuild.
+/// An installer repeats everything it did; what went wrong is its last line.
+fn short_reason(text: &str) -> String {
+    const LONGEST: usize = 400;
+    let text = text.trim();
+    if text.chars().count() <= LONGEST {
+        return text.to_string();
+    }
+    let last = text.lines().rev().find(|line| !line.trim().is_empty());
+    last.unwrap_or(text).trim().chars().take(LONGEST).collect()
+}
+
+fn ensure_install_space(free: Option<u64>) -> Result<()> {
+    match free {
+        Some(free) if free < INSTALL_FREE_BYTES => Err(GwtError::Other(format!(
+            "The search tools need {} GB of free disk space to install, and {:.1} GB is free. Free some space; gwt tries again by itself.",
+            INSTALL_FREE_BYTES / 1_000_000_000,
+            free as f64 / 1_000_000_000.0,
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn probe_ran_out_of_time(error: &GwtError) -> bool {
+    matches!(error, GwtError::Io(error) if crate::operation_deadline::is_deadline_expired(error))
 }
 
 const PROBE_CACHE_FILE: &str = "probe_cache.json";
@@ -575,7 +699,33 @@ fn parse_python_version(version_str: &str) -> std::result::Result<(u32, u32), St
 }
 
 fn supported_project_index_python_version(major: u32, minor: u32) -> bool {
-    major == 3 && minor >= 10
+    major == 3 && SUPPORTED_PYTHON_MINORS.contains(&minor)
+}
+
+/// Read the probe output: the version, and the interpreter that printed it.
+///
+/// A launcher or version-manager shim may be a script, but the interpreter
+/// behind it is a program. A script there means that something replaced it.
+fn parse_python_probe(stdout: &str) -> std::result::Result<(u32, u32, String), String> {
+    let mut lines = stdout.lines().map(str::trim);
+    let version = lines.next().unwrap_or_default().to_string();
+    let (major, minor) = parse_python_version(&version)?;
+    let executable = lines
+        .next()
+        .filter(|line| !line.is_empty())
+        .ok_or_else(|| "the version probe did not name the running interpreter".to_string())?;
+    let mut head = [0_u8; 2];
+    // Windows Store entries cannot be opened as files, so only a script is refused.
+    let is_script = fs::File::open(executable)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok()
+        && head == *b"#!";
+    if is_script {
+        return Err(format!(
+            "the version probe named {executable}, which is a script and not Python itself"
+        ));
+    }
+    Ok((major, minor, version))
 }
 
 fn is_windows_store_python_alias(path: &Path) -> bool {
@@ -588,11 +738,12 @@ fn is_windows_store_python_alias(path: &Path) -> bool {
 fn python_version(
     path: &Path,
     prefix_args: &[&str],
-) -> std::result::Result<(u32, u32, String), String> {
+) -> std::result::Result<(u32, u32, String), PythonProbeError> {
     let mut args = os_args(prefix_args);
     args.extend([OsString::from("-c"), OsString::from(PYTHON_VERSION_SNIPPET)]);
-    let output = run_silent(path, &args, "python version probe")
-        .map_err(|error| format!("failed to execute version probe: {error}"))?;
+    let output = run_silent(path, &args, "python version probe").map_err(|error| {
+        PythonProbeError::NotAsked(format!("failed to execute version probe: {error}"))
+    })?;
 
     if !output.success() {
         let stderr = output.stderr.trim().to_string();
@@ -605,29 +756,81 @@ fn python_version(
         };
 
         if detail.is_empty() {
-            return Err(format!(
+            return Err(PythonProbeError::Unusable(format!(
                 "version probe exited with {}",
                 display_exit_code(output.exit_code)
-            ));
+            )));
         }
 
-        return Err(format!(
+        return Err(PythonProbeError::Unusable(format!(
             "version probe exited with {}: {detail}",
             display_exit_code(output.exit_code)
-        ));
+        )));
     }
 
-    let version_str = output.stdout.trim().to_string();
-    let (major, minor) = parse_python_version(&version_str)?;
-    Ok((major, minor, version_str))
+    parse_python_probe(&output.stdout).map_err(PythonProbeError::Unusable)
 }
 
-fn project_index_python_install_guidance() -> String {
-    "Project index runtime requires Python 3.10+ on PATH. Install Python and ensure `python` or `py -3` works before reopening gwt.".into()
+/// How a person installs a Python the search can use, in a terminal. Linux
+/// distributions differ, so there is no one command there. The version is
+/// named: a package manager's newest one may be past the supported range.
+pub fn python_install_command(os: &str) -> Option<&'static str> {
+    match os {
+        "macos" => Some("brew install python@3.13"),
+        "windows" => Some("winget install --id Python.Python.3.13"),
+        _ => None,
+    }
+}
+
+/// What to say when this machine has no Python for the search
+/// (setup-prerequisites-discoverability FR-005): what is needed, how to get it
+/// and what comes next. `found` lists what is there and cannot be used.
+fn project_index_python_install_guidance(os: &str, found: &[String]) -> String {
+    let install = match python_install_command(os) {
+        Some(command) => format!("Install it with `{command}`"),
+        None => "Install one of them with your system's package manager".to_string(),
+    };
+    let found = if found.is_empty() {
+        String::new()
+    } else {
+        format!(" Found, but not usable: {}.", found.join("; "))
+    };
+    format!(
+        "Search needs {SUPPORTED_PYTHON_VERSIONS}. {install}, then search again. If gwt still does not find it, quit gwt and open it again.{found}"
+    )
+}
+
+/// Why a Python on PATH was passed over.
+enum PythonProbeError {
+    /// It ran and cannot be used.
+    Unusable(String),
+    /// It could not be asked, for instance because the time was up. This says
+    /// nothing about what is installed.
+    NotAsked(String),
 }
 
 fn find_bootstrap_python() -> std::result::Result<BootstrapPython, String> {
     find_bootstrap_python_with(|name| which::which(name).ok(), python_version)
+}
+
+/// The versions of Python on PATH that the search cannot use, when it can use
+/// none and has no runtime of its own yet. `None` while nothing is missing, and
+/// when one of them could not be asked: that says nothing about what is
+/// installed.
+pub fn project_index_python_missing() -> Option<Vec<String>> {
+    if project_index_python_path().is_file() {
+        return None;
+    }
+    probe_bootstrap_python(|name| which::which(name).ok(), python_version)
+        .err()
+        .filter(|passed_over| passed_over.all_asked)
+        .map(|passed_over| passed_over.issues)
+}
+
+/// Every Python on PATH, when the search can use none of them.
+struct PassedOverPythons {
+    all_asked: bool,
+    issues: Vec<String>,
 }
 
 fn find_bootstrap_python_with<Resolve, Probe>(
@@ -636,26 +839,60 @@ fn find_bootstrap_python_with<Resolve, Probe>(
 ) -> std::result::Result<BootstrapPython, String>
 where
     Resolve: Fn(&str) -> Option<PathBuf>,
-    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), String>,
+    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), PythonProbeError>,
 {
-    let mut saw_candidate = false;
-    let mut last_issue = None;
+    let PassedOverPythons { all_asked, issues } = match probe_bootstrap_python(resolve, probe) {
+        Ok(python) => return Ok(python),
+        Err(passed_over) => passed_over,
+    };
+    if all_asked {
+        return Err(tag_project_index_runtime_error(
+            ProjectIndexRuntimeErrorKind::PythonInstallRequired,
+            project_index_python_install_guidance(std::env::consts::OS, &issues),
+        ));
+    }
+
+    let detail = format!(
+        "No supported Python bootstrap candidate was usable ({SUPPORTED_PYTHON_VERSIONS}). {}",
+        issues.join("; ")
+    );
+    Err(tag_project_index_runtime_error(
+        ProjectIndexRuntimeErrorKind::RuntimeUnavailable,
+        detail,
+    ))
+}
+
+fn probe_bootstrap_python<Resolve, Probe>(
+    resolve: Resolve,
+    probe: Probe,
+) -> std::result::Result<BootstrapPython, PassedOverPythons>
+where
+    Resolve: Fn(&str) -> Option<PathBuf>,
+    Probe: Fn(&Path, &[&str]) -> std::result::Result<(u32, u32, String), PythonProbeError>,
+{
+    let mut all_asked = true;
+    let mut issues: Vec<String> = Vec::new();
 
     for candidate in system_python_candidates() {
         let Some(path) = resolve(candidate.executable.as_str()) else {
             continue;
         };
-        saw_candidate = true;
-
         let (major, minor, version) = match probe(&path, candidate.prefix_args) {
             Ok(version) => version,
             Err(error) => {
+                let error = match error {
+                    PythonProbeError::Unusable(error) => error,
+                    PythonProbeError::NotAsked(error) => {
+                        all_asked = false;
+                        error
+                    }
+                };
                 let alias_note = if is_windows_store_python_alias(&path) {
                     " (launcher entrypoint)"
                 } else {
                     ""
                 };
-                last_issue = Some(format!(
+                issues.push(format!(
                     "{}{} could not report a usable Python version: {error}",
                     path.display(),
                     alias_note
@@ -664,32 +901,18 @@ where
             }
         };
         if supported_project_index_python_version(major, minor) {
+            for issue in &issues {
+                tracing::warn!(%issue, "skipped a Python that cannot run the project index");
+            }
             return Ok(BootstrapPython {
                 program: path,
                 prefix_args: candidate.prefix_args,
             });
         }
-        last_issue = Some(format!(
-            "{} reported Python {version}; project index requires Python 3.10+",
-            path.display()
-        ));
+        issues.push(format!("{} is Python {version}", path.display()));
     }
 
-    if !saw_candidate {
-        return Err(tag_project_index_runtime_error(
-            ProjectIndexRuntimeErrorKind::PythonInstallRequired,
-            project_index_python_install_guidance(),
-        ));
-    }
-
-    let detail = format!(
-        "No supported Python 3.10+ bootstrap candidate was usable. {}",
-        last_issue.unwrap_or_else(project_index_python_install_guidance)
-    );
-    Err(tag_project_index_runtime_error(
-        ProjectIndexRuntimeErrorKind::RuntimeUnavailable,
-        detail,
-    ))
+    Err(PassedOverPythons { all_asked, issues })
 }
 
 pub fn project_index_runtime_error_kind(detail: &str) -> Option<ProjectIndexRuntimeErrorKind> {
@@ -708,6 +931,12 @@ pub fn project_index_runtime_error_detail(detail: &str) -> &str {
         .or_else(|| detail.strip_prefix(PROJECT_INDEX_RUNTIME_ERROR_PREFIX))
         .unwrap_or(detail)
         .trim_start()
+}
+
+/// What a person or an agent reads of a runtime error: without the marker that
+/// [`project_index_runtime_error_kind`] goes by.
+pub fn project_index_runtime_error_text(error: &GwtError) -> String {
+    project_index_runtime_error_detail(&error.to_string()).to_owned()
 }
 
 fn tag_project_index_runtime_error(
@@ -801,6 +1030,9 @@ mod tests {
         create_venv_prefix_args: RefCell<Vec<&'static str>>,
         fail_probe_once: Cell<bool>,
         fail_runner_probe_once: Cell<bool>,
+        time_out_probe: Cell<Option<&'static str>>,
+        fail_install_once: Cell<bool>,
+        free_bytes: Cell<Option<u64>>,
         python: BootstrapPython,
     }
 
@@ -813,6 +1045,9 @@ mod tests {
                 create_venv_prefix_args: RefCell::new(Vec::new()),
                 fail_probe_once: Cell::new(false),
                 fail_runner_probe_once: Cell::new(false),
+                time_out_probe: Cell::new(None),
+                fail_install_once: Cell::new(false),
+                free_bytes: Cell::new(None),
                 python: BootstrapPython {
                     program: python,
                     prefix_args: &[],
@@ -822,6 +1057,24 @@ mod tests {
 
         fn calls(&self) -> Vec<&'static str> {
             self.calls.borrow().clone()
+        }
+
+        /// Another process must not find a half-made venv and rebuild it.
+        fn assert_provisioning_is_exclusive(&self) {
+            let gwt_home = self.python.program.with_file_name(".gwt");
+            let lock = fs::File::open(gwt_home.join("runtime").join(PROBE_LOCK_FILE))
+                .expect("provisioning lock");
+            assert!(fs2::FileExt::try_lock_exclusive(&lock).is_err());
+        }
+
+        fn time_out(&self, probe: &'static str) -> Result<()> {
+            if self.time_out_probe.get() == Some(probe) {
+                return Err(GwtError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "process deadline expired",
+                )));
+            }
+            Ok(())
         }
     }
 
@@ -834,6 +1087,7 @@ mod tests {
         fn create_venv(&self, _python: &BootstrapPython, venv_dir: &Path) -> Result<()> {
             self.calls.borrow_mut().push("create_venv");
             *self.create_venv_prefix_args.borrow_mut() = _python.prefix_args.to_vec();
+            self.assert_provisioning_is_exclusive();
             let venv_python = venv_python_path(venv_dir);
             fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
             fs::write(venv_python, "#!/bin/sh\n").unwrap();
@@ -842,12 +1096,22 @@ mod tests {
 
         fn install_requirements(&self, _venv_python: &Path, requirements: &Path) -> Result<()> {
             self.calls.borrow_mut().push("install_requirements");
+            self.assert_provisioning_is_exclusive();
             assert!(requirements.exists());
+            if self.fail_install_once.replace(false) {
+                let log = "Collecting a part\n".repeat(50);
+                return Err(GwtError::Other(format!("{log}the network went away\n")));
+            }
             Ok(())
+        }
+
+        fn free_bytes(&self, _dir: &Path) -> Option<u64> {
+            self.free_bytes.get()
         }
 
         fn probe_chromadb(&self, _venv_python: &Path) -> Result<()> {
             self.calls.borrow_mut().push("probe_chromadb");
+            self.time_out("probe_chromadb")?;
             if self.fail_probe_once.replace(false) {
                 return Err(GwtError::Other("probe failed".into()));
             }
@@ -856,12 +1120,45 @@ mod tests {
 
         fn probe_runner(&self, _venv_python: &Path, runner_script: &Path) -> Result<()> {
             self.calls.borrow_mut().push("probe_runner");
+            self.time_out("probe_runner")?;
             assert!(runner_script.exists());
             if self.fail_runner_probe_once.replace(false) {
                 return Err(GwtError::Other("runner probe failed".into()));
             }
             Ok(())
         }
+    }
+
+    /// semantic-search-infrastructure FR-450: tools whose install did not end
+    /// are missing, with the reason, and the next try installs them again.
+    #[test]
+    fn search_tools_are_missing_until_a_whole_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".gwt");
+        let provisioner = FakeProvisioner::new(temp.path());
+        let failure = || missing_search_tools_in(&home).expect("missing").failure;
+        assert_eq!(failure(), None, "nothing was tried yet");
+        provisioner.fail_install_once.set(true);
+        assert!(ensure_project_index_runtime_with(&home, &provisioner).is_err());
+        assert_eq!(failure().as_deref(), Some("the network went away"));
+        let report = ensure_project_index_runtime_with(&home, &provisioner).unwrap();
+        assert!(report.dependencies_installed && !report.venv_created);
+        assert_eq!(missing_search_tools_in(&home), None);
+    }
+
+    /// FR-451
+    #[test]
+    fn search_tools_are_not_downloaded_onto_a_nearly_full_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".gwt");
+        let provisioner = FakeProvisioner::new(temp.path());
+        provisioner.free_bytes.set(Some(INSTALL_FREE_BYTES - 1));
+        let error = ensure_project_index_runtime_with(&home, &provisioner).unwrap_err();
+        assert!(error.to_string().contains("free disk space"), "{error}");
+        assert!(!provisioner.calls().contains(&"install_requirements"));
+        provisioner.free_bytes.set(Some(INSTALL_FREE_BYTES));
+        ensure_project_index_runtime_with(&home, &provisioner).unwrap();
+        assert_eq!(missing_search_tools_in(&home), None);
     }
 
     #[test]
@@ -1087,6 +1384,36 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_that_runs_out_of_time_keeps_the_venv() {
+        for (probe, expected_calls) in [
+            ("probe_chromadb", vec!["probe_chromadb"]),
+            ("probe_runner", vec!["probe_chromadb", "probe_runner"]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let gwt_home = root.path().join(".gwt");
+            let provisioner = FakeProvisioner::new(root.path());
+
+            let _ = ensure_project_index_runtime_with(&gwt_home, &provisioner).unwrap();
+            provisioner.calls.borrow_mut().clear();
+            provisioner.time_out_probe.set(Some(probe));
+            fs::remove_file(gwt_home.join("runtime").join(PROBE_CACHE_FILE)).unwrap();
+
+            let error = ensure_project_index_runtime_with(&gwt_home, &provisioner)
+                .expect_err("an expired probe is not a verified runtime");
+
+            assert!(probe_ran_out_of_time(&error), "{error}");
+            assert_eq!(provisioner.calls(), expected_calls);
+            assert!(project_index_python_path_from(&gwt_home).exists());
+
+            // The next caller with enough time verifies the same venv.
+            provisioner.time_out_probe.set(None);
+            let report = ensure_project_index_runtime_with(&gwt_home, &provisioner).unwrap();
+            assert!(!report.venv_rebuilt);
+            assert!(report.runner_smoke_tested);
+        }
+    }
+
+    #[test]
     fn find_bootstrap_python_with_uses_next_candidate_after_launcher_probe_failure() {
         let windows_store_alias =
             PathBuf::from(r"C:\Users\akiojin\AppData\Local\Microsoft\WindowsApps\python.exe");
@@ -1100,7 +1427,7 @@ mod tests {
             },
             |path, _| {
                 if path == windows_store_alias.as_path() {
-                    Err("windows store alias".into())
+                    Err(PythonProbeError::Unusable("windows store alias".into()))
                 } else {
                     Ok((3, 12, "3.12".into()))
                 }
@@ -1152,6 +1479,82 @@ mod tests {
         assert_eq!(selected.program, supported_python);
     }
 
+    /// Issue #8954 AC-3: a Python newer than the pinned requirements support is
+    /// skipped, and the reason stays visible when nothing else is usable.
+    #[test]
+    fn a_python_newer_than_the_requirements_support_is_skipped() {
+        let newest = PathBuf::from("/tmp/python3.15");
+        let supported = PathBuf::from("/tmp/python3.11");
+        let probe = |path: &Path, _: &[&str]| {
+            if path == Path::new("/tmp/python3.15") {
+                Ok((3, 15, "3.15".to_string()))
+            } else {
+                Ok((3, 11, "3.11".to_string()))
+            }
+        };
+        let selected = find_bootstrap_python_with(
+            |name| match name {
+                "python3.13" => Some(newest.clone()),
+                "python3.12" => Some(supported.clone()),
+                _ => None,
+            },
+            probe,
+        )
+        .expect("bootstrap python");
+        assert_eq!(selected.program, supported);
+
+        let error = find_bootstrap_python_with(
+            |name| (name == "python3.13").then(|| newest.clone()),
+            probe,
+        )
+        .expect_err("an unsupported Python must not make a venv");
+        let detail = project_index_runtime_error_detail(&error);
+        assert!(detail.contains("is Python 3.15"), "{detail}");
+        assert!(detail.contains("Python 3.10 to 3.14"), "{detail}");
+    }
+
+    /// Issue #8954 AC-4: every refused candidate is named, not only the last.
+    #[test]
+    fn every_refused_python_is_named_in_the_diagnostic() {
+        let error = find_bootstrap_python_with(
+            |name| match name {
+                "python3.13" => Some(PathBuf::from("/tmp/replaced-python")),
+                "python3.12" => Some(PathBuf::from("/tmp/python3.9")),
+                _ => None,
+            },
+            |path, _| {
+                if path == Path::new("/tmp/replaced-python") {
+                    parse_python_probe("").map_err(PythonProbeError::Unusable)
+                } else {
+                    Ok((3, 9, "3.9".into()))
+                }
+            },
+        )
+        .expect_err("no usable candidate");
+        assert!(error.contains("/tmp/replaced-python"), "{error}");
+        assert!(error.contains("/tmp/python3.9"), "{error}");
+    }
+
+    /// Issue #8954 AC-4: a script that claims to be Python is not Python.
+    #[test]
+    fn a_python_that_is_really_a_script_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("python3.12");
+        fs::write(&script, "#!/bin/sh\necho 3.12\n").unwrap();
+        let program = dir.path().join("real-python");
+        fs::write(&program, b"\x7fELF").unwrap();
+
+        let error = parse_python_probe(&format!("3.12\n{}\n", script.display())).unwrap_err();
+        assert!(error.contains("is a script"), "{error}");
+        assert_eq!(
+            parse_python_probe(&format!("3.12\n{}\n", program.display())).unwrap(),
+            (3, 12, "3.12".to_string())
+        );
+        // A fake that answers the version alone, or with some other text.
+        assert!(parse_python_probe("3.12\n").is_err());
+        assert!(parse_python_probe("{\"ok\":false}\n").is_err());
+    }
+
     #[test]
     fn find_bootstrap_python_with_returns_install_guidance_when_missing() {
         let error =
@@ -1163,20 +1566,65 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&error);
-        assert!(detail.contains("Python 3.10+"));
-        assert!(detail.contains("py -3"));
-        assert!(detail.contains("python"));
+        assert!(detail.contains("Python 3.10 to 3.14"));
+        assert!(detail.contains("then search again"));
+        assert!(!detail.contains("Found, but"));
+    }
+
+    /// setup-prerequisites-discoverability AC-005.
+    #[test]
+    fn the_python_guidance_names_the_versions_and_one_way_to_install() {
+        let mac = project_index_python_install_guidance("macos", &[]);
+        assert!(mac.contains("Python 3.10 to 3.14"), "{mac}");
+        assert!(mac.contains("`brew install python@3.13`"), "{mac}");
+        let windows = project_index_python_install_guidance("windows", &[]);
+        assert!(
+            windows.contains("`winget install --id Python.Python.3.13`"),
+            "{windows}"
+        );
+        // No one command fits every distribution, so none is made up.
+        let linux = project_index_python_install_guidance("linux", &[]);
+        assert!(linux.contains("package manager"), "{linux}");
+        assert!(!linux.contains('`'), "{linux}");
+        for os in ["macos", "windows"] {
+            let command = python_install_command(os).unwrap();
+            let minor = command.rsplit('.').next().unwrap().parse().unwrap();
+            assert!(supported_project_index_python_version(3, minor));
+        }
+    }
+
+    /// setup-prerequisites-discoverability AC-006: a Python that ran and cannot
+    /// be used is as good as none, for instance the macOS stand-in.
+    #[test]
+    fn find_bootstrap_python_with_asks_to_install_when_the_only_python_does_not_work() {
+        let error = find_bootstrap_python_with(
+            |name| (name == "python3").then(|| PathBuf::from("/usr/bin/python3")),
+            |_, _| {
+                Err(PythonProbeError::Unusable(
+                    "version probe exited with 1: no developer tools were found".into(),
+                ))
+            },
+        )
+        .expect_err("a stand-in should fail");
+
+        assert_eq!(
+            project_index_runtime_error_kind(&error),
+            Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
+        );
+        let detail = project_index_runtime_error_detail(&error);
+        assert!(detail.contains("/usr/bin/python3"), "{detail}");
+        assert!(detail.contains("no developer tools"), "{detail}");
     }
 
     #[test]
-    fn find_bootstrap_python_with_reports_unusable_candidates_without_install_guidance() {
+    fn find_bootstrap_python_with_asks_for_no_install_when_a_candidate_was_not_asked() {
         let broken_python = PathBuf::from("/tmp/python3");
         let error = find_bootstrap_python_with(
             |name| match name {
                 "python3.13" => Some(broken_python.clone()),
                 _ => None,
             },
-            |_path, _| Err("launcher failure".into()),
+            |_path, _| Err(PythonProbeError::NotAsked("launcher failure".into())),
         )
         .expect_err("broken candidate should fail");
 
@@ -1186,7 +1634,7 @@ mod tests {
         );
         let detail = project_index_runtime_error_detail(&error);
         assert!(detail.contains("launcher failure"));
-        assert!(!detail.contains("Install Python"));
+        assert!(!detail.contains("Install it"), "{detail}");
     }
 
     #[test]
@@ -1239,7 +1687,7 @@ mod tests {
     fn wrap_project_index_runtime_error_preserves_existing_python_install_marker() {
         let error = GwtError::Other(tag_project_index_runtime_error(
             ProjectIndexRuntimeErrorKind::PythonInstallRequired,
-            project_index_python_install_guidance(),
+            project_index_python_install_guidance("macos", &[]),
         ));
 
         let wrapped = wrap_project_index_runtime_error(error);
@@ -1249,7 +1697,7 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&wrapped);
-        assert!(detail.contains("Python 3.10+"));
+        assert!(detail.contains("Python 3.10 to 3.14"));
     }
 
     #[test]
@@ -1280,7 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn find_bootstrap_python_with_returns_runtime_unavailable_for_too_old_python_only() {
+    fn find_bootstrap_python_with_asks_to_install_for_too_old_python_only() {
         let python39 = PathBuf::from("/tmp/python3.9");
         let error = find_bootstrap_python_with(
             |name| match name {
@@ -1293,10 +1741,10 @@ mod tests {
 
         assert_eq!(
             project_index_runtime_error_kind(&error),
-            Some(ProjectIndexRuntimeErrorKind::RuntimeUnavailable)
+            Some(ProjectIndexRuntimeErrorKind::PythonInstallRequired)
         );
         let detail = project_index_runtime_error_detail(&error);
-        assert!(detail.contains("3.9"));
+        assert!(detail.contains("/tmp/python3.9 is Python 3.9"), "{detail}");
     }
 
     #[test]
@@ -1323,6 +1771,8 @@ mod tests {
         assert!(parse_python_version("3").is_err());
         assert!(supported_project_index_python_version(3, 10));
         assert!(!supported_project_index_python_version(3, 9));
+        assert!(supported_project_index_python_version(3, 14));
+        assert!(!supported_project_index_python_version(3, 15));
 
         assert!(is_windows_store_python_alias(Path::new(
             "/Users/example/AppData/Local/Microsoft/WindowsApps/python.exe"
@@ -1338,6 +1788,10 @@ mod tests {
             Some(ProjectIndexRuntimeErrorKind::RuntimeUnavailable)
         );
         assert_eq!(project_index_runtime_error_detail(&wrapped), "boom");
+        assert_eq!(
+            project_index_runtime_error_text(&GwtError::Other(wrapped)),
+            "boom"
+        );
     }
 
     #[test]
@@ -1403,6 +1857,7 @@ mod tests {
         };
         // Keep the deadline ahead of host time: only the test-local clock
         // advancing to expiry may reject this otherwise successful command.
+        // test-hygiene: allow-wall-clock-deadline Origin of the injected clock, not a wait: an hour ahead of host time so host expiry cannot decide the verdict.
         let start = std::time::Instant::now() + std::time::Duration::from_secs(3600);
         let expiry = start + std::time::Duration::from_millis(150);
         let _clock = ScopedOperationClock::set(start);

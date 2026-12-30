@@ -330,19 +330,24 @@ impl CoordinatorConfig {
             _ => None,
         }
         .ok_or(TlsError::InvalidPrivateKey)?;
-        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| TlsError::InvalidPrivateKey)?
-        .with_no_client_auth()
-        .with_single_cert(certificates, key)
-        .map_err(|error| match error {
-            rustls::Error::InconsistentKeys(_) => TlsError::KeyMismatch,
-            rustls::Error::InvalidCertificate(_) => TlsError::InvalidCertificate,
-            _ => TlsError::InvalidPrivateKey,
-        })
+        rustls::ServerConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| TlsError::InvalidPrivateKey)?
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .map_err(|error| match error {
+                rustls::Error::InconsistentKeys(_) => TlsError::KeyMismatch,
+                rustls::Error::InvalidCertificate(_) => TlsError::InvalidCertificate,
+                _ => TlsError::InvalidPrivateKey,
+            })
     }
+}
+
+pub(super) fn ring_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    // rustls 0.23.49 has no non-deprecated constructor for ring (#8874).
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    std::sync::Arc::new(provider)
 }
 
 #[cfg(unix)]

@@ -29,7 +29,7 @@
 //! configuration lives in `crates/gwt-core/src/logging/fmt_layer.rs`.
 
 use std::{
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -157,6 +157,77 @@ pub fn read_log_file(path: &Path) -> io::Result<ReadOutcome> {
     })
 }
 
+/// First window read by [`read_log_file_tail`]; it grows until it holds enough
+/// entries.
+const TAIL_WINDOW_BYTES: u64 = 512 * 1024;
+
+/// Read the latest `limit` entries without decoding the rest of the file.
+///
+/// Same decoding and error rules as [`read_log_file`], with two differences:
+/// `id` is the line's byte offset plus one, so an entry keeps its id while the
+/// file grows, and `diagnostics.skipped` covers only the lines that were read.
+/// A final record without a newline may still be being written and is not
+/// counted as skipped.
+pub fn read_log_file_tail(path: &Path, limit: usize) -> io::Result<ReadOutcome> {
+    let mut outcome = ReadOutcome {
+        entries: Vec::new(),
+        diagnostics: ReadDiagnostics {
+            path: path.to_path_buf(),
+            skipped: 0,
+        },
+    };
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(outcome),
+        Err(error) => return Err(error),
+    };
+    let len = file.metadata()?.len();
+    let mut window = TAIL_WINDOW_BYTES;
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.by_ref().take(len - start).read_to_end(&mut bytes)?;
+        decode_tail(&bytes, start, limit, &mut outcome);
+        if start == 0 || outcome.entries.len() >= limit {
+            outcome.entries.reverse();
+            return Ok(outcome);
+        }
+        window = window.saturating_mul(4);
+    }
+}
+
+/// Decode `bytes`, which begin at file offset `start`, from the last line
+/// backwards. The first line is cut unless the window starts the file.
+fn decode_tail(bytes: &[u8], start: u64, limit: usize, outcome: &mut ReadOutcome) {
+    outcome.entries.clear();
+    outcome.diagnostics.skipped = 0;
+    let mut end = bytes.len();
+    while end > 0 && outcome.entries.len() < limit {
+        let terminated = bytes[end - 1] == b'\n';
+        let line_end = if terminated { end - 1 } else { end };
+        let line_start = bytes[..line_end]
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |newline| newline + 1);
+        if line_start == 0 && start > 0 {
+            return;
+        }
+        let line = bytes[line_start..line_end].trim_ascii();
+        end = line_start;
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<LogFileEntry>(line) {
+            Ok(entry) => outcome
+                .entries
+                .push(entry.into_log_event(start + line_start as u64 + 1)),
+            Err(_) if terminated => outcome.diagnostics.skipped += 1,
+            Err(_) => {}
+        }
+    }
+}
+
 fn parse_level(level: &str) -> LogLevel {
     match level.to_ascii_uppercase().as_str() {
         "ERROR" => LogLevel::Error,
@@ -246,6 +317,56 @@ mod tests {
             Some(&serde_json::Value::String("ok".to_string()))
         );
         assert!(!outcome.entries[2].fields.contains_key("detail"));
+    }
+
+    #[test]
+    fn tail_returns_the_latest_entries_without_decoding_older_lines() {
+        let numbered = |index: usize| {
+            format!(
+                r#"{{"timestamp":"2026-05-20T09:00:00Z","level":"INFO","fields":{{"message":"event {index}"}},"target":"gwt"}}"#
+            )
+        };
+        let mut lines = vec![MALFORMED_LINE.to_string()];
+        lines.extend((0..5000).map(numbered));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (_dir, path) = write_lines(&refs);
+
+        for limit in [1, 1000, 4999, 5000] {
+            let outcome = read_log_file_tail(&path, limit).expect("read tail");
+            let messages: Vec<_> = outcome.entries.iter().map(|e| e.message.clone()).collect();
+            let expected: Vec<_> = (5000 - limit..5000).map(|i| format!("event {i}")).collect();
+            assert_eq!(messages, expected);
+            assert_eq!(outcome.diagnostics.skipped, 0);
+        }
+        let whole = read_log_file_tail(&path, 6000).expect("read whole file");
+        assert_eq!(whole.entries.len(), 5000);
+        assert_eq!(whole.diagnostics.skipped, 1);
+    }
+
+    #[test]
+    fn tail_ids_stay_stable_while_the_file_grows() {
+        let (_dir, path) = write_lines(&[PROD_LINE_INFO, PROD_LINE_WARN, PROD_LINE_ERROR]);
+        let before = read_log_file_tail(&path, 2).expect("read tail");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open for append");
+        // The writer may be mid-line: the partial record is not a malformed one.
+        write!(file, "{PROD_LINE_INFO}\n{{\"timestamp\":").expect("append");
+        let after = read_log_file_tail(&path, 3).expect("read grown tail");
+
+        assert_eq!(after.diagnostics.skipped, 0);
+        let ids = |outcome: &ReadOutcome| outcome.entries.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(&after)[..2], ids(&before)[..]);
+        assert!(ids(&after).windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn tail_of_a_missing_file_is_empty() {
+        let dir = tempdir().expect("tempdir");
+        let outcome = read_log_file_tail(&dir.path().join("absent"), 10).expect("read ok");
+        assert!(outcome.entries.is_empty());
+        assert_eq!(outcome.diagnostics.skipped, 0);
     }
 
     #[test]

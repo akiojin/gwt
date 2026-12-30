@@ -1,6 +1,6 @@
 //! Worktree-root detection shared by `block-cd-command` and
-//! `block-file-ops`. Shells out to `git rev-parse --show-toplevel`
-//! exactly like the Node helpers did.
+//! `block-file-ops`. Asks `git rev-parse --show-toplevel`, except where its
+//! answer is certain (Issue #8631).
 
 use std::path::PathBuf;
 
@@ -11,6 +11,13 @@ pub fn detect_worktree_root() -> PathBuf {
     let cwd = fallback_cwd();
     if let Some(worktree) = crate::pm_registry::pm_worktree_for_runtime_dir(&cwd) {
         return worktree;
+    }
+    // Agents work at the root of a linked worktree, where `.git` is a file. If
+    // it is good, Git answers with this directory, and if not, Git fails and
+    // this directory is the fallback. A `.git` directory proves nothing: Git
+    // passes over an empty one.
+    if cwd.join(".git").is_file() {
+        return dunce::canonicalize(&cwd).unwrap_or(cwd);
     }
     let output = gwt_core::process::hidden_command("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -83,7 +90,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         crate::pm_registry::try_register_pm(
             &prefs,
             crate::pm_registry::PmRegistration {

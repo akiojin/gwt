@@ -43,7 +43,7 @@ fn mk_snapshot(number: u64, body: String) -> IssueSnapshot {
         number: IssueNumber(number),
         title: format!("Spec {}", number),
         body,
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec!["design".to_string(), "category-review".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: Vec::new(),
@@ -69,12 +69,12 @@ fn cache_revision_changes_only_with_persisted_content() {
     let changed = cache.revision().unwrap();
     assert_ne!(changed, initial);
     cache
-        .apply_phase_change(snapshot.number, vec!["phase/done".into()])
+        .apply_labels(snapshot.number, vec!["category-done".into()])
         .unwrap();
     let phase = cache.revision().unwrap();
     assert_ne!(phase, changed);
     cache
-        .apply_phase_change(snapshot.number, vec!["phase/done".into()])
+        .apply_labels(snapshot.number, vec!["category-done".into()])
         .unwrap();
     assert_eq!(cache.revision().unwrap(), phase);
     // The probe reads only the marker, even when a full entry is unreadable.
@@ -151,7 +151,7 @@ fn red_53_meta_json_round_trips() {
         UpdatedAt::new("2026-04-08T12:34:56Z")
     );
     assert_eq!(entry.snapshot.state, IssueState::Closed);
-    assert_eq!(entry.snapshot.labels, vec!["gwt-spec", "phase/review"]);
+    assert_eq!(entry.snapshot.labels, vec!["design", "category-review"]);
 
     let meta_path = tmp.path().join("99/meta.json");
     let mut legacy: serde_json::Value =
@@ -527,6 +527,7 @@ t\n\
         id: CommentId(100),
         body: "<!-- artifact:plan BEGIN -->\nplan body\n<!-- artifact:plan END -->".to_string(),
         updated_at: UpdatedAt::new("t2"),
+        origin: None,
     });
 
     cache.write_snapshot(&snapshot).unwrap();
@@ -646,7 +647,7 @@ fn write_snapshot_prunes_stale_comment_files() {
         number: IssueNumber(7),
         title: "Spec 7".into(),
         body: mk_body_with_spec_and_tasks_in_body("s", "t"),
-        labels: vec!["gwt-spec".into()],
+        labels: vec!["design".into()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("t1"),
         comments: comment_ids
@@ -655,6 +656,7 @@ fn write_snapshot_prunes_stale_comment_files() {
                 id: CommentId(*id),
                 body: format!("comment {id}"),
                 updated_at: UpdatedAt::new("t1"),
+                origin: None,
             })
             .collect(),
     };
@@ -674,27 +676,27 @@ fn write_snapshot_prunes_stale_comment_files() {
     assert!(comments_dir.join("300.md").exists());
 }
 
-// SPEC-2017 T-008: apply_phase_change rewrites the labels array on the cached
+// SPEC-2017 T-008: apply_labels rewrites the labels array on the cached
 // meta.json atomically and leaves the rest of the entry intact. The next
 // load_entry must reflect the new labels without a remote refresh.
 #[test]
-fn apply_phase_change_overwrites_labels_and_persists_to_meta() {
+fn apply_labels_overwrites_labels_and_persists_to_meta() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
     let body = mk_body_with_spec_and_tasks_in_body("spec", "tasks");
     cache.write_snapshot(&mk_snapshot(7, body)).unwrap();
 
     cache
-        .apply_phase_change(
+        .apply_labels(
             IssueNumber(7),
-            vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+            vec!["design".to_string(), "category-implementation".to_string()],
         )
         .unwrap();
 
     let reloaded = cache.load_entry(IssueNumber(7)).unwrap();
     assert_eq!(
         reloaded.snapshot.labels,
-        vec!["gwt-spec".to_string(), "phase/implementation".to_string()],
+        vec!["design".to_string(), "category-implementation".to_string()],
     );
     // meta.json is the persisted source of truth; verify the file itself.
     let meta_bytes = fs::read(tmp.path().join("7/meta.json")).unwrap();
@@ -704,11 +706,11 @@ fn apply_phase_change_overwrites_labels_and_persists_to_meta() {
         .and_then(|v| v.as_array())
         .expect("meta.json should preserve the labels array");
     let label_strings: Vec<&str> = labels.iter().filter_map(|v| v.as_str()).collect();
-    assert_eq!(label_strings, vec!["gwt-spec", "phase/implementation"]);
+    assert_eq!(label_strings, vec!["design", "category-implementation"]);
 }
 
 #[test]
-fn apply_phase_change_invalidates_existing_validation_sidecar() {
+fn apply_labels_invalidates_existing_validation_sidecar() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
     let body = mk_body_with_spec_and_tasks_in_body("spec", "tasks");
@@ -721,7 +723,7 @@ fn apply_phase_change_invalidates_existing_validation_sidecar() {
     .unwrap();
 
     cache
-        .apply_phase_change(IssueNumber(7), vec!["phase/done".to_string()])
+        .apply_labels(IssueNumber(7), vec!["category-done".to_string()])
         .unwrap();
 
     assert!(
@@ -731,21 +733,21 @@ fn apply_phase_change_invalidates_existing_validation_sidecar() {
 }
 
 #[test]
-fn apply_phase_change_returns_error_when_entry_is_missing() {
-    // No prior write_snapshot for #404 — apply_phase_change must surface
+fn apply_labels_returns_error_when_entry_is_missing() {
+    // No prior write_snapshot for #404 — apply_labels must surface
     // a typed error so the caller can map it to a user-friendly message
     // instead of silently succeeding.
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
-    let result = cache.apply_phase_change(IssueNumber(404), vec!["phase/draft".to_string()]);
+    let result = cache.apply_labels(IssueNumber(404), vec!["category-draft".to_string()]);
     assert!(
         result.is_err(),
-        "apply_phase_change on a missing entry must error",
+        "apply_labels on a missing entry must error",
     );
 }
 
 #[test]
-fn apply_phase_change_does_not_disturb_body_or_sections() {
+fn apply_labels_does_not_disturb_body_or_sections() {
     // The cache also stores body.md and sections/*.md. A phase change
     // must not touch those — otherwise local edits in flight could be
     // clobbered by a phase write-back.
@@ -757,7 +759,7 @@ fn apply_phase_change_does_not_disturb_body_or_sections() {
         .unwrap();
 
     cache
-        .apply_phase_change(IssueNumber(11), vec!["phase/done".to_string()])
+        .apply_labels(IssueNumber(11), vec!["category-done".to_string()])
         .unwrap();
 
     let body_on_disk = fs::read_to_string(tmp.path().join("11/body.md")).unwrap();
@@ -1063,9 +1065,13 @@ fn removing_an_issue_drops_it_from_every_read() {
         .unwrap();
     assert_eq!(cache.list_summaries().unwrap().len(), 2);
 
+    let before = cache.revision().unwrap();
     cache.remove_issue(IssueNumber(13)).unwrap();
+    let removed = cache.revision().unwrap();
+    assert_ne!(removed, before, "list readers must notice the removal");
     // Removing what is already gone is not an error.
     cache.remove_issue(IssueNumber(13)).unwrap();
+    assert_eq!(cache.revision().unwrap(), removed);
 
     assert!(cache.load_entry(IssueNumber(13)).is_none());
     let numbers: Vec<u64> = cache
@@ -1075,4 +1081,85 @@ fn removing_an_issue_drops_it_from_every_read() {
         .map(|summary| summary.number)
         .collect();
     assert_eq!(numbers, vec![14]);
+}
+
+/// SPEC semantic-search-infrastructure FR-448: a closed Issue leaves a note.
+#[test]
+fn a_released_closed_issue_leaves_only_its_note() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let number = IssueNumber(14);
+    let mut open = snapshot_in_state(14, IssueState::Open);
+    open.comments = vec![CommentSnapshot {
+        id: CommentId(5),
+        body: "a long talk".into(),
+        updated_at: open.updated_at.clone(),
+        origin: None,
+    }];
+    cache.write_snapshot(&open).unwrap();
+
+    let note = IssueSnapshot {
+        body: "Blocked-by: #3".into(),
+        ..snapshot_in_state(14, IssueState::Closed)
+    };
+    let generation = cache.current_generation(number).unwrap();
+    assert!(cache
+        .release_closed_if_generation(&note, None)
+        .unwrap()
+        .is_none());
+    assert!(cache.load_entry(number).is_some(), "another writer won");
+    let revision = cache.revision().unwrap();
+    assert!(cache
+        .release_closed_if_generation(&note, generation.as_ref())
+        .unwrap()
+        .is_some());
+
+    assert!(cache.load_entry(number).is_none());
+    assert!(cache.list_entries().unwrap().is_empty());
+    let meta = cache.load_meta(number).unwrap();
+    assert_eq!((meta.state.as_str(), meta.released), ("closed", true));
+    let summary = cache.load_summary(number).unwrap();
+    assert!(summary.released);
+    assert_eq!(summary.body, "Blocked-by: #3");
+    assert_eq!(*cache.list_summaries().unwrap()[0], summary);
+    let mut files = fs::read_dir(tmp.path().join("14"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(files, ["body.md", "meta.json"]);
+    assert_eq!(cache.close_intake_records().len(), 1);
+    assert_ne!(cache.revision().unwrap(), revision);
+
+    // Reading the Issue from GitHub again brings all of it back.
+    cache.write_snapshot(&open).unwrap();
+    let back = cache.load_entry(number).unwrap().snapshot;
+    assert_eq!((back.body, back.comments.len()), (open.body, 1));
+    assert!(!cache.load_summary(number).unwrap().released);
+}
+
+#[test]
+fn a_note_of_an_issue_first_seen_closed_reaches_list_readers() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let before = cache.revision().unwrap();
+    cache
+        .release_closed_if_generation(&snapshot_in_state(15, IssueState::Closed), None)
+        .unwrap()
+        .unwrap();
+    assert_ne!(cache.revision().unwrap(), before);
+    assert!(cache.close_intake_records().is_empty());
+}
+
+#[test]
+fn an_open_issue_is_never_released() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let open = snapshot_in_state(16, IssueState::Open);
+    cache.write_snapshot(&open).unwrap();
+    let generation = cache.current_generation(open.number).unwrap();
+    assert!(cache
+        .release_closed_if_generation(&open, generation.as_ref())
+        .is_err());
+    assert!(cache.load_entry(open.number).is_some());
 }

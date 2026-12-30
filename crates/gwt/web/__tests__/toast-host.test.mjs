@@ -4,12 +4,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 
+const previousWindow = globalThis.window;
+test.afterEach(() => { globalThis.window = previousWindow; });
+
 import { createToastStack } from "../toast-host.js";
 
 function setup(opts = {}) {
   const { document } = parseHTML(
     "<!doctype html><html><head></head><body></body></html>",
   );
+  globalThis.window = document.defaultView;
   const stack = createToastStack({ document, className: "toast-x", ...opts });
   stack.mount(document.body);
   return { document, stack };
@@ -93,7 +97,7 @@ test("dismissible:false omits the dismiss button; dismiss removes the item", () 
   const dismiss = document.querySelector(".toast-x__item .toast-x__dismiss");
   assert.ok(dismiss);
   const before = stack.count();
-  dismiss.dispatchEvent(new document.defaultView.Event("click"));
+  dismiss.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(stack.count(), before - 1, "dismiss removes its item");
 });
 
@@ -105,6 +109,7 @@ test("message is omitted when not provided", () => {
 
 test("push before mount is a no-op (returns null)", () => {
   const { document } = parseHTML("<!doctype html><html><head></head><body></body></html>");
+  globalThis.window = document.defaultView;
   const stack = createToastStack({ document, className: "toast-y" });
   assert.equal(stack.push({ title: "x" }), null);
   assert.equal(stack.count(), 0);
@@ -128,7 +133,7 @@ test("onActivate makes the item a keyboard button that runs then dismisses", () 
   const item = stack.push({ title: "jump", onActivate: () => (activated += 1) });
   assert.equal(item.getAttribute("role"), "button");
   assert.equal(item.getAttribute("tabindex"), "0");
-  item.dispatchEvent(new document.defaultView.Event("click"));
+  item.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(activated, 1, "activation handler ran");
   assert.equal(stack.count(), 0, "activation dismisses the toast");
 });
@@ -190,7 +195,7 @@ test("onActivate dismisses the item after activation by default (alerts behaviou
   const { document, stack } = setup();
   let activated = 0;
   const clicked = stack.push({ title: "jump", onActivate: () => (activated += 1) });
-  clicked.dispatchEvent(new document.defaultView.Event("click"));
+  clicked.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(activated, 1);
   assert.equal(stack.count(), 0, "click activation dismisses by default");
 
@@ -206,7 +211,7 @@ test("dismissOnActivate:false keeps the item after activation (click + keyboard)
   const { document, stack } = setup({ dismissOnActivate: false });
   let activated = 0;
   const item = stack.push({ title: "history", onActivate: () => (activated += 1) });
-  item.dispatchEvent(new document.defaultView.Event("click"));
+  item.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.equal(activated, 1, "handler still runs");
   assert.equal(stack.count(), 1, "click keeps the history item");
 
@@ -215,4 +220,16 @@ test("dismissOnActivate:false keeps the item after activation (click + keyboard)
   assert.equal(activated, 3, "keyboard activation still runs the handler");
   assert.equal(stack.count(), 1, "keyboard activation keeps the history item");
   assert.ok(item.isConnected, "the same element stays mounted for repeated jumps");
+});
+
+test("a replacement survives the leaving toast's transition and keeps other rows mounted", () => {
+  const { document, stack } = setup({ animateDismiss: true });
+  const retained = stack.push({ title: "retained" });
+  const old = stack.push({ id: "attention", title: "old" });
+  stack.dismiss("attention");
+  const next = stack.push({ id: "attention", title: "new" });
+  old.dispatchEvent(new document.defaultView.Event("transitionend", { bubbles: true }));
+  assert.equal(stack.count(), 2);
+  assert.equal(next.nextElementSibling, retained);
+  assert.equal(next.closest(".toast-x").parentElement, document.body);
 });

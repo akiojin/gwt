@@ -266,6 +266,7 @@ impl Drop for HarnessWorker {
                 }) {
                     break;
                 }
+                // test-hygiene: allow-wall-clock-deadline Cleanup of an owned process that was already killed.
                 if started.elapsed() >= Duration::from_secs(5) {
                     assert!(
                         std::thread::panicking(),
@@ -353,7 +354,7 @@ fn real_e5_all_scopes_build_and_search() {
             harness.project.join(format!("docs/{name}.md")),
             format!("# {topic}\n\nDocumentation about {topic}.\n"),
         );
-        for (offset, labels) in [(100, json!(["bug"])), (200, json!(["gwt-spec"]))] {
+        for (offset, labels) in [(100, json!(["bug"])), (200, json!([]))] {
             let number = offset + index;
             let cache = harness
                 .home
@@ -366,7 +367,15 @@ fn real_e5_all_scopes_build_and_search() {
                     "state": "OPEN", "updated_at": "2026-10-15T00:00:00Z"})
                 .to_string(),
             );
-            write(cache.join("body.md"), format!("# {topic}\n\n{topic}\n"));
+            let header = if offset == 200 {
+                format!("<!-- gwt-spec id={number} version=1 -->\n")
+            } else {
+                String::new()
+            };
+            write(
+                cache.join("body.md"),
+                format!("{header}# {topic}\n\n{topic}\n"),
+            );
             if offset == 200 {
                 write(
                     cache.join("sections/spec.md"),
@@ -503,6 +512,7 @@ fn real_e5_all_scopes_build_and_search() {
             "{scope}: warm query reloaded model"
         );
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the warm search budget.
             warm_ms <= 5_000,
             "{scope}: warm search took {warm_ms}ms > 5000ms"
         );
@@ -518,12 +528,11 @@ fn real_e5_all_scopes_build_and_search() {
     }
     // Drive the same broker → background runner action as the GUI drain, after a
     // real pm.report.post. This keeps the fixture isolated from resident PM/GUI work.
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    // The rebuild runner receives the pinned home and these pins from the executor.
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     let _home = ScopedGwtHome::set(&harness.home);
-    let _env_home = ScopedEnvVar::set("HOME", &harness.home);
-    let _env_profile = ScopedEnvVar::set("USERPROFILE", &harness.home);
-    let _hf = ScopedEnvVar::set("HF_HOME", &harness.hf_home);
-    let _real_model = ScopedEnvVar::set("GWT_INDEX_FAKE_EMBEDDING", "0");
+    let _hf = ScopedEnvOverride::set("HF_HOME", &harness.hf_home);
+    let _real_model = ScopedEnvOverride::set("GWT_INDEX_FAKE_EMBEDDING", "0");
     // Reuse the prepared interpreter's packages in a disposable runtime venv.
     // Only this fixture HOME receives the versioned checkout runner and policy.
     let package_paths = gwt_core::process::hidden_command(&harness.python)
@@ -531,7 +540,8 @@ fn real_e5_all_scopes_build_and_search() {
         .output().unwrap();
     assert!(package_paths.status.success());
     let package_paths: Vec<PathBuf> = serde_json::from_slice(&package_paths.stdout).unwrap();
-    let _packages = ScopedEnvVar::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
+    let _packages =
+        ScopedEnvOverride::set("PYTHONPATH", std::env::join_paths(package_paths).unwrap());
     let runtime_python = gwt_core::runtime::project_index_python_path();
     let runtime_venv = runtime_python.parent().unwrap().parent().unwrap();
     let venv = gwt_core::process::hidden_command(&harness.python)
@@ -609,6 +619,7 @@ fn real_e5_all_scopes_build_and_search() {
             break claim;
         }
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Opt-in measurement: publication must be searchable within a minute.
             posted_at.elapsed() < Duration::from_secs(60),
             "Reports post did not become runnable"
         );
@@ -646,6 +657,7 @@ fn real_e5_all_scopes_build_and_search() {
         "{result}"
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline Opt-in measurement: publication must be searchable within a minute.
         posted_at.elapsed() <= Duration::from_secs(60),
         "Reports post → search exceeded one minute"
     );
@@ -808,6 +820,7 @@ fn real_warm_search_finishes_during_background_build_and_build_resumes() {
                 );
                 assert_eq!(status.lease_id.as_deref(), Some(lease_id.as_str()));
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the real model start.
                     warming_started.elapsed() < Duration::from_secs(30),
                     "background warming exceeded 30s: {status:?}"
                 );
@@ -870,6 +883,7 @@ fn real_warm_search_finishes_during_background_build_and_build_resumes() {
         json!({"platform": std::env::consts::OS, "cold_query_ms": cold_query_ms, "background_warming_ms": background_warming_ms, "lease_wait_ms": lease_wait_ms, "warm_search_ms": warm_search_ms, "background_computed": computed, "resumed": resumed})
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline Opt-in measurement of the real model start.
         cold_query_ms <= 30_000,
         "cold query exceeded 30s: {cold_query_ms}ms"
     );

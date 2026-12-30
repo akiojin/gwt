@@ -86,7 +86,7 @@ pub(crate) fn resolve_config_home_dir(
         .or_else(fallback)
 }
 
-fn is_test_process() -> bool {
+pub(crate) fn is_test_process() -> bool {
     static IS_TEST: OnceLock<bool> = OnceLock::new();
     *IS_TEST.get_or_init(|| {
         cfg!(test)

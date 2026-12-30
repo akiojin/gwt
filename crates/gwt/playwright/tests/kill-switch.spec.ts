@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes, APP_PROJECT_KEY } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
+import { tellNotices } from "./_helpers/notices";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -69,9 +70,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await page.goto(appUrl);
     const win = page.locator('.workspace-window[data-id="agent-1"]');
     await expect(win).toBeAttached();
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-    await expect(page.locator('.works-terminal[data-window-id="agent-1"]')).toBeVisible();
+    await openAgent(page, "agent-1");
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
     for (const [wire, state, label] of [
       ["stopped", "stopped", "Stopped"],
       ["exited", "stopped", "Stopped"],
@@ -79,18 +79,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     ]) {
       await page.evaluate(state => window.__emit({ kind: "terminal_status", id: "agent-1", status: state }), wire);
       await expect(win.locator(".status-label")).toHaveText(label);
-      await expect(page.locator(".works-full-meta")).toContainText(` · ${label} · `);
-      const row = page.locator('.work-row[data-window-id="agent-1"]');
-      await expect(row.locator(".work-state")).toHaveText(label);
-      const colors = await row.locator(".work-state").evaluate((node, token) => {
-        const probe = document.createElement("span");
-        probe.style.color = `var(${token})`;
-        document.body.append(probe);
-        const expected = getComputedStyle(probe).color;
-        probe.remove();
-        return { expected, actual: getComputedStyle(node).color };
-      }, state === "stopped" ? "--color-state-idle" : "--color-state-blocked");
-      expect(colors.actual).toBe(colors.expected);
       await expect(win).toHaveAttribute("data-agent-state", state);
       await expect(win).toHaveCSS("opacity", "1");
       await expect(win).toHaveCSS("pointer-events", "auto");
@@ -99,11 +87,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     }
     await info.attach("runtime-without-completion", {
       body: await page.screenshot({ path: info.outputPath("runtime-without-completion.png") }), contentType: "image/png",
-    });
-    await page.locator('.works-full [data-action="back"]').click();
-    await expect(page.locator('.work-row[data-window-id="agent-1"] .work-state')).toBeVisible();
-    await info.attach("runtime-list", {
-      body: await page.screenshot({ path: info.outputPath("runtime-list.png") }), contentType: "image/png",
     });
   });
 
@@ -154,11 +137,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
   test("#7882: UI trace stays a developer diagnostic and retired commands send nothing", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
-    const alerts: string[] = [];
-    page.on("dialog", async (dialog) => {
-      alerts.push(dialog.message());
-      await dialog.accept();
-    });
     await page.goto(appUrl);
     await expect(page.locator('.workspace-window[data-id="agent-1"]')).toBeAttached({
       timeout: 10_000,
@@ -179,13 +157,13 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await page.evaluate(() => window.__emit({
       kind: "ui_trace_saved", path: "/fixture/ui-trace.jsonl", entries: 3,
     }));
-    await expect.poll(() => alerts.slice()).toEqual(["UI trace saved\n/fixture/ui-trace.jsonl\nentries: 3"]);
+    await expect(page.locator(".toast-alerts")).toContainText("/fixture/ui-trace.jsonl");
     const kinds = await page.evaluate(() => window.__sentKinds);
     expect(kinds).not.toContain("stop_all_windows");
     expect(kinds).not.toContain("load_recovery_center");
   });
 
-  test("manual and Issues-linked panes dedupe waiting projection and rearm after running", async ({ page }) => {
+  test("manual and Issues-linked panes show one card for each wait", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
     await page.goto(appUrl);
@@ -199,22 +177,26 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
       const win = page.locator(`.workspace-window[data-id="${id}"]`);
       return {
         win,
-        tile: page.locator(`.works-terminal[data-window-id="${id}"]`),
+        tile: agentTerminal(page, id),
         statusChip: win.locator(".status-chip"),
         toast: page.locator(
-          `.toast-alerts__item[data-toast-id="attention-${id}"]`,
+          `.toast-alerts__item[data-toast-id="notice-${id}"]`,
         ),
       };
     };
     const manual = uiFor("agent-2");
     const monitor = uiFor("agent-3");
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-2"] .work-open').click();
+    await openAgent(page, "agent-2");
     await expect(manual.tile).toBeVisible({ timeout: 10_000 });
     await expect(monitor.tile).toBeHidden();
 
-    const emitStatePair = (id: string, state: string) =>
-      page.evaluate(
+    // gwt makes one row of the pair and ends it when the agent goes on.
+    const tellState = (id: string, state: string) => tellNotices(page, {
+      id, category: "decision", level: "warn", title: "Waiting for input", message: `${id} is waiting for your input.`, window_id: id,
+      unread: state === "waiting", resolved: state !== "waiting",
+    });
+    const emitStatePair = async (id: string, state: string) => {
+      await page.evaluate(
         ({ id, state }) =>
           (window as any).__killSwitchFixture.emitBatchAndWait([
             { kind: "window_state", window_id: id, state },
@@ -222,6 +204,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
           ]),
         { id, state },
       );
+      await tellState(id, state);
+    };
     const toastStats = () =>
       page.evaluate(() => (window as any).__killSwitchToastStats);
     const expectWaitingUi = async (ui) => {
@@ -249,8 +233,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
               : [...node.querySelectorAll(".toast-alerts__item")];
             for (const item of items) {
               const toastId = item.getAttribute("data-toast-id") || "";
-              if (toastId.startsWith("attention-")) {
-                const id = toastId.slice("attention-".length);
+              if (toastId.startsWith("notice-")) {
+                const id = toastId.slice("notice-".length);
                 stats.attentionAdds[id] = (stats.attentionAdds[id] || 0) + 1;
               } else if (toastId === "agent-completion") {
                 stats.completionAdds += 1;
@@ -268,9 +252,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     // resulting controller/render work have crossed a two-frame barrier.
     await emitStatePair("agent-2", "waiting");
 
-    // SPEC #3206: attention renders in the shared alerts stack, deduped by
-    // window via data-toast-id; needs_input maps to the warn level; the whole
-    // card is the jump button (onActivate).
+    // SPEC #3206: the card of the row stands in the shared alerts stack; the
+    // whole card is the jump button (onActivate).
     await expect(manual.toast).toBeVisible();
     await expect(manual.toast).toHaveAttribute("data-level", "warn");
     await expect(manual.toast.locator(".toast-alerts__title")).toHaveText(
@@ -286,7 +269,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(waitingCell).toHaveClass(/op-status-strip__cell--alert/);
 
     await manual.toast.click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "works");
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agent");
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(manual.toast).toHaveCount(0);
 
@@ -318,9 +301,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     // `agent-3` models a pane launched by Issues. WindowState has no
     // launch-source field by design, so the fixture deliberately uses the same
     // Agent window schema and exact event projection as the manual pane. Switch
-    // to it through Works before exercising its cues.
-    await page.locator('.works-full [data-action="back"]').click();
-    await page.locator('.work-row[data-window-id="agent-3"] .work-open').click();
+    // to it before exercising its cues.
+    await openAgent(page, "agent-3");
     await expect(monitor.tile).toBeVisible();
     await expect(manual.tile).toBeHidden();
     // Issue #4887: start the next state in the same browser task after the
@@ -333,6 +315,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
         { kind: "terminal_status", id: "agent-3", status: "waiting" },
       ]);
     });
+    await tellState("agent-3", "waiting");
     // A focus response also carries the backend workspace model. Deliver that
     // snapshot explicitly so stale fixture status cannot hide behind timing.
     await page.evaluate(() => (window as any).__killSwitchFixture.focusAndWait("agent-3"));

@@ -20,7 +20,7 @@ use std::path::Path;
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use tracing::instrument;
 
-use crate::TerminalError;
+use crate::{seat_host::SeatHostLaunch, TerminalError};
 
 #[cfg(target_os = "macos")]
 use std::sync::{atomic::AtomicUsize, TryLockError};
@@ -138,9 +138,10 @@ mod process_group;
 #[cfg(any(windows, test))]
 mod windows_spawn;
 
-use process_group::ProcessGroup;
+pub(crate) use process_group::ProcessGroup;
 
 /// Configuration for spawning a PTY process.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     /// Command to execute.
     pub command: String,
@@ -156,6 +157,22 @@ pub struct SpawnConfig {
     pub remove_env: Vec<String>,
     /// Working directory.
     pub cwd: Option<PathBuf>,
+}
+
+/// A PTY command and, when set, the separate process that should own its PTY.
+#[derive(Clone)]
+pub struct PtySpawn {
+    pub config: SpawnConfig,
+    pub seat_host: Option<SeatHostLaunch>,
+}
+
+impl From<SpawnConfig> for PtySpawn {
+    fn from(config: SpawnConfig) -> Self {
+        Self {
+            config,
+            seat_host: None,
+        }
+    }
 }
 
 /// Scheduling priority of a gated PTY process tree relative to the gwt
@@ -204,6 +221,29 @@ pub struct ProcessPolicy {
 /// [`PtyHandle::release_descriptors`] dropped the master and writer.
 const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the child exited";
 
+/// Tell the kernel that a character can take several bytes. Without it, a
+/// Backspace in a program that leaves editing to the terminal (`cat`, `read`)
+/// removes one byte of a Japanese character and leaves the rest.
+#[cfg(unix)]
+fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| std::io::Error::other("PTY master has no descriptor"))?;
+    // SAFETY: `fd` belongs to `master`; termios is plain data, filled in by the
+    // first call before the second one reads it.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        settings.c_iflag |= libc::IUTF8;
+        if libc::tcsetattr(fd, libc::TCSANOW, &settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Issue #4142 AC-5: descriptor exhaustion is a process-wide budget failure,
 /// not a fault of the pane that happened to ask next. The bare OS message
 /// ("Too many open files") names neither how many descriptors are open nor
@@ -211,6 +251,12 @@ const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the chil
 /// leak from a limit that is simply too low. Attach both.
 fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
     let reason = reason.into();
+    if reason_is_pty_exhaustion(&reason) {
+        let open = open_pty_count().map_or(String::new(), |open| format!(" ({open} are open)"));
+        return format!(
+            "{reason} [this computer has no terminal left{open}: close terminals you do not use, then try again]"
+        );
+    }
     if !reason_is_fd_exhaustion(&reason) {
         return reason;
     }
@@ -223,6 +269,35 @@ fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
 fn reason_is_fd_exhaustion(reason: &str) -> bool {
     let lowered = reason.to_ascii_lowercase();
     lowered.contains("too many open files") || lowered.contains("os error 24")
+}
+
+/// The whole computer has a fixed number of terminals. Once they are used up,
+/// macOS answers that the device is not configured, and Linux that no space is
+/// left.
+fn reason_is_pty_exhaustion(reason: &str) -> bool {
+    let lowered = reason.to_ascii_lowercase();
+    lowered.contains("openpty")
+        && (lowered.contains("device not configured")
+            || lowered.contains("no space left on device"))
+}
+
+/// How many terminals are open on this computer, where the system tells.
+fn open_pty_count() -> Option<usize> {
+    if cfg!(target_os = "linux") {
+        let open = std::fs::read_to_string("/proc/sys/kernel/pty/nr").ok()?;
+        return open.trim().parse().ok();
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let devices = std::fs::read_dir("/dev").ok()?;
+    let open = devices.flatten().filter(|device| {
+        let name = device.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("ttys"));
+        // `ttys0` to `ttysf` are names of an older kind that always exist.
+        number.is_some_and(|number| number.len() >= 3 && number.parse::<u32>().is_ok())
+    });
+    Some(open.count())
 }
 
 const START_GATE_ENDPOINT_ENV: &str = "GWT_INTERNAL_PTY_GATE_ENDPOINT";
@@ -382,6 +457,8 @@ struct PtyInputState {
     protected: bool,
     ordinary_input_revision: u64,
     last_human_input_at: Option<Instant>,
+    /// Any key of a person, also one that leaves the prompt as it is.
+    last_human_key_at: Option<Instant>,
     protected_transaction_revision: u64,
     queued: VecDeque<Arc<[u8]>>,
     /// Ordinary (unprotected) keystrokes that have not been submitted or
@@ -437,6 +514,10 @@ struct PtyChild {
     state: Mutex<ChildState>,
     finished: Condvar,
     pid: Option<u32>,
+    /// False for a child of a seat host. Only its parent can wait for the
+    /// process, and its PID may be reused as soon as that parent did.
+    #[cfg(unix)]
+    is_own_child: bool,
     #[cfg(not(unix))]
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
@@ -445,10 +526,20 @@ impl PtyChild {
     fn new(child: Box<dyn portable_pty::Child + Send>) -> Self {
         Self {
             pid: child.process_id(),
+            #[cfg(unix)]
+            is_own_child: true,
             #[cfg(not(unix))]
             killer: Mutex::new(child.clone_killer()),
             state: Mutex::new(ChildState::Available(child)),
             finished: Condvar::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_seat_host(child: Box<dyn portable_pty::Child + Send>) -> Self {
+        Self {
+            is_own_child: false,
+            ..Self::new(child)
         }
     }
 
@@ -512,7 +603,7 @@ impl PtyChild {
         drop(state);
 
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             // Keep the zombie waitable until the state mutex excludes kill.
             // Reaping outside it would leave Waiting with a recyclable PID.
             // Waiting also prevents another try_wait from reaping before the
@@ -569,8 +660,9 @@ impl PtyChild {
                 .map(|_| true)
                 .map_err(|details| TerminalError::PtyIoError { details });
         }
+        // The captured process group already covers a seat host's child.
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             match nix::sys::signal::kill(
                 nix::unistd::Pid::from_raw(pid as i32),
                 nix::sys::signal::Signal::SIGKILL,
@@ -639,6 +731,9 @@ impl CursorPositionReport {
 pub enum TerminalReply {
     CursorPosition(CursorPositionReport),
     PrimaryDeviceAttributes,
+    SecondaryDeviceAttributes,
+    DeviceStatus,
+    SynchronizedOutputMode,
     ForegroundColor,
     BackgroundColor,
 }
@@ -677,6 +772,9 @@ pub struct PtyHandle {
     /// Issue #5839: published by the parsed active screen. Protected prompt
     /// injection must not feed Codex's Transcript/Find input surface.
     transcript_overlay: AtomicBool,
+    /// Issue #9052: published by the parsed active screen. An automated
+    /// prompt ends with Enter, which would accept the selected choice.
+    usage_credits_choice: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -685,6 +783,9 @@ pub struct PtyHandle {
     finalizer_stop_requested: AtomicBool,
     /// Set under the process group lock after relinquishing termination authority.
     termination_disarmed: AtomicBool,
+    /// The seat host that owns the PTY, unless this process does.
+    #[cfg(unix)]
+    seat: Option<crate::seat_host::SeatLink>,
     #[cfg(target_os = "macos")]
     reap_requested: AtomicBool,
     #[cfg(target_os = "macos")]
@@ -697,17 +798,173 @@ pub struct PtyHandle {
 
 impl PtyHandle {
     /// Spawn a child process with a PTY.
-    pub fn spawn(config: SpawnConfig) -> Result<Self, TerminalError> {
+    pub fn spawn(config: impl Into<PtySpawn>) -> Result<Self, TerminalError> {
         Self::spawn_with_attempt_observer(config, || {})
     }
 
     /// Observe the exact OS child-spawn boundary, after all PTY preparation.
-    #[instrument(name = "spawn", skip_all, fields(cmd = %config.command))]
     pub fn spawn_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         on_attempt: impl FnOnce(),
     ) -> Result<Self, TerminalError> {
+        Self::spawn_observed(spawn.into(), on_attempt)
+    }
+
+    #[instrument(name = "spawn", skip_all, fields(cmd = %spawn.config.command))]
+    fn spawn_observed(spawn: PtySpawn, on_attempt: impl FnOnce()) -> Result<Self, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn;
+        match seat_host {
+            Some(launch) => Self::spawn_in_seat_host(config, &launch, on_attempt),
+            None => Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        _launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        tracing::warn!(target: "gwt::pty", "seat hosts are not supported on this platform yet");
         Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt)
+    }
+
+    /// Open the PTY in its own process. A host that cannot start costs the
+    /// seat its protection from daemon restarts, not its launch.
+    #[cfg(unix)]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        use crate::seat_host::{SeatHostConnection, SeatHostError};
+
+        let mut on_attempt = Some(on_attempt);
+        match SeatHostConnection::launch(launch, config.clone()) {
+            Ok(connection) => {
+                on_attempt.take().expect("one spawn attempt")();
+                Self::over_seat_host(connection)
+            }
+            Err(SeatHostError::Unavailable(reason)) => {
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host is unavailable; the daemon owns this PTY"
+                );
+                Self::spawn_inner(
+                    config,
+                    SpawnTestFailure::None,
+                    None,
+                    on_attempt.take().expect("one spawn attempt"),
+                )
+            }
+            Err(SeatHostError::Refused { reason, attempted }) => {
+                if attempted {
+                    on_attempt.take().expect("one spawn attempt")();
+                }
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host could not start the PTY command"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+            Err(SeatHostError::Failed(reason)) => {
+                on_attempt.take().expect("one spawn attempt")();
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host started but cannot be reached"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+        }
+    }
+
+    /// Drive a PTY owned by a seat host. Dropping the handle ends the seat,
+    /// as for a local PTY, unless [`Self::leave_seat_running`] was called.
+    #[cfg(unix)]
+    pub(crate) fn over_seat_host(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        let (master, child) = connection.into_parts();
+        let failed = |reason: String| TerminalError::PtyCreationFailed { reason };
+        let process_group = child
+            .process_id()
+            .ok_or_else(|| "seat child has no process id".to_string())
+            .and_then(ProcessGroup::attach)
+            .map_err(|reason| failed(format!("process group attach: {reason}")))?;
+        let writer = match master.take_writer() {
+            Ok(writer) => writer,
+            Err(error) => {
+                let mut process_group = process_group;
+                // The seat link, not this local copy, decides its fate.
+                process_group.disarm_termination();
+                return Err(failed(format!("take_writer: {error}")));
+            }
+        };
+        Ok(Self::assemble(
+            master,
+            PtyChild::of_seat_host(child),
+            writer,
+            process_group,
+            Some(seat),
+        ))
+    }
+
+    /// Take over a seat that is already running. A failure leaves it running.
+    #[cfg(unix)]
+    pub(crate) fn adopt_seat(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        seat.set_detached(true);
+        let handle = Self::over_seat_host(connection)?;
+        seat.set_detached(false);
+        Ok(handle)
+    }
+
+    /// Let the seat outlive this handle. Returns false for a PTY that this
+    /// process owns, which cannot outlive it.
+    pub fn leave_seat_running(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            if self.disarm_termination().is_err() {
+                return false;
+            }
+            seat.leave();
+            return true;
+        }
+        false
+    }
+
+    /// Leave the next owner what it needs to take this seat over. Returns
+    /// false for a PTY that this process owns.
+    pub fn note_seat(&self, note: String) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            return seat.note(note).map(|()| true);
+        }
+        let _ = note;
+        Ok(false)
+    }
+
+    /// Whether another process owns this PTY and can outlive this one.
+    pub fn is_hosted(&self) -> bool {
+        #[cfg(unix)]
+        return self.seat.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// The seat host that owns this PTY, if any.
+    #[cfg(unix)]
+    pub fn seat_record(&self) -> Option<&crate::seat_host::SeatRecord> {
+        self.seat.as_ref().map(crate::seat_host::SeatLink::record)
     }
 
     /// Spawn a trusted gate helper in the PTY and wait until it proves that it
@@ -715,7 +972,7 @@ impl PtyHandle {
     /// environment-carried gate parameters, allowing binaries and test
     /// harnesses to select their hidden helper entrypoint.
     pub fn spawn_pending(
-        config: SpawnConfig,
+        config: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
@@ -732,12 +989,13 @@ impl PtyHandle {
     /// Observe the gate's OS spawn attempt without treating preparation errors
     /// or unconfirmed cleanup as evidence that a child was never created.
     pub fn spawn_pending_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
         on_attempt: impl FnOnce(),
     ) -> Result<PendingPty, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn.into();
         let config =
             normalize_spawn_config(config).map_err(|reason| TerminalError::PtyCreationFailed {
                 reason: reason.to_string(),
@@ -791,7 +1049,13 @@ impl PtyHandle {
             .env
             .insert(START_GATE_TARGET_ENV.to_string(), target);
 
-        let handle = Self::spawn_with_attempt_observer(gate_config, on_attempt)?;
+        let handle = Self::spawn_with_attempt_observer(
+            PtySpawn {
+                config: gate_config,
+                seat_host,
+            },
+            on_attempt,
+        )?;
         // Windows ConPTY parks a freshly attached console client inside its
         // startup handshake until the terminal answers the cursor-position
         // query the pseudoconsole emitted on creation. A gated launch only
@@ -916,6 +1180,10 @@ impl PtyHandle {
                 );
                 TerminalError::PtyCreationFailed { reason }
             })?;
+        #[cfg(unix)]
+        if let Err(error) = erase_whole_characters(&*pair.master) {
+            tracing::warn!(target: "gwt::pty", %error, "PTY line editing stays byte-wise");
+        }
 
         let mut cmd = CommandBuilder::new(&config.command);
         cmd.args(&config.args);
@@ -988,9 +1256,26 @@ impl PtyHandle {
         })?;
         let (child, process_group) = child.into_parts();
 
-        Ok(Self {
-            master: Arc::new(Mutex::new(Some(pair.master))),
-            child: Arc::new(PtyChild::new(child)),
+        Ok(Self::assemble(
+            pair.master,
+            PtyChild::new(child),
+            writer,
+            process_group,
+            #[cfg(unix)]
+            None,
+        ))
+    }
+
+    fn assemble(
+        master: Box<dyn MasterPty + Send>,
+        child: PtyChild,
+        writer: Box<dyn Write + Send>,
+        process_group: ProcessGroup,
+        #[cfg(unix)] seat: Option<crate::seat_host::SeatLink>,
+    ) -> Self {
+        Self {
+            master: Arc::new(Mutex::new(Some(master))),
+            child: Arc::new(child),
             writer: Arc::new(Mutex::new(Some(writer))),
             ordinary_input_order: Mutex::new(()),
             input_state: Mutex::new(PtyInputState::default()),
@@ -998,16 +1283,19 @@ impl PtyHandle {
             startup_cursor_report_sent: AtomicBool::new(false),
             bracketed_paste: AtomicBool::new(false),
             transcript_overlay: AtomicBool::new(false),
+            usage_credits_choice: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
             termination_disarmed: AtomicBool::new(false),
+            #[cfg(unix)]
+            seat,
             #[cfg(target_os = "macos")]
             reap_requested: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             output_readers: Arc::new(AtomicUsize::new(0)),
             process_group: Mutex::new(process_group),
-        })
+        }
     }
 
     /// Issue #4909: whether the child currently has bracketed-paste mode on.
@@ -1023,6 +1311,10 @@ impl PtyHandle {
 
     pub(crate) fn set_transcript_overlay(&self, visible: bool) {
         self.transcript_overlay.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
+        self.usage_credits_choice.store(visible, Ordering::Release);
     }
 
     pub(crate) fn set_grok_prompt_readiness(&self, readiness: GrokPromptReadiness) {
@@ -1060,6 +1352,17 @@ impl PtyHandle {
         if self.transcript_overlay.load(Ordering::Acquire) {
             return Err(TerminalError::PtyIoError {
                 details: "Codex Transcript overlay is open; close it before sending a prompt"
+                    .to_string(),
+            });
+        }
+        self.ensure_no_usage_credits_choice()
+    }
+
+    /// Only a person may agree to spend usage credits (Issue #9052).
+    fn ensure_no_usage_credits_choice(&self) -> Result<(), TerminalError> {
+        if self.usage_credits_choice.load(Ordering::Acquire) {
+            return Err(TerminalError::PtyIoError {
+                details: "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt"
                     .to_string(),
             });
         }
@@ -1103,6 +1406,7 @@ impl PtyHandle {
     /// Preserve ordinary input ordering/composer protection without treating
     /// an automated write as human activity.
     pub fn write_machine_input(&self, data: &[u8]) -> Result<(), TerminalError> {
+        self.ensure_no_usage_credits_choice()?;
         self.write_ordinary_input(data, false)
     }
 
@@ -1160,6 +1464,10 @@ impl PtyHandle {
             // Match xterm.js and its fixed XTERM_THEME_DARK palette in app.js
             // (SPEC-2356), which applies in both application themes.
             TerminalReply::PrimaryDeviceAttributes => b"\x1b[?1;2c",
+            TerminalReply::SecondaryDeviceAttributes => b"\x1b[>0;276;0c",
+            TerminalReply::DeviceStatus => b"\x1b[0n",
+            // Known and off: an update is always over by the time it asks.
+            TerminalReply::SynchronizedOutputMode => b"\x1b[?2026;2$y",
             TerminalReply::ForegroundColor => b"\x1b]10;rgb:e8e8/eaea/eded\x1b\\",
             TerminalReply::BackgroundColor => b"\x1b]11;rgb:0a0a/0d0d/1212\x1b\\",
         };
@@ -1358,6 +1666,13 @@ impl PtyHandle {
         ))
     }
 
+    /// How long ago a person pressed a key here. What the terminal sends by
+    /// itself is no key.
+    pub fn since_human_key(&self) -> Option<Duration> {
+        let at = self.input_state.lock().ok()?.last_human_key_at?;
+        Some(gwt_core::operation_deadline::now().saturating_duration_since(at))
+    }
+
     /// Atomically observe an empty composer after a full human quiet interval.
     pub fn quiet_ordinary_input_revision(&self, quiet_for: Duration) -> Option<u64> {
         let state = self.input_state.lock().ok()?;
@@ -1500,6 +1815,15 @@ impl PtyHandle {
     /// `~/.gwt/logs/` greps) can flag Windows ConPTY hangs without having to
     /// hand-correlate the elapsed-time field.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TerminalError> {
+        self.resize_and_check_unchanged(cols, rows).map(|_| ())
+    }
+
+    /// True only when the live native master confirms the complete requested size.
+    pub(crate) fn resize_and_check_unchanged(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, TerminalError> {
         let started = Instant::now();
         let master = self.master.lock().map_err(|e| TerminalError::PtyIoError {
             details: format!("lock poisoned: {e}"),
@@ -1509,7 +1833,7 @@ impl PtyHandle {
         // would turn every routine layout pass over a finished pane into a
         // logged failure (Issue #4142).
         let Some(master) = master.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let size = PtySize {
             rows,
@@ -1520,8 +1844,10 @@ impl PtyHandle {
         // ConPTY repaints even for an unchanged grid. Query the actual master
         // so external size changes are repaired and query errors still resize.
         if master.get_size().is_ok_and(|current| current == size) {
-            return Ok(());
+            return Ok(true);
         }
+        // The shared handle can resize independently of the pane's parser.
+        self.set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
         let resize_started = Instant::now();
         let outcome = master.resize(size);
         let resize_elapsed_ms =
@@ -1553,7 +1879,7 @@ impl PtyHandle {
                         "PTY resize completed"
                     );
                 }
-                Ok(())
+                Ok(false)
             }
             Err(e) => {
                 let details = e.to_string();
@@ -1624,6 +1950,10 @@ impl PtyHandle {
             Err(poisoned) => poisoned.into_inner(),
         };
         self.ensure_termination_armed()?;
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            seat.announce_end();
+        }
         let group_result = group
             .terminate()
             .map_err(|details| TerminalError::PtyIoError { details });
@@ -1647,6 +1977,28 @@ impl PtyHandle {
             );
         }
         group_result
+    }
+
+    /// Hang up on a shell and give it up to `grace` to save its history and
+    /// end by itself. Whatever is left is for [`Self::kill`]. Waits, so never
+    /// call it on an event loop. Windows has no such signal.
+    pub fn hang_up(&self, grace: Duration) {
+        #[cfg(unix)]
+        {
+            let sent = self.ensure_termination_armed().is_ok()
+                && self
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hang_up()
+                    .is_ok();
+            let started = Instant::now();
+            while sent && started.elapsed() < grace && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100).min(grace));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = grace;
     }
 
     /// Record a teardown request before signalling the exact captured child.
@@ -2015,8 +2367,11 @@ impl PtyInputState {
         framing: RawInputFraming,
         pending: &Arc<[u8]>,
     ) -> bool {
-        if !data.is_empty() {
+        if !data.is_empty() && !is_terminal_report(data) {
             self.ordinary_input_revision = self.ordinary_input_revision.saturating_add(1);
+            if human {
+                self.last_human_key_at = Some(gwt_core::operation_deadline::now());
+            }
         }
         if human
             && (chunk_has_prompt_content(data)
@@ -2061,6 +2416,41 @@ fn next_unsent_user_input(unsent: bool, data: &[u8]) -> bool {
         return chunk_has_prompt_content(&data[offset + 1..]);
     }
     unsent || chunk_has_prompt_content(data)
+}
+
+/// Whether `data` holds nothing but what a terminal sends by itself: focus
+/// changes, the pointer passing over it with no button held, and answers to
+/// queries. The program asked for these, but nobody typed them, so they must
+/// not count as a person's input. Clicks and the wheel do count.
+pub fn is_terminal_report(data: &[u8]) -> bool {
+    /// "No button", with any of Shift (4), Meta (8), Control (16), moving (32).
+    fn passes_over(button: &[u8]) -> bool {
+        std::str::from_utf8(button)
+            .ok()
+            .and_then(|button| button.parse::<u16>().ok())
+            .is_some_and(|button| button & !0b1_1100 == 35)
+    }
+    let mut rest = data;
+    while let Some(body) = rest.strip_prefix(b"\x1b[") {
+        let Some(end) = body.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+            return false;
+        };
+        let report = match (&body[..end], body[end]) {
+            ([], b'I' | b'O') => true,
+            ([b'<', at @ ..], b'M' | b'm') => at
+                .split(|byte| *byte == b';')
+                .next()
+                .is_some_and(passes_over),
+            // F3 with a modifier looks like a cursor report, so `R` counts.
+            ([b'?' | b'>', ..], b'c') | (b"0", b'n') | ([b'?', .., b'$'], b'y') => true,
+            _ => false,
+        };
+        if !report {
+            return false;
+        }
+        rest = &body[end + 1..];
+    }
+    !data.is_empty() && rest.is_empty()
 }
 
 fn chunk_has_prompt_content(data: &[u8]) -> bool {
@@ -2355,9 +2745,10 @@ impl PtyInputReservation {
                 let mut state = Some(state);
                 commit(&mut || {
                     let mut state = state.take().expect("one physical write attempt");
-                    if !data.is_empty() {
+                    if !data.is_empty() && !is_terminal_report(data) {
                         state.ordinary_input_revision =
                             state.ordinary_input_revision.saturating_add(1);
+                        state.last_human_key_at = Some(gwt_core::operation_deadline::now());
                     }
                     if chunk_has_prompt_content(data)
                         || data.iter().any(|b| matches!(b, b'\r' | b'\n' | 3 | 21))
@@ -2554,7 +2945,7 @@ mod tests {
     use super::*;
     use crate::test_util::{
         answer_cursor_position_query, echo_command, env_command, lock_pty_test, program_text,
-        pwd_command, read_until_contains, read_with_timeout, sleep_command, stdin_echo_command,
+        pwd_command, read_until, read_until_contains, sleep_command, stdin_echo_command,
         success_command, TestCommand,
     };
     use tracing::{
@@ -2732,7 +3123,7 @@ mod tests {
                     thread::spawn(move || completed.send(child.wait()).unwrap())
                 })
                 .collect();
-            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            gwt_core::test_support::recv_event(&entered_rx, "the child to enter its OS wait");
 
             let (control, control_rx) = mpsc::channel();
             let control_child = child.clone();
@@ -2743,6 +3134,7 @@ mod tests {
             });
             // The child explicitly acknowledged OS-wait entry; this probe
             // must complete before the test permits that wait to finish.
+            // test-hygiene: allow-wall-clock-deadline Contract under test: control completes while the OS wait is still blocked. A controller stuck behind that wait cannot signal anything, so only expiry reveals it; the wait is released below either way.
             let control_result = control_rx.recv_timeout(Duration::from_secs(5));
             exit.send(if fail_wait {
                 Err(std::io::Error::other("controlled wait failure"))
@@ -2755,7 +3147,10 @@ mod tests {
             assert!(!already_exited);
             controller.join().unwrap();
             for _ in 0..2 {
-                let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let result = gwt_core::test_support::recv_event(
+                    &completed_rx,
+                    "a waiter to publish the shared wait result",
+                );
                 if fail_wait {
                     assert!(result
                         .unwrap_err()
@@ -2804,6 +3199,27 @@ mod tests {
             described.contains("soft RLIMIT_NOFILE"),
             "the failure must name the ceiling it hit: {described}"
         );
+    }
+
+    /// Every terminal of the computer is taken. The words of the system say
+    /// neither that nor what to do about it.
+    #[test]
+    fn a_computer_without_free_terminals_says_what_to_close() {
+        for reason in [
+            r#"failed to openpty: Os { code: 6, kind: Uncategorized, message: "Device not configured" }"#,
+            "failed to openpty: No space left on device (os error 28)",
+        ] {
+            let described = describe_pty_creation_failure(reason);
+            assert!(described.starts_with(reason));
+            assert!(
+                described.contains("close terminals you do not use"),
+                "{described}"
+            );
+            #[cfg(target_os = "linux")]
+            assert!(described.contains("are open"), "{described}");
+        }
+        let other = "write session: No space left on device (os error 28)";
+        assert_eq!(describe_pty_creation_failure(other), other);
     }
 
     #[test]
@@ -3043,8 +3459,7 @@ mod tests {
         let handle = PtyHandle::spawn(echo_config("hello")).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "hello").expect("read failed");
+        let output = read_until_contains(reader, "hello").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("hello"), "Expected 'hello' in: {text}");
     }
@@ -3057,8 +3472,7 @@ mod tests {
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
         handle.write_input(b"test-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "test-input").expect("read failed");
+        let output = read_until_contains(reader, "test-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("test-input"),
@@ -3119,8 +3533,9 @@ mod tests {
         let waiter = thread::spawn(move || exited.send(waiter_handle.wait()).unwrap());
         handle.kill().expect("kill should succeed");
 
-        exited_rx
-            .recv_timeout(Duration::from_secs(5))
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill ends the wait. The sleeper exits on its own after 60 seconds, so without the bound a kill that did nothing would still pass.
+        let exited = exited_rx.recv_timeout(Duration::from_secs(5));
+        exited
             .expect("kill must release the OS waiter")
             .expect("wait after kill");
         waiter.join().unwrap();
@@ -3145,12 +3560,9 @@ mod tests {
             cwd: None,
         })
         .expect("spawn");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // The child always writes the marker after its output, so only the
+        // marker ends the wait.
         while !ready.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "child must acknowledge its output"
-            );
             thread::sleep(Duration::from_millis(100));
         }
         (handle, temp)
@@ -3174,9 +3586,11 @@ mod tests {
             unsafe { libc::fcntl(fd, libc::F_GETFL) }
         };
         handle.kill().expect("kill");
+        // test-hygiene: allow-wall-clock-deadline Contract under test: kill reaps the child despite its unread output. The sleeper exits on its own after 60 seconds, so without the bound a kill that reaped nothing would still pass.
         let deadline = Instant::now() + Duration::from_secs(2);
         while handle.try_wait().expect("try_wait").is_none() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Reads the reap bound declared above.
                 Instant::now() < deadline,
                 "unread output must not prevent reap"
             );
@@ -3216,9 +3630,36 @@ mod tests {
         let (handle, _temp) = unread_output_handle();
         let reader = handle.reader().expect("reader");
         handle.kill().expect("kill");
-        let output = read_until_contains(reader, Duration::from_secs(2), "unread teardown output")
+        let output = read_until_contains(reader, "unread teardown output")
             .expect("teardown must leave output to the existing reader");
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backspace_removes_a_whole_japanese_character() {
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "IFS= read -r line; printf 'read<%s>' \"$line\"; exec /bin/sleep 60".to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        let reader = handle.reader().expect("reader");
+        handle
+            .write_input("日本\x7f語\r".as_bytes())
+            .expect("type and correct");
+        let output = read_until_contains(reader, ">").expect("the line that was read");
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("read<日語>"), "{output:?}");
+        handle.kill().expect("kill");
     }
 
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
@@ -3326,9 +3767,9 @@ mod tests {
         }
         assert!(reaped, "killed child must be reaped");
         handle.release_descriptors();
-        assert!(
-            done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-            "reader must observe EOF once the master is closed"
+        gwt_core::test_support::recv_event(
+            &done_rx,
+            "the reader to observe EOF once the master is closed",
         );
         // Issue #4142 hands a released handle an already-drained reader rather
         // than an error, so a reader thread that arrives after the release
@@ -3388,8 +3829,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_until_contains(reader, Duration::from_secs(5), "GWT_TEST_VAR=test_value")
-            .expect("read failed");
+        let output = read_until_contains(reader, "GWT_TEST_VAR=test_value").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_TEST_VAR=test_value"),
@@ -3424,7 +3864,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3459,7 +3899,7 @@ mod tests {
             .unwrap_or(temp)
             .display()
             .to_string();
-        let output = read_with_timeout(reader, Duration::from_secs(5), |text| {
+        let output = read_until(reader, |text| {
             cwd_output_matches(text.trim(), &canonical_temp)
         })
         .expect("read failed");
@@ -3509,9 +3949,7 @@ mod tests {
         let handle = PtyHandle::spawn(config).expect("spawn failed");
         answer_cursor_position_query(&handle);
         let reader = handle.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "GWT_REMOVE_CHECK=expected")
-                .expect("read failed");
+        let output = read_until_contains(reader, "GWT_REMOVE_CHECK=expected").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("GWT_REMOVE_CHECK=expected"),
@@ -3712,7 +4150,17 @@ mod tests {
         assert!(handle.ordinary_input_revision().unwrap() > before);
         let human_time = handle.input_state.lock().unwrap().last_human_input_at;
         assert!(human_time.is_some());
+        // An arrow types nothing, but the person waits for what it moves.
+        handle.input_state.lock().unwrap().last_human_key_at = None;
+        handle.write_input(b"\x1b[A").unwrap();
+        assert!(handle.since_human_key().is_some());
+        let moved = handle.input_state.lock().unwrap().last_human_key_at;
+        assert_eq!(
+            handle.input_state.lock().unwrap().last_human_input_at,
+            human_time
+        );
         handle.write_machine_input(b"automated prompt\r").unwrap();
+        assert_eq!(handle.input_state.lock().unwrap().last_human_key_at, moved);
         handle.write_input(b"\x1b[1;1R").unwrap();
         let revision = handle.ordinary_input_revision();
         let reservation = Arc::clone(&handle).reserve_input_transaction().unwrap();
@@ -3839,6 +4287,9 @@ mod tests {
         let current = AtomicBool::new(true);
         for reply in [
             TerminalReply::PrimaryDeviceAttributes,
+            TerminalReply::SecondaryDeviceAttributes,
+            TerminalReply::DeviceStatus,
+            TerminalReply::SynchronizedOutputMode,
             TerminalReply::ForegroundColor,
             TerminalReply::BackgroundColor,
         ] {
@@ -3846,7 +4297,7 @@ mod tests {
         }
         assert_eq!(
             std::mem::take(&mut *bytes.lock().unwrap()),
-            b"\x1b[?1;2c\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
+            b"\x1b[?1;2c\x1b[>0;276;0c\x1b[0n\x1b[?2026;2$y\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
         );
         handle.write_input(b"human").unwrap();
         let reservation = handle.reserve_input_transaction().unwrap();
@@ -4038,6 +4489,7 @@ mod tests {
 
         assert!(
             invalidated_rx
+                // test-hygiene: allow-wall-clock-deadline Negative check: a blocked invalidator cannot signal that it is waiting. Load only delays a wrongly early completion, so a correct implementation never fails here.
                 .recv_timeout(Duration::from_millis(100))
                 .is_err(),
             "invalidation must wait behind an already-authorized physical write"
@@ -4047,13 +4499,78 @@ mod tests {
             .join()
             .unwrap()
             .expect("an already admitted typed write may finish");
-        invalidated_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("invalidation completes after the physical write commit point");
+        gwt_core::test_support::recv_event(
+            &invalidated_rx,
+            "invalidation to complete after the physical write commit point",
+        );
         invalidator.join().expect("invalidation thread");
 
         assert!(handle.write_input(b"late input").is_err());
         assert!(handle.write_terminal_reply(report, &current).is_err());
+    }
+
+    #[test]
+    fn terminal_reports_are_told_apart_from_input() {
+        for report in [
+            b"\x1b[I".as_slice(),
+            b"\x1b[O",
+            b"\x1b[<35;10;4M",
+            b"\x1b[<51;10;4M\x1b[<35;11;4M",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[0n",
+            b"\x1b[?2026;2$y",
+        ] {
+            assert!(is_terminal_report(report), "{report:?}");
+        }
+        for input in [
+            b"".as_slice(),
+            b"a",
+            b"\r",
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1bOI",
+            b"\x1b[1;2R",
+            b"\x1b[<0;10;4M",
+            b"\x1b[<0;10;4m",
+            b"\x1b[<32;10;4M",
+            b"\x1b[<64;10;4M",
+            b"\x1b[<67;10;4M",
+            b"\x1b[<35;10;4",
+            b"\x1b[<35;10;4Mx",
+            b"\x1b[200~hi\x1b[201~",
+        ] {
+            assert!(!is_terminal_report(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_passing_pointer_reaches_the_program_without_counting_as_input() {
+        use std::io::Read as _;
+
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn sleeper");
+        handle.write_input(b"draft").unwrap();
+        let seen = handle.ordinary_input_revision();
+        let mut reader = handle.reader().expect("reader");
+        handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
+        assert_eq!(handle.ordinary_input_revision(), seen);
+        assert!(handle.has_unsent_user_input(), "the draft is still there");
+        // The terminal echoes what reached the program. `read_until_contains`
+        // leaves control sequences out, and these are nothing else.
+        let mut echoed = Vec::new();
+        while !echoed.ends_with(b"[O") {
+            let mut byte = [0];
+            reader
+                .read_exact(&mut byte)
+                .expect("the report was written");
+            echoed.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+
+        handle.write_input(b"\x1b[<0;10;4M").unwrap();
+        assert!(handle.ordinary_input_revision() > seen, "a click counts");
+        handle.kill().unwrap();
     }
 
     #[test]
@@ -4090,6 +4607,42 @@ mod tests {
             !next_unsent_user_input(false, b"\x1b[1;1R"),
             "cursor-position replies are not composer content"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_can_save_its_history_before_it_is_ended() {
+        let _pty_guard = lock_pty_test();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (ready, saved) = (temp.path().join("ready"), temp.path().join("saved"));
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                // A signal between two commands waits for the next one to end.
+                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 1; done"
+                    .to_string(),
+                ready.display().to_string(),
+                saved.display().to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        handle.hang_up(Duration::from_secs(20));
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "history");
+        assert!(handle
+            .terminate_and_wait_for_tree(Duration::from_secs(20))
+            .expect("nothing is left"));
     }
 
     #[test]

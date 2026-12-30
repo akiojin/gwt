@@ -1,8 +1,9 @@
 name: Lint
 
 on:
-  push:
-    branches: [develop]
+  # A develop push runs this workflow inside release.yml
+  # (pr-ci-throughput FR-024).
+  workflow_call:
   pull_request:
     branches: [develop, main]
   # Issue #4872: retain merge-queue compatibility for organization repositories.
@@ -22,13 +23,92 @@ on:
 # running on 2026-09-07). Keyed by workflow + PR number so a new push cancels
 # only this PR's older run of this workflow. Pinned by
 # crates/gwt/tests/ci_concurrency_contract_test.rs.
+# Issue #5170: develop pushes share one group per workflow and never cancel the
+# run in progress, so GitHub keeps the tree under test plus the newest pending
+# tree and drops the pending ones between them (71 of 136 queued runs were
+# per-commit push runs on 2026-12-09). The newest tree contains every push it
+# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
-  cancel-in-progress: true
+  group: lint-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # Issue #5170 (pr-ci-throughput FR-020..FR-022): a change whose files are
+  # all spec Markdown skips the jobs that never read a spec file. Deciding
+  # needs the file list, and so a runner. Among pull requests only one titled
+  # as a spec change pays for it: for every other pull request this job
+  # resolves as skipped at once and the jobs below start without queueing
+  # behind it (one queue hop cost a median of 59 minutes on 2026-12-09). The
+  # title only admits the check; the files decide.
+  # A develop push gates no merge, so it always pays the hop: 16 of 34 Lint,
+  # 9 of 27 Build and 10 of 28 Coverage push runs that completed between
+  # 2026-12-09T20:34Z and 2026-12-10T12:13Z covered spec files only and still
+  # ran the jobs skipped here (medians of 12.8, 23.8 and 48.1 runner minutes
+  # a run; 875 in total, 262 of them on macOS). Pending push runs are
+  # replaced, so the range starts at the last pushed tree this workflow ran
+  # to completion (scripts/ci_push_range.py); without such a tree nothing is
+  # listed. merge_group carries no title and skips this job.
+  # A failed or skipped decision, or an empty list, runs everything. Pinned
+  # by crates/gwt/tests/ci_concurrency_contract_test.rs.
+  specs-only:
+    name: Classify specs-only change
+    if: ${{ github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The push classification reads this workflow's own run history.
+      actions: read
+    outputs:
+      specs_only: ${{ steps.classify.outputs.specs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request needs the merge commit under test and its parents.
+          # A push needs the commits back to the last pushed tree that ran.
+          # The sparse checkout already fetches without blobs, and the diff
+          # reads trees only. The strings keep `0` from reading as false.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          sparse-checkout: |
+            scripts/ci_specs_only.py
+            scripts/ci_push_range.py
+          sparse-checkout-cone-mode: false
+      - name: Read the push run history of this workflow
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSH_BRANCH: ${{ github.ref_name }}
+        run: gh api --method GET "repos/$REPO/actions/workflows/lint.yml/runs" -f branch="$PUSH_BRANCH" -f event=push -f status=completed -f per_page=100 > "$RUNNER_TEMP/ci-push-runs.json"
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.event.after }}
+        run: |
+          # Pull request: the first parent of the tested merge commit is the
+          # current base tip. Push: everything since the last pushed tree this
+          # workflow ran to completion. Any other shape, an unreadable history
+          # or a failed diff lists nothing, which is not specs-only.
+          # --no-renames lists both paths of a renamed file.
+          files=""
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            range=$(python3 scripts/ci_push_range.py --runs-file "$RUNNER_TEMP/ci-push-runs.json" --head "$PUSH_HEAD" --event-base "$PUSH_BASE") || range=""
+            if grep -qx 'conservative=false' <<<"$range"; then
+              files=$(git diff --name-only --no-renames "$(sed -n 's/^base=//p' <<<"$range")" "$PUSH_HEAD") || files=""
+            fi
+          elif [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
+          fi
+          echo "$files"
+          python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
+
   audit:
     name: Cargo Deny (advisories + sources)
+    needs: specs-only
+    if: ${{ !cancelled() && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -37,26 +117,61 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.19.4
-      - name: Run cargo deny (advisories + sources)
-        run: cargo deny check advisories sources
+      - name: Run cargo deny (advisories + licenses + sources)
+        run: cargo deny check advisories licenses sources
       # SPEC #6943 AC-9: keep npm policy in this existing required check.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # Issue #9159: release.yml lists the shipped parts with this script.
+      - name: Test the list of shipped parts
+        run: node --test scripts/release_sbom.test.mjs
       - name: Test frontend dependency gate
         run: node --test scripts/check-frontend-deps.test.mjs
       - name: Check frontend licenses and production advisories
         run: node scripts/check-frontend-deps.mjs
   lint:
     name: Clippy & Rustfmt
+    # The name is a required context, so it stays although pr-ci-throughput
+    # FR-027 took formatting, rustdoc and Markdown style out of the job.
     # Issue #5173: coverage / Rust Coverage is required independently, so
     # Clippy can start alongside coverage without weakening its thresholds.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The merge commit under test and its parents.
+          fetch-depth: 2
+      # AGENTS.md size/shadow guard: fails fast, before the heavy Rust
+      # setup, if the instruction file outgrows the agent budget again or a
+      # CLAUDE.md reappears at the root and shadows it.
+      - name: Check AGENTS.md size
+        run: node scripts/check-agents-md.mjs
+      - name: Check direct deny rules and shared policy IDs
+        run: node --test scripts/check-deny-rules.test.mjs
+      # Issue #5170 (specs/ci/pr-ci-throughput.md FR-021 / FR-022): this job
+      # always runs because it holds the spec checks, but on a specs-only
+      # pull request its Rust steps have nothing to check (5 of its 6
+      # minutes, median of 12 on 2026-12-10). It decides here rather than
+      # waiting for `specs-only`, so it never queues behind a gate. A failed
+      # decision leaves the output unset, which runs every step. Pinned by
+      # crates/gwt/tests/ci_concurrency_contract_test.rs.
+      - name: Classify specs-only change
+        id: specs
+        if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          files=""
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+            files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
+          fi
+          echo "$files"
+          python3 scripts/ci_specs_only.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
       # Issue #4191 AC-2: keyed on scripts/ci-apt.sh, which owns the package
       # list, so a changed set is never served the previous archive.
       - name: Cache Linux GTK dependency packages
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/gwt-apt-archives
@@ -77,12 +192,15 @@ jobs:
       # the script and not GitHub reports a dependency-install failure. The
       # measured step distribution behind the numbers is recorded in test.yml.
       - name: Install tray + GTK dependencies (Linux)
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
         timeout-minutes: 18
       - uses: dtolnay/rust-toolchain@1.99.1
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         with:
-          components: clippy, rustfmt
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
           shared-key: linux-workspace
@@ -91,27 +209,22 @@ jobs:
         with:
           node-version: 22
       - name: Install cargo-machete
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-machete@0.9.2
       - name: Check unused dependencies
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: cargo machete --with-metadata crates
       - name: Run Clippy
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Check formatting
-        run: cargo fmt --all -- --check
       - name: Compile coverage build stamp tests
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: rustc --edition=2021 --test crates/gwt/build.rs -o "$RUNNER_TEMP/gwt-build-stamp-tests"
       - name: Check coverage build stamps
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: '"$RUNNER_TEMP/gwt-build-stamp-tests"'
-      - name: Check rustdoc warnings
-        # The codebase is at 0 rustdoc warnings post-PR #2331; this
-        # gate keeps it that way by failing CI if a future PR
-        # reintroduces a broken intra-doc link, an unclosed HTML tag,
-        # or a public-doc link to a private item.
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps --document-private-items
       - name: Check frontend bundle syntax
         run: bash scripts/check-frontend-bundle.sh
       - name: Check unused frontend modules and exports
@@ -124,14 +237,10 @@ jobs:
       # not actually stop the regression it describes.
       - name: Check Git hook contract
         run: bash scripts/verify-husky-hooks.sh
-      - name: Run Markdownlint
-        uses: nosborn/github-action-markdown-cli@v3.5.0
-        with:
-          files: .
-          config_file: .markdownlint.json
-          ignore_files: |
-            target/
-            CHANGELOG.md
+      - name: Check shared runtime link cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
+      - name: Test the audit of closed Issues and the browser test runner
+        run: node --test scripts/audit-closed-acceptance.test.mjs scripts/run-visual-tests.test.cjs
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
       # specs/core/spec-management.md AC-001 / AC-002: the format and
@@ -141,9 +250,76 @@ jobs:
         run: node --test scripts/validate-specs.test.mjs
       - name: Validate specs (spec-validate)
         run: node scripts/validate-specs.mjs
+      # specs/core/spec-management.md FR-022..FR-030 (#8568): schema, IDs,
+      # glob existence and the generated registry of specs/<area>/<id>.bind.yaml.
+      # The base is the first parent: the target branch tip on a pull request
+      # merge commit, the previous tip on a push. The registry is generated
+      # here and never committed (FR-007).
+      - name: Test spec bindings
+        run: node --test scripts/spec-bindings.test.mjs
+      # FR-041 (#9158): what release.yml attaches to a release.
+      - name: Test release spec evidence
+        run: node --test scripts/release_spec_evidence.test.mjs
+      # FR-040 (#9160): what spec-version-notice.yml posts after a merge.
+      - name: Test spec version notice
+        run: node --test scripts/spec_version_notice.test.mjs
+      - name: Check spec bindings (spec-bindings)
+        run: |
+          if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            node scripts/spec-bindings.mjs check --rev HEAD --base HEAD^1
+          else
+            node scripts/spec-bindings.mjs check --rev HEAD
+          fi
+      # FR-032..FR-035 (#8568 phase 2): specs and criteria the change touches,
+      # as warnings only; this step never fails on them. The PR title and body
+      # arrive through the environment, never through the script text.
+      - name: Report spec change impact
+        env:
+          SPEC_IMPACT_PR_TEXT: |-
+            ${{ github.event.pull_request.title }}
+            ${{ github.event.pull_request.body }}
+        run: |
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "spec-bindings impact: no base commit; skipped"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/spec-bindings.mjs impact --rev HEAD --base HEAD^1 --pr-text-env SPEC_IMPACT_PR_TEXT --annotate
+          else
+            node scripts/spec-bindings.mjs impact --rev HEAD --base HEAD^1 --annotate
+          fi
+      # FR-043..FR-047: a product change that says nothing about the
+      # specifications, a new specification near an old one, and comments whose
+      # criterion is gone. Warnings only. The tool has no dependency and builds
+      # in seconds, so a specs-only change, which brings no toolchain, pays for
+      # it only when it adds a specification.
+      - name: Report code and specifications that drift apart
+        env:
+          SPEC_LINKS_PR_TEXT: |-
+            ${{ github.event.pull_request.title }}
+            ${{ github.event.pull_request.body }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo "gwt-spec-links: no pull request to read; skipped"
+          elif [ "${{ steps.specs.outputs.specs_only }}" = "true" ] && [ -z "$(git diff --name-only --no-renames --diff-filter=A HEAD^1 HEAD)" ]; then
+            echo "gwt-spec-links: no product change and no new specification"
+          else
+            cargo run --quiet --release -p gwt-spec-links -- check --rev HEAD --base HEAD^1 --text-env SPEC_LINKS_PR_TEXT --annotate
+          fi
+      # pr-ci-throughput FR-029: `Clippy (Windows)` does not run on a develop
+      # pull request. It stands last in this required job, which ends minutes
+      # before coverage does, so it holds a merge back without a new required
+      # check, a second runner or a longer wait. 30 minutes stay above the
+      # deadline scripts/ci-apt.sh sets itself.
+      # The script leaves out the runs that have `Clippy (Windows)`: gwt's own
+      # `verify.plan` accepts no other condition on a step of this job.
+      - name: Check the Windows code with Clippy
+        if: ${{ steps.specs.outputs.specs_only != 'true' }}
+        run: bash scripts/ci-clippy-windows.sh
+        timeout-minutes: 30
 
   lint-windows:
     name: Clippy (Windows)
+    needs: specs-only
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -158,6 +334,10 @@ jobs:
       - name: Run Windows Clippy
         run: cargo clippy -p gwt -p gwt-core --all-targets --all-features -- -D warnings
         timeout-minutes: 30
+      # Issue #8687: the PowerShell checks link with junctions, which only
+      # Windows can create, so the ubuntu run of this test cannot cover them.
+      - name: Check shared runtime junction cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
 
   # Issue #4522. `#[cfg(target_os = "macos")]` code is not compiled by the
   # ubuntu or windows clippy jobs, so a lint violation behind it was invisible
@@ -174,10 +354,12 @@ jobs:
   # gwt-core` would leave the macOS-gated code in gwt-agent, gwt-config and
   # gwt-clipboard unlinted here while still failing the local gate, which is
   # the same divergence in a smaller shape. The repository is public, so the
-  # macOS runner costs queue time rather than billed minutes; `macos-workspace-v2`
+  # macOS runner costs queue time rather than billed minutes; `macos-workspace-v3`
   # is warmed for it by cache-warm.yml.
   lint-macos:
     name: Clippy (macOS)
+    needs: specs-only
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -200,10 +382,10 @@ jobs:
         with:
           # Clippy must not win the immutable cache key with metadata-only artifacts.
           save-if: 'false'
-          shared-key: macos-workspace-v2
+          shared-key: macos-workspace-v3
         continue-on-error: true
       # 45 and not the Windows job's 30: `Check (macOS)` runs 1-2 min warm, and
-      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace-v2` is
+      # the ubuntu clippy gate runs ~4.5 min warm, but `macos-workspace-v3` is
       # warmed from this commit onward and the first runs restore a scope built
       # for `cargo check -p gwt-core -p gwt` alone. The cap is the outer net for
       # that cold start, not the expected duration.
@@ -213,6 +395,9 @@ jobs:
 
   commitlint:
     name: Commit Message Lint
+    # Its one check is `continue-on-error`, so it never stops a change; a
+    # develop pull request does not spend a runner on it (FR-023).
+    if: ${{ github.base_ref != 'develop' }}
     runs-on: ubuntu-latest
     # Issue #4872: a job skipped by event name reports Success, so the queue
     # would count this required check without running it.
@@ -246,8 +431,10 @@ jobs:
           fi
 
   report-post-merge-failure:
-    needs: [audit, lint, lint-windows, lint-macos, commitlint]
+    needs: [specs-only, audit, lint, lint-windows, lint-macos, commitlint]
     if: ${{ github.event_name == 'push' && failure() }}
     permissions:
       issues: write
     uses: ./.github/workflows/post-merge-ci.yml
+    with:
+      check: Lint

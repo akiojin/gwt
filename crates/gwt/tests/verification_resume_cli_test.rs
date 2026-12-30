@@ -145,8 +145,11 @@ impl Drop for Holder {
 }
 
 fn collect(mut child: Child) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // Just under nextest's 120-second limit, so a hang still prints the output.
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
+    let deadline = Instant::now() + Duration::from_secs(100);
     while child.try_wait().unwrap().is_none() {
+        // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
         if Instant::now() >= deadline {
             let _ = child.kill();
             let output = child.wait_with_output().unwrap();
@@ -263,14 +266,7 @@ fn three_deferred_agents_resume_through_their_own_panes_and_finish() {
         )),
         release: arena.release.clone(),
     };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !arena.ready.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "holder did not acquire admission"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    gwt_core::test_support::wait_until("the holder acquired admission", || arena.ready.exists());
     let (sent, received) = mpsc::channel();
     let commands = vec![
         helper_command("resume_command_passes"),
@@ -329,9 +325,8 @@ fn three_deferred_agents_resume_through_their_own_panes_and_finish() {
     let mut counts = BTreeMap::new();
     let mut retries = Vec::new();
     while counts.len() < 3 {
-        let (session, text) = received
-            .recv_timeout(Duration::from_secs(30))
-            .expect("watchdog self-resume notification");
+        let (session, text) =
+            gwt_core::test_support::recv_event(&received, "watchdog self-resume notification");
         let (repo, pane, _) = agents
             .get(&session)
             .expect("only a fixture agent may be notified");
@@ -393,7 +388,7 @@ fn three_deferred_agents_resume_through_their_own_panes_and_finish() {
 
 fn seed_active_owner(repo: &Path, session: &str) {
     let _env_lock = gwt_core::test_support::env_lock().lock().unwrap();
-    let _session = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", session);
+    let _session = gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", session);
     gwt::cli::execution_state::materialize_at_launch(
         repo,
         gwt::cli::execution_state::ExecutionOwnerKind::Issue,
@@ -407,6 +402,7 @@ fn seed_active_owner(repo: &Path, session: &str) {
         repo,
         "build-spec",
         &gwt_core::skill_state::SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(5630),
@@ -420,10 +416,10 @@ fn seed_active_owner(repo: &Path, session: &str) {
         repo,
         &json!({"prompt": "Fix the bug and verify it"}).to_string(),
     );
-    let mut monitor = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default());
+    let mut monitor = gwt::SchedulerState::new(gwt::SchedulerConfig::default());
     monitor.complete_active_launch(5630, format!("tab::{session}"));
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(repo),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(repo),
         &monitor.prefs(),
     )
     .unwrap();
@@ -460,14 +456,7 @@ fn admitted_waiter_notifies_once_after_its_busy_pane_becomes_idle() {
         )),
         release: arena.release.clone(),
     };
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !arena.ready.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "holder did not acquire admission"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    gwt_core::test_support::wait_until("the holder acquired admission", || arena.ready.exists());
     let repo = arena.repo("live-waiter");
     let idle = Arc::new(AtomicBool::new(false));
     let (sent, received) = mpsc::channel();
@@ -495,7 +484,6 @@ fn admitted_waiter_notifies_once_after_its_busy_pane_becomes_idle() {
         if waiting {
             break;
         }
-        assert!(Instant::now() < deadline, "waiter did not enter admission");
         assert!(waiter.try_wait().unwrap().is_none(), "waiter exited early");
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -533,11 +521,7 @@ fn admitted_waiter_notifies_once_after_its_busy_pane_becomes_idle() {
 fn resume_holder_parks() {
     fs::write(std::env::var_os("RESUME_CLI_READY").unwrap(), "ready").unwrap();
     let release = PathBuf::from(std::env::var_os("RESUME_CLI_RELEASE").unwrap());
-    let deadline = Instant::now() + Duration::from_secs(90);
-    while !release.exists() {
-        assert!(Instant::now() < deadline, "holder fixture was not released");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    gwt_core::test_support::wait_until("the holder is released", || release.exists());
 }
 
 #[test]

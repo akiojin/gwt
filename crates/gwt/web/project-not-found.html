@@ -31,16 +31,19 @@
     <main class="route-not-found" data-route-not-found>
       <h1 class="route-not-found__title">Project not found</h1>
       <p class="route-not-found__copy">
-        This project URL does not match an open or recent gwt project.
+        This link does not lead to a project that is open here or was open lately. The project may be on another computer.
       </p>
-      <a class="wizard-button primary route-not-found__home" href="/">Go to Hub</a>
+      <div class="route-not-found__actions">
+        <a class="wizard-button primary" href="/?view=projects">Go to Projects</a>
+        <a class="wizard-button" href="/?view=open">Open a project…</a>
+        <a class="wizard-button" href="/">Go to Home</a>
+      </div>
     </main>
-    <!-- Issue #7740: the same header and footer as every other page. -->
+    <!-- Issue #7740: the same frame as every other page, with the navigation and
+         a phone's tabs. -->
     <script type="module">
-      import { createAppChrome } from "/app-chrome.js";
-      const page = createAppChrome({ document }).mountPage();
-      document.body.prepend(page.header);
-      document.body.append(page.footer);
+      import { renderRouteNotFound } from "/frontend-route.js";
+      renderRouteNotFound(document);
     </script>
   </body>
 </html>

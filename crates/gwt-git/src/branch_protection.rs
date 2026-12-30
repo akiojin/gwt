@@ -10,7 +10,7 @@
 //! gate-unavailable.
 
 /// Branch-protection status relevant to autonomous-mode eligibility (FR-010).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BranchProtectionStatus {
     /// All three structural conditions are verified present: at least one
     /// required status check exists, merge permissions are restricted, and
@@ -61,33 +61,93 @@ pub fn parse_branch_protection(json: &str) -> BranchProtectionStatus {
     };
 
     // (1) at least one required status check context must exist (vacuous-green guard).
-    let required_checks: Vec<String> = value
-        .get("required_status_checks")
-        .and_then(|rsc| rsc.get("contexts"))
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.as_str().map(str::to_string))
-                .filter(|c| !c.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let required_checks = required_check_contexts(&value);
 
     // (2) force pushes are disabled: the reviewed SHA cannot be silently
     // rewritten out from under the gate.
-    let force_push_disabled = value
-        .get("allow_force_pushes")
-        .and_then(|fp| fp.get("enabled"))
-        .and_then(serde_json::Value::as_bool)
-        .map(|enabled| !enabled)
-        .unwrap_or(false);
-
-    if !required_checks.is_empty() && force_push_disabled {
+    if !required_checks.is_empty() && force_push_disabled(&value) {
         BranchProtectionStatus::Verified { required_checks }
     } else {
         // Protection exists but does not structurally back autonomous merge.
         BranchProtectionStatus::Absent
     }
+}
+
+/// What the rulesets that apply to a branch enforce: their required checks,
+/// and whether they refuse force pushes. Reads a `rules/branches/{branch}`
+/// answer, which lists active rules only.
+fn parse_branch_rules(json: &str) -> (Vec<String>, bool) {
+    let rules: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    let mut checks: Vec<String> = Vec::new();
+    let mut force_push_refused = false;
+    for rule in &rules {
+        match rule["type"].as_str() {
+            Some("non_fast_forward") => force_push_refused = true,
+            Some("required_status_checks") => {
+                let required = rule["parameters"]["required_status_checks"].as_array();
+                for context in required
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|check| check["context"].as_str())
+                    .filter(|context| !context.trim().is_empty())
+                {
+                    if !checks.iter().any(|known| known == context) {
+                        checks.push(context.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (checks, force_push_refused)
+}
+
+/// Judge the two structural conditions over branch protection and rulesets
+/// together: GitHub enforces both, whichever of them states a condition.
+/// `protection` is the body of a readable branch protection.
+fn combine_with_rules(
+    alone: BranchProtectionStatus,
+    protection: Option<&str>,
+    rules: &str,
+) -> BranchProtectionStatus {
+    let (mut required_checks, mut force_push_refused) = parse_branch_rules(rules);
+    if let Some(protection) =
+        protection.and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+    {
+        force_push_refused |= force_push_disabled(&protection);
+        for context in required_check_contexts(&protection) {
+            if !required_checks.contains(&context) {
+                required_checks.push(context);
+            }
+        }
+    }
+    if !required_checks.is_empty() && force_push_refused {
+        BranchProtectionStatus::Verified { required_checks }
+    } else {
+        alone
+    }
+}
+
+fn force_push_disabled(protection: &serde_json::Value) -> bool {
+    protection
+        .get("allow_force_pushes")
+        .and_then(|fp| fp.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        .is_some_and(|enabled| !enabled)
+}
+
+/// The checks a branch protection response requires, whatever else it allows.
+pub fn required_check_contexts(protection: &serde_json::Value) -> Vec<String> {
+    protection
+        .get("required_status_checks")
+        .and_then(|required| required.get("contexts"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|context| !context.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Classify the outcome of a `gh api .../branches/{branch}/protection` call
@@ -117,9 +177,23 @@ pub fn try_classify_branch_protection_fetch(
     if success {
         return Ok(parse_branch_protection(stdout));
     }
+    // GitHub refuses over-quota reads with 403 too. That says nothing about
+    // the branch, so it stays an error and the scan is taken again.
+    if gwt_core::github_quota::is_rate_limit_stderr(stderr) {
+        return Err(gwt_core::GwtError::Git(format!(
+            "gh branch protection: {}",
+            stderr.trim()
+        )));
+    }
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("404") || lower.contains("not found") {
+    if lower.contains("branch not protected") || lower.contains("branch not found") {
         Ok(BranchProtectionStatus::Absent)
+    } else if lower.contains("404") || lower.contains("not found") {
+        // GitHub answers a token that may not administer the repository like
+        // this, whether or not the branch is protected.
+        Ok(BranchProtectionStatus::Unreadable(
+            "only an administrator of the repository can read its branch protection".to_string(),
+        ))
     } else if lower.contains("403") {
         Ok(BranchProtectionStatus::Unreadable(format!(
             "branch protection not readable with this token: {}",
@@ -143,37 +217,81 @@ pub fn fetch_branch_protection(repo_slug: &str, branch: &str) -> BranchProtectio
     })
 }
 
-/// Checked variant used by deadline-integral scans.
+/// Checked variant used by deadline-integral scans. Rulesets are asked only
+/// when the branch protection alone does not meet the conditions.
 pub fn try_fetch_branch_protection(
     repo_slug: &str,
     branch: &str,
 ) -> gwt_core::Result<BranchProtectionStatus> {
-    let hub = gwt_core::process_console::global();
-    let endpoint = format!("repos/{repo_slug}/branches/{branch}/protection");
-    let args = [
-        "api",
-        "-H",
-        "Accept: application/vnd.github+json",
-        &endpoint,
-    ];
-    let output = gwt_core::process_console::spawn_logged_blocking(
-        &hub,
-        gwt_core::process_console::ProcessKind::Gh,
-        "gh",
-        &args,
-        gwt_core::process_console::SpawnOptions::new(format!("gh api {endpoint}")),
-    )
-    .map_err(|error| {
-        gwt_core::GwtError::Git(format!(
-            "could not run gh api for branch protection: {error}"
-        ))
-    })?;
-    try_classify_branch_protection_fetch(output.success(), &output.stdout, &output.stderr)
+    try_fetch_branch_protection_with(repo_slug, branch, |endpoint| {
+        let hub = gwt_core::process_console::global();
+        gwt_core::process_console::spawn_logged_blocking(
+            &hub,
+            gwt_core::process_console::ProcessKind::Gh,
+            "gh",
+            &["api", "-H", "Accept: application/vnd.github+json", endpoint],
+            gwt_core::process_console::SpawnOptions::new(format!("gh api {endpoint}")),
+        )
+        .map(|output| (output.success(), output.stdout, output.stderr))
+        .map_err(|error| {
+            gwt_core::GwtError::Git(format!(
+                "could not run gh api for branch protection: {error}"
+            ))
+        })
+    })
+}
+
+fn try_fetch_branch_protection_with(
+    repo_slug: &str,
+    branch: &str,
+    mut read: impl FnMut(&str) -> gwt_core::Result<(bool, String, String)>,
+) -> gwt_core::Result<BranchProtectionStatus> {
+    let (found, body, stderr) = read(&format!("repos/{repo_slug}/branches/{branch}/protection"))?;
+    let alone = try_classify_branch_protection_fetch(found, &body, &stderr)?;
+    if alone.is_verified() {
+        return Ok(alone);
+    }
+    let encoded = branch.replace('%', "%25").replace('/', "%2F");
+    let (readable, rules, stderr) = read(&format!(
+        "repos/{repo_slug}/rules/branches/{encoded}?per_page=100"
+    ))?;
+    if readable {
+        return Ok(combine_with_rules(
+            alone,
+            found.then_some(body.as_str()),
+            &rules,
+        ));
+    }
+    let lower = stderr.to_ascii_lowercase();
+    if !gwt_core::github_quota::is_rate_limit_stderr(&stderr)
+        && (lower.contains("404") || lower.contains("403"))
+    {
+        // A GitHub without rulesets, or a plan that does not offer them.
+        return Ok(alone);
+    }
+    Err(gwt_core::GwtError::Git(format!(
+        "gh branch rules: {}",
+        stderr.trim()
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_checks_are_read_whatever_the_branch_allows() {
+        let protection = serde_json::json!({
+            "required_status_checks": {"contexts": ["build", " "]},
+            "allow_force_pushes": {"enabled": true},
+        });
+        assert_eq!(required_check_contexts(&protection), ["build"]);
+        assert_eq!(
+            parse_branch_protection(&protection.to_string()),
+            BranchProtectionStatus::Absent
+        );
+        assert!(required_check_contexts(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn fully_protected_branch_is_verified() {
@@ -263,11 +381,90 @@ mod tests {
     }
 
     #[test]
-    fn fetch_classifier_maps_404_to_absent() {
-        // `gh api` exits non-zero with a Not Found message when the branch has
-        // no protection configured.
-        let status = classify_branch_protection_fetch(false, "", "gh: Not Found (HTTP 404)");
-        assert_eq!(status, BranchProtectionStatus::Absent);
+    fn fetch_classifier_tells_an_unprotected_branch_from_a_refused_answer() {
+        for stderr in [
+            "gh: Branch not protected (HTTP 404)",
+            "gh: Branch not found (HTTP 404)",
+        ] {
+            assert_eq!(
+                classify_branch_protection_fetch(false, "", stderr),
+                BranchProtectionStatus::Absent
+            );
+        }
+        // What a token without the administration permission is told.
+        assert!(matches!(
+            classify_branch_protection_fetch(false, "", "gh: Not Found (HTTP 404)"),
+            BranchProtectionStatus::Unreadable(_)
+        ));
+    }
+
+    const RULES: &str = r#"[
+        {"type": "deletion"},
+        {"type": "non_fast_forward"},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": "ci"}, {"context": " "}, {"context": "build"}]}}
+    ]"#;
+
+    fn fetched(
+        protection: Result<&str, &str>,
+        rules: Result<&str, &str>,
+    ) -> (gwt_core::Result<BranchProtectionStatus>, Vec<String>) {
+        let answer = |answer: Result<&str, &str>| match answer {
+            Ok(body) => (true, body.to_string(), String::new()),
+            Err(stderr) => (false, String::new(), stderr.to_string()),
+        };
+        let mut asked = Vec::new();
+        let status = try_fetch_branch_protection_with("o/r", "release/1", |endpoint| {
+            asked.push(endpoint.to_string());
+            Ok(answer(if asked.len() == 1 { protection } else { rules }))
+        });
+        (status, asked)
+    }
+
+    #[test]
+    fn rulesets_protect_a_branch_like_branch_protection_does() {
+        let verified = |checks: &[&str]| BranchProtectionStatus::Verified {
+            required_checks: checks.iter().map(ToString::to_string).collect(),
+        };
+        const NOT_PROTECTED: &str = "gh: Branch not protected (HTTP 404)";
+        const NOT_ADMIN: &str = "gh: Not Found (HTTP 404)";
+        for refused in [NOT_PROTECTED, NOT_ADMIN] {
+            let (status, asked) = fetched(Err(refused), Ok(RULES));
+            assert_eq!(status.unwrap(), verified(&["ci", "build"]));
+            assert_eq!(
+                asked,
+                [
+                    "repos/o/r/branches/release/1/protection",
+                    "repos/o/r/rules/branches/release%2F1?per_page=100"
+                ]
+            );
+        }
+        // Each side states one of the two conditions.
+        let checks_only = r#"{"required_status_checks":{"contexts":["ci"]},"allow_force_pushes":{"enabled":true}}"#;
+        let (status, _) = fetched(Ok(checks_only), Ok(r#"[{"type":"non_fast_forward"}]"#));
+        assert_eq!(status.unwrap(), verified(&["ci"]));
+
+        // One condition is missing: not protected, and still told apart.
+        for rules in ["[]", r#"[{"type":"non_fast_forward"}]"#, "not json"] {
+            let (status, _) = fetched(Err(NOT_PROTECTED), Ok(rules));
+            assert_eq!(status.unwrap(), BranchProtectionStatus::Absent, "{rules}");
+        }
+        let (status, _) = fetched(Err(NOT_ADMIN), Ok("[]"));
+        assert!(matches!(
+            status.unwrap(),
+            BranchProtectionStatus::Unreadable(_)
+        ));
+        let (status, _) = fetched(Err(NOT_PROTECTED), Err(NOT_ADMIN));
+        assert_eq!(status.unwrap(), BranchProtectionStatus::Absent);
+        fetched(Err(NOT_PROTECTED), Err("could not resolve host"))
+            .0
+            .expect_err("an unread answer is not an absent protection");
+
+        // A verified protection needs no second question.
+        let full = r#"{"required_status_checks":{"contexts":["ci"]},"allow_force_pushes":{"enabled":false}}"#;
+        let (status, asked) = fetched(Ok(full), Err("unasked"));
+        assert_eq!(status.unwrap(), verified(&["ci"]));
+        assert_eq!(asked.len(), 1);
     }
 
     #[test]
@@ -291,6 +488,18 @@ mod tests {
         assert!(matches!(status, BranchProtectionStatus::Unreadable(_)));
     }
 
+    /// Over quota GitHub answers 403 as well. Read as "not readable", it held
+    /// back a merge until someone looked, though the next scan could read it.
+    #[test]
+    fn checked_fetch_classifier_keeps_a_rate_limit_apart_from_a_403() {
+        for stderr in [
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 403)",
+        ] {
+            try_classify_branch_protection_fetch(false, "", stderr).expect_err(stderr);
+        }
+    }
+
     #[test]
     fn checked_fetch_classifier_preserves_transport_failure() {
         let error = try_classify_branch_protection_fetch(
@@ -302,10 +511,16 @@ mod tests {
         assert!(error.to_string().contains("deadline"));
 
         assert_eq!(
-            try_classify_branch_protection_fetch(false, "", "gh: Not Found (HTTP 404)")
-                .expect("404 is an authoritative absent result"),
+            try_classify_branch_protection_fetch(false, "", "gh: Branch not protected (HTTP 404)")
+                .expect("this 404 is an authoritative absent result"),
             BranchProtectionStatus::Absent
         );
+        // GitHub hides what the account may not read behind the same status.
+        assert!(matches!(
+            try_classify_branch_protection_fetch(false, "", "gh: Not Found (HTTP 404)")
+                .expect("a hidden rule is an authoritative unreadable result"),
+            BranchProtectionStatus::Unreadable(_)
+        ));
         assert!(matches!(
             try_classify_branch_protection_fetch(
                 false,

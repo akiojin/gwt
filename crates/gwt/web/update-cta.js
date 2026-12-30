@@ -1,11 +1,10 @@
 // SPEC-2041 Phase 19 — Post-click modal & restart UX (FR-052..066).
 //
-// The CTA hands user clicks to #update-modal. The modal owns three states:
-// `downloading` (progress bar + Cancel), `ready` (Later / Restart now),
-// `failed` (Stage / Reason / Log + Open log / Retry / Close). The CTA itself
-// has four observable statuses: `available` | `applying` | `ready` | `error`.
-
-import { createFocusTrap } from "./focus-trap.js";
+// Update state and host commands stay here. React owns the check, CTA and dialog.
+import {
+  createIslandContainer, ensureUpdateShell, focusWithoutScroll, mountIsland,
+  removeIslandContainer, removeLegacyUpdateSurfaces, setUpdateDetailVisibility,
+} from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 // Issue #7248 AC-1: every stage the backend attaches to `update_apply_error`
@@ -53,30 +52,95 @@ export function updateApplyResultNotice(result) {
   };
 }
 
+const TOLD_KEY = "gwt:update-told";
+const TELL_WITHIN_MS = 24 * 60 * 60 * 1000;
+
+/** Notification-center row for an update that worked. This browser is told once,
+ * and not about one of long ago. */
+export function updateDoneNotice(result, { storage, now = Date.now() }) {
+  if (!result || result.outcome === "failure" || !(now - Date.parse(result.recorded_at) < TELL_WITHIN_MS)) return null;
+  try {
+    if (storage.getItem(TOLD_KEY) === result.recorded_at) return null;
+    storage.setItem(TOLD_KEY, result.recorded_at);
+  } catch {
+    // Without a storage it would be told on every page.
+    return null;
+  }
+  return {
+    key: `update-apply-result:${result.recorded_at}`,
+    title: `gwt was updated to v${result.to_version}`,
+    message: "What changed is under gwt updates.",
+  };
+}
+
+/** What a manual check found, for the header menu and Settings > General. */
+export function updateCheckLabel(payload) {
+  if (payload?.checking) return "Checking…";
+  const result = payload?.result;
+  switch (result?.state) {
+    case "available": {
+      const label = `Update available: v${result.latest}`;
+      if (payload.offer_update === false) return `${label} — Check again after the current download finishes.`;
+      return result.asset_url ? label : `${label} — No applicable asset for this platform.`;
+    }
+    case "failed":
+      return `Check failed: ${result.message}${result.retry_at ? ` — Retry after ${result.retry_at}` : ""}`;
+    case "up_to_date":
+      return "Up to date";
+    default:
+      return "";
+  }
+}
+
 export function createUpdateCtaController({
   document,
   send,
-  // Phase 14's window.confirm gating is gone; the modal supersedes it.
-  // The option survives only so existing callers do not break.
-  confirmUpdate: _confirmUpdate,
   setVersionState = () => {},
   // SPEC #2780 — when present, the "View release notes" button in the
   // ready/failed modal calls this with the latest version, letting the
   // user inspect the changelog before committing to a restart.
   openReleaseNotes = null,
+  // Called when the backend staged, put off or discarded a release, so an
+  // open updates screen can read the staged release again.
+  onStagedChange = () => {},
+  // False where the page marks an update in another place.
+  showNotice = true,
+  // Shows gwt's own log. Without one, the file opens where gwt runs.
+  showLog = null,
+  // The task in one window of any open project, as the navigation lists it.
+  findTask = () => null,
+  // Opens what an update waits for.
+  openTask = () => {},
   // Injectable clock for the drain and auto-apply countdown.
   now = () => Date.now(),
   scheduleFrame,
 }) {
-  const shellId = "update-cta-shell";
-  const modalId = "update-modal";
+  let modalView = null;
+  let modalHost = null;
+  let modalIsland = null;
   let latestVersion = null;
   let pendingVersion = null;
   let cancelledDownloadVersion = null;
   let waitingForDownloadCancel = false;
   let pendingReadyReason = null;
   let status = "idle";
+  // What the dismissed CTA was showing: the updates screen keeps offering it.
+  let dismissedStatus = null;
   let autoApplyTimer;
+  // SPEC release-notes-window FR-028: the updates screen reads this one
+  // state and calls the same handlers as the CTA; it keeps none of its own.
+  let checkedAt = null;
+  let noAsset = null;
+  const settingsModel = createUiStateStore(null);
+  settingsModel.subscribe(value => value, settings => { if (settings) publishOverview(); });
+  const stagedRevisionModel = createUiStateStore(0);
+  stagedRevisionModel.subscribe(value => value, revision => { if (revision) onStagedChange(); });
+  // The last failed attempt stays readable after its dialog closes, until
+  // the next attempt starts (FR-031).
+  let lastError = null;
+  // The release to put off as soon as its download is staged (FR-030).
+  let nextStartVersion = null;
+  const overviewModel = createUiStateStore({ phase: "idle" }, { scheduleFrame });
   const availabilityModel = createUiStateStore(null);
   availabilityModel.subscribe(value => value, available => {
     if (available) renderUpdateState(available);
@@ -95,20 +159,29 @@ export function createUpdateCtaController({
     pendingVersion = staged.version;
     if (staged.phase === "persisted") {
       showReadyPending(staged.version);
+    } else if (nextStartVersion === staged.version) {
+      nextStartVersion = null;
+      onApplyLater();
     } else if (status === "applying") {
       renderModalReady(staged.version);
     }
   });
   const progressModel = createUiStateStore(null, { scheduleFrame });
   progressModel.subscribeFrame(value => value, progress => {
-    const modal = document.getElementById(modalId);
-    if (progress && modal?.dataset.state === "downloading") {
-      updateProgressDisplay(progress);
+    if (progress && modalView?.state === "downloading") {
+      paintModal({ ...modalView, progress });
     }
   });
   const errorModel = createUiStateStore(null);
   errorModel.subscribe(value => value, error => {
     if (!error) return;
+    nextStartVersion = null;
+    restarting = null;
+    // What was complete and failed its check is not checked again on the next try.
+    progressModel.update(progress => progress && progress.downloaded >= progress.total ? null : progress);
+    lastError = {
+      stage: error.stage || "", reason: updateFailureDetail(error), logPath: error.log_path || "",
+    };
     showError(updateFailureDetail(error));
     renderModalFailed(error);
   });
@@ -118,28 +191,129 @@ export function createUpdateCtaController({
   // Issue #4376 AC-5: what the drain is waiting for, as last reported by
   // issue_monitor_status, so the CTA title and the draining modal can name it.
   let drainBlockers = [];
+  let lastDrain = null;
+  let cancelScheduled = null;
   let restartPreview = null;
   let restartRequestSequence = 0;
-  let releaseModalFocus = null;
+  // What a restart would stop now, for the updates screen (FR-040 of
+  // release-notes-window), and the question that is not answered yet.
+  let impact = null;
+  let impactRequest = null;
+  // The restart that was confirmed on this page, until the new gwt answers. It
+  // outlives its dialog, which can be closed.
+  let restarting = null;
   let modalReturnFocus = null;
-  const checkButton = document.getElementById("update-check-button");
-  const checkStatus = document.getElementById("update-check-status");
-  const checkDetail = document.getElementById("update-check-detail");
-  const checkReason = document.getElementById("update-check-reason");
-  const checkFailure = document.getElementById("update-check-failure");
-  const checkRetry = document.getElementById("update-check-retry");
-  const checkInstall = document.getElementById("update-check-install");
-  let checking = false;
+  const checkHost = document.getElementById("update-check");
+  const detail = document.getElementById("update-check-detail");
+  let checkView = { detail, checking: false, state: "idle", label: "", onCheck, onRetry };
+  const checkIsland = checkHost && mountIsland("manual-update-check", checkHost, checkView);
 
-  checkButton?.addEventListener("click", () => {
-    if (checking) return;
+  function updateCheckView(changes) {
+    checkView = { ...checkView, ...changes };
+    setUpdateDetailVisibility(detail, Boolean(checkView.reason || checkView.failure));
+    checkIsland?.update(checkView);
+    publishOverview();
+  }
+
+  function publishOverview(patch = {}) {
+    const phase = status === "dismissed" ? dismissedStatus : status;
+    const settings = settingsModel.read();
+    overviewModel.update(() => ({
+      phase: phase || "idle",
+      version: pendingVersion || latestVersion,
+      checking: checkView.checking,
+      check: { state: checkView.state, reason: checkView.reason || "" },
+      failure: lastFailure(settings),
+      error: lastError,
+      readyReason: phase === "ready" ? pendingReadyReason?.reason || "" : "",
+      checkedAt,
+      noAsset,
+      autoUpdate: settings ? Boolean(settings.auto_apply_updates_effective) : null,
+      staged: settings?.staged_update || null,
+      awaitingOsRestart: settings?.awaiting_os_restart || null,
+      nightOnly: settings?.update_hours === "night",
+      history: settings?.history || [],
+      impact,
+      waiting: phase === "draining" ? waitingForText() : "",
+      waitingFor: phase === "draining" ? drainBlockers.map(waitingRow).filter(Boolean) : [],
+      remainingSeconds: null,
+      cancelling: false,
+      ...patch,
+    }));
+  }
+
+  // The preference and the staged release, as the backend last answered.
+  function handleUpdateSettings(next) {
+    if (next) settingsModel.update(() => next);
+  }
+
+  // A settled apply that did not take effect, checked for in this page or
+  // reported by the backend's status.
+  function lastFailure(settings) {
+    const result = settings?.last_apply_result;
+    const text = checkView.failure
+      || (result?.outcome === "failure" && result.to_version !== result.observed_version
+        ? `Previous update failed: expected v${result.to_version}, observed v${result.observed_version} after restart.` : "");
+    return {
+      text: [text, text && result?.message].filter(Boolean).join(" "),
+      canRetry: Boolean(checkView.canRetry),
+      installUrl: checkView.installUrl || "https://github.com/akiojin/gwt/releases/latest",
+    };
+  }
+
+  function readUpdateSettings() {
+    send({ kind: "get_update_settings" });
+  }
+
+  function setAutoUpdate(enabled) {
+    send({ kind: "set_auto_apply_updates", enabled });
+  }
+
+  // FR-029: the same confirmed path as the CTA, also after it was dismissed.
+  function onUpdateNow() {
+    if (status === "dismissed") status = dismissedStatus;
+    handleClick();
+  }
+
+  // FR-030: stage the release if needed, then put it off without inviting a
+  // restart. The backend decides whether the next launch will apply it.
+  function onUpdateNextStart() {
+    if (status === "dismissed") status = dismissedStatus;
+    if (["applying", "scheduled", "draining"].includes(status)) return;
+    if (status === "ready" && pendingVersion) {
+      onApplyLater();
+      return;
+    }
+    nextStartVersion = latestVersion;
+    handleClick();
+  }
+
+  // Discard the staged release. Nothing is reported as cancelled until the
+  // backend's own status says so.
+  function onDiscardStaged() {
+    const version = settingsModel.read()?.staged_update?.version || pendingVersion;
+    if (version) send({ kind: "cancel_update_download", version });
+  }
+
+  function onCheck() {
+    if (checkView.checking) return;
     handleUpdateCheckResult({ checking: true });
     send({ kind: "check_for_updates" });
-  });
-  checkRetry?.addEventListener("click", () => {
-    if (checking || checkRetry.hidden || status === "scheduled") return;
+  }
+
+  function onRetry() {
+    if (checkView.checking || !checkView.canRetry || status === "scheduled") return;
     handleClick();
-  });
+  }
+
+  function recordCheck(result) {
+    checkedAt = result?.checked_at || result?.failed_at || checkedAt;
+    if (result?.state === "available") {
+      noAsset = result.asset_url ? null : { version: result.latest, url: result.release_url };
+    } else if (result?.state === "up_to_date") {
+      noAsset = null;
+    }
+  }
 
   function retractIdleManualOffer() {
     if (status !== "available") return;
@@ -147,7 +321,7 @@ export function createUpdateCtaController({
     pendingVersion = null;
     pendingReadyReason = null;
     availabilityModel.update(() => null);
-    document.getElementById(shellId)?.remove();
+    removeShell();
     status = "idle";
     setVersionState(null, null);
     announceUpdateDismissed();
@@ -155,78 +329,42 @@ export function createUpdateCtaController({
 
   function handleUpdateCheckResult(payload) {
     if (!payload) return;
-    checking = Boolean(payload.checking);
-    if (checkButton) checkButton.disabled = checking;
-    if (checkRetry) checkRetry.disabled = checking;
+    const checking = Boolean(payload.checking);
     const result = payload.result;
+    if (!checking) recordCheck(result);
     const offerUpdate = payload.offer_update !== false;
-    let label = "Checking…";
-    if (!checking) {
-      switch (result?.state) {
-        case "available": {
-          label = `Update available: v${result.latest}`;
-          if (!offerUpdate) {
-            label += " — Check again after the current download finishes.";
-          } else if (!result.asset_url) {
-            label += " — No applicable asset for this platform.";
-            retractIdleManualOffer();
-          } else {
-            const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
-              && ["applying", "ready", "draining", "scheduled"].includes(status);
-            if (!sameActiveTarget) handleUpdateState(result);
-          }
-          break;
-        }
-        case "failed":
-          label = `Check failed: ${result.message}`;
-          if (result.retry_at) label += ` — Retry after ${result.retry_at}`;
-          break;
-        case "up_to_date":
-          label = "Up to date";
-          if (offerUpdate) retractIdleManualOffer();
-          break;
-        default:
-          label = "";
+    // Keep the previous details visible while a new check is pending.
+    if (checking) {
+      updateCheckView({ checking, label: updateCheckLabel(payload), state: "checking" });
+      return;
+    }
+    const installed = !offerUpdate && settingsModel.read()?.awaiting_os_restart;
+    const label = installed ? `v${installed} is installed. Restart Windows to start using it.` : updateCheckLabel(payload);
+    if (result?.state === "available" && offerUpdate) {
+      if (!result.asset_url) {
+        retractIdleManualOffer();
+      } else {
+        const sameActiveTarget = (pendingVersion || latestVersion) === result.latest
+          && ["applying", "ready", "draining", "scheduled"].includes(status);
+        if (!sameActiveTarget) handleUpdateState(result);
       }
+    } else if (result?.state === "up_to_date" && offerUpdate) {
+      retractIdleManualOffer();
     }
-    if (checkStatus) {
-      checkStatus.textContent = label;
-      checkStatus.title = label;
-      checkStatus.dataset.state = checking ? "checking" : result?.state || "idle";
-    }
-    if (checking) return;
     const failure = payload.previous_failure;
     const mismatch = failure?.outcome === "failure"
       && failure.to_version !== failure.observed_version;
     const detailReason = result?.state === "failed" || (result?.state === "available" && (!offerUpdate || !result.asset_url))
       ? label : "";
-    if (checkDetail) checkDetail.hidden = !mismatch && !detailReason;
-    if (checkReason) {
-      checkReason.hidden = !detailReason;
-      checkReason.textContent = detailReason;
-    }
-    if (checkFailure) {
-      checkFailure.hidden = !mismatch;
-      checkFailure.textContent = mismatch
+    updateCheckView({
+      checking, label, state: result?.state || "idle", reason: detailReason,
+      failure: mismatch
         ? `Previous update failed: expected v${failure.to_version}, observed v${failure.observed_version} after restart.`
-        : "";
-    }
-    if (checkRetry) checkRetry.hidden = status === "scheduled" || !offerUpdate || !mismatch || result?.state !== "available" || !result.asset_url;
-    if (checkInstall) {
-      checkInstall.hidden = !mismatch;
-      if (mismatch) {
-        checkInstall.href = result?.state === "available"
-          ? `https://github.com/akiojin/gwt/releases/tag/v${encodeURIComponent(result.latest)}`
-          : "https://github.com/akiojin/gwt/releases/latest";
-      } else {
-        checkInstall.removeAttribute("href");
-      }
-    }
-  }
-
-  function removeLegacyUpdateSurfaces() {
-    document.querySelectorAll(".update-toast, .update-button").forEach((node) => {
-      node.remove();
+        : "",
+      canRetry: status !== "scheduled" && offerUpdate && mismatch && result?.state === "available" && Boolean(result.asset_url),
+      installUrl: !mismatch ? undefined : result?.state === "available"
+        ? `https://github.com/akiojin/gwt/releases/tag/v${encodeURIComponent(result.latest)}`
+        : "https://github.com/akiojin/gwt/releases/latest",
     });
   }
 
@@ -235,20 +373,6 @@ export function createUpdateCtaController({
   // that corner with alerts; body remains a fixture/compatibility fallback.
   function ctaMountParent() {
     return document.getElementById("operator-notice-stack") || document.body;
-  }
-
-  function ensureShell() {
-    let shell = document.getElementById(shellId);
-    if (!shell) {
-      shell = document.createElement("div");
-      shell.id = shellId;
-      shell.className = "update-cta-shell";
-    }
-    const parent = ctaMountParent();
-    if (shell.parentElement !== parent) {
-      parent.appendChild(shell);
-    }
-    return shell;
   }
 
   // SPEC-2356 — announce update availability so the operator shell can peek /
@@ -269,77 +393,42 @@ export function createUpdateCtaController({
     }
   }
 
-  function ensureCta(shell) {
-    let cta = document.getElementById("update-cta");
-    if (cta && cta.tagName !== "BUTTON") {
-      cta.remove();
-      cta = null;
-    }
-    if (!cta) {
-      cta = document.createElement("button");
-      cta.id = "update-cta";
-      cta.type = "button";
-      cta.className = "update-cta";
-      cta.dataset.updateCtaAction = "true";
-      cta.setAttribute("aria-live", "polite");
-      shell.appendChild(cta);
-    } else if (cta.parentElement !== shell) {
-      shell.appendChild(cta);
-    }
-    cta.onclick = handleClick;
-    return cta;
+  let ctaIsland = null;
+  let ctaShell = null;
+
+  function removeShell() {
+    clearTimeout(autoApplyTimer);
+    ctaIsland?.unmount();
+    ctaIsland = null;
+    if (ctaShell) removeIslandContainer(ctaShell);
+    ctaShell = null;
+    publishOverview();
   }
 
-  function ensureDismiss(shell) {
-    let dismiss = document.querySelector("[data-update-cta-dismiss]");
-    if (!dismiss) {
-      dismiss = document.createElement("button");
-      dismiss.type = "button";
-      dismiss.className = "update-cta__dismiss";
-      dismiss.dataset.updateCtaDismiss = "true";
-      dismiss.textContent = "×";
-      dismiss.title = "Dismiss update notification";
-      dismiss.setAttribute("aria-label", "Dismiss update notification");
-      dismiss.onclick = dismissCta;
-      shell.appendChild(dismiss);
-    } else if (dismiss.parentElement !== shell) {
-      shell.appendChild(dismiss);
+  function paintCta(props) {
+    if (!showNotice) return null;
+    const shell = ensureUpdateShell(ctaMountParent());
+    if (shell !== ctaShell) {
+      ctaIsland?.unmount();
+      ctaShell = shell;
+      ctaIsland = mountIsland("update-cta", shell, props);
+    } else {
+      ctaIsland.update(props);
     }
-    return dismiss;
+    return shell.querySelector("#update-cta");
   }
 
-  function removeDismiss() {
-    const dismiss = document.querySelector("[data-update-cta-dismiss]");
-    if (dismiss) {
-      dismiss.remove();
-    }
-  }
-
-  function renderCta(nextStatus, text) {
+  function renderCta(nextStatus, text, title = text) {
     clearTimeout(autoApplyTimer);
     status = nextStatus;
-    const shell = ensureShell();
-    shell.querySelector("[data-update-cta-cancel]")?.remove();
-    const cta = ensureCta(shell);
-    cta.dataset.status = nextStatus;
-    const stateClass =
-      nextStatus === "available" ? "update-cta" : `update-cta is-${nextStatus}`;
-    cta.className = stateClass;
-    cta.title = text;
-    cta.setAttribute("aria-label", text);
-    cta.disabled = nextStatus === "applying";
-    cta.textContent = text;
-    if (nextStatus === "applying") {
-      removeDismiss();
-    } else {
-      ensureDismiss(shell);
-    }
+    const cta = paintCta({ status, text, title, onApply: handleClick, onDismiss: dismissCta });
+    publishOverview();
     return cta;
   }
 
   function showAvailable(version) {
     if (!version) return null;
-    removeLegacyUpdateSurfaces();
+    removeLegacyUpdateSurfaces(document);
     if (pendingReadyReason?.version !== version) pendingReadyReason = null;
     latestVersion = version;
     const cta = renderCta("available", `Update available: v${version} - Click to update`);
@@ -349,7 +438,7 @@ export function createUpdateCtaController({
 
   function showReadyPending(version, reason = null) {
     if (!version) return null;
-    removeLegacyUpdateSurfaces();
+    removeLegacyUpdateSurfaces(document);
     if (reason) {
       pendingReadyReason = { version, reason };
     } else if (pendingReadyReason?.version !== version) {
@@ -384,26 +473,44 @@ export function createUpdateCtaController({
       case "active_pane":
         return `${blocker.label} (${blocker.state})`;
       case "pending_acquire_claim":
-        return `claim for #${blocker.issue_number}`;
+        return `task #${blocker.issue_number}, which is about to start`;
       case "active_execution":
-        return `execution in ${blocker.worktree}`;
+        return `a change being made in ${blocker.worktree}`;
       case "held_verification_lease":
-        return `verification lease ${blocker.lease_id}`;
+        return "a check of finished work";
       default:
         return null;
     }
   }
 
+  // One row of what the drain waits for. Only a task that has a place to open
+  // can be pressed.
+  function waitingRow(blocker) {
+    const label = describeBlocker(blocker);
+    if (!label) return null;
+    if (blocker.kind === "pending_acquire_claim") {
+      return { key: `claim:${blocker.issue_number}`, title: `Task #${blocker.issue_number}`, state: "Starting", task: { issue: blocker.issue_number } };
+    }
+    if (blocker.kind !== "active_pane") return { key: `${blocker.kind}:${label}`, title: label, state: "", task: null };
+    const task = findTask(blocker.window_id);
+    return {
+      key: blocker.window_id, project: task?.project || "", title: task?.title || blocker.label,
+      state: blocker.state === "starting" ? "Starting" : "Running",
+      task: task ? { windowId: task.windowId, issue: task.issue, projectKey: task.projectKey, url: task.url } : null,
+    };
+  }
+
   function waitingForText() {
     const names = drainBlockers.map(describeBlocker).filter(Boolean);
-    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting for the host to go quiet.";
+    return names.length ? `Waiting for: ${names.join(", ")}.` : "Waiting until nothing is running.";
   }
 
   function showDraining(drain) {
     const version = drain?.version;
     if (!version) return null;
-    removeLegacyUpdateSurfaces();
+    removeLegacyUpdateSurfaces(document);
     pendingVersion = version;
+    lastDrain = drain;
     drainBlockers = Array.isArray(drain.blocking) ? drain.blocking : [];
     const blocking = drainBlockers.length;
     const minutes = drainMinutes(drain.since);
@@ -413,18 +520,18 @@ export function createUpdateCtaController({
     const subject =
       drain.reason === "manual" ? "Manual update drain" : `Update v${version} pending`;
     const text = `${subject} — draining ${blocking} agents (${minutes} min)`;
-    const cta = renderCta("draining", text);
     // Issue #4376 AC-5: the CTA itself tells what the wait is for and how to
     // end it, so a manual Update click that landed on running agents is
     // never a silent hang.
-    cta.title = `${text}. ${waitingForText()} New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.`;
+    const title = `${text}. ${waitingForText()} New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.`;
     // issue_monitor_status ticks every scan; only the transition into the
     // draining state is worth a sidebar peek.
+    const cta = renderCta("draining", text, title);
     if (entering) announceUpdateAvailable();
     return cta;
   }
 
-  function handleIssueMonitorStatus(monitorStatus) {
+  function handleSchedulerStatus(monitorStatus) {
     const drain = monitorStatus?.update_drain;
     if (drain && drain.version) {
       if (drain.version === cancelledDownloadVersion) return;
@@ -434,8 +541,7 @@ export function createUpdateCtaController({
         // inviting "Restart now". Unattended, that modal must give way to
         // the draining CTA — the only automatic route to a restart is the
         // drain tick. A download still in flight keeps its modal.
-        const modal = document.getElementById(modalId);
-        if (!(drain.reason === "auto" && modal && modal.dataset.state === "ready")) return;
+        if (drain.reason !== "auto" || modalView?.state !== "ready") return;
         closeModal();
       }
       // Issue #3906 AC-7: a scheduled apply is superseded by the drain view
@@ -463,12 +569,14 @@ export function createUpdateCtaController({
     if (!event || (event.state !== "available" && event.state !== "up_to_date")) {
       return;
     }
+    recordCheck(event);
     availabilityModel.update(() => ({ state: event.state, current: event.current, latest: event.latest }));
   }
 
   function renderUpdateState(event) {
-    removeLegacyUpdateSurfaces();
+    removeLegacyUpdateSurfaces(document);
     if (event.state === "up_to_date") {
+      if (!checkView.checking) checkView = { ...checkView, state: "up_to_date" };
       // The backend has discarded a failed or obsolete staged release.
       latestVersion = null;
       pendingVersion = null;
@@ -482,7 +590,7 @@ export function createUpdateCtaController({
       drainBlockers = [];
       dismissedDrainVersion = null;
       closeModal();
-      document.getElementById(shellId)?.remove();
+      removeShell();
       setVersionState(event.current, null);
       announceUpdateDismissed();
       return;
@@ -517,6 +625,7 @@ export function createUpdateCtaController({
   function handleUpdateReady(payload) {
     if (!payload?.version || payload.version === cancelledDownloadVersion) return;
     stagedModel.update(() => ({ version: payload.version, phase: "downloaded" }));
+    stagedRevisionModel.update(revision => revision + 1);
   }
 
   function handleUpdateApplyError(payload) {
@@ -549,9 +658,9 @@ export function createUpdateCtaController({
     switch (payload.phase) {
       case "scheduled": {
         if (status === "scheduled" && pendingVersion === version) return;
-        removeLegacyUpdateSurfaces();
+        removeLegacyUpdateSurfaces(document);
         closeModal();
-        if (checkRetry) checkRetry.hidden = true;
+        if (checkView.canRetry) updateCheckView({ canRetry: false });
         pendingVersion = version;
         const grace = Number.isFinite(payload.grace_secs) ? payload.grace_secs : 60;
         showScheduledUpdate(version, grace);
@@ -560,7 +669,7 @@ export function createUpdateCtaController({
       }
       case "postponed":
         pendingVersion = version;
-        renderCta("draining", `Update v${version} pending — waiting for the host to go quiet`);
+        renderCta("draining", `Update v${version} pending — waiting until nothing is running`);
         return;
       case "cancelled":
         pendingVersion = version;
@@ -583,34 +692,22 @@ export function createUpdateCtaController({
   function showScheduledUpdate(version, grace) {
     clearTimeout(autoApplyTimer);
     status = "scheduled";
-    const shell = ensureShell();
-    removeDismiss();
-    document.getElementById("update-cta")?.remove();
-    shell.querySelector("[data-update-cta-cancel]")?.remove();
-    const notice = el("div", {
-      id: "update-cta",
-      className: "update-cta is-scheduled",
-      data: { status: "scheduled" },
-    });
-    const cancel = el("button", {
-      type: "button",
-      className: "update-cta update-cta__cancel",
-      data: { updateCtaCancel: "true" },
-      text: "Cancel automatic update",
-      onClick: () => {
-        if (status !== "scheduled" || !cancel.isConnected || cancel.disabled) return;
-        if (send({ kind: "cancel_update_auto_apply" }) === "unavailable") return;
-        cancel.disabled = true;
-        clearTimeout(autoApplyTimer);
-        notice.textContent = "Cancelling automatic update…";
-      },
-    });
-    shell.append(notice, cancel);
-
     const deadline = now() + grace * 1000;
+    let cancelling = false;
+    cancelScheduled = onCancel;
+    function onCancel(event) {
+      if (status !== "scheduled" || event?.currentTarget?.isConnected === false || cancelling) return;
+      if (send({ kind: "cancel_update_auto_apply" }) === "unavailable") return;
+      cancelling = true;
+      clearTimeout(autoApplyTimer);
+      paintCta({ status, text: "Cancelling automatic update…", cancelling, onCancel });
+      publishOverview({ cancelling });
+    }
     function renderRemaining() {
       const remaining = Math.max(0, deadline - now());
-      notice.textContent = `Update v${version} applies in ${Math.ceil(remaining / 1000)} s`;
+      const text = `Update v${version} applies in ${Math.ceil(remaining / 1000)} s`;
+      paintCta({ status, text, cancelling, onCancel });
+      publishOverview({ remainingSeconds: Math.ceil(remaining / 1000), cancelling });
       if (remaining > 0) autoApplyTimer = setTimeout(renderRemaining, remaining % 1000 || 1000);
     }
     renderRemaining();
@@ -619,17 +716,17 @@ export function createUpdateCtaController({
   function handleUpdateApplyPendingPersisted(payload) {
     if (!payload?.version || payload.version === cancelledDownloadVersion) return;
     stagedModel.update(() => ({ version: payload.version, phase: "persisted" }));
+    stagedRevisionModel.update(revision => revision + 1);
   }
 
   function dismissCta(event) {
     event?.stopPropagation();
     closeModal();
-    const shell = document.getElementById(shellId);
-    if (shell) {
-      shell.remove();
-    }
+    removeShell();
     dismissedDrainVersion = status === "draining" ? pendingVersion : null;
+    dismissedStatus = status;
     status = "dismissed";
+    publishOverview();
     announceUpdateDismissed();
   }
 
@@ -656,336 +753,75 @@ export function createUpdateCtaController({
     send({ kind: "apply_update_start" });
   }
 
-  // ---- Modal builders (uses createElement/appendChild only) ----
-
-  function ensureModal() {
-    let modal = document.getElementById(modalId);
-    if (!modal) {
-      modal = document.createElement("div");
-      modal.id = modalId;
-      modal.className = "modal-backdrop open update-modal";
+  function paintModal(view) {
+    modalView = view;
+    if (modalIsland) {
+      modalIsland.update(view);
+    } else {
       modalReturnFocus = document.activeElement;
-      modal.addEventListener("click", (event) => {
-        if (event.target === modal && restartPreview) onCancelRestart();
-      });
-      document.body.appendChild(modal);
+      modalHost = createIslandContainer(document.body);
+      modalIsland = mountIsland("update-modal", modalHost, view);
     }
-    return modal;
-  }
-
-  function clearChildren(node) {
-    while (node.firstChild) {
-      node.removeChild(node.firstChild);
-    }
-  }
-
-  function el(tag, props = {}, children = []) {
-    const node = document.createElement(tag);
-    for (const [k, v] of Object.entries(props)) {
-      if (v == null) continue;
-      if (k === "className") {
-        node.className = v;
-      } else if (k === "text") {
-        node.textContent = v;
-      } else if (k === "data") {
-        for (const [dk, dv] of Object.entries(v)) {
-          node.dataset[dk] = String(dv);
-        }
-      } else if (k === "attrs") {
-        for (const [ak, av] of Object.entries(v)) {
-          node.setAttribute(ak, String(av));
-        }
-      } else if (k === "onClick") {
-        node.addEventListener("click", v);
-      } else {
-        node.setAttribute(k, String(v));
-      }
-    }
-    for (const child of children) {
-      if (child == null) continue;
-      node.appendChild(child);
-    }
-    return node;
   }
 
   function closeModal() {
     restartPreview = null;
-    releaseModalFocus?.();
-    releaseModalFocus = null;
-    const modal = document.getElementById(modalId);
-    if (modal) {
-      modal.remove();
-    }
+    modalView = null;
+    modalIsland?.unmount();
+    modalIsland = null;
+    if (modalHost) removeIslandContainer(modalHost);
+    modalHost = null;
     const returnTo = modalReturnFocus;
     modalReturnFocus = null;
-    if (returnTo?.isConnected) returnTo.focus?.({ preventScroll: true });
-  }
-
-  function mountModalPanel(modal, panel, initialFocus = null) {
-    releaseModalFocus?.();
-    panel.classList.add("modal-shell");
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-modal", "true");
-    panel.setAttribute("aria-labelledby", "update-modal-title");
-    panel.setAttribute("tabindex", "-1");
-    const title = panel.querySelector("h2");
-    const actions = panel.querySelector(".update-modal__actions");
-    title.remove();
-    actions.remove();
-    const body = el("div", { className: "modal-body" }, [...panel.childNodes]);
-    panel.appendChild(el("div", { className: "modal-header" }, [title]));
-    panel.appendChild(body);
-    actions.classList.add("modal-footer");
-    panel.appendChild(actions);
-    panel.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && restartPreview) {
-        event.preventDefault();
-        onCancelRestart();
-      }
-    });
-    modal.appendChild(panel);
-    releaseModalFocus = createFocusTrap(panel, { document });
-    (initialFocus || panel.querySelector("button:not([disabled])"))?.focus?.({ preventScroll: true });
+    if (returnTo?.isConnected) focusWithoutScroll(returnTo);
   }
 
   function renderModalDownloading(version) {
     restartPreview = null;
-    const modal = ensureModal();
-    // SPEC-2041 Phase 19 (Playwright `update-modal.spec.ts` follow-up): keep
-    // renderModal* idempotent. Repeated identical events (live backend
-    // re-polling update state, retried `apply_update_start`, etc.) used to
-    // detach the action buttons mid-click while the test was driving the
-    // post-ready flow. Detect "no-op" calls by checking the state + the
-    // recorded version dataset, and skip the clearChildren/appendChild
-    // churn.
-    if (modal.dataset.state === "downloading" && modal.dataset.version === String(version || "")) {
-      return;
-    }
-    modal.dataset.state = "downloading";
-    modal.dataset.version = String(version || "");
-    clearChildren(modal);
-
-    const fill = el("div", { className: "update-modal__progress-fill" });
-    const progress = el(
-      "div",
-      {
-        className: "update-modal__progress",
-        attrs: {
-          role: "progressbar",
-          "aria-valuemin": "0",
-          "aria-valuemax": "100",
-          "aria-valuenow": "0",
-        },
-        data: { updateModalProgress: "true" },
-      },
-      [fill],
-    );
-    const counter = el("p", {
-      className: "update-modal__bytes",
-      text: "0.0 MB / 0.0 MB",
-      data: { updateModalByteCounter: "true" },
+    if (modalView?.state === "downloading" && modalView.version === version) return;
+    lastError = null;
+    publishOverview();
+    paintModal({
+      state: "downloading", version, progress: progressModel.read(), onCancel: onCancelDownload,
     });
-    const cancel = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--secondary",
-      text: "Cancel",
-      data: { updateModalCancel: "true" },
-      onClick: onCancelDownload,
-    });
-
-    const panel = el(
-      "div",
-      { className: "update-modal__panel", data: { state: "downloading" } },
-      [
-        el("h2", { id: "update-modal-title", text: "Updating gwt" }),
-        el("p", {
-          className: "update-modal__version",
-          text: `Downloading v${version || ""}`,
-          data: { updateModalVersion: "true" },
-        }),
-        progress,
-        counter,
-        el("div", { className: "update-modal__actions" }, [cancel]),
-      ],
-    );
-    mountModalPanel(modal, panel);
-
-    const progressSnapshot = progressModel.read();
-    if (progressSnapshot) {
-      updateProgressDisplay(progressSnapshot);
-    }
   }
 
   function renderModalReady(version, { anyway = false } = {}) {
-    const modal = ensureModal();
     if (restartPreview?.version === version) return;
     restartPreview = null;
-    // See renderModalDownloading: idempotency guard for repeated events.
-    const variant = anyway ? "anyway" : "ready";
-    if (
-      modal.dataset.state === "ready" &&
-      modal.dataset.version === String(version || "") &&
-      modal.dataset.variant === variant
-    ) {
-      return;
-    }
-    modal.dataset.state = "ready";
-    modal.dataset.version = String(version || "");
-    modal.dataset.variant = variant;
-    clearChildren(modal);
-
-    // Issue #4376 AC-5 / AC-6: while draining, the secondary action is Stop
-    // waiting (release the drain, keep the update staged) rather than Later,
-    // which would leave the drain running behind a closed modal.
-    const later = anyway
-      ? el("button", {
-          type: "button",
-          className: "update-modal__btn update-modal__btn--secondary",
-          text: "Stop waiting",
-          data: { updateModalStopWaiting: "true" },
-          onClick: onStopWaiting,
-        })
-      : el("button", {
-          type: "button",
-          className: "update-modal__btn update-modal__btn--secondary",
-          text: "Later",
-          data: { updateModalLater: "true" },
-          onClick: onApplyLater,
-        });
-    const restartNow = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--primary",
-      text: anyway ? "Apply now anyway" : "Restart now",
-      data: { updateModalRestartNow: "true" },
-      onClick: onApplyRestartNow,
+    if (modalView?.state === "ready" && modalView.version === version && modalView.anyway === anyway) return;
+    paintModal({
+      state: "ready", version, anyway, waiting: anyway ? waitingForText() : "",
+      openReleaseNotes: openReleaseNotes && onOpenReleaseNotes, onStopWaiting, onLater: onApplyLater, onRestart: onApplyRestartNow,
     });
+  }
 
-    // SPEC #2780 — let users preview release notes before they commit.
-    const releaseNotesLink = openReleaseNotes
-      ? el("button", {
-          type: "button",
-          className: "update-modal__link",
-          text: "View release notes",
-          data: { updateModalReleaseNotes: "true" },
-          onClick: () => openReleaseNotes(version),
-        })
-      : null;
+  // The release opens on a screen behind this modal, so the modal steps
+  // aside; the staged release stays (SPEC release-notes-window FR-033).
+  function onOpenReleaseNotes(version) {
+    const { anyway } = modalView;
+    closeModal();
+    if (anyway && lastDrain) showDraining(lastDrain);
+    else showReadyPending(version);
+    openReleaseNotes(version);
+  }
 
-    const actionChildren = [later, restartNow];
-    const panelChildren = [
-      el("h2", { id: "update-modal-title", text: "Update ready" }),
-      el("p", {
-        className: "update-modal__version",
-        text: `gwt v${version} is ready to install.`,
-      }),
-      el("p", {
-        className: "update-modal__hint",
-        text: anyway
-          ? `Issues is draining agents and will apply it automatically once the host is quiet. ${waitingForText()} Apply now anyway restarts gwt immediately through the same graceful path; Stop waiting releases the drain and keeps the update staged.`
-          : "Restart now to launch the new version.",
-      }),
-      releaseNotesLink,
-      el("div", { className: "update-modal__actions" }, actionChildren),
-    ].filter(Boolean);
-
-    const panel = el(
-      "div",
-      { className: "update-modal__panel", data: { state: "ready" } },
-      panelChildren,
-    );
-    mountModalPanel(modal, panel);
+  function openUpdateLog(logPath) {
+    if (showLog) return showLog();
+    send({ kind: "open_update_log", ...(logPath ? { log_path: logPath } : {}) });
   }
 
   function renderModalFailed({ stage, reason, log_path, message }) {
     restartPreview = null;
-    const modal = ensureModal();
-    modal.dataset.state = "failed";
-    delete modal.dataset.version;
-    clearChildren(modal);
-
-    // Phase 19 promotes structured `reason`, but `message` is still on the
-    // wire contract for legacy callers (see UpdateApplyError optional fields
-    // in protocol.rs). Fall through so older or partial emitters still
-    // surface a useful failure (CodeRabbit review on PR #2630).
-    const displayReason = reason || message || "Unknown reason";
-
-    const dl = el("dl", { className: "update-modal__details" }, [
-      el("dt", { text: "Stage" }),
-      el("dd", {
-        text: stage || "Unknown stage",
-        data: { updateModalStage: "true" },
-      }),
-      el("dt", { text: "Reason" }),
-      el("dd", {
-        text: displayReason,
-        data: { updateModalReason: "true" },
-      }),
-      el("dt", { text: "Log" }),
-      el("dd", {
-        text: log_path || "",
-        data: { updateModalLog: "true" },
-      }),
-    ]);
-
-    const openLog = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--secondary",
-      text: "Open log",
-      data: { updateModalOpenLog: "true" },
-      onClick: () => {
-        const message = { kind: "open_update_log" };
-        if (log_path) message.log_path = log_path;
-        send(message);
-      },
+    paintModal({
+      state: "failed", stage, reason: reason || message, logPath: log_path,
+      onOpenLog: () => { if (showLog) onCloseFailed(); openUpdateLog(log_path); },
+      onRetry: onRetryFailed, onClose: onCloseFailed,
     });
-    const retry = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--secondary",
-      text: "Retry",
-      data: { updateModalRetry: "true" },
-      onClick: onRetryFailed,
-    });
-    const closeBtn = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--secondary",
-      text: "Close",
-      data: { updateModalClose: "true" },
-      onClick: onCloseFailed,
-    });
-
-    const panel = el(
-      "div",
-      { className: "update-modal__panel", data: { state: "failed" } },
-      [
-        el("h2", { id: "update-modal-title", text: "⚠ Update failed" }),
-        dl,
-        el("div", { className: "update-modal__actions" }, [openLog, retry, closeBtn]),
-      ],
-    );
-    mountModalPanel(modal, panel);
-  }
-
-  function updateProgressDisplay({ downloaded, total }) {
-    const modal = document.getElementById(modalId);
-    if (!modal) return;
-    const progress = modal.querySelector("[data-update-modal-progress]");
-    const counter = modal.querySelector("[data-update-modal-byte-counter]");
-    if (progress) {
-      const percent = total
-        ? Math.max(0, Math.min(100, Math.round((downloaded / total) * 100)))
-        : 0;
-      progress.setAttribute("aria-valuenow", String(percent));
-      const fill = progress.querySelector(".update-modal__progress-fill");
-      if (fill) {
-        fill.style.width = `${percent}%`;
-      }
-    }
-    if (counter) {
-      counter.textContent = `${formatBytes(downloaded)} / ${formatBytes(total)}`;
-    }
   }
 
   function clearCancelledDownload(version) {
+    nextStartVersion = null;
     cancelledDownloadVersion = version;
     pendingVersion = null;
     pendingReadyReason = null;
@@ -1008,6 +844,7 @@ export function createUpdateCtaController({
   function handleUpdateDownloadStatus({ version, cancelled }) {
     if (!version) return;
     downloadStatusModel.update(() => ({ version, cancelled }));
+    if (cancelled) stagedRevisionModel.update(revision => revision + 1);
   }
 
   function renderUpdateDownloadStatus({ version, cancelled }) {
@@ -1034,11 +871,10 @@ export function createUpdateCtaController({
   }
 
   function onApplyRestartNow() {
-    const modal = document.getElementById(modalId);
-    if (!modal || modal.dataset.state !== "ready") return;
+    if (modalView?.state !== "ready") return;
     restartPreview = {
       requestId: `update-restart-${++restartRequestSequence}`,
-      version: modal.dataset.version,
+      version: modalView.version,
       impact: null,
       submitted: false,
     };
@@ -1046,10 +882,22 @@ export function createUpdateCtaController({
     send({ kind: "get_update_restart_impact", request_id: restartPreview.requestId });
   }
 
+  // One question at a time. `again` asks anew after the connection was lost.
+  function readImpact({ again = false } = {}) {
+    if (impactRequest && !again) return;
+    impactRequest = `update-impact-${++restartRequestSequence}`;
+    if (send({ kind: "get_update_restart_impact", request_id: impactRequest }) === "unavailable") impactRequest = null;
+  }
+
   function handleUpdateRestartImpact(event) {
+    if (event?.request_id && event.request_id === impactRequest) {
+      impactRequest = null;
+      impact = !event.error && Array.isArray(event.blocking) ? event : null;
+      publishOverview();
+      return;
+    }
     if (!restartPreview || event?.request_id !== restartPreview.requestId) return;
-    const modal = document.getElementById(modalId);
-    if (!modal || modal.dataset.state !== "restart-preview") return;
+    if (modalView?.state !== "restart-preview") return;
     if (event.error) {
       showError(event.error);
       renderModalFailed({ stage: "Check restart impact", reason: event.error });
@@ -1067,83 +915,64 @@ export function createUpdateCtaController({
   }
 
   function renderRestartConfirmation() {
-    const modal = ensureModal();
-    const preview = restartPreview;
-    const impact = preview.impact;
-    const busy = Boolean(impact?.blocking.length);
-    modal.dataset.state = impact ? "restart-confirm" : "restart-preview";
-    modal.dataset.version = preview.version;
-    clearChildren(modal);
-    const cancel = el("button", {
-      type: "button",
-      className: "update-modal__btn update-modal__btn--secondary",
-      text: "Cancel",
-      data: { updateModalCancelRestart: "true" },
-      onClick: onCancelRestart,
+    const { version, impact, submitted } = restartPreview;
+    paintModal({
+      state: submitted ? "restarting" : impact ? "restart-confirm" : "restart-preview",
+      version, impact, lost: Boolean(restarting?.lost), onCancelRestart,
+      onWait: () => submitRestart("apply_update_when_idle"),
+      onConfirm: () => submitRestart("apply_update_restart_now"),
     });
-    const wait = el("button", {
-      type: "button",
-      className: `update-modal__btn update-modal__btn--${busy ? "primary" : "secondary"}`,
-      text: "Apply after all agents finish",
-      data: { updateModalWaitForIdle: "true" },
-      onClick: () => submitRestart("apply_update_when_idle"),
-    });
-    const restart = el("button", {
-      type: "button",
-      className: `update-modal__btn update-modal__btn--${busy ? "secondary" : "primary"}`,
-      text: "Restart now",
-      data: { updateModalConfirmRestart: "true" },
-      onClick: () => submitRestart("apply_update_restart_now"),
-    });
-    wait.disabled = !impact;
-    restart.disabled = !impact;
-    const body = [el("p", {
-      className: "update-modal__version",
-      text: `gwt v${preview.version} is ready to install.`,
-    })];
-    if (impact) {
-      const count = (kind) => impact.blocking.filter((item) => item.kind === kind).length;
-      body.push(el("p", {
-        className: "update-modal__hint",
-        text: `Running / Starting agents: ${count("active_pane")}. Pending claims: ${count("pending_acquire_claim")}. Verification leases: ${count("held_verification_lease")}. Active executions: ${count("active_execution")}.`,
-      }));
-      body.push(el("p", {
-        className: "update-modal__hint",
-        text: impact.issue_numbers.length
-          ? `Affected Issues: ${impact.issue_numbers.map((number) => `#${number}`).join(", ")}.`
-          : "Affected Issues: none.",
-      }));
-      body.push(el("p", {
-        className: "update-modal__hint",
-        text: busy
-          ? "Restart now stops these agents and interrupts pending claims and verification. Apply after all agents finish waits for the host to be quiet."
-          : "No active agents, pending claims or verification leases were found. Restart now installs the update and restarts gwt.",
-      }));
-    } else {
-      body.push(el("p", {
-        className: "update-modal__hint",
-        text: "Checking which agents and Issues would be interrupted…",
-        attrs: { role: "status" },
-      }));
-    }
-    const panel = el("div", { className: "update-modal__panel" }, [
-      el("h2", { id: "update-modal-title", text: busy ? "Restart gwt and stop active work?" : "Restart gwt?" }),
-      ...body,
-      el("div", { className: "update-modal__actions" }, [cancel, wait, restart]),
-    ]);
-    mountModalPanel(modal, panel, busy ? wait : cancel);
   }
 
   function submitRestart(kind) {
     if (!restartPreview?.impact || restartPreview.submitted) return;
+    const { version } = restartPreview;
     restartPreview.submitted = true;
-    document.querySelectorAll("#update-modal button").forEach((button) => { button.disabled = true; });
-    send({ kind });
     if (kind === "apply_update_when_idle") {
-      const version = restartPreview.version;
+      send({ kind });
       closeModal();
       showReadyPending(version);
+      return;
     }
+    restarting = { version, lost: false, answered: false };
+    renderRestartConfirmation();
+    send({ kind });
+  }
+
+  // gwt closes to restart, and this page waits for the new one. An answer that
+  // was on its way is lost with the connection.
+  function connectionLost() {
+    impactRequest = null;
+    impact = null;
+    publishOverview();
+    if (!restarting) return;
+    restarting.lost = true;
+    availabilityModel.update(() => null);
+    if (restartPreview?.submitted) renderRestartConfirmation();
+  }
+
+  // The first word of the gwt that runs now ends the wait. After a confirmed
+  // restart nothing is staged any more, so what this page knew is dropped:
+  // gwt's own settings say whether it failed, waits for Windows or is still
+  // staged, and gwt offers the update again where it can be tried again.
+  function gwtAnswered(running) {
+    if (!running || !restarting?.lost) return;
+    restarting.lost = false;
+    if (running === restarting.version) restarting = null;
+    // The old gwt also answers when only the connection was short of a moment.
+    else if (restarting.answered) return;
+    else restarting.answered = true;
+    closeModal();
+    latestVersion = null;
+    pendingVersion = null;
+    pendingReadyReason = null;
+    status = "idle";
+    removeShell();
+    setVersionState(running, null);
+    announceUpdateDismissed();
+    const offered = availabilityModel.read();
+    if (offered?.state === "available" && offered.latest !== running) renderUpdateState(offered);
+    readUpdateSettings();
   }
 
   // Issue #4376 AC-5 / AC-6: stop waiting for the agents. The backend
@@ -1153,8 +982,7 @@ export function createUpdateCtaController({
   function onStopWaiting() {
     send({ kind: "cancel_update_auto_apply" });
     closeModal();
-    const cta = document.getElementById("update-cta");
-    if (cta) cta.textContent = "Stopping the wait…";
+    if (ctaShell) renderCta(status, "Stopping the wait…");
   }
 
   function onRetryFailed() {
@@ -1169,11 +997,6 @@ export function createUpdateCtaController({
     if (latestVersion) {
       showAvailable(latestVersion);
     }
-  }
-
-  function formatBytes(bytes) {
-    const mb = (bytes ?? 0) / (1024 * 1024);
-    return `${mb.toFixed(1)} MB`;
   }
 
   // SPEC #2780 v2 Amendment (FR-014, Codex review on PR #2917): Release
@@ -1195,6 +1018,23 @@ export function createUpdateCtaController({
   }
 
   return {
+    overviewModel,
+    overviewActions: {
+      check: onCheck,
+      update: onUpdateNow,
+      updateOnNextStart: onUpdateNextStart,
+      discardStaged: onDiscardStaged,
+      skipScheduled: () => cancelScheduled?.(),
+      stopWaiting: onStopWaiting,
+      openWaiting: openTask,
+      openLog: () => openUpdateLog(lastError?.logPath),
+      setAutoUpdate,
+      refresh: readUpdateSettings,
+      readImpact,
+    },
+    connectionLost,
+    gwtAnswered,
+    handleUpdateSettings,
     handleUpdateCheckResult,
     handleUpdateState,
     handleUpdateProgress,
@@ -1202,7 +1042,7 @@ export function createUpdateCtaController({
     handleUpdateDownloadStatus,
     handleUpdateApplyError,
     handleUpdateApplyPendingPersisted,
-    handleIssueMonitorStatus,
+    handleSchedulerStatus,
     handleUpdateAutoApply,
     handleUpdateRestartImpact,
     showAvailable,

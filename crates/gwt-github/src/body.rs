@@ -5,7 +5,7 @@
 //! routing index map, and each section's raw markdown content (regardless of
 //! whether the content physically lives in the body or a comment).
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, sync::LazyLock};
 
 use regex::Regex;
 
@@ -364,10 +364,19 @@ fn validate_split_chunks(
     Ok(())
 }
 
+static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"<!--\s*gwt-spec\s+id=(?P<id>\S+)\s+version=(?P<version>\d+)\s*-->")
+        .expect("valid header regex")
+});
+/// Identify section-managed Issues independently of repository labels.
+/// A malformed section index still belongs to the existing repair path.
+pub fn is_spec_body(body: &str) -> bool {
+    let body = body.trim_start();
+    legacy_spec_id(body).is_some() || HEADER.find(body).is_some_and(|m| m.start() == 0)
+}
+
 pub(crate) fn parse_header(body: &str) -> Result<SpecMeta, ParseError> {
-    let re = Regex::new(r"<!--\s*gwt-spec\s+id=(?P<id>\S+)\s+version=(?P<version>\d+)\s*-->")
-        .expect("valid header regex");
-    let caps = re.captures(body).ok_or(ParseError::MissingHeader)?;
+    let caps = HEADER.captures(body).ok_or(ParseError::MissingHeader)?;
     let id = caps.name("id").unwrap().as_str().to_string();
     let version: u32 = caps
         .name("version")
@@ -381,9 +390,10 @@ pub(crate) fn parse_header(body: &str) -> Result<SpecMeta, ParseError> {
 pub(crate) fn parse_index_map(body: &str) -> Result<SectionsIndex, ParseError> {
     // Multi-line comment block beginning with `<!-- sections:` and ending
     // with `-->` on its own. We accept content across newlines.
-    let re =
-        Regex::new(r"(?s)<!--\s*sections:\s*(?P<entries>.*?)\s*-->").expect("valid index regex");
-    let caps = re.captures(body).ok_or(ParseError::MissingIndex)?;
+    static INDEX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<!--\s*sections:\s*(?P<entries>.*?)\s*-->").expect("valid index regex")
+    });
+    let caps = INDEX.captures(body).ok_or(ParseError::MissingIndex)?;
     let raw_entries = caps.name("entries").unwrap().as_str();
 
     let mut index = SectionsIndex::default();

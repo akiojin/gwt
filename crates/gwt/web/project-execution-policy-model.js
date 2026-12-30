@@ -1,4 +1,5 @@
 import { createUiStateStore } from './ui-state-store.js';
+import { formatObservedTime } from './time-format.js';
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -42,32 +43,54 @@ export function createProjectExecutionPolicyModel(projectKey) {
 }
 
 const labels = { running: 'Running', waiting: 'Waiting', stopped: 'Stopped', stopping: 'Stopping',
-  selection_pending: 'Selection pending', unknown: 'Unknown' };
+  selection_pending: 'Not chosen yet', unknown: 'Unknown' };
 
 // Hub, Agents and the shared PM editor consume this same project-owned snapshot.
-export function mountProjectExecutionStatus(container, model, { projectTitle = '', onSettings } = {}) {
-  const doc = container.ownerDocument;
-  const line = doc.createElement('p'); line.className = 'settings-status';
-  line.dataset.projectExecutionStatus = ''; line.setAttribute('role', 'status');
-  line.setAttribute('aria-live', 'polite'); container.append(line);
-  const unsubscribe = model.subscribe(state => state, state => {
-    const snapshot = state.snapshot;
-    const title = typeof projectTitle === 'function' ? projectTitle() : projectTitle;
-    const stateLabel = labels[snapshot?.effective_state] || 'Unknown';
-    const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
-    const known = state.lastKnown;
-    const current = unknown ? `Unknown${known ? ` · Last known: ${labels[known.effective_state] || 'Unknown'} (${known.observed_at || 'Unobserved'})` : ''}` : stateLabel;
-    const choice = snapshot?.choice === 'continue' ? 'Continue' : snapshot?.choice === 'stop' ? 'Stop' : !snapshot || snapshot.degraded ? 'Unknown' : 'None';
-    const reason = snapshot?.start_reason?.replaceAll('_', ' ') || 'Observation unavailable';
-    const time = snapshot?.observed_at || 'Unobserved';
-    line.textContent = `Project${title ? ` · ${title}` : ''}: ${current} · Saved choice: ${choice} · ${reason} · ${time}${snapshot?.degraded ? ' · Degraded' : ''}`;
-    line.dataset.state = unknown ? 'unknown' : snapshot.effective_state;
-  });
-  if (onSettings) {
-    const button = doc.createElement('button'); button.type = 'button'; button.className = 'text-button';
-    button.textContent = 'Project Manager settings'; button.addEventListener('click', onSettings); container.append(button);
-  }
-  return unsubscribe;
+// Issue #8515: the reason a project is in its state, as a sentence.
+const START_REASONS = {
+  user_continue: 'Continued by you', user_stop: 'Stopped by you', authorized_resume: 'Resumed after a restart',
+  drain_pending: 'Stopping after current work finishes', drain_unconfirmed: 'Stop not yet confirmed',
+  window_open: 'It is open in a window', view_disconnected: 'The project view disconnected',
+  actual_view_required: 'Open the project to choose', shutdown_requested: 'Shutdown requested',
+  gui_quit: 'The app was closed', gui_presence_expired: 'The app stopped responding',
+  policy_unreadable: 'The saved choice could not be read', runtime_observation_unavailable: 'Not observed yet',
+  runtime_observation_unreadable: 'The runtime state could not be read', runtime_observation_revoked: 'Observation ended',
+  runtime_status_unavailable: 'The runtime status is unavailable', private: 'Not shared',
+};
+function startReasonText(reason) {
+  if (!reason) return 'Not known yet';
+  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : '');
+}
+
+function executionStatusView(state, title) {
+  const snapshot = state.snapshot;
+  const unknown = state.disconnected || !snapshot || snapshot.degraded || snapshot.effective_state === 'unknown';
+  const observed = formatObservedTime(snapshot?.observed_at);
+  const known = unknown ? state.lastKnown : null;
+  const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
+  let current = unknown ? 'Unknown' : labels[snapshot.effective_state] || 'Unknown';
+  if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
+  if (last) current += ` · ${last.text}`;
+  // No choice of the person is the usual case, and says nothing.
+  const said = ['user_continue', 'user_stop'].includes(snapshot?.start_reason);
+  const choice = said ? '' : snapshot?.choice === 'continue' ? 'You chose to continue' : snapshot?.choice === 'stop' ? 'You chose to stop' : '';
+  const problem = state.disconnected ? 'Connection lost.' : snapshot && unknown ? 'Project activity could not be verified.' : '';
+  return {
+    tone: unknown ? 'unknown' : snapshot.effective_state,
+    title: last?.title
+      ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
+      : observed.title,
+    text: [`${title || 'This project'}: ${current}`, choice, startReasonText(snapshot?.start_reason),
+      snapshot?.observed_at ? `Checked ${observed.text}` : ''].filter(Boolean).join(' · ')
+      + (problem ? ` · ${problem} The status may be out of date. Reload the project to check it.` : ''),
+  };
+}
+
+// What the project control shows below its state: `read` it, and `subscribe`
+// to what it says next.
+export function projectExecutionStatus(model, { projectTitle = '' } = {}) {
+  const view = state => executionStatusView(state, typeof projectTitle === 'function' ? projectTitle() : projectTitle);
+  return { read: () => view(model.read()), subscribe: show => model.subscribe(state => state, state => show(view(state))) };
 }
 
 export function createProjectViewReadiness({ document, projectKey, send, viewId = createProjectOperationId(),

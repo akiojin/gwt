@@ -1,9 +1,9 @@
-/* Issue #7643 (SPEC #7007 T-025) — the Themes screen of a project.
+/* Issue #7643 (SPEC #7007 T-025) — the themes of a project.
  *
- * AC-1: theme list → theme detail → the issues under it, and an issue opens
- *       in the Issues screen.
- * AC-2: "Issues completed today" is the number the backend counted.
- * AC-3: a project with no themes says what a theme is.
+ * AC-1: the Tasks screen lists the themes → theme detail → the issues under
+ *       it, and an issue opens on the Tasks screen.
+ * AC-2: "Finished today" is the number the backend counted.
+ * AC-3: a project with no themes shows its tasks without theme headings.
  * A-23: deleting a theme asks first and says what happens: its GitHub Issue
  *       is closed, the issues under it stay, and it can be reopened.
  * Issue #7644: a theme the PM recorded from the conversation on Home is listed
@@ -15,7 +15,9 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
+type BackendOptions = { refuseDelete?: string; ended?: unknown[]; requests?: unknown[]; requestDetail?: unknown };
 type Sent = { kind?: string; preset?: string; number?: number; request_id?: number };
 
 const issue = (number: number, title: string, state: string, extra: Record<string, unknown> = {}) => ({
@@ -46,13 +48,13 @@ function captureErrors(page: Page): string[] {
   return errors;
 }
 
-async function installThemesBackend(page: Page, themes: unknown[], options: { refuseDelete?: string } = {}) {
-  await page.addInitScript(({ themes, refuseDelete, appOrigin, theme }) => {
+async function installThemesBackend(page: Page, themes: unknown[], options: BackendOptions = {}) {
+  await page.addInitScript(({ themes, endedThemes, refuseDelete, appOrigin, theme, requests, requestDetail }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
-    try { window.sessionStorage.setItem("gwt:ui:briefing", "1"); } catch { /* no-op */ }
     (window as any).__gwtPlaywrightTestBridge = true;
     let current = themes as any[];
+    let ended = endedThemes as any[];
     const sent: unknown[] = [];
     (window as any).__themesSent = sent;
     const workspaceState = {
@@ -62,7 +64,13 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
         tabs: [{
           id: "tab-1", title: "Themes Fixture", project_root: "/fixture",
           project_key: location.pathname.split("/")[2], kind: "git",
-          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] },
+          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{
+            id: "tab-1::issue", title: "Tasks", preset: "issue", status: "running", persist: true,
+            geometry: { x: 0, y: 0, width: 1200, height: 800 }, z_index: 1, tab_group_id: null, tab_group_active: false,
+          }, ...(requests ? [{
+            id: "tab-1::pm", title: "PM", preset: "agent", status: "running", persist: true, is_pm: true, session_id: "pm-session", agent_id: "claude",
+            geometry: { x: 0, y: 0, width: 800, height: 600 }, z_index: 2, tab_group_id: null, tab_group_active: false,
+          }] : [])] },
         }],
         active_tab_id: "tab-1",
         recent_projects: [],
@@ -85,17 +93,17 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
       send(raw: string) {
         const message = JSON.parse(raw);
         sent.push(message);
-        const view = () => ({ themes: current, completed_today: 5, truncated: false });
+        const view = () => ({ themes: current, ended, completed_today: 5, truncated: false });
         if (message.kind === "frontend_ready") {
           if (location.pathname === "/") {
-            const projectKey = new URLSearchParams(location.search).get("project");
+            const projectKey = location.pathname.split("/").at(-1);
             this.emit({ kind: "hub_state", hub: { app_version: "playwright", recent_projects: [], projects: [{
               id: "tab-1", title: "Themes Fixture", project_key: projectKey, kind: "git",
             }] } });
           } else this.emit(workspaceState);
         }
         if (message.kind === "load_home_conversation") {
-          const projectKey = new URLSearchParams(location.search).get("project");
+          const projectKey = location.pathname.split("/").at(-1);
           const messages = current.filter(theme => theme.recorded_from).map(theme => ({
             id: theme.recorded_from.message_id, role: "user", text: theme.summary,
           }));
@@ -104,7 +112,43 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
             conversation: { messages },
           }] });
         }
+        if (message.kind === "load_knowledge_bridge") this.emit({
+          kind: "knowledge_entries", id: message.id, knowledge_kind: message.knowledge_kind, request_id: message.request_id,
+          entries: [
+            { number: 7015, title: "Shared status bar", state: "open", labels: [], is_spec: false },
+            { number: 7016, title: "End-to-end regression check", state: "open", labels: [], is_spec: false },
+            { number: 7900, title: "Task of its own", state: "open", labels: [], is_spec: false },
+          ], selected_number: null, refresh_enabled: true,
+        });
+        if (message.kind === "load_pm_reports" && requests) this.emit({
+          kind: "pm_reports", id: message.id, session_id: "pm-session", request_id: message.request_id, version: { epoch: "e", revision: 1 },
+          snapshot: message.version === null, current: { request_tasks: { state: "ready", revision: 1, total: requests.length, pending_intake: 1, tasks: requests } },
+        });
+        if (message.kind === "load_pm_request_task") this.emit({
+          kind: "pm_request_task", id: message.id, request_id: message.request_id, result: { state: "detail", key: message.task_key, revision: 1, detail: requestDetail },
+        });
         if (message.kind === "load_themes") this.emit({ kind: "themes", request_id: message.request_id, view: view() });
+        if (message.kind === "change_theme") {
+          const at = "2026-12-26T05:00:00Z";
+          const theme = [...current, ...ended].find(item => item.number === message.number);
+          const others = (list: any[]) => list.filter(item => item !== theme);
+          if (message.change === "describe") current = current.map(item => item === theme ? { ...item, ...message.words, summary: message.words.purpose } : item);
+          if (message.change === "stop") {
+            current = others(current);
+            ended = [{ ...theme, state: { kind: "stopped", at, queued: [7015] } }, ...ended];
+          }
+          if (message.change === "restart") {
+            ended = others(ended);
+            current = [...current, { ...theme, state: null }];
+          }
+          if (message.change === "unfinished") {
+            ended = others(ended);
+            current = [...current, { ...theme, state: { kind: "reopened", at, why: message.why } }];
+          }
+          this.emit({ kind: "themes", request_id: message.request_id, view: view() });
+        }
+        // The Project Manager took what the page told it.
+        if (message.kind === "home_pm_send") this.emit({ kind: "pane_send_result", ok: true, window_id: "tab-1::pm", error: null, request_id: message.request_id });
         if (message.kind === "delete_theme") {
           if (refuseDelete) {
             this.emit({ kind: "theme_error", request_id: message.request_id, message: refuseDelete });
@@ -124,7 +168,8 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
     }
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
   }, {
-    themes, refuseDelete: options.refuseDelete ?? null, appOrigin: new URL(APP_URL).origin,
+    themes, endedThemes: options.ended ?? [], refuseDelete: options.refuseDelete ?? null, appOrigin: new URL(APP_URL).origin,
+    requests: options.requests ?? null, requestDetail: options.requestDetail ?? null,
     theme: test.info().project.name.includes("light") ? "light" : "dark",
   });
 }
@@ -135,39 +180,36 @@ const sentOf = (page: Page, kind: string): Promise<Sent[]> =>
 test.describe("Themes", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  async function open(page: Page, themes: unknown[], options: { refuseDelete?: string } = {}) {
+  async function open(page: Page, themes: unknown[], options: BackendOptions = {}) {
     await installEmbeddedRoutes(page);
     await installThemesBackend(page, themes, options);
     await page.goto(APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", test.info().project.name.includes("light") ? "light" : "dark");
-    await page.locator('.op-rail__surface[data-surface="themes"]').click();
-    await expect(page.locator('.op-rail__surface[data-surface="themes"]')).toHaveAttribute("aria-pressed", "true");
-    return page.locator(".project-themes");
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await expect(page.locator(".knowledge-row").first()).toBeVisible();
+    return { tasks: page.locator(".tasks-screen"), screen: page.locator(".project-themes[data-themes-view]") };
   }
+  const section = (page: Page, number: number | string) => page.locator(`[data-task-section="${number}"]`);
 
-  test("a theme opens from the list and an issue under it opens in Issues (AC-1, AC-2)", async ({ page }, info) => {
+  test("a theme opens from the Tasks screen and an issue under it opens there (AC-1, AC-2)", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES);
+    const { tasks, screen } = await open(page, THEMES);
 
-    await expect(screen.getByRole("heading", { level: 1, name: "Themes" })).toBeVisible();
-    const rows = screen.locator("[data-themes-list] [data-theme-number]");
-    await expect(rows).toHaveCount(2);
-    await expect(rows.nth(0)).toContainText("Full screen refresh (#7007)");
-    await expect(rows.nth(0)).toContainText("4 issues under it · 1 completed");
-    await expect(rows.nth(0)).toContainText("In progress");
-    await expect(rows.nth(1)).toContainText("Almost done");
-    // AC-2: the number the backend counted, next to the theme counts.
-    await expect(screen.locator('[data-themes-stat="completed_today"]')).toHaveText("5");
-    await expect(screen.locator('[data-themes-stat="in_progress"]')).toHaveText("1");
-    await expect(screen.locator('[data-themes-stat="almost_done"]')).toHaveText("1");
-    await expect(screen).not.toContainText("Unknown");
+    await expect(tasks.locator(".task-section h2")).toHaveText(["Full screen refresh", "Daemon shutdown fix", "No theme"]);
+    await expect(section(page, 7007).locator(".knowledge-row-title")).toHaveText(["End-to-end regression check", "Shared status bar"]);
+    await expect(section(page, 7007).locator(".task-tally")).toHaveText("1 / 4");
+    await expect(section(page, 7541)).toContainText("Almost done");
+    await expect(section(page, "none").locator(".knowledge-row-title")).toHaveText(["Task of its own"]);
+    // AC-2: the number the backend counted.
+    await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
     // The bar is drawn: a quarter of its track for one of four issues.
-    const bar = rows.nth(0).getByRole("progressbar");
+    const bar = section(page, 7007).locator(".task-tally__bar");
     const [track, fill] = await Promise.all([bar.boundingBox(), bar.locator("i").boundingBox()]);
     expect(Math.round((fill!.width / track!.width) * 100)).toBe(25);
     await page.screenshot({ path: info.outputPath("themes-list.png"), fullPage: true });
 
-    await rows.nth(0).click();
+    await section(page, 7007).getByRole("button", { name: "View theme" }).click();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(screen).toHaveAttribute("data-themes-view", "theme");
     await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh (#7007)" })).toBeFocused();
     await expect(screen).toContainText("This theme is a GitHub Issue: #7007");
@@ -175,45 +217,109 @@ test.describe("Themes", () => {
     await expect(screen).toContainText("Rebuild every screen around the conversation");
     const issues = screen.locator("[data-theme-issues] [data-theme-issue]");
     await expect(issues).toHaveCount(4);
-    await expect(issues.nth(2)).toContainText("Completed");
+    await expect(issues.nth(2)).toContainText("Finished");
+    // An open task says what its row on the Tasks screen says; one of another repository only that it is open.
+    await expect(issues.nth(0).locator(".task-row__state")).toHaveText("Not queued");
+    await expect(issues.nth(0).locator(".task-mark")).toHaveAttribute("data-state", "idle");
+    await expect(issues.nth(3).locator(".project-themes__badge")).toHaveText("Open");
     await expect(issues.nth(3)).toHaveAttribute("href", "https://github.com/example/design/issues/12");
     await page.screenshot({ path: info.outputPath("theme-detail.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await issues.nth(0).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("theme-tasks-390.png") });
+    await page.screenshot({ path: info.outputPath("theme-detail-390.png"), fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // A completed issue opens the same way as an open one.
     await issues.nth(2).click();
-    await expect.poll(() => sentOf(page, "create_window")).toEqual([{ kind: "create_window", preset: "issue" }]);
+    await expect(screen).toBeHidden();
+    await expect.poll(async () => (await sentOf(page, "select_knowledge_bridge_entry")).at(-1)?.number).toBe(7021);
 
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("a project without themes says what a theme is (AC-3)", async ({ page }, info) => {
+  // issue-window-sole-work-surface FR-083 to FR-085.
+  test("what was asked of the PM stands under the tasks, and one request opens on its page", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, []);
+    const { tasks } = await open(page, THEMES, {
+      requests: [
+        { key: "report", source_key: "f".repeat(64), parent_key: null, title: "Send the sales report every Monday", status: "in_progress", assignee: null, wait_reason: null,
+          next_action: "Check the numbers of last week", review_required: false, child_progress: { total: 2, completed: 1, cancelled: 0 } },
+        { key: "data", parent_key: "report", title: "Collect the sales data", status: "completed", assignee: null, wait_reason: null, next_action: null, review_required: false },
+      ],
+      requestDetail: {
+        status: "in_progress", condition_revision: 1, review_generation: 1, review_required: false,
+        original: { text: "Can you send me the sales report every Monday morning?" }, purpose: { text: "Know last week's sales before the Monday meeting." },
+        editable_draft: { id: "", title: "Send the sales report every Monday", purpose: "Know last week's sales before the Monday meeting.",
+          completion_conditions: ["The report arrives before 9 AM"], issue_numbers: [7015], goal_ids: [], assignee: null },
+        issue_numbers: [7015], unverified: false,
+        completion_conditions: [{ text: "The report arrives before 9 AM" }], completion_condition_total: 1, evidence: [], evidence_total: 0,
+        history: [{ revision: 1, action: "decompose", actor_kind: "pm", actor_id: { text: "pm" }, at: "2026-12-26T01:00:00Z", reason: { text: "Asked on Home" } }], history_total: 1,
+      },
+    });
+    const asked = section(page, "asked");
+    await expect(asked.locator(".task-tally")).toHaveText("1 open · 1 ended");
+    await expect(asked.locator("[data-request]")).toHaveCount(0);
+    await asked.getByRole("button", { name: "What you asked the PM" }).click();
+    await expect(asked.locator("[data-request]")).toHaveCount(2);
+    await expect(asked).toContainText("1 message is not sorted into requests yet.");
+    const words = asked.locator('[data-request="report"] .task-row__title');
+    expect(await words.evaluate(node => node.getClientRects()[0].width), "the title takes the row, not the place of a mark").toBeGreaterThan(300);
+    await asked.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("requests-list.png") });
 
-    const empty = screen.locator("[data-themes-empty]");
-    await expect(empty.getByRole("heading", { name: "No themes yet" })).toBeVisible();
-    await expect(empty).toContainText("The PM records a theme when you ask for something or decide something in the conversation on Home.");
-    await expect(screen.locator("[data-themes-list]")).toHaveCount(0);
-    await expect(screen.locator('[data-themes-stat="completed_today"]')).toHaveText("5");
+    await asked.locator('[data-request="report"] button').click();
+    const request = page.locator("[data-request-page]");
+    await expect(request.getByRole("heading", { level: 1, name: "Send the sales report every Monday" })).toBeFocused();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
+    await expect(request.locator("[data-request-original]")).toContainText("Can you send me the sales report");
+    await expect(request.locator("[data-request-message]")).toBeVisible();
+    await expect(request.locator('[data-request-task="7015"]')).toBeVisible();
+    await page.screenshot({ path: info.outputPath("request-page.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await request.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath("request-page-390.png"), fullPage: true });
+    await request.locator("[data-request-correct]").click();
+    await expect(request.getByLabel("Title")).toBeFocused();
+    await page.screenshot({ path: info.outputPath("request-correct-390.png"), fullPage: true });
+    await request.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await request.locator('[data-request-change="cancel"]').click();
+    const dialog = page.locator("[data-request-dialog]");
+    await expect(dialog.getByRole("button", { name: "Cancel request", exact: true })).toBeDisabled();
+    await page.screenshot({ path: info.outputPath("request-cancel.png") });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await request.locator("[data-request-back]").click();
+    await expect(tasks).toBeVisible();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  test("a project without themes shows its tasks without theme headings (AC-3)", async ({ page }, info) => {
+    const errors = captureErrors(page);
+    const { tasks } = await open(page, []);
+
+    await expect(tasks.locator(".task-section h2")).toHaveText(["Tasks"]);
+    await expect(tasks.locator(".knowledge-row")).toHaveCount(3);
+    await expect(tasks.locator("[data-open-theme]")).toHaveCount(0);
+    await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
     await page.screenshot({ path: info.outputPath("themes-empty.png"), fullPage: true });
-
-    await screen.getByRole("button", { name: "Refresh" }).click();
-    await expect.poll(async () => (await sentOf(page, "load_themes")).length).toBe(2);
+    expect(await sentOf(page, "load_themes"), "the screen reads the themes once").toHaveLength(1);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
   test("deleting a theme asks first and names what happens to its issues (A-23)", async ({ page }, info) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES);
-    await screen.locator('[data-theme-number="7007"]').click();
+    const { tasks, screen } = await open(page, THEMES);
+    await tasks.locator('[data-open-theme="7007"]').click();
 
     const trigger = screen.getByRole("button", { name: "Delete theme" });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Delete this theme?" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await expect(dialog).toContainText('"Full screen refresh" leaves this list: GitHub Issue #7007 is closed on GitHub as not planned.');
-    await expect(dialog).toContainText("The 4 issues under it stay as they are.");
+    await expect(dialog).toContainText('"Full screen refresh" leaves the Tasks screen: GitHub Issue #7007 is closed on GitHub as not planned.');
+    await expect(dialog).toContainText("The 4 tasks under it stay as they are.");
     await expect(dialog).toContainText("Nothing is erased. Reopen the Issue on GitHub to bring the theme back.");
     await page.screenshot({ path: info.outputPath("theme-delete-dialog.png") });
 
@@ -226,9 +332,11 @@ test.describe("Themes", () => {
     await trigger.click();
     await dialog.getByRole("button", { name: "Delete theme" }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(screen).toHaveAttribute("data-themes-view", "themes");
-    await expect(screen).toContainText("Theme #7007 was deleted.");
-    await expect(screen.locator("[data-themes-list] [data-theme-number]")).toHaveCount(1);
+    await expect(screen).toBeHidden();
+    await expect(page.getByText("Theme #7007 was deleted", { exact: true })).toBeVisible();
+    // Its tasks stay, under no theme.
+    await expect(section(page, 7007)).toHaveCount(0);
+    await expect(section(page, "none").locator(".knowledge-row")).toHaveCount(3);
     const deletes = await sentOf(page, "delete_theme");
     expect(deletes.map(message => message.number)).toEqual([7007]);
     expect(errors, "zero console/page errors").toEqual([]);
@@ -241,33 +349,98 @@ test.describe("Themes", () => {
       url: "https://github.com/example/repo/issues/7800", issues_total: 0, issues_completed: 0, issues: [],
       recorded_from: { session_id: "pm-session", message_id: "native-turn", recorded_at: "2026-11-23T10:00:00Z" },
     };
-    const screen = await open(page, [recorded, ...THEMES]);
+    const { tasks, screen } = await open(page, [recorded, ...THEMES]);
     // A theme made on GitHub has no conversation to open.
-    await screen.locator('[data-theme-number="7007"]').click();
+    await tasks.locator('[data-open-theme="7007"]').click();
+    await expect(screen.locator("[data-theme-issues]")).toBeVisible();
     await expect(screen.locator("[data-theme-origin]")).toHaveCount(0);
     await screen.locator("[data-themes-back]").click();
 
-    const row = screen.locator('[data-theme-number="7800"]');
-    await expect(row).toContainText("0 issues under it · 0 completed");
-    await row.click();
+    await expect(section(page, 7800)).toContainText("No tasks are left here.");
+    await tasks.locator('[data-open-theme="7800"]').click();
     const origin = screen.locator("[data-theme-origin]");
     await expect(origin.getByRole("heading", { name: "Source of this theme" })).toBeVisible();
     await expect(origin).toContainText("Recorded automatically from the conversation on Home");
-    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No issues sit under this theme yet.");
+    await expect(screen.locator("[data-theme-no-issues]")).toContainText("No tasks sit under this theme yet.");
     await page.screenshot({ path: info.outputPath("theme-recorded.png"), fullPage: true });
 
-    const projectKey = new URL(page.url()).pathname.split("/").at(-1)!;
     await origin.getByRole("button", { name: "Show in conversation" }).click();
-    await expect(page).toHaveURL(new URL(`/?project=${projectKey}&message=native-turn`, APP_URL).href);
+    await expect(page.locator('.project-screens__tab[aria-current="page"]')).toHaveText("PM");
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toContainText(recorded.summary);
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // theme-management FR-019, FR-021, FR-022.
+  test("a theme gets its conditions, is stopped, and is started again", async ({ page }, info) => {
+    const errors = captureErrors(page);
+    const { tasks, screen } = await open(page, THEMES);
+    await tasks.locator('[data-open-theme="7007"]').click();
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is finished.");
+    await screen.getByRole("button", { name: "Edit description and conditions" }).click();
+    await expect(screen.getByLabel("What this theme is for")).toBeFocused();
+    await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");
+    await page.screenshot({ path: info.outputPath("theme-edit.png"), fullPage: true });
+    await screen.getByRole("button", { name: "Save" }).click();
+    await expect(screen.locator("[data-theme-conditions] li")).toHaveText(["Every screen is rebuilt", "The old screens are gone"]);
+    await page.screenshot({ path: info.outputPath("theme-conditions.png"), fullPage: true });
+
+    const stop = screen.getByRole("button", { name: "Stop theme…" });
+    await stop.click();
+    const dialog = page.getByRole("dialog", { name: "Stop this theme?" });
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.screenshot({ path: info.outputPath("theme-stop-dialog.png") });
+    await page.keyboard.press("Escape");
+    await expect(stop).toBeFocused();
+    await stop.click();
+    await dialog.getByRole("button", { name: "Stop theme" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(screen.locator('[data-theme-state="stopped"]')).toContainText("Its waiting tasks left the queue.");
+    await page.screenshot({ path: info.outputPath("theme-stopped.png"), fullPage: true });
+
+    // On the Tasks screen it is folded, after what goes on.
+    await screen.locator("[data-themes-back]").click();
+    await expect(section(page, 7007)).toContainText("Stopped");
+    await expect(section(page, 7007).locator(".knowledge-row")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("themes-list-stopped.png"), fullPage: true });
+    await tasks.locator('[data-open-theme="7007"]').click();
+    await screen.getByRole("button", { name: "Start again" }).click();
+    await expect(screen.locator("[data-theme-state]")).toHaveCount(0);
+    await expect(screen.getByRole("button", { name: "Stop theme…" })).toBeVisible();
+    expect((await sentOf(page, "change_theme")).map(message => (message as { change?: string }).change)).toEqual(["describe", "stop", "restart"]);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // theme-management FR-023, FR-024. The narrow page is the phone.
+  test("a finished theme shows its evidence and can be put back", async ({ page }, info) => {
+    const errors = captureErrors(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const finished = { ...THEMES[1], purpose: "The daemon stops cleanly.", done_when: ["It stops on a signal", "No work is lost"], state: {
+      kind: "done", at: "2026-12-26T05:00:00Z", met: [
+        { condition: "It stops on a signal", evidence: "Issue #7542, checked on macOS and Linux" },
+        { condition: "No work is lost", evidence: "Issue #7543 and the regression test of Issue #7544" }],
+    } };
+    const { tasks, screen } = await open(page, THEMES.slice(0, 1), { ended: [finished] });
+    await tasks.locator('[data-open-theme="7541"]').click();
+    await expect(screen.locator("[data-theme-conditions]")).toContainText("Shown by: Issue #7542, checked on macOS and Linux");
+    await page.screenshot({ path: info.outputPath("theme-finished-390.png"), fullPage: true });
+    await screen.getByRole("button", { name: "Not finished yet" }).click();
+    const dialog = page.getByRole("dialog", { name: "What is still missing?" });
+    await expect(dialog.getByLabel("What is missing")).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Put it back" })).toBeDisabled();
+    await dialog.getByLabel("What is missing").fill("It still hangs when a seat is open.");
+    await page.screenshot({ path: info.outputPath("theme-unfinished-dialog-390.png") });
+    await dialog.getByRole("button", { name: "Put it back" }).click();
+    await expect(screen.locator('[data-theme-state="reopened"]')).toContainText("It still hangs when a seat is open.");
+    await page.screenshot({ path: info.outputPath("theme-reopened-390.png"), fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("a refused delete stays in the dialog with the reason", async ({ page }) => {
     const errors = captureErrors(page);
-    const screen = await open(page, THEMES, { refuseDelete: "GitHub did not close Issue #7007. Closing an Issue needs write access to the repository." });
-    await screen.locator('[data-theme-number="7007"]').click();
+    const { tasks, screen } = await open(page, THEMES, { refuseDelete: "GitHub did not close Issue #7007. Closing an Issue needs write access to the repository." });
+    await tasks.locator('[data-open-theme="7007"]').click();
     await screen.getByRole("button", { name: "Delete theme" }).click();
     const dialog = page.getByRole("dialog", { name: "Delete this theme?" });
     await dialog.getByRole("button", { name: "Delete theme" }).click();

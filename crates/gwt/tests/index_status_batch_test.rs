@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -29,12 +29,11 @@ fn every_status_entrypoint_is_model_free_and_has_zero_side_effects() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+    let _home = ScopedGwtHome::set(&home);
     // The contract must exercise the real repository/disk projection path.
     // GWT_INDEX_TEST_FIXTURE would bypass the behavior under test.
-    let _fixture = ScopedEnvVar::unset("GWT_INDEX_TEST_FIXTURE");
-    let _batch_limit = ScopedEnvVar::unset("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT");
+    let _fixture = ScopedEnvOverride::unset("GWT_INDEX_TEST_FIXTURE");
+    let _batch_limit = ScopedEnvOverride::unset("GWT_INDEX_STATUS_WORKTREE_BATCH_LIMIT");
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);
@@ -57,8 +56,8 @@ fn every_status_entrypoint_is_model_free_and_has_zero_side_effects() {
     // must leave this log byte-empty for all actions, including probes.
     let runner_log = tmp.path().join("runner-log.txt");
     fs::write(&runner_log, b"").expect("create runner log");
-    let _log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
-    let _payload_env = ScopedEnvVar::set(
+    let _log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let _payload_env = ScopedEnvOverride::set(
         "GWT_FAKE_RUNNER_PAYLOAD",
         r#"{"ok": true, "runtime": {"healthy": true}, "status": {}, "worktrees": {}}"#,
     );
@@ -297,9 +296,8 @@ fn status_on_a_clean_home_does_not_create_runtime_or_index_roots() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("read-only-home");
     fs::create_dir_all(&home).expect("create clean home");
-    let _home = ScopedEnvVar::set("HOME", &home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
-    let _fixture = ScopedEnvVar::unset("GWT_INDEX_TEST_FIXTURE");
+    let _home = ScopedGwtHome::set(&home);
+    let _fixture = ScopedEnvOverride::unset("GWT_INDEX_TEST_FIXTURE");
 
     let repo = tmp.path().join("repo-clean-home");
     init_git_repo(&repo);

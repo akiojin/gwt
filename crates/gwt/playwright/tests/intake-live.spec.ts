@@ -19,9 +19,9 @@ test.describe("Deprecated Intake launch surfaces (live backend)", () => {
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
       await openLiveGwtProject(page);
       await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
-      await expect(page.locator('.op-rail [data-cmd="intake-session"]')).toHaveCount(0);
+      await expect(page.locator('[data-cmd="intake-session"]')).toHaveCount(0);
       await expect(page.locator("#canvas-empty-intake")).toHaveCount(0);
-      await expect(page.locator("#op-workspace-overview-entry")).toBeVisible();
+      await expect(page.locator('.project-screens [data-surface="issues"]')).toBeVisible();
       await expect(page.locator("#split-surfaces")).toBeVisible();
       await expect(page.locator("#canvas, #canvas-empty-open-workspace, #canvas-empty-add-window")).toHaveCount(0);
     });

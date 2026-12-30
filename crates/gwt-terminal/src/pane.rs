@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock,
     },
     time::SystemTime,
@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     pty::{
-        CursorPositionReport, GrokPromptReadiness, PendingPty, PtyHandle, SpawnConfig,
+        CursorPositionReport, GrokPromptReadiness, PendingPty, PtyHandle, PtySpawn, SpawnConfig,
         TerminalReply,
     },
     TerminalError,
@@ -46,6 +46,10 @@ const OWNER_QUERIES: &[&[u8]] = &[
     CURSOR_POSITION_QUERY,
     b"\x1b[c",
     b"\x1b[0c",
+    b"\x1b[>c",
+    b"\x1b[>0c",
+    b"\x1b[5n",
+    b"\x1b[?2026$p",
     b"\x1b]10;?\x07",
     b"\x1b]10;?\x1b\\",
     b"\x1b]11;?\x07",
@@ -53,10 +57,41 @@ const OWNER_QUERIES: &[&[u8]] = &[
 ];
 
 /// Largest unresolved query prefix, used to bound the public output batch.
-pub const OWNER_QUERY_PREFIX_MAX_BYTES: usize = b"\x1b]11;?\x1b".len();
+pub const OWNER_QUERY_PREFIX_MAX_BYTES: usize = b"\x1b[?2026$".len();
 
 fn is_owner_query_prefix(prefix: &[u8]) -> bool {
     OWNER_QUERIES.iter().any(|query| query.starts_with(prefix))
+}
+
+/// Whether `data` starts with an owner query or ends within one.
+fn may_start_owner_query(data: &[u8]) -> bool {
+    OWNER_QUERIES
+        .iter()
+        .any(|query| query.starts_with(&data[..data.len().min(query.len())]))
+}
+
+/// The selected row of Claude Code's active screen: its composer (`❯ text`) or
+/// a numbered choice (`❯ 1. Yes`). The last such row takes the keyboard.
+fn selected_row_is_choice<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
+    rows.rev()
+        .find_map(|row| row.trim_start().strip_prefix('❯'))
+        .is_some_and(|body| matches!(body.trim_start().as_bytes(), [b'0'..=b'9', b'.', ..]))
+}
+
+/// Whether Claude Code waits for a choice that can spend usage credits, such
+/// as its consent to run a model on them (Issue #9052). The official text is
+/// not fixed, so any numbered choice on a screen that names credits counts: a
+/// false match only holds an automated prompt back until the choice closes.
+pub fn usage_credits_choice(screen: &str) -> bool {
+    if !selected_row_is_choice(screen.lines()) {
+        return false;
+    }
+    let text = screen
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    text.contains("usagecredit") || text.contains("extrausage")
 }
 
 /// Grok's normal root composer owns the visible cursor and advertises its
@@ -67,14 +102,20 @@ fn grok_prompt_readiness(screen: &vt100::Screen) -> GrokPromptReadiness {
     use GrokPromptReadiness::{HiddenSubmit, Unknown, Visible};
 
     let (cursor_row, cursor_col) = screen.cursor_position();
-    let lines: Vec<_> = screen.rows(0, screen.size().1).collect();
-    let Some(footer_row) = lines.iter().rposition(|line| !line.trim().is_empty()) else {
+    // Every read of every pane comes here, and only Grok has this footer: look
+    // from the bottom, and at the whole screen only below it.
+    let (rows, cols) = screen.size();
+    let Some((footer_row, footer)) = (0..rows).rev().find_map(|row| {
+        let line = screen.row_contents(row)?;
+        (!line.trim().is_empty()).then_some((usize::from(row), line))
+    }) else {
         return Unknown;
     };
-    let footer: Vec<_> = lines[footer_row].split_whitespace().collect();
+    let footer: Vec<_> = footer.split_whitespace().collect();
     if !footer.windows(2).any(|pair| pair == ["Shift+Tab", "mode"]) {
         return Unknown;
     }
+    let lines: Vec<_> = screen.rows(0, cols).collect();
     let prefix_column = |row: usize| {
         let prompt = lines[row].trim_start();
         (prompt == "❯" || prompt.starts_with("❯ ") || prompt == ">" || prompt.starts_with("> "))
@@ -153,20 +194,19 @@ impl vt100::Callbacks for TerminalCallbacks {
         params: &[&[u16]],
         c: char,
     ) {
-        if i1.is_none() && i2.is_none() {
-            match c {
-                'n' if params == [&[6][..]] => {
-                    let (row, col) = screen.cursor_position();
-                    self.reply = Some(TerminalReply::CursorPosition(
-                        CursorPositionReport::from_screen_position(row, col),
-                    ));
-                }
-                'c' if params == [&[0][..]] => {
-                    self.reply = Some(TerminalReply::PrimaryDeviceAttributes);
-                }
-                _ => {}
+        self.reply = match (i1, i2, c, params) {
+            (None, None, 'n', [[6]]) => {
+                let (row, col) = screen.cursor_position();
+                Some(TerminalReply::CursorPosition(
+                    CursorPositionReport::from_screen_position(row, col),
+                ))
             }
-        }
+            (None, None, 'n', [[5]]) => Some(TerminalReply::DeviceStatus),
+            (None, None, 'c', [[0]]) => Some(TerminalReply::PrimaryDeviceAttributes),
+            (Some(b'>'), None, 'c', [[0]]) => Some(TerminalReply::SecondaryDeviceAttributes),
+            (Some(b'?'), Some(b'$'), 'p', [[2026]]) => Some(TerminalReply::SynchronizedOutputMode),
+            _ => return,
+        };
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
@@ -305,11 +345,21 @@ pub struct Pane {
     /// so a client that resets to the snapshot continues parsing with the
     /// next chunk exactly like the pane's own parser does (Issue #4095).
     incomplete_output_tail: Vec<u8>,
+    /// Claude Code's active screen ends in a numbered choice.
+    choice_open: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
+    /// Parsed output that was not reported yet, oldest first. Each part ends at
+    /// the stream position beside it.
+    held_output: Vec<(u64, Vec<u8>)>,
+    /// Someone learned the current position. A snapshot at that position holds
+    /// everything up to it, so the next output must not join the same part.
+    position_read: AtomicBool,
     /// Reconnects frequently request the same idle screen. Serialize it once
     /// until output or a successful resize changes the parser state.
     snapshot_cache: OnceLock<Vec<u8>>,
+    /// The first layout completes even when the child was spawned at that size.
+    has_completed_resize: bool,
 }
 
 /// A pane whose trusted gate helper is running but whose target is still
@@ -331,25 +381,8 @@ impl PendingPane {
     }
 
     pub fn release(self) -> Result<Pane, TerminalError> {
-        let pty = Arc::new(self.pty.release()?);
-        let child_pid = pty.process_id();
-        Ok(Pane {
-            id: self.id,
-            pty,
-            parser: vt100::Parser::new_with_callbacks(
-                self.rows,
-                self.cols,
-                SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
-                TerminalCallbacks::default(),
-            ),
-            status: PaneStatus::Running,
-            child_pid,
-            last_exit: None,
-            output_seq: 0,
-            incomplete_output_tail: Vec::new(),
-            query_prefix: Vec::new(),
-            snapshot_cache: OnceLock::new(),
-        })
+        let pty = self.pty.release()?;
+        Ok(Pane::over_pty(self.id, pty, self.rows, self.cols))
     }
 
     pub fn abort(self) -> Result<(), TerminalError> {
@@ -429,19 +462,38 @@ impl Pane {
     }
 
     /// Create a new pane from a fully resolved PTY spawn configuration.
-    pub fn new_with_spawn_config(id: String, config: SpawnConfig) -> Result<Self, TerminalError> {
+    pub fn new_with_spawn_config(
+        id: String,
+        config: impl Into<PtySpawn>,
+    ) -> Result<Self, TerminalError> {
         Self::new_with_spawn_config_and_attempt_observer(id, config, || {})
     }
 
     /// Observe the OS child-spawn attempt while constructing this pane.
     pub fn new_with_spawn_config_and_attempt_observer(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         on_attempt: impl FnOnce(),
     ) -> Result<Self, TerminalError> {
-        let rows = config.rows;
-        let cols = config.cols;
-        let pty = Arc::new(PtyHandle::spawn_with_attempt_observer(config, on_attempt)?);
+        let spawn = spawn.into();
+        let (rows, cols) = (spawn.config.rows, spawn.config.cols);
+        let pty = PtyHandle::spawn_with_attempt_observer(spawn, on_attempt)?;
+        Ok(Self::over_pty(id, pty, rows, cols))
+    }
+
+    /// Show a seat that a seat host kept running. Its reader starts with the
+    /// current screen, so the pane needs no history of its own.
+    #[cfg(unix)]
+    pub fn over_seat_host(
+        id: String,
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let size = connection.size();
+        let pty = PtyHandle::adopt_seat(connection)?;
+        Ok(Self::over_pty(id, pty, size.rows, size.cols))
+    }
+
+    fn over_pty(id: String, pty: PtyHandle, rows: u16, cols: u16) -> Self {
         let child_pid = pty.process_id();
         let parser = vt100::Parser::new_with_callbacks(
             rows,
@@ -450,32 +502,36 @@ impl Pane {
             TerminalCallbacks::default(),
         );
 
-        Ok(Self {
+        Self {
             id,
-            pty,
+            pty: Arc::new(pty),
             parser,
             status: PaneStatus::Running,
             child_pid,
             last_exit: None,
             output_seq: 0,
             incomplete_output_tail: Vec::new(),
+            choice_open: false,
             query_prefix: Vec::new(),
+            held_output: Vec::new(),
+            position_read: AtomicBool::new(false),
             snapshot_cache: OnceLock::new(),
-        })
+            has_completed_resize: false,
+        }
     }
 
     /// Create a pane whose target remains blocked behind a one-shot gate until
     /// [`PendingPane::release`] succeeds.
     pub fn new_pending_with_spawn_config(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
     ) -> Result<PendingPane, TerminalError> {
         Self::new_pending_with_spawn_config_and_attempt_observer(
             id,
-            config,
+            spawn,
             gate_program,
             gate_args_prefix,
             nonce,
@@ -486,16 +542,16 @@ impl Pane {
     /// Observe the pending gate's actual OS child-spawn attempt.
     pub fn new_pending_with_spawn_config_and_attempt_observer(
         id: String,
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
         on_attempt: impl FnOnce(),
     ) -> Result<PendingPane, TerminalError> {
-        let rows = config.rows;
-        let cols = config.cols;
+        let spawn = spawn.into();
+        let (rows, cols) = (spawn.config.rows, spawn.config.cols);
         let pty = PtyHandle::spawn_pending_with_attempt_observer(
-            config,
+            spawn,
             gate_program,
             gate_args_prefix,
             nonce,
@@ -557,10 +613,12 @@ impl Pane {
         let mut offset = 0;
         while offset < data.len() {
             if prefix.is_empty() {
-                let plain = data[offset..]
-                    .iter()
-                    .position(|byte| *byte == 0x1b)
-                    .unwrap_or(data.len() - offset);
+                // Up to the next escape sequence that may be a query. An agent
+                // redraws in hundreds of small sequences, none of them one.
+                let rest = &data[offset..];
+                let plain = (0..rest.len())
+                    .find(|&index| rest[index] == 0x1b && may_start_owner_query(&rest[index..]))
+                    .unwrap_or(rest.len());
                 if plain != 0 {
                     let bytes = &data[offset..offset + plain];
                     self.parser.process(bytes);
@@ -576,6 +634,11 @@ impl Pane {
             let byte = data[offset];
             offset += 1;
             self.parser.process(std::slice::from_ref(&byte));
+            if prefix.is_empty() {
+                // This ESC may have ended an OSC in the plain bytes before it,
+                // whose reply is not for the query that starts here.
+                self.parser.callbacks_mut().reply.take();
+            }
             prefix.push(byte);
             if OWNER_QUERIES.contains(&prefix.as_slice()) {
                 // vt100 dispatches an OSC at ESC, before the backslash of
@@ -635,6 +698,16 @@ impl Pane {
                         .is_some_and(|tail| tail.chars().all(|c| c == ' ' || c == '/'))
                 }),
         );
+        // An open choice shows a numbered row. Ask the screen after every read:
+        // a read can end anywhere, also between the mark and its number, so the
+        // bytes of one read do not tell. The rest of the screen may arrive
+        // later, so keep reading while one is open.
+        if self.choice_open || self.parser.screen().has_numbered_row('❯') {
+            let screen = self.parser.screen().contents();
+            self.choice_open = selected_row_is_choice(screen.lines());
+            self.pty
+                .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
+        }
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
             incomplete_output_suffix(data).to_vec()
@@ -702,7 +775,37 @@ impl Pane {
     /// pane of the process. Read it under the same lock as the chunk or
     /// snapshot it describes (Issue #4095).
     pub fn output_seq(&self) -> u64 {
+        self.position_read.store(true, Ordering::Relaxed);
         self.output_seq
+    }
+
+    /// The same position for the log of the reader itself, which hands no
+    /// snapshot to anyone.
+    pub fn parsed_position(&self) -> u64 {
+        self.output_seq
+    }
+
+    /// Keep output that [`Self::process_owner_output`] or
+    /// [`Self::finish_owner_output`] just returned until
+    /// [`Self::take_held_output`]. It joins the part before it, unless that
+    /// would exceed `max_bytes` or a reader of [`Self::output_seq`] already
+    /// knows where that part ends. Returns the bytes that are held now.
+    pub fn hold_output(&mut self, data: Vec<u8>, max_bytes: usize) -> usize {
+        let split = std::mem::take(self.position_read.get_mut());
+        match self.held_output.last_mut() {
+            Some((seq, held)) if !split && held.len() + data.len() <= max_bytes => {
+                held.extend_from_slice(&data);
+                *seq = self.output_seq;
+            }
+            _ => self.held_output.push((self.output_seq, data)),
+        }
+        self.held_output.iter().map(|(_, held)| held.len()).sum()
+    }
+
+    /// The held output, oldest first, each part with the stream position it
+    /// ends at. The last one ends at the parsed screen.
+    pub fn take_held_output(&mut self) -> Vec<(u64, Vec<u8>)> {
+        std::mem::take(&mut self.held_output)
     }
 
     /// Build a replayable terminal snapshot for frontend reconnect.
@@ -734,6 +837,18 @@ impl Pane {
                 snapshot
             })
             .clone()
+    }
+
+    /// The snapshot of a program that has ended. What it asked the terminal to
+    /// send (the pointer, focus, paste marks, its own key codes) has nobody to
+    /// go to any more, so those are off.
+    pub fn final_snapshot_bytes(&self) -> Vec<u8> {
+        let mut snapshot = self.snapshot_bytes();
+        // CAN first: an escape that was never finished must not swallow these.
+        snapshot.extend_from_slice(
+            b"\x18\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>",
+        );
+        snapshot
     }
 
     /// Get the current pane status.
@@ -842,20 +957,30 @@ impl Pane {
 
     /// Resize the pane (PTY + vt100 parser).
     ///
-    /// Emits an `info` event at `target = gwt::resize::pane` capturing the
-    /// requested dimensions and total wall time so SPEC-2014 Phase C can tell
+    /// The first layout and geometry changes emit an `info` event at
+    /// `gwt::resize::pane` with dimensions and wall time so SPEC-2014 Phase C can tell
     /// PTY ConPTY stalls (logged at `gwt::resize::pty`) apart from
     /// `resize_parser_preserving_state` regressions inside the parser.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let started = std::time::Instant::now();
-        // Require a fresh child redraw after changing the observed geometry.
+        let same_layout = self.has_completed_resize && self.screen().size() == (rows, cols);
+        if !same_layout {
+            self.pty
+                .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
+        }
+        let native = self.pty.resize_and_check_unchanged(cols, rows);
+        if same_layout && matches!(native, Ok(true)) {
+            return Ok(());
+        }
+        // Errors and a released master cannot confirm the last observed grid.
         self.pty
             .set_grok_prompt_readiness(GrokPromptReadiness::Unknown);
-        self.pty.resize(cols, rows)?;
+        native?;
         self.snapshot_cache.take();
         let pty_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let parser_started = std::time::Instant::now();
         resize_parser_preserving_state(&mut self.parser, rows, cols);
+        self.has_completed_resize = true;
         let parser_elapsed_ms =
             u64::try_from(parser_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let total_elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1271,6 +1396,146 @@ mod tests {
             .expect("normal input");
         drop(reservation);
         let _ = pane.kill();
+    }
+
+    /// Issue #9052: an automated prompt ends with Enter, which would accept
+    /// the selected choice and could spend usage credits.
+    #[test]
+    fn a_usage_credits_choice_refuses_automated_input_until_a_person_answers() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-credits-choice", sleep_command("60"));
+        let pty = pane.shared_pty();
+        pane.process_bytes("\x1b[2J\x1b[HNotes on usage credits\r\n❯ 1. typed draft".as_bytes());
+        pane.process_bytes("\r\n❯ ".as_bytes());
+        let reservation = pty.reserve_input_transaction().expect("the composer");
+
+        // The credits are named only below the choice, in a later chunk.
+        pane.process_bytes("\x1b[2J\x1b[HUse this model?\r\n❯ 1. Yes, contin".as_bytes());
+        assert!(
+            reservation.write_input(b"").is_ok(),
+            "nothing names credits"
+        );
+        pane.process_bytes(b"ue\r\n     on usage\r\n     credits\r\n  2. No");
+        let error = reservation
+            .write_input(b"continue")
+            .expect_err("an open choice blocks reserved input");
+        assert!(error.to_string().contains("usage credits"), "{error}");
+        drop(reservation);
+        assert!(pty.reserve_input_transaction().is_err());
+        assert!(pty.write_machine_input(b"1").is_err());
+
+        // The menu of a limit that Claude Code 2.1.358 opens by itself.
+        pane.process_bytes("\x1b[2J\x1b[HWhat do you want to do?\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Wait here, then continue automatically at Dec 31 at 6am\r\n  3. Add funds to continue with usage credits".as_bytes());
+        assert!(pty.reserve_input_transaction().is_err());
+        for keys in [&b"\r"[..], b"3", b"How is it going?\r"] {
+            assert!(pty.write_machine_input(keys).is_err());
+        }
+
+        pty.write_input(b"\x1b").expect("a person can answer");
+        pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
+        assert!(pty.reserve_input_transaction().is_ok());
+        let _ = pane.kill();
+    }
+
+    /// A read of the terminal can end anywhere. Wherever it does, and also when
+    /// every byte comes alone, the choice is seen, and it stays seen while other
+    /// rows go on.
+    #[test]
+    fn a_usage_credits_choice_is_seen_wherever_its_output_is_cut() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("choice-in-pieces", sleep_command("60"));
+        let pty = pane.shared_pty();
+        for choice in [
+            "1. Yes, continue on usage credits\r\n  2. No",
+            "1. はい。クレジットを使って続ける (usage credits)\r\n  2. いいえ",
+            "1. Yes, continue on usage credits\r\n  2. No\r\n╰────╯",
+        ] {
+            let output = format!(
+                "\x1b[2J\x1b[HUse this model?\r\n\x1b[36m❯\x1b[39m\x1b[1C\x1b[1m{choice}\x1b[m"
+            );
+            let whole = output.as_bytes();
+            let cuts = (1..whole.len()).map(|cut| vec![&whole[..cut], &whole[cut..]]);
+            for pieces in cuts.chain([whole.chunks(1).collect(), whole.chunks(2).collect()]) {
+                pane.process_bytes(b"\x1b[2J\x1b[H> ");
+                assert!(pty.write_machine_input(b"").is_ok(), "nothing is open");
+                for piece in &pieces {
+                    pane.process_bytes(piece);
+                }
+                for second in 0..3 {
+                    assert!(pty.write_machine_input(b"").is_err(), "{pieces:?}");
+                    pane.process_bytes(format!("\x1b[10;1HWorking {second}s").as_bytes());
+                }
+            }
+        }
+        let _ = pane.kill();
+    }
+
+    /// The screen is read as joined bytes. It must stay what its cells say,
+    /// whatever is wide, combined, wrapped or cut.
+    #[test]
+    fn a_screen_reads_as_the_text_of_its_cells() {
+        let pieces = [
+            "plain ",
+            "1.",
+            " ",
+            "日本語",
+            "e\u{301}",
+            "❯",
+            "\r\n",
+            "\r",
+            "\x1b[2C",
+            "\x1b[A",
+            "\x1b[K",
+            "\x1b[31m",
+            "\x1b[m",
+            "\x1b[1P",
+            "😀",
+            "\x1b[H",
+            "\t",
+            "ｶﾞ",
+            "\x1b[2@",
+        ];
+        let mut parser = vt100::Parser::new(6, 11, 0);
+        let (mut pick, mut choices) = (7usize, 0);
+        for step in 0..4_000 {
+            pick = (pick * 1_103 + 12_345) % 65_521;
+            parser.process(pieces[pick % pieces.len()].as_bytes());
+            let screen = parser.screen();
+            let (mut text, mut wrapping) = (String::new(), false);
+            for row in 0..6 {
+                let (mut next, mut col) = (0, 0);
+                while col < 11 {
+                    let cell = screen.cell(row, col).unwrap();
+                    let width = if cell.is_wide() { 2 } else { 1 };
+                    if cell.has_contents() {
+                        text.extend(std::iter::repeat_n(' ', usize::from(col - next)));
+                        text.push_str(cell.contents());
+                        next = col + width;
+                    }
+                    col += width;
+                }
+                if next == 0 && wrapping {
+                    text.push('\n');
+                }
+                wrapping = screen.row_wrapped(row);
+                if !wrapping {
+                    text.push('\n');
+                }
+            }
+            assert_eq!(
+                screen.contents(),
+                text.trim_end_matches('\n'),
+                "step {step}"
+            );
+            // The quick look never misses a choice that the text shows.
+            let choice = selected_row_is_choice(text.lines());
+            assert!(
+                !choice || screen.has_numbered_row('❯'),
+                "step {step}: {text}"
+            );
+            choices += usize::from(choice);
+        }
+        assert!(choices > 20, "{choices}");
     }
 
     #[test]
@@ -2107,19 +2372,6 @@ mod tests {
 
     #[test]
     fn test_snapshot_bytes_carries_incomplete_utf8_scalar_across_owner_output() {
-        #[derive(Default)]
-        struct ReplacementCallbacks {
-            replacements: usize,
-        }
-
-        impl vt100::Callbacks for ReplacementCallbacks {
-            fn unhandled_char(&mut self, _: &mut vt100::Screen, c: char) {
-                if c == '\u{fffd}' {
-                    self.replacements += 1;
-                }
-            }
-        }
-
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane_with_rows("test-utf8-tail", 6, sleep_command("60"));
         pane.process_owner_output(b"before \xf0");
@@ -2130,12 +2382,7 @@ mod tests {
             snapshot.ends_with(b"\xf0\x9f\xa6"),
             "snapshot must carry the pending UTF-8 scalar prefix"
         );
-        let mut replay = vt100::Parser::new_with_callbacks(
-            6,
-            80,
-            SNAPSHOT_SCROLLBACK_REPLAY_LIMIT,
-            ReplacementCallbacks::default(),
-        );
+        let mut replay = vt100::Parser::new(6, 80, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT);
         replay.process(&snapshot);
         let continuation = pane.process_owner_output(b"\x80 after");
         replay.process(&continuation.data);
@@ -2146,13 +2393,19 @@ mod tests {
             replay.screen().cursor_position(),
             pane.screen().cursor_position()
         );
-        assert_eq!(replay.callbacks().replacements, 0);
         assert_eq!(
             pane.snapshot_bytes(),
             pane.screen()
                 .snapshot_formatted(SNAPSHOT_SCROLLBACK_REPLAY_LIMIT)
         );
         let _ = pane.kill();
+    }
+
+    #[test]
+    fn undecodable_bytes_take_a_cell_like_in_the_page() {
+        let mut parser = vt100::Parser::new(2, 20, 0);
+        parser.process(b"a\xffb\xef\xbf\xbdc");
+        assert_eq!(parser.screen().contents(), "a\u{fffd}b\u{fffd}c");
     }
 
     #[test]
@@ -2245,6 +2498,67 @@ mod tests {
         let _ = pane.kill();
     }
 
+    /// Held output joins into one report, but never across a position that
+    /// somebody took a snapshot at: the client skips what the snapshot holds by
+    /// the position a report ends at.
+    #[test]
+    fn held_output_splits_where_a_snapshot_was_taken() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("held-output", 4, sleep_command("60"));
+        let hold = |pane: &mut Pane, bytes: &[u8]| {
+            let data = pane.process_owner_output(bytes).data;
+            pane.hold_output(data, 8)
+        };
+        assert_eq!(hold(&mut pane, b"ab"), 2);
+        assert_eq!(hold(&mut pane, b"cd"), 4);
+        let shown = pane.output_seq();
+        assert_eq!(hold(&mut pane, b"ef"), 6);
+        assert_eq!(hold(&mut pane, b"gh"), 8);
+        // A part stays within the limit.
+        assert_eq!(hold(&mut pane, b"0123456"), 15);
+        let held = pane.take_held_output();
+        let bytes: Vec<_> = held.iter().map(|(_, data)| data.as_slice()).collect();
+        assert_eq!(bytes, [&b"abcd"[..], b"efgh", b"0123456"]);
+        assert_eq!(held[0].0, shown);
+        assert!(held.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(held[2].0, pane.output_seq());
+        assert!(pane.take_held_output().is_empty());
+        let _ = pane.kill();
+    }
+
+    /// Escape sequences that are no query pass in one piece. What the page gets
+    /// and what the terminal answers does not depend on how the PTY cuts them.
+    #[test]
+    fn owner_output_is_the_same_however_it_is_cut() {
+        let _pty_guard = lock_pty_test();
+        let stream: &[u8] =
+            b"\x1b[?2026h\x1b[2;1H\x1b[1m\x1b[38;2;9;9;9mWork\x1b[6nin\x1b[0m\x1b[K\
+            \x1b]0;title\x07\x1b]10;?\x1b\\x\x1b]10;?\x1b[5n\x1b[?2026$p\x1b[?2026$q\x1b\x1b[c\
+            \x1b[>0c\x1b]11;red\x1b\\\x1b]11;?\x07end\
+            \x1b]10;?\x1b]11;?\x07\x1b[?2026l\x1b[";
+        let run = |size: usize| {
+            let mut pane = test_pane_with_rows("owner-output-cut", 4, sleep_command("60"));
+            let (mut data, mut replies) = (Vec::new(), Vec::new());
+            for chunk in stream.chunks(size) {
+                let output = pane.process_owner_output(chunk);
+                data.extend(output.data);
+                replies.extend(output.replies);
+            }
+            data.extend(pane.finish_owner_output());
+            let screen = pane.screen().contents_formatted();
+            let _ = pane.kill();
+            let replies: Vec<_> = replies.iter().map(|reply| format!("{reply:?}")).collect();
+            (data, screen, replies)
+        };
+        let whole = run(stream.len());
+        // Each whole query is answered, except for the background once the
+        // program has set it. Nothing else is.
+        assert_eq!(whole.2.len(), 6, "{:?}", whole.2);
+        for size in [1, 2, 3, 5, 11] {
+            assert_eq!(run(size), whole, "cut every {size} bytes");
+        }
+    }
+
     /// Issue #4095: a restarted window reuses its id but gets a fresh pane.
     /// Its first chunks must sort after any snapshot of the previous pane, or
     /// the client queue would discard them as already-covered output.
@@ -2271,6 +2585,10 @@ mod tests {
         for (query, reply) in [
             (b"\x1b[c".as_slice(), TerminalReply::PrimaryDeviceAttributes),
             (b"\x1b[0c", TerminalReply::PrimaryDeviceAttributes),
+            (b"\x1b[>c", TerminalReply::SecondaryDeviceAttributes),
+            (b"\x1b[>0c", TerminalReply::SecondaryDeviceAttributes),
+            (b"\x1b[5n", TerminalReply::DeviceStatus),
+            (b"\x1b[?2026$p", TerminalReply::SynchronizedOutputMode),
             (b"\x1b]10;?\x07", TerminalReply::ForegroundColor),
             (b"\x1b]11;?\x1b\\", TerminalReply::BackgroundColor),
         ] {
@@ -2286,6 +2604,12 @@ mod tests {
             assert_eq!(output.data, b"\x18", "query {query:?}");
             assert_eq!(output.replies, [reply], "query {query:?}");
         }
+
+        // Setting that mode looks like the query until its last byte.
+        let update = b"\x1b[?2026hX\x1b[?2026l";
+        let output = pane.process_owner_output(update);
+        assert_eq!(output.data, update);
+        assert!(output.replies.is_empty());
 
         // A lone ESC at the end of an OSC may start a new query instead
         // of terminating that OSC with ST.
@@ -2427,8 +2751,7 @@ mod tests {
         answer_cursor_position_query(pane.pty());
 
         let reader = pane.reader().expect("reader failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "vt100-test").expect("read failed");
+        let output = read_until_contains(reader, "vt100-test").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("vt100-test"),
@@ -2444,8 +2767,7 @@ mod tests {
 
         let reader = pane.reader().expect("reader failed");
         pane.write_input(b"pane-input\n").expect("write failed");
-        let output =
-            read_until_contains(reader, Duration::from_secs(5), "pane-input").expect("read failed");
+        let output = read_until_contains(reader, "pane-input").expect("read failed");
         let text = String::from_utf8_lossy(&output);
         assert!(
             text.contains("pane-input"),
@@ -2454,17 +2776,97 @@ mod tests {
     }
 
     #[test]
+    fn a_final_snapshot_keeps_the_screen_and_drops_what_the_program_asked_for() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane_with_rows("ended-in-mouse-mode", 4, sleep_command("60"));
+        pane.process_bytes(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1h\x1b=last screen");
+        // An escape the program never finished.
+        pane.process_bytes(b"\x1b[3");
+        let mut page = vt100::Parser::new(4, 80, 0);
+        page.process(&pane.final_snapshot_bytes());
+        let screen = page.screen();
+        assert_eq!(screen.contents(), "last screen");
+        assert!(screen.alternate_screen());
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert_eq!(
+            screen.mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Default
+        );
+        assert!(!screen.bracketed_paste());
+        assert!(!screen.application_cursor());
+        assert!(!screen.application_keypad());
+        let _ = pane.kill();
+    }
+
+    #[test]
     fn test_pane_resize() {
         let _pty_guard = lock_pty_test();
         let mut pane = test_pane("test-5", sleep_command("60"));
 
-        pane.resize(120, 48).expect("resize should succeed");
+        let pty = pane.shared_pty();
+        pane.snapshot_bytes();
+        pane.resize(80, 24).expect("first layout");
+        assert!(pane.snapshot_cache.get().is_none());
 
-        // vt100 parser should reflect new size
-        let screen = pane.screen();
-        assert_eq!(screen.size(), (48, 120));
+        pane.resize(120, 48).expect("changed layout");
+        assert_eq!(pane.screen().size(), (48, 120));
+        let snapshot = pane.snapshot_bytes();
+        pty.set_grok_prompt_readiness(GrokPromptReadiness::Visible);
+        pane.resize(120, 48).expect("repeat layout");
+        assert_eq!(pane.snapshot_cache.get(), Some(&snapshot));
+        assert!(pty.ensure_grok_prompt_input_ready().is_ok());
 
+        pty.resize(90, 30).expect("resize through shared master");
+        assert!(pty.ensure_grok_prompt_input_ready().is_err());
+        pane.resize(120, 48).expect("repair external resize");
+        assert!(pty.resize_and_check_unchanged(120, 48).unwrap());
+        assert!(pane.snapshot_cache.get().is_none());
+
+        pty.release_descriptors();
+        pane.resize(100, 40).expect("layout after release");
+        assert_eq!(pane.screen().size(), (40, 100));
         let _ = pane.kill();
+    }
+
+    #[test]
+    fn test_a_lower_window_keeps_the_newest_lines_and_the_history() {
+        // Same rows as xterm.js: what is below the cursor goes, then the oldest.
+        let replayed = |parser: &vt100::Parser| {
+            let mut page = vt100::Parser::new(3, 20, 100);
+            page.process(&parser.screen().snapshot_formatted(100));
+            page.screen_mut().set_scrollback(usize::MAX);
+            let oldest = page.screen().contents();
+            page.screen_mut().set_scrollback(0);
+            (
+                oldest,
+                page.screen().contents(),
+                page.screen().cursor_position(),
+            )
+        };
+
+        let mut full = vt100::Parser::new(6, 20, 100);
+        full.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n$ ");
+        resize_parser_preserving_state(&mut full, 3, 20);
+        assert_eq!(full.screen().contents(), "four\nfive\n$ ");
+        assert_eq!(
+            replayed(&full),
+            ("one\ntwo\nthree".into(), "four\nfive\n$ ".into(), (2, 2))
+        );
+
+        let mut short = vt100::Parser::new(6, 20, 100);
+        short.process(b"one\r\n$ ");
+        resize_parser_preserving_state(&mut short, 3, 20);
+        assert_eq!(short.screen().contents(), "one\n$ ");
+        assert_eq!(short.screen().cursor_position(), (1, 2));
+
+        // A narrower window at the same time must not cut what it moves away.
+        let mut both = vt100::Parser::new(3, 20, 100);
+        both.process(b"a line of 16 col\r\nb\r\n$ ");
+        resize_parser_preserving_state(&mut both, 2, 8);
+        let snapshot = both.screen().snapshot_formatted(100);
+        let mut wide = vt100::Parser::new(4, 8, 100);
+        wide.process(&snapshot);
+        assert_eq!(wide.screen().contents(), "a line of 16 col\nb\n$ ");
     }
 
     #[test]
@@ -2819,8 +3221,9 @@ mod tests {
     /// reader — a reader clone is a descriptor of its own and would mask what
     /// these tests measure.
     #[cfg(unix)]
-    fn wait_for_exit_without_reader(pane: &mut Pane, within: Duration) {
-        let deadline = std::time::Instant::now() + within;
+    fn wait_for_exit_without_reader(pane: &mut Pane) {
+        // test-hygiene: allow-wall-clock-deadline HANG_GUARD only bounds a child that never exits; the observed status decides the verdict.
+        let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         loop {
             if pane
                 .check_status()
@@ -2828,10 +3231,8 @@ mod tests {
             {
                 return;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "child did not exit within {within:?}"
-            );
+            // test-hygiene: allow-wall-clock-deadline Reads the hang guard declared above.
+            assert!(std::time::Instant::now() < deadline, "child did not exit");
             // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -2851,7 +3252,7 @@ mod tests {
             "spawning a pane must open PTY descriptors: {baseline} -> {while_running}"
         );
 
-        wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+        wait_for_exit_without_reader(&mut pane);
 
         assert_eq!(
             open_tty_fds(),
@@ -2878,7 +3279,7 @@ mod tests {
 
         for cycle in 0..CYCLES {
             let mut pane = test_pane(&format!("fd-cycle-{cycle}"), success_command());
-            wait_for_exit_without_reader(&mut pane, Duration::from_secs(5));
+            wait_for_exit_without_reader(&mut pane);
             drop(pane);
             if cycle % SAMPLE_EVERY == SAMPLE_EVERY - 1 {
                 samples.push((cycle + 1, open_tty_fds()));

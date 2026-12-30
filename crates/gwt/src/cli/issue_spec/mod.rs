@@ -7,13 +7,11 @@
 mod structured;
 
 use gwt_github::{
-    client::ApiError, Cache, IssueClient, IssueNumber, SectionName, SpecListFilter, SpecOps,
-    SpecOpsError,
+    client::ApiError, spec_validate, Cache, IssueClient, IssueNumber, SectionName, SpecListFilter,
+    SpecOps, SpecOpsError,
 };
 
-use crate::cli::{
-    issue::guard_autonomous_acceptance_block, CliEnv, CliParseError, ClientRef, IssueCommand,
-};
+use crate::cli::{CliEnv, CliParseError, ClientRef, IssueCommand};
 
 use std::collections::BTreeMap;
 
@@ -82,18 +80,10 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     }
     let head = args[0].as_str();
     if head == "list" {
-        let mut phase: Option<String> = None;
         let mut state: Option<String> = None;
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
-                "--phase" => {
-                    i += 1;
-                    if i >= args.len() {
-                        return Err(CliParseError::MissingFlag("--phase"));
-                    }
-                    phase = Some(args[i].clone());
-                }
                 "--state" => {
                     i += 1;
                     if i >= args.len() {
@@ -105,7 +95,7 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
             }
             i += 1;
         }
-        return Ok(IssueCommand::SpecList { phase, state });
+        return Ok(IssueCommand::SpecList { state });
     }
     if head == "audit" {
         let mut state: Option<String> = None;
@@ -215,6 +205,7 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     let mut section: Option<String> = None;
     let mut edit_section: Option<String> = None;
     let mut rename_title: Option<String> = None;
+    let mut expected_sha256: Option<String> = None;
     let mut file: Option<String> = None;
     let mut json = false;
     let mut replace = false;
@@ -242,6 +233,13 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
                 }
                 rename_title = Some(args[i].clone());
             }
+            "--expected-sha256" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(CliParseError::MissingFlag("--expected-sha256"));
+                }
+                expected_sha256 = Some(args[i].clone());
+            }
             "--json" => json = true,
             "--replace" => replace = true,
             "-f" | "--file" => {
@@ -268,12 +266,14 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
                 section,
                 file,
                 replace,
+                expected_sha256,
             });
         }
         return Ok(IssueCommand::SpecEditSection {
             number,
             section,
             file: file.ok_or(CliParseError::MissingFlag("-f"))?,
+            expected_sha256,
         });
     }
     if json || replace {
@@ -285,10 +285,20 @@ pub(super) fn parse(args: &[&String]) -> Result<IssueCommand, CliParseError> {
     Ok(IssueCommand::SpecReadAll { number })
 }
 
+#[cfg(test)]
 pub(super) fn run<E: CliEnv>(
     env: &mut E,
     cmd: IssueCommand,
     out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    run_with_data(env, cmd, out, &mut None)
+}
+
+pub(super) fn run_with_data<E: CliEnv>(
+    env: &mut E,
+    cmd: IssueCommand,
+    out: &mut String,
+    data: &mut Option<serde_json::Value>,
 ) -> Result<i32, SpecOpsError> {
     let code = match cmd {
         IssueCommand::SpecReadAll { number } => {
@@ -325,7 +335,12 @@ pub(super) fn run<E: CliEnv>(
                 },
                 cache,
             );
-            let content = ops.read_section(IssueNumber(number), &SectionName(section))?;
+            let content = ops.read_section(IssueNumber(number), &SectionName(section.clone()))?;
+            *data = Some(serde_json::json!({
+                "number": number,
+                "section": section,
+                "sha256": gwt_github::section_sha256(&content),
+            }));
             out.push_str(&format!("{content}\n"));
             0
         }
@@ -333,33 +348,52 @@ pub(super) fn run<E: CliEnv>(
             number,
             section,
             file,
+            expected_sha256,
         } => {
             let content = read_cli_input(env, Some(file.as_str()))?;
-            write_spec_section(env, out, number, section, content)?
+            write_spec_section(
+                env,
+                out,
+                number,
+                section,
+                content,
+                expected_sha256.as_deref(),
+            )?
         }
         IssueCommand::SpecEditSectionBody {
             number,
             section,
             body,
-        } => write_spec_section(env, out, number, section, body)?,
+            expected_sha256,
+        } => write_spec_section(env, out, number, section, body, expected_sha256.as_deref())?,
         IssueCommand::SpecEditSectionJsonBody {
             number,
             section,
             body,
             replace,
+            expected_sha256,
         } => {
             if section != SPEC_SECTION_NAME {
                 return Err(SpecOpsError::from(ApiError::Unexpected(format!(
                     "structured JSON edit only supports section '{SPEC_SECTION_NAME}'"
                 ))));
             }
-            write_structured_spec_section(env, out, number, section, &body, replace)?
+            write_structured_spec_section(
+                env,
+                out,
+                number,
+                section,
+                &body,
+                replace,
+                expected_sha256.as_deref(),
+            )?
         }
         IssueCommand::SpecEditSectionJson {
             number,
             section,
             file,
             replace,
+            expected_sha256,
         } => {
             if section != SPEC_SECTION_NAME {
                 return Err(SpecOpsError::from(ApiError::Unexpected(format!(
@@ -367,11 +401,18 @@ pub(super) fn run<E: CliEnv>(
                 ))));
             }
             let raw = read_cli_input(env, file.as_deref())?;
-            write_structured_spec_section(env, out, number, section, &raw, replace)?
+            write_structured_spec_section(
+                env,
+                out,
+                number,
+                section,
+                &raw,
+                replace,
+                expected_sha256.as_deref(),
+            )?
         }
-        IssueCommand::SpecList { phase, state } => {
+        IssueCommand::SpecList { state } => {
             let filter = SpecListFilter {
-                phase,
                 state: state.as_deref().and_then(|value| match value {
                     "open" => Some(gwt_github::client::IssueState::Open),
                     "closed" => Some(gwt_github::client::IssueState::Closed),
@@ -379,19 +420,20 @@ pub(super) fn run<E: CliEnv>(
                 }),
             };
             let list = env.client().list_spec_issues(&filter)?;
+            // An empty answer reads like a call that did not work.
+            if list.is_empty() {
+                out.push_str(&match filter.state {
+                    Some(_) => format!("No {} SPEC Issues\n", state.as_deref().unwrap_or_default()),
+                    None => "No SPEC Issues\n".to_string(),
+                });
+            }
             for spec in list {
                 let state_marker = match spec.state {
                     gwt_github::client::IssueState::Open => "OPEN",
                     gwt_github::client::IssueState::Closed => "CLOSED",
                 };
-                let phase_label = spec
-                    .labels
-                    .iter()
-                    .find(|label: &&String| label.starts_with("phase/"))
-                    .cloned()
-                    .unwrap_or_default();
                 out.push_str(&format!(
-                    "Issue #{} [{state_marker}] [{phase_label}] {}\n",
+                    "Issue #{} [{state_marker}] {}\n",
                     spec.number.0, spec.title
                 ));
             }
@@ -403,28 +445,28 @@ pub(super) fn run<E: CliEnv>(
             file,
             labels,
         } => {
-            let raw = env.read_file(&file).map_err(|err| {
-                SpecOpsError::from(gwt_github::client::ApiError::Network(err.to_string()))
-            })?;
-            create_spec_from_markdown(env, out, title, &raw, labels)?
+            let raw = env.read_file(&file).map_err(SpecOpsError::LocalIo)?;
+            create_spec_from_markdown(env, out, title, &raw, labels, None)?
         }
         IssueCommand::SpecCreateBody {
             title,
             body,
             labels,
-        } => create_spec_from_markdown(env, out, title, &body, labels)?,
+            theme_check,
+        } => create_spec_from_markdown(env, out, title, &body, labels, theme_check)?,
         IssueCommand::SpecCreateJsonBody {
             title,
             body,
             labels,
-        } => create_spec_from_structured_json(env, out, title, &body, labels)?,
+            theme_check,
+        } => create_spec_from_structured_json(env, out, title, &body, labels, theme_check)?,
         IssueCommand::SpecCreateJson {
             title,
             file,
             labels,
         } => {
             let raw = read_cli_input(env, file.as_deref())?;
-            create_spec_from_structured_json(env, out, title, &raw, labels)?
+            create_spec_from_structured_json(env, out, title, &raw, labels, None)?
         }
         IssueCommand::SpecCreateHelp => {
             out.push_str(SPEC_CREATE_HELP);
@@ -443,11 +485,26 @@ pub(super) fn run<E: CliEnv>(
             );
             if all {
                 let list = env.client().list_spec_issues(&SpecListFilter::default())?;
+                let total = list.len();
+                let mut failed = Vec::new();
                 for summary in list {
-                    ops.read_section(summary.number, &SectionName("spec".to_string()))
-                        .ok();
+                    match ops.read_section(summary.number, &SectionName("spec".to_string())) {
+                        // The Issue itself is cached, whatever sections it has.
+                        Ok(_) | Err(SpecOpsError::SectionNotFound(_)) => {}
+                        Err(error) => failed.push((summary.number, error)),
+                    }
                 }
-                out.push_str("pulled all gwt-spec issues\n");
+                if !failed.is_empty() {
+                    out.push_str(&format!(
+                        "pulled {} of {total} SPEC issues; these failed:\n",
+                        total - failed.len()
+                    ));
+                    for (number, error) in &failed {
+                        out.push_str(&format!("{number}: {error}\n"));
+                    }
+                    return Ok(1);
+                }
+                out.push_str("pulled all SPEC issues\n");
             } else if numbers.is_empty() {
                 return Err(SpecOpsError::SectionNotFound(
                     "pull requires --all or <n>".into(),
@@ -537,7 +594,7 @@ pub(super) fn run<E: CliEnv>(
     Ok(code)
 }
 
-/// Issue #4146 AC-4: report every gwt-spec Issue whose `tasks` section carries
+/// Issue #4146 AC-4: report every SPEC Issue whose `tasks` section carries
 /// task rows with no checkbox.
 ///
 /// Those rows used to be invisible to the completion count, so a section could
@@ -566,9 +623,7 @@ fn audit_spec_tasks<E: CliEnv>(
         },
         cache,
     );
-    let list = env
-        .client()
-        .list_spec_issues(&SpecListFilter { phase: None, state })?;
+    let list = env.client().list_spec_issues(&SpecListFilter { state })?;
     let scanned = list.len();
     let tasks = SectionName("tasks".to_string());
     let mut flagged = 0usize;
@@ -618,7 +673,7 @@ fn section_sha256(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-/// The marker prefix of the Issue body: the `gwt-spec` header and the
+/// The marker prefix of the Issue body: the SPEC header and the
 /// `sections:` index, with the inline artifact blocks stripped off.
 fn marker_header(body: &str) -> String {
     match body.find("<!-- artifact:") {
@@ -866,12 +921,39 @@ fn run_spec_inspection_complete<E: CliEnv>(
     }
 }
 
+/// A whole-section write takes the place of what is there now, so it names the
+/// text it was made from. Without that, a change somebody else made in the
+/// meantime would be lost without a trace (managed-hooks-v2 AS-0707j-57, 59).
+fn refuse_unseen_section(
+    number: u64,
+    section: &str,
+    existing: Option<&str>,
+    expected_sha256: Option<&str>,
+    replaces: bool,
+) -> Result<(), SpecOpsError> {
+    let existing = existing.unwrap_or_default();
+    let read = format!(
+        "read it with issue.spec.section {{\"number\":{number},\"section\":\"{section}\"}}, redo your change on that text, and pass its data.sha256 as expected_sha256"
+    );
+    match expected_sha256 {
+        Some(expected) if expected == gwt_github::section_sha256(existing) => Ok(()),
+        Some(_) => Err(SpecOpsError::Validation(format!(
+            "conflict: section '{section}' of issue #{number} changed since you read it, and nothing was written; {read}"
+        ))),
+        None if replaces && !existing.trim().is_empty() => Err(SpecOpsError::Validation(format!(
+            "section '{section}' of issue #{number} already has text that this edit would replace, and nothing was written; {read}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn write_spec_section<E: CliEnv>(
     env: &mut E,
     out: &mut String,
     number: u64,
     section: String,
     content: String,
+    expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
@@ -880,9 +962,19 @@ fn write_spec_section<E: CliEnv>(
         },
         cache,
     );
-    guard_spec_section_write(&ops, number, &section, &content)?;
-    let receipt =
-        ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
+    let receipt = ops.rewrite_section(
+        IssueNumber(number),
+        &SectionName(section.clone()),
+        |existing, _| {
+            // The same text again, as after a reply that got lost, changes nothing.
+            let replaces = gwt_github::section_sha256(existing.unwrap_or_default())
+                != gwt_github::section_sha256(&content);
+            if replaces {
+                refuse_unseen_section(number, &section, existing, expected_sha256, true)?;
+            }
+            Ok(content)
+        },
+    )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.spec.edit",
@@ -898,28 +990,6 @@ fn write_spec_section<E: CliEnv>(
     );
     out.push_str(&render_write_receipt(&section, &receipt));
     Ok(0)
-}
-
-/// Issue #3873 AC-2: a `spec` section write on an `auto-merge` Issue must keep
-/// a machine-checkable acceptance block. Reads the Issue's current labels
-/// through a conditional refresh so a label added after the last cache write
-/// is honoured; other sections are never inspected.
-fn guard_spec_section_write<C: IssueClient>(
-    ops: &SpecOps<C>,
-    number: u64,
-    section: &str,
-    content: &str,
-) -> Result<(), SpecOpsError> {
-    if section != SPEC_SECTION_NAME {
-        return Ok(());
-    }
-    ops.refresh_cache(IssueNumber(number))?;
-    let labels = ops
-        .cache()
-        .load_entry(IssueNumber(number))
-        .map(|entry| entry.snapshot.labels)
-        .unwrap_or_default();
-    guard_autonomous_acceptance_block(&labels, content)
 }
 
 /// Render the committed-write evidence line (SPEC-3248 P7C / #3284): byte
@@ -951,6 +1021,7 @@ fn write_structured_spec_section<E: CliEnv>(
     section: String,
     raw_json: &str,
     replace: bool,
+    expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
@@ -960,21 +1031,23 @@ fn write_structured_spec_section<E: CliEnv>(
         cache,
     );
     let structured = parse_structured_spec_json(raw_json)?;
-    let existing = ops.read_section(IssueNumber(number), &SectionName(section.clone()))?;
-    let title = extract_document_title(&existing).unwrap_or_else(|| {
-        ops.cache()
-            .load_entry(IssueNumber(number))
-            .map(|entry| normalize_spec_heading_from_title(&entry.snapshot.title))
-            .unwrap_or_else(|| "Specification".to_string())
-    });
-    let content = if replace {
-        render_structured_spec(&title, &structured)
-    } else {
-        merge_structured_spec(&existing, &structured)
-    };
-    guard_spec_section_write(&ops, number, &section, &content)?;
-    let receipt =
-        ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
+    let receipt = ops.rewrite_section(
+        IssueNumber(number),
+        &SectionName(section.clone()),
+        |existing, issue_title| {
+            let existing =
+                existing.ok_or_else(|| SpecOpsError::SectionNotFound(section.clone()))?;
+            // Without `replace` only the parts it names change.
+            refuse_unseen_section(number, &section, Some(existing), expected_sha256, replace)?;
+            Ok(if replace {
+                let title = extract_document_title(existing)
+                    .unwrap_or_else(|| normalize_spec_heading_from_title(issue_title));
+                render_structured_spec(&title, &structured)
+            } else {
+                merge_structured_spec(existing, &structured)
+            })
+        },
+    )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.spec.edit",
@@ -991,20 +1064,41 @@ fn write_structured_spec_section<E: CliEnv>(
     Ok(0)
 }
 
+/// The theme of a new SPEC Issue. An interrupted creation may have left some
+/// of its sections behind, so an open SPEC with the same title is reported
+/// instead of being created a second time.
+fn spec_registration_theme<E: CliEnv>(
+    env: &E,
+    title: &str,
+    theme_check: Option<&crate::themes::IssueThemeCheck>,
+) -> Result<Option<u64>, SpecOpsError> {
+    let theme = super::issue::registration_theme(env, theme_check)?;
+    if super::pm::caller_is_registered_pm(env.repo_path()) {
+        let existing = env
+            .client()
+            .list_recent_open_issues()?
+            .into_iter()
+            .find(|issue| {
+                issue.title.trim() == title.trim() && gwt_github::body::is_spec_body(&issue.body)
+            });
+        if let Some(existing) = existing {
+            return Err(SpecOpsError::Validation(format!(
+                "SPEC Issue #{number} is open with this title, so no second one was created. Read it with issue.spec.read, complete missing sections with issue.spec.edit, and put it under its theme with pm.theme.link.",
+                number = existing.number.0
+            )));
+        }
+    }
+    Ok(theme)
+}
+
 fn create_spec_from_markdown<E: CliEnv>(
     env: &mut E,
     out: &mut String,
     title: String,
     raw: &str,
     labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
     let parsed = gwt_github::extract_sections(raw)
         .map_err(|err| SpecOpsError::from(gwt_github::body::ParseError::Section(err)))?;
     let mut sections: BTreeMap<SectionName, String> = parsed
@@ -1016,7 +1110,31 @@ fn create_spec_from_markdown<E: CliEnv>(
     if sections.is_empty() && !raw.trim().is_empty() {
         sections.insert(SectionName(SPEC_SECTION_NAME.to_string()), raw.to_string());
     }
-    guard_autonomous_acceptance_block(&labels, raw)?;
+    let spec = sections
+        .get(&SectionName(SPEC_SECTION_NAME.to_string()))
+        .map_or("", String::as_str);
+    spec_validate::refuse_incomplete_spec(spec, &title, &spec_validate::default_rules())
+        .map_err(SpecOpsError::Validation)?;
+    create_checked_spec(env, out, title, sections, labels, theme_check)
+}
+
+/// Create the Issue of a SPEC that was found complete.
+fn create_checked_spec<E: CliEnv>(
+    env: &mut E,
+    out: &mut String,
+    title: String,
+    sections: BTreeMap<SectionName, String>,
+    labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
+) -> Result<i32, SpecOpsError> {
+    let theme = spec_registration_theme(env, &title, theme_check.as_ref())?;
+    let cache = Cache::new(env.cache_root());
+    let ops = SpecOps::new(
+        ClientRef {
+            inner: env.client(),
+        },
+        cache,
+    );
     let receipts = render_create_receipts(&sections);
     let snapshot = ops.create_spec(&title, sections, &labels)?;
     super::intake_outcome::auto_record_issue_operation(
@@ -1030,7 +1148,12 @@ fn create_spec_from_markdown<E: CliEnv>(
         snapshot.number.0, snapshot.labels
     ));
     out.push_str(&receipts);
-    Ok(0)
+    Ok(super::issue::place_registered_issue(
+        env,
+        theme,
+        snapshot.number.0,
+        out,
+    ))
 }
 
 /// One `wrote N bytes to section 'NAME'` line per created section, in the
@@ -1060,32 +1183,25 @@ fn create_spec_from_structured_json<E: CliEnv>(
     title: String,
     raw_json: &str,
     labels: Vec<String>,
+    theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let cache = Cache::new(env.cache_root());
-    let ops = SpecOps::new(
-        ClientRef {
-            inner: env.client(),
-        },
-        cache,
-    );
     let structured = parse_structured_spec_json(raw_json)?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
-    guard_autonomous_acceptance_block(&labels, &spec)?;
+    spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
+        .map_err(SpecOpsError::Validation)?;
     let sections = BTreeMap::from([(SectionName(SPEC_SECTION_NAME.to_string()), spec)]);
-    let receipts = render_create_receipts(&sections);
-    let snapshot = ops.create_spec(&title, sections, &labels)?;
-    super::intake_outcome::auto_record_issue_operation(
-        env.repo_path(),
-        "issue.spec.create",
-        super::intake_outcome::IntakeOutcomeKind::SpecCreated,
-        snapshot.number.0,
-    );
-    out.push_str(&format!(
-        "created issue #{} with labels {:?}\n",
-        snapshot.number.0, snapshot.labels
-    ));
-    out.push_str(&receipts);
-    Ok(0)
+    create_checked_spec(env, out, title, sections, labels, theme_check)
+}
+
+/// A SPEC body with every section the registration asks for.
+#[cfg(test)]
+pub(super) fn complete_spec(title: &str) -> String {
+    format!(
+        "# {title}\n\n## 背景\n\nWhy.\n\n## ユビキタス言語\n\n- **Term**: meaning\n\n\
+         ## ユーザーシナリオと受け入れシナリオ\n\nA story.\n\n## 機能要件\n\n- **FR-001**: first\n\n\
+         ## 成功基準\n\n- It works.\n\n## 受け入れ基準\n\n- [ ] AC-1: it works\n\n\
+         ## Out of Scope\n\n- nothing\n\n## Related Artifacts\n\n- none\n"
+    )
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
-// Issue #5017: real headed Chromium, checkout binaries, fixture-only installers.
+// Issue #5017: real Chromium, checkout binaries, fixture-only installers.
 // Usage: node crates/gwt/playwright/verify-issue-5017.mjs [--skip-build] [Playwright arguments]
 import { spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkSharedRuntime, unlinkSharedRuntime } from "./tests/_helpers/shared-runtime-link.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const windows = process.platform === "win32";
@@ -76,6 +77,8 @@ async function cleanup() {
       try { await stop(record); } catch (error) { failures.push(String(error)); }
     }
     for (const backend of backends) {
+      // The home stays under target/ as evidence; its link must not (#8687).
+      try { await unlinkSharedRuntime(backend.home); } catch (error) { failures.push(String(error)); }
       // PTYs own separate process groups. Only this fixture's recorded provider
       // PIDs, still carrying its unique executable path, may need final cleanup.
       const launches = (await readFile(join(backend.home, "provider-argv.jsonl"), "utf8").catch(() => ""))
@@ -254,8 +257,7 @@ try {
       SHELL: windows ? join(process.env.SystemRoot, "System32/cmd.exe") : "/bin/bash",
       GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_HOOK_BIN: hookBin,
       GWT_TEST_GH: join(bin, windows ? "gh.cmd" : "gh"), GWT_DISABLE_BACKGROUND_INDEX: "1", GWT_PROJECT_ROOT: project });
-    const runtime = join((windows ? process.env.USERPROFILE : process.env.HOME) || homedir(), ".gwt/runtime");
-    if (await exists(runtime)) await symlink(runtime, join(home, ".gwt/runtime"), windows ? "junction" : "dir");
+    await linkSharedRuntime((windows ? process.env.USERPROFILE : process.env.HOME) || homedir(), home);
     await writeFile(join(bin, "fixture.cjs"), fixtureSource);
     // Mask every supported provider, including the intentionally missing CLI:
     // macOS path_helper may append real host tools even to an isolated PATH.
@@ -337,7 +339,6 @@ try {
   const testEnv = { ...process.env, GWT_L3_BACKENDS: JSON.stringify(metadata), GWT_L3_AGENT_FIXTURES: "1",
     GWT_L3_MISSING_AGENT: "opencode", GWT_L3_SCREENSHOT_DIR: evidence, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root };
   const arguments_ = ["settings-supported-agents-live.spec.ts", "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...playwrightArgs];
-  if (!arguments_.includes("--headed")) arguments_.push("--headed");
   if (windows) {
     const version = (await readFile(join(root, "scripts/playwright-version.txt"), "utf8")).trim();
     const deps = process.env.GWT_PLAYWRIGHT_DEPS_DIR || join(tmpdir(), `gwt-playwright-${version}`);

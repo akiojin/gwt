@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-const workspaceSource = readFileSync(resolve(here, "../issue-other-surface.js"), "utf8");
+const workspaceSource = readFileSync(resolve(here, "../../web-react/src/surfaces/IssueOther.jsx"), "utf8");
 const releaseNotesSource = readFileSync(resolve(here, "../release-notes-window.js"), "utf8");
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
@@ -24,7 +24,7 @@ test("Workspace Overview is governed by Quiet Work UI list filters + Detail", ()
   );
   assert.doesNotMatch(
     workspaceSource,
-    /createNode\("pre"|"pre",\s*"workspace/,
+    /<pre\b/,
     "Workspace detail must not render work content as preformatted dumps",
   );
 });
@@ -49,16 +49,11 @@ test("Release Notes remains app-global and does not spawn a project workspace pr
   );
 });
 
-test("Release Notes uses shared global window chrome instead of a custom fixed overlay rule", () => {
-  assert.match(releaseNotesSource, /op-global-window/);
-  assert.match(componentsCss, /\.op-global-window\s*\{/);
-
-  const legacyRule = ruleFor(componentsCss, ".release-notes-window");
-  assert.doesNotMatch(
-    legacyRule,
-    /position:\s*fixed/,
-    "Release Notes should inherit positioning from global window chrome, not a bespoke fixed overlay",
-  );
+test("gwt updates is hosted in the surface area instead of floating over it", () => {
+  const surface = readFileSync(resolve(here, "../../web-react/src/surfaces/ReleaseNotesWindow.jsx"), "utf8");
+  assert.doesNotMatch(surface, /op-global-window/);
+  assert.match(appSource, /onUpdatesHost: setUpdatesHost/);
+  assert.match(appSource, /show: \(\) => openSurface\("updates"\)/);
 });
 
 test("Text-first UI primitives define shared readable content formatting", () => {
@@ -93,8 +88,6 @@ test("Core readable surfaces opt into the text-first app-wide format bridge", ()
     ".workspace-overview-row",
     ".workspace-detail-agent",
     ".workspace-detail-event",
-    ".terminal-overlay",
-    ".board-panel",
     ".logs-panel",
     ".knowledge-panel",
   ]) {

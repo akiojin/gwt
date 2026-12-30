@@ -12,6 +12,7 @@ use super::{
 
 pub(super) const REMOTE_COMMAND_RECOVERY_GRACE: Duration = Duration::from_secs(10);
 const REMOTE_COMMAND_RECOVERY_INTERVAL: Duration = Duration::from_secs(1);
+const GO_ON_AFTER_SIGN_IN: &str = "[gwt] The tool is signed in again and this task is back in the queue. Go on where it stopped, and do not repeat what is done.";
 
 fn settle_window_lifecycle_generation(
     generations: &Arc<Mutex<std::collections::HashMap<String, u64>>>,
@@ -138,9 +139,10 @@ pub(super) fn hold_process_close_finalizer_worker_for_test() -> std_mpsc::Sender
         let _ = release_receiver.recv();
     }))
     .unwrap_or_else(|()| panic!("enqueue process close finalizer barrier"));
-    started_receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("process close finalizer worker reached barrier");
+    gwt_core::test_support::recv_event(
+        &started_receiver,
+        "process close finalizer worker reached barrier",
+    );
     release_sender
 }
 
@@ -317,7 +319,8 @@ impl AppRuntime {
                         id, incarnation, ..
                     }
                     | OwnerCommand::Close { id, incarnation }
-                    | OwnerCommand::Stop { id, incarnation } => Some((id, incarnation)),
+                    | OwnerCommand::Stop { id, incarnation }
+                    | OwnerCommand::ReleaseSeat { id, incarnation } => Some((id, incarnation)),
                     _ => None,
                 };
                 if let Some((pane, incarnation)) = target.filter(|(pane, incarnation)| {
@@ -470,6 +473,7 @@ impl AppRuntime {
                     window_id: Some(id.into()),
                     error: Some(error),
                     request_id: *request_id,
+                    message_id: None,
                 },
             )];
         }
@@ -480,6 +484,11 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input { .. } => "input",
             super::RemoteRuntimeCommandKind::Resize => "resize",
             super::RemoteRuntimeCommandKind::Stop => "stop",
+            super::RemoteRuntimeCommandKind::ReleaseSeat => {
+                // Nobody asked for this. The next check decides anew.
+                tracing::info!(window_id = %id, %error, "the idle seat kept its process");
+                return Vec::new();
+            }
             super::RemoteRuntimeCommandKind::SwitchExecutionAccount => "switch_execution_account",
             super::RemoteRuntimeCommandKind::AttachmentInput(_) => {
                 unreachable!("attachment refusal returned above")
@@ -829,6 +838,7 @@ impl AppRuntime {
         } = &kind
         {
             self.settle_decision_answer(*request_id, result.is_ok());
+            self.settle_pm_delivery(*request_id, result.is_ok());
         }
         let observation = match result {
             Err(error) => {
@@ -874,9 +884,14 @@ impl AppRuntime {
                     window_id: Some(id.clone()),
                     error: None,
                     request_id,
+                    message_id: None,
                 },
             )],
-            super::RemoteRuntimeCommandKind::Stop => {
+            kind @ (super::RemoteRuntimeCommandKind::Stop
+            | super::RemoteRuntimeCommandKind::ReleaseSeat) => {
+                if matches!(kind, super::RemoteRuntimeCommandKind::ReleaseSeat) {
+                    self.mark_seat_released(&id);
+                }
                 if let Some(runtime) = self.runtimes.get_mut(&id) {
                     runtime.exit_confirmed = true;
                     runtime.status = WindowProcessStatus::Stopped;
@@ -936,6 +951,7 @@ impl AppRuntime {
                     window_id: None,
                     error: Some(format!("no pane bound to session {session_id}")),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
@@ -970,10 +986,125 @@ impl AppRuntime {
                     window_id: None,
                     error: Some("no pane bound to this project session".into()),
                     request_id,
+                    message_id: None,
                 },
             )];
         };
         self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+    }
+
+    /// Tell the open agents of the tasks that no longer wait for a sign-in to go
+    /// on, whoever put them back: the person, the Project Manager, or gwt when
+    /// it saw the new sign-in (FR-180).
+    pub(crate) fn sign_in_waits_over_events(
+        &mut self,
+        project_root: &std::path::Path,
+        inbox: &[gwt::SchedulerInboxItem],
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        let Some(state) = self.project_state_mut(&context) else {
+            return Vec::new();
+        };
+        let waiting = inbox
+            .iter()
+            .filter(|item| {
+                item.state == gwt::MonitorInboxState::NeedsHuman
+                    && item
+                        .error_message
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains(" reauthentication required"))
+            })
+            .map(|item| item.issue.number)
+            .collect();
+        // After a restart the first list may already hold a task that was put
+        // back. Its window still says that the agent stopped there.
+        let waited = state.signed_out_tasks.replace(waiting);
+        let mut put_back = std::collections::BTreeSet::new();
+        for item in inbox {
+            let goes_on = matches!(
+                item.state,
+                gwt::MonitorInboxState::Queued | gwt::MonitorInboxState::Launched
+            );
+            let waited = waited
+                .as_ref()
+                .is_none_or(|waited| waited.contains(&item.issue.number));
+            if goes_on && waited {
+                put_back.insert(item.issue.number);
+            }
+        }
+        if put_back.is_empty() {
+            return Vec::new();
+        }
+        self.go_on_after_sign_in_events(&context, &put_back)
+    }
+
+    /// An agent whose tool was signed out stays open at its prompt, so putting
+    /// its task back starts nothing new. It is told to go on instead. Signed
+    /// out still, it says so again, and the task waits for the person again.
+    /// The Project Manager stands the same way, and no round reaches it while
+    /// it waits, so it is started on its round here, unless it is paused: once,
+    /// however many tasks go on.
+    pub(crate) fn go_on_after_sign_in_events(
+        &mut self,
+        context: &super::ProjectContext,
+        issues: &std::collections::BTreeSet<u64>,
+    ) -> Vec<OutboundEvent> {
+        let pm_paused = {
+            use gwt::pm_registry::{load_pm_prefs, pm_prefs_path_for_repo_path};
+            load_pm_prefs(&pm_prefs_path_for_repo_path(&context.project_root))
+                .is_ok_and(|prefs| prefs.settings.paused)
+        };
+        let mut stopped = Vec::new();
+        for tab in &self.tabs {
+            if tab.project_root != context.project_root {
+                continue;
+            }
+            for window in &tab.workspace.persisted().windows {
+                let id = combined_window_id(&tab.id, &window.id);
+                let signed_out = self
+                    .window_details
+                    .get(&id)
+                    .is_some_and(|detail| detail.contains(" reauthentication required"));
+                if !signed_out {
+                    continue;
+                }
+                if window
+                    .linked_issue_number
+                    .is_some_and(|issue| issues.contains(&issue))
+                {
+                    stopped.push((id, format!("{GO_ON_AFTER_SIGN_IN}\r")));
+                } else if !pm_paused && self.window_is_pm(&tab.project_root, &id, window) {
+                    let round = gwt::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
+                    stopped.push((id, super::pm::supervision_prompt(round)));
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for (id, text) in stopped {
+            let Some(runtime) = self
+                .runtimes
+                .get(&id)
+                .filter(|runtime| !runtime.exit_confirmed)
+            else {
+                continue;
+            };
+            let command = gwt::project_runtime::events::OwnerCommand::SendInput {
+                id: runtime.owner_pane_id.clone(),
+                incarnation: runtime.incarnation,
+                text,
+            };
+            events.extend(self.queue_remote_runtime_command(
+                &id,
+                command,
+                super::RemoteRuntimeCommandKind::Input {
+                    reply_client: None,
+                    request_id: None,
+                },
+            ));
+        }
+        events
     }
 
     pub(crate) fn pane_send_input_to_window_events(
@@ -1005,14 +1136,47 @@ impl AppRuntime {
         )
     }
 
+    /// Issue #9048: a window that still starts has no program to read a key.
+    /// The key is not kept for later: it could answer a question that shows
+    /// up while the program starts. The person is told to type it again.
+    fn input_while_starting(&self, id: &str, data: &str) -> Vec<OutboundEvent> {
+        if gwt_terminal::pty::is_terminal_report(data.as_bytes()) {
+            return Vec::new();
+        }
+        let Some(key) = self.project_key_for_window(id).cloned() else {
+            return Vec::new();
+        };
+        vec![OutboundEvent::project(
+            key,
+            BackendEvent::WindowCommandError {
+                id: id.to_string(),
+                operation: "input_while_starting".into(),
+                message: "the window is still starting".into(),
+            },
+        )]
+    }
+
     pub(crate) fn terminal_input_events(&mut self, id: &str, data: &str) -> Vec<OutboundEvent> {
         let kind = super::RemoteRuntimeCommandKind::Input {
             reply_client: None,
             request_id: None,
         };
+        if !self.runtimes.contains_key(id)
+            && self
+                .pending_launch_completions
+                .get(id)
+                .is_some_and(|pending| pending.launch_in_flight)
+        {
+            return self.input_while_starting(id, data);
+        }
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return self.remote_command_refusal(id, &kind, "no remote pane is installed".into());
         };
+        // An ended program can leave the page reporting the pointer. There is
+        // nobody to tell, and nobody typed anything that was lost.
+        if runtime.exit_confirmed && gwt_terminal::pty::is_terminal_report(data.as_bytes()) {
+            return Vec::new();
+        }
         // A scheduling hint only. The project owner rechecks its physical
         // composer before every wake and repairs this cache after input ACK.
         for byte in data.bytes() {
@@ -1034,6 +1198,7 @@ impl AppRuntime {
         self.queue_remote_runtime_command(id, command, kind)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_window_close_finalizer(
         &mut self,
         window_id: &str,
@@ -1042,6 +1207,7 @@ impl AppRuntime {
         pm_close: bool,
         closing_window_generation: Option<u64>,
         peer_reply: Option<PeerPaneCloseReply>,
+        closed: super::ClosedWindow,
     ) {
         let _ = initialize_process_window_close_finalizer();
         let cancelled = self.discard_recovering_remote_commands(window_id);
@@ -1075,6 +1241,8 @@ impl AppRuntime {
         let generations = Arc::clone(&self.window_lifecycle_generations);
         let task: WindowCloseFinalizerTask = Box::new(move || {
             let mut owner_pane = None;
+            let mut stage = "cancel_launch";
+            let mut process_may_remain = true;
             let mut pm_outcome: Option<gwt::project_runtime::pm_delivery::PmLifecycleOutcome> =
                 None;
             let result = tokio::runtime::Builder::new_current_thread()
@@ -1097,6 +1265,7 @@ impl AppRuntime {
                                 pending.owner_pane_id == runtime.owner_pane_id
                             })
                         }) {
+                            stage = "owner_close";
                             owner_pane = Some((runtime.owner_pane_id.clone(), runtime.incarnation));
                             let receipt = tokio::time::timeout(
                                 Duration::from_secs(120),
@@ -1120,13 +1289,16 @@ impl AppRuntime {
                             {
                                 return Err("project close did not remove the owned window".into());
                             }
+                            stage = "after_close";
+                            process_may_remain = false;
                             pm_outcome = receipt
                                 .get("pm_lifecycle")
                                 .filter(|value| !value.is_null())
                                 .map(|value| serde_json::from_value(value.clone()))
                                 .transpose()
                                 .map_err(|error| error.to_string())?;
-                        } else if pending.is_none() {
+                        } else if pending.is_none() && !closed.had_ended {
+                            stage = "owner_close";
                             return Err(
                                 "exact remote runtime is unavailable; close was not confirmed"
                                     .to_string(),
@@ -1182,11 +1354,12 @@ impl AppRuntime {
                 pm_status,
                 monitor_result: match result {
                     Ok(()) => WindowCloseMonitorResult::Noop,
-                    Err(error) => WindowCloseMonitorResult::Failed(
-                        gwt::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(
-                            error,
-                        ),
-                    ),
+                    Err(error) => WindowCloseMonitorResult::Failed(super::WindowCloseFailure {
+                        stage,
+                        error,
+                        process_may_remain,
+                        window: closed,
+                    }),
                 },
             });
         });
@@ -1397,14 +1570,14 @@ mod submit_split_tests {
     #[test]
     fn same_operation_recovery_writes_only_submit_and_honors_a_late_ack() {
         use gwt::pm_registry::{self, PmDeliveryReceiptStatus};
-        use gwt_core::test_support::{env_lock, ScopedEnvVar, ScopedGwtHome};
+        use gwt_core::test_support::{env_lock, ScopedEnvOverride, ScopedGwtHome};
 
         let _env_lock = env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _gwt_home = ScopedGwtHome::set(home.path());
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "target-session");
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";

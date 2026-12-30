@@ -29,7 +29,7 @@ pub mod spec_validate;
 pub use body::{ParseError as BodyParseError, SectionLocation, SectionsIndex, SpecBody, SpecMeta};
 pub use cache::{
     Cache, CacheEntry, CacheError, CacheGeneration, CacheMeta, CloseIntakeRecord, IssueSummary,
-    IssueValidationReceipt, ValidatedCacheEntry, VersionedCacheEntry,
+    IssueSummaryStamp, IssueValidationReceipt, ValidatedCacheEntry, VersionedCacheEntry,
 };
 pub use client::{
     fake::FakeIssueClient, ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient,
@@ -43,4 +43,4 @@ pub use routing::{
 pub use sections::{
     extract_sections, ExtractedSection, SectionName, SectionParseError, SectionPart,
 };
-pub use spec_ops::{SpecOps, SpecOpsError, WriteReceipt};
+pub use spec_ops::{section_sha256, SpecOps, SpecOpsError, WriteReceipt};

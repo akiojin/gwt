@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { createWorkspaceWindow } from "../workspace-window.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
@@ -20,25 +21,14 @@ const tokensCss = readFileSync(resolve(here, "../styles/tokens.css"), "utf8");
 const typographyCss = readFileSync(resolve(here, "../styles/typography.css"), "utf8");
 const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(resolve(here, "../knowledge-kanban-surface.js"), "utf8")
-    .replace(
-      'from "/focus-trap.js"',
-      'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-    )
-    .replace(
-      'from "./launch-pending-controller.js"',
-      'from "data:text/javascript,export function createLaunchOperationId(){return%20%22row-test%22}"',
-    );
-  return import(`data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`);
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number, overrides = {}) {
   return {
     number,
     title: `Issue ${number}`,
     state: "open",
-    labels: ["gwt-spec"],
+    labels: ["design"],
     is_spec: true,
     monitor_state: null,
     queue_position: null,
@@ -135,7 +125,7 @@ test("the header falls back to the Issue number when no entry is loaded", async 
 });
 
 test("the rendered header carries one badge and at most two actions", async () => {
-  const { issueWindowHeaderModel, renderIssueWindowHeader } = await importSurfaceModule();
+  const { issueWindowHeaderModel } = await importSurfaceModule();
   const document = makeDocument();
   const actions = [];
 
@@ -143,7 +133,10 @@ test("the rendered header carries one badge and at most two actions", async () =
     windowData: canvasAgentWindow(),
     entry: knowledgeEntry(3885, { title: "Issue window as the only work surface" }),
   });
-  const header = renderIssueWindowHeader(document, model, (action) => actions.push(action));
+  const view = createWorkspaceWindow({ document, id: "agent-1", onIssueAction: action => actions.push(action) });
+  document.body.append(view.element);
+  view.set({ surface: "terminal", preset: "agent", issue: model });
+  const header = view.body().firstElementChild;
 
   assert.equal(header.className, "issue-window-header");
   assert.equal(header.getAttribute("data-issue-number"), "3885");
@@ -183,8 +176,8 @@ test("app.js mounts the Issue header without the retired minimize action", () =>
     "the canvas terminal body asks the Issue surface for its header",
   );
   assert.ok(
-    /renderIssueWindowHeader/.test(appJs),
-    "the canvas terminal body renders the shared header",
+    /view\.set\(\{ issue: issueWindowHeaderModelFor\(windowData\) \}\)/.test(appJs),
+    "the window shows the shared header above its terminal",
   );
   assert.ok(
     !/kind:\s*"dock_agent_window_to_issue"/.test(appJs),

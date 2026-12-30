@@ -17,7 +17,7 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
-    let monitor_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let monitor_before = fs::read(&monitor_path).expect("Monitor prefs");
     let baseline = [pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     assert!(runtime
@@ -48,6 +48,19 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     assert!(runtime
         .pm_wake_decision_at(&repo, &accumulated, "2026-08-10T02:00:00Z")
         .is_none());
+    // managed-hooks-v2 FR-065: the criteria of running work changed.
+    let mut changed = accumulated.clone();
+    changed[0].criteria_change = Some(
+        serde_json::from_value(serde_json::json!({
+            "noticed_at": "2026-08-10T03:00:00Z", "revision": "r", "added": ["AC-3"]
+        }))
+        .unwrap(),
+    );
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &changed, "2026-08-10T03:00:00Z")
+        .expect("the change is news");
+    assert!(wake.prompt.contains("criteria_changed:41"));
+    assert!(wake.prompt.contains("added: AC-3"));
     write_pm_pause_fixture(&repo, true);
     assert!(runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
@@ -100,6 +113,53 @@ fn paused_pm_blocks_queued_and_pending_wakes_but_accepts_direct_input() {
         serde_json::to_value(prefs).unwrap()["settings"]["paused"],
         true
     );
+}
+
+/// A wake that waited behind a busy PM is dropped once the person writes to
+/// it. What the wake was for is still news then.
+#[test]
+fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let monitor = test_monitor_with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
+    );
+    let now = "2026-12-26T01:00:00Z";
+    let rows = vec![pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman)];
+    let tick = gwt::pm_quiet::Tick::read(
+        &repo,
+        &monitor,
+        Some(rows),
+        &Default::default(),
+        now,
+        Default::default,
+    );
+    let Ok(wake) =
+        runtime.pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, &monitor, now, &tick)
+    else {
+        panic!("a change wakes the PM");
+    };
+    assert_eq!(tick.reason(&repo, now), None, "it is being told");
+    runtime
+        .project_state_for_root_mut(&repo)
+        .unwrap()
+        .pending_pm_wakes
+        .insert(pm_id.clone(), wake);
+    gwt::pm_registry::save_pm_loop_state(
+        &gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo),
+        &Default::default(),
+    )
+    .unwrap();
+
+    runtime.flush_pending_pm_wake(&pm_id);
+
+    assert_eq!(tick.reason(&repo, now), Some(gwt::pm_quiet::Reason::Round));
 }
 
 #[test]
@@ -160,8 +220,8 @@ fn resumed_pm_reconciles_fatal_only_monitor_work_after_restart() {
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo)).unwrap(),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
     );
     let mut failed = pm_wake_inbox_item(41, gwt::MonitorInboxState::LaunchFailed);
     failed.error_message = Some("fatal launch failure".into());
@@ -418,7 +478,7 @@ fn codex_capacity_wait_notifies_pm_once_with_its_reason() {
         Some(WindowProcessStatus::Waiting)
     );
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-1", "2026-08-10T01:00:00Z")
+        .scheduler_window_snapshot_for_tab("tab-1", "2026-08-10T01:00:00Z")
         .unwrap();
     let pane = snapshot
         .windows
@@ -449,6 +509,33 @@ fn codex_capacity_wait_notifies_pm_once_with_its_reason() {
         runtime.active_agent_sessions.contains_key(id),
         "keep the same conversation"
     );
+}
+
+/// pm-agent FR-3431-R7: nothing goes on by itself after an interruption.
+#[test]
+fn an_interrupted_codex_turn_notifies_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _pm_id) = pm_wake_fixture(&temp);
+    let id = "tab-1::other-window";
+    let screen = "■ Conversation interrupted - use /feedback if something went wrong\n› ";
+    runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
+    runtime.observe_provider_api_error(id, Some(screen));
+    let wake = runtime
+        .pm_agent_idle_wake_decision_at(&repo, "2026-08-10T01:00:00Z")
+        .expect("the PM learns that the turn was cut off");
+    assert!(
+        wake.prompt.contains("Conversation interrupted"),
+        "{}",
+        wake.prompt
+    );
+    runtime.observe_provider_api_error(id, Some(screen));
+    assert!(runtime
+        .pm_agent_idle_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
+        .is_none());
 }
 
 #[test]
@@ -539,7 +626,7 @@ fn agent_idle_wake_excludes_waiting_and_waiting_release() {
     runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
     runtime.provider_quota_holds.insert(
         id.into(),
-        gwt::IssueMonitorFailure::ProviderUsageLimit {
+        gwt::SchedulerFailure::ProviderUsageLimit {
             provider: "codex".into(),
             resets_at: None,
             evidence: None,
@@ -1046,10 +1133,10 @@ fn pm_wake_never_fires_without_a_live_registered_pm_or_with_monitor_off() {
     let escalated = [pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman)];
 
     // Monitor off: the user parked the project; stay silent.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut monitor_prefs = gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs");
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut monitor_prefs = gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs");
     monitor_prefs.enabled = false;
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &escalated, "2026-08-08T01:01:00Z")
@@ -1057,7 +1144,7 @@ fn pm_wake_never_fires_without_a_live_registered_pm_or_with_monitor_off() {
         "a disabled Monitor must not wake the PM"
     );
     monitor_prefs.enabled = true;
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
 
     // Dead PM pane: the crash-resume path owns recovery, not the wake path.
     runtime.active_agent_sessions.remove(&pm_window_id);
@@ -1199,8 +1286,7 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
     let origin = temp.path().join("wake-origin.git");
@@ -1229,11 +1315,11 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
     fs::write(repo.join("README.md"), "B\n").expect("write B");
     run_git(&repo, &["commit", "-am", "B"]);
     run_git(&repo, &["push", "origin", "develop"]);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             enabled: true,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("monitor prefs for stable remote identity");
@@ -1284,8 +1370,7 @@ fn pm_spawn_prepares_the_worktree_for_a_bare_layout_project() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let canonical_home = fs::canonicalize(temp.path()).expect("canonical test home");
-    let _home = ScopedEnvVar::set("HOME", &canonical_home);
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", &canonical_home);
+    let _home = ScopedGwtHome::set(&canonical_home);
     let _gwt_home = ScopedGwtHome::set(canonical_home.join(".gwt"));
 
     // A seed repository with one commit, cloned bare into the layout the
@@ -1343,22 +1428,22 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work: one launched issue in the durable prefs.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // Quiet loop: parked long ago.
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
@@ -1390,6 +1475,108 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
             .is_none(),
         "one quiet window gets at most one injected prompt"
     );
+}
+
+/// common-pm-per-terminal AC-020: with the overall PM in use, a PM is woken by
+/// a change, by open work that stays the same for long, and by nothing else.
+#[test]
+fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let mut monitor = test_monitor_with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
+    );
+    let candidates = [42, 43].map(|number| {
+        let mut issue = pm_wake_inbox_item(number, gwt::MonitorInboxState::Queued).issue;
+        issue.number = number;
+        issue
+    });
+    monitor.terminal_queue_push(&[42, 43], "test", "2026-12-26T00:00:00Z");
+    gwt::scan_scheduler_candidates(&mut monitor, &candidates, "2026-12-26T00:00:00Z");
+    assert_eq!(monitor.inbox.len(), 2);
+    let mut woken = |monitor: &gwt::SchedulerState, time: &str| {
+        let now = format!("2026-12-26T{time}:00Z");
+        let tick = gwt::pm_quiet::Tick::read(
+            &repo,
+            monitor,
+            None,
+            &Default::default(),
+            &now,
+            Default::default,
+        );
+        runtime
+            .pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, monitor, &now, &tick)
+            .is_ok()
+    };
+
+    assert!(woken(&monitor, "01:00"));
+    assert!(!woken(&monitor, "01:05"));
+    assert!(!woken(&monitor, "01:29"));
+    assert!(woken(&monitor, "01:30"), "open work stood still for long");
+    monitor.escalate_to_needs_human(42, gwt::NeedsHumanKind::UserChoiceRequired, "choose");
+    assert!(woken(&monitor, "01:35"));
+    assert!(!woken(&monitor, "01:40"));
+    monitor.escalate_to_needs_human(43, gwt::NeedsHumanKind::UserChoiceRequired, "choose");
+    assert!(woken(&monitor, "01:45"));
+    assert!(!woken(&monitor, "23:00"), "all of it waits for the user");
+    // Somebody writes an Issue on GitHub that nobody queued yet.
+    let cache = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo);
+    gwt_github::Cache::new(cache)
+        .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
+        .unwrap();
+    assert!(woken(&monitor, "23:01"));
+
+    gwt::overall_pm::set_enabled(false).unwrap();
+    assert!(
+        woken(&monitor, "23:05"),
+        "off, every interval wakes it again"
+    );
+
+    // A project whose daemon scans: the saved state holds no Issues, so what
+    // the daemon published last counts.
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let saved = test_monitor_with_prefs(gwt::SchedulerConfig::default(), monitor.prefs());
+    assert!(saved.inbox.is_empty());
+    let standing = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let criteria = std::cell::RefCell::new(None);
+    let reason = |state, gone: [u64; 1]| {
+        let mut rows = vec![pm_wake_inbox_item(42, state)];
+        rows[0].criteria_change = criteria.borrow().clone();
+        let now = "2026-12-27T00:00:00Z";
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || {
+            standing.borrow().clone()
+        });
+        let reason = tick.reason(&repo, now);
+        if let Some(reason) = &reason {
+            tick.woken(&repo, reason, now).unwrap();
+        }
+        reason
+    };
+    let round = Some(gwt::pm_quiet::Reason::Round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    // A second open question is news although the first still waits, and so is
+    // each change of the criteria an agent works on.
+    for change in ["question-1", "question-2"] {
+        standing.borrow_mut().insert(change.to_string());
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    }
+    for revision in ["one", "two"] {
+        let change = serde_json::json!({"noticed_at": "2026-12-27T00:00:00Z",
+            "revision": revision, "added": ["AC-3"]});
+        *criteria.borrow_mut() = Some(serde_json::from_value(change).unwrap());
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    }
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work
@@ -1492,15 +1679,15 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
     monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs())
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs())
         .expect("persist scheduled queue membership");
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
@@ -1519,17 +1706,17 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
     runtime
         .project_state_mut(&runtime.test_context())
         .unwrap()
-        .issue_monitor_scheduled_scans_in_flight
+        .scheduler_scheduled_scans_in_flight
         .insert(monitor_prefs_path.clone());
     let events = runtime.complete_scheduled_scan_for_test(
         &repo,
         &monitor_prefs_path,
         "2026-08-10T01:00:00Z",
-        Ok(ScheduledIssueMonitorScanOutcome::Applied(Box::new(monitor))),
+        Ok(ScheduledSchedulerScanOutcome::Applied(Box::new(monitor))),
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorStatus { status } if status.queue_len == 1
+        BackendEvent::SchedulerStatus { status } if status.queue_len == 1
     )));
     assert_eq!(
         gwt::pm_registry::load_pm_loop_state(&loop_path)
@@ -1556,12 +1743,12 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
@@ -1571,7 +1758,7 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
         gwt::NeedsHumanKind::UserChoiceRequired,
         "operator decision required",
     );
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("needs-human prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("needs-human prefs");
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
@@ -1585,19 +1772,19 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
     runtime
         .project_state_mut(&runtime.test_context())
         .unwrap()
-        .issue_monitor_scheduled_scans_in_flight
+        .scheduler_scheduled_scans_in_flight
         .insert(prefs_path.clone());
 
     let events = runtime.complete_scheduled_scan_for_test(
         &repo,
         &prefs_path,
         "2026-08-10T01:00:00Z",
-        Ok(ScheduledIssueMonitorScanOutcome::Applied(Box::new(monitor))),
+        Ok(ScheduledSchedulerScanOutcome::Applied(Box::new(monitor))),
     );
 
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorStatus { status }
+        BackendEvent::SchedulerStatus { status }
             if status.autonomous_issues.iter().any(|issue| {
                 issue.issue_number == 42 && issue.needs_human
             })
@@ -1625,7 +1812,7 @@ fn both_wake_prompts_carry_the_open_escalation_bodies() {
         "事象: execution.reopen が immutable で拒否\n\
          原因: Completed ECR\n\
          依頼: fresh launch を手配してほしい\n\
-         再開条件: #2338 に紐づく新しい pane",
+         再開条件: #2338 に紐づく新しい pane\n待ちの種類: 環境",
     );
 
     // The delta wake: baseline first, then one genuinely new signal.
@@ -1677,7 +1864,7 @@ fn a_resolved_escalation_leaves_the_wake_prompts_unchanged() {
     let entry_id = seed_open_escalation(
         &repo,
         "2338",
-        "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+        "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
     );
     let mut resolution = gwt_core::coordination::BoardEntry::new(
         gwt_core::coordination::AuthorKind::User,
@@ -1701,6 +1888,28 @@ fn a_resolved_escalation_leaves_the_wake_prompts_unchanged() {
 }
 
 #[test]
+fn task_aware_delta_wake_fits_pty_queue_with_maximum_issue_numbers() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &[], "2026-08-17T01:00:00Z")
+        .is_none());
+    let inbox: Vec<_> = (0..5)
+        .map(|offset| pm_wake_inbox_item(u64::MAX - offset, gwt::MonitorInboxState::AgentFailed))
+        .collect();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-17T01:01:00Z")
+        .expect("new failures wake the PM");
+    assert!(wake.prompt.contains("pm.request_tasks.read"));
+    assert!(wake.prompt.len() < 1024, "{} bytes", wake.prompt.len());
+}
+
+#[test]
 fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
     let _env_lock = env_test_lock()
         .lock()
@@ -1710,22 +1919,22 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work so the periodic wake is eligible on its own.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-17T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // The delta wake: baseline, then one genuinely new signal.
     assert!(runtime
@@ -1736,12 +1945,30 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         .pm_wake_decision_at(&repo, &escalated, "2026-08-17T01:01:00Z")
         .expect("a fresh signal must wake the quiet PM");
     assert_wake_prompt_reports_only_on_change(&delta.prompt, "the delta wake prompt");
+    assert!(
+        delta.prompt.contains("pm.request_tasks.read"),
+        "a delta wake must direct the PM to reconcile saved requests"
+    );
+    assert!(delta.prompt.contains("absent or unreadable is unresolved"));
+    assert!(delta.prompt.len() < 1024, "{} bytes", delta.prompt.len());
 
     // The periodic wake, one quiet window later.
     let periodic = runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-17T01:05:00Z")
         .expect("standing work must periodically wake a quiet PM");
     assert_wake_prompt_reports_only_on_change(&periodic.prompt, "the periodic wake prompt");
+    assert!(
+        periodic.prompt.contains("pm.request_tasks.read"),
+        "a periodic wake must direct the PM to reconcile saved requests"
+    );
+    assert!(periodic
+        .prompt
+        .contains("absent or unreadable is unresolved"));
+    assert!(
+        periodic.prompt.len() < 1024,
+        "{} bytes",
+        periodic.prompt.len()
+    );
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"
@@ -1769,22 +1996,22 @@ fn delta_and_periodic_wakes_do_not_double_fire_in_one_window() {
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing work so the periodic wake would be eligible on its own.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // Baseline then a delta wake.
     assert!(runtime
@@ -1868,7 +2095,7 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
 /// Issue #3702 AC-1: Issues activity wake uses the same inject
 /// path and must also wait while the user is mid-prompt.
 #[test]
-fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() {
+fn scheduler_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1888,6 +2115,43 @@ fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() 
     ];
     let _ = runtime.pm_wake_events(&repo, &escalated);
     assert_pm_pane_is_not_in_protected_inject(&runtime, &pm_window_id);
+}
+
+/// The daemon repeats an unchanged inbox only occasionally. Its status still
+/// arrives on every tick and drives the PM wake check with the inbox held.
+#[test]
+fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
+    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    let context = runtime.test_context();
+    let checked = |runtime: &AppRuntime| {
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .pm_wake_seen
+            .contains_key(&repo)
+    };
+    assert!(!checked(&runtime), "holding an inbox is not a wake check");
+
+    let status = gwt::SchedulerState::new(gwt::SchedulerConfig::default()).status_view();
+    runtime.scheduler_daemon_status_events(&repo, Box::new(status));
+
+    assert!(checked(&runtime));
+    assert_eq!(
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .scheduler_inbox_cache
+            .borrow()
+            .as_deref(),
+        Some(inbox.as_slice())
+    );
 }
 
 /// Issue #3702 AC-4: an idle composer still receives the tick immediately.
@@ -2030,10 +2294,10 @@ fn held_supervision_tick_is_discarded_until_the_current_interval_after_clear() {
         "Ctrl+C must not deliver a skipped tick"
     );
     let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
-    let mut prefs: serde_json::Value =
-        serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
-    prefs["settings"]["loop_interval_secs"] = 120.into();
-    fs::write(prefs_path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+    gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
+        prefs.settings.loop_interval_secs = 120;
+    })
+    .expect("update the machine-wide PM interval");
     let _clock =
         gwt_core::operation_deadline::ScopedOperationClock::set(start + Duration::from_secs(29));
     owner_fixture_block_on(owner.set_operation_clock(Some(start + Duration::from_secs(29))))
@@ -2099,7 +2363,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("repo");
     init_repo_with_initial_commit(&repo);
@@ -2107,24 +2371,24 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
 
     // Disabled: Tao still enqueues because checking prefs there would itself
     // be blocking I/O. The worker must observe disabled state and commit no
     // scan effects.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: false,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed disabled prefs");
     let (spawner, scan_tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let disabled_prefs = fs::read(&prefs_path).expect("disabled prefs before scan");
-    super::super::reset_local_issue_monitor_fallback_commit_count();
-    let events = runtime.issue_monitor_scheduled_tick_events_at("2026-08-10T01:00:00Z");
+    super::super::reset_local_scheduler_fallback_commit_count();
+    let events = runtime.scheduler_scheduled_tick_events_at("2026-08-10T01:00:00Z");
     assert!(
         events.is_empty(),
         "the Tao tick only schedules background work"
@@ -2133,7 +2397,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
         run_scheduled_scan_to_completion(&scan_tasks, &recorded);
     assert!(matches!(
         &outcome,
-        Ok(ScheduledIssueMonitorScanOutcome::DeferredToLiveDaemon)
+        Ok(ScheduledSchedulerScanOutcome::DeferredToLiveDaemon)
     ));
     assert!(
         runtime
@@ -2146,7 +2410,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
             .is_empty(),
         "a disabled monitor produces no projection events"
     );
-    assert_eq!(super::super::local_issue_monitor_fallback_commit_count(), 0);
+    assert_eq!(super::super::local_scheduler_fallback_commit_count(), 0);
     assert_eq!(
         fs::read(&prefs_path).expect("disabled prefs after scan"),
         disabled_prefs,
@@ -2154,15 +2418,15 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
     );
 
     // Enabled: the tick drives the local monitor commit path.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed enabled prefs");
-    let events = runtime.issue_monitor_scheduled_tick_events_at("2026-08-10T01:05:00Z");
+    let events = runtime.scheduler_scheduled_tick_events_at("2026-08-10T01:05:00Z");
     assert!(
         events.is_empty(),
         "the tao tick only schedules background work"
@@ -2178,7 +2442,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, BackendEvent::IssueMonitorStatus { .. })),
+            .any(|event| matches!(&event.event, BackendEvent::SchedulerStatus { .. })),
         "the tick must produce a monitor status snapshot for the enabled project"
     );
 }
@@ -2228,7 +2492,7 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
             identity.clone(),
         ),
     );
-    let mut project = |status, hook_status| {
+    let mut project = |status, hook_status, stopped_by: Option<&str>| {
         runtime.handle_project_owner_event(
             &context,
             1,
@@ -2239,6 +2503,7 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
                 raw_status: WindowProcessStatus::Running,
                 status,
                 hook_status: Some(hook_status),
+                stopped_by: stopped_by.map(str::to_owned),
                 detail: None,
                 exit_confirmed: false,
                 exit_code: None,
@@ -2246,14 +2511,155 @@ fn agent_idle_wake_arms_from_the_owner_status_projection() {
         );
         runtime.pm_agent_idle_wake_decision_at(&repo, "2026-08-10T01:00:00Z")
     };
-    assert!(project(WindowProcessStatus::Running, WindowProcessStatus::Starting).is_none());
+    use gwt::persistence::WindowState::{Idle, Running, Starting, Waiting};
+    assert!(project(Running, Starting, None).is_none());
     assert!(
-        project(WindowProcessStatus::Idle, WindowProcessStatus::Idle).is_none(),
+        project(Idle, Idle, None).is_none(),
         "the launch placeholder followed by SessionStart is not a finished turn"
     );
-    assert!(project(WindowProcessStatus::Running, WindowProcessStatus::Running).is_none());
-    let wake = project(WindowProcessStatus::Idle, WindowProcessStatus::Idle)
-        .expect("a hook-observed turn end must notify the PM");
+    assert!(project(Running, Running, None).is_none());
+    let wake = project(Idle, Idle, None).expect("a hook-observed turn end must notify the PM");
     assert_eq!(wake.window_id, pm_id);
     assert!(wake.prompt.contains("[gwt] Agent idle:"), "{}", wake.prompt);
+
+    // pm-agent FR-3431-R7: a turn that ended early says why, once, also when
+    // the pane read as waiting before the reason came.
+    assert!(project(Running, Running, None).is_none());
+    assert!(project(Waiting, Running, None).is_none());
+    let why = "The provider reported a problem with the payment";
+    let wake = project(Waiting, Running, Some(why)).expect("the PM learns why it stopped");
+    assert!(wake.prompt.contains(why), "{}", wake.prompt);
+    assert!(project(Waiting, Running, Some(why)).is_none(), "once");
+    assert!(project(Running, Running, None).is_none());
+    let cut_off = "its turn was interrupted";
+    let wake = project(Idle, Idle, Some(cut_off)).expect("an interrupted turn is told apart");
+    assert!(wake.prompt.contains(cut_off), "{}", wake.prompt);
+}
+
+/// Scheduler AC-017: the PM hears once that what a question asked about is
+/// over, without going through every question itself.
+#[test]
+fn a_question_whose_issue_closed_wakes_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let inbox = [pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
+    let context = runtime.test_context();
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:00:00Z")
+        .is_none());
+
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .gone_question_issues = [45].into();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
+        .expect("the closed Issue is news");
+    assert!(wake.prompt.contains("question_gone:45"), "{}", wake.prompt);
+    assert!(
+        runtime
+            .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
+            .is_none(),
+        "the PM is told once, also when it leaves the question open"
+    );
+}
+
+/// A queued Issue that is gone, and a tool that is signed out, reach the PM
+/// once; one signal stands for the tool, not one per Issue.
+#[test]
+fn a_gone_issue_and_a_signed_out_tool_wake_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let queued = |number| pm_wake_inbox_item(number, gwt::MonitorInboxState::Queued);
+    let mut inbox = vec![queued(41), queued(42), queued(43)];
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:00:00Z")
+        .is_none());
+
+    inbox[0].state = gwt::MonitorInboxState::NotReady;
+    inbox[0].exclusion_reason = Some(format!(
+        "{}: Issue #41 is gone",
+        gwt::scheduler::ISSUE_ABSENT
+    ));
+    for item in &mut inbox[1..] {
+        item.error_message = Some(gwt::scheduler::provider_unauthenticated_message("codex"));
+    }
+    // A review of a task that runs waits for the same tool.
+    inbox[2].state = gwt::MonitorInboxState::Launched;
+    inbox[2].error_message = inbox[2]
+        .error_message
+        .take()
+        .map(|reason| format!("independent review for PR #9 waits to start: {reason}"));
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
+        .expect("both are news");
+    assert!(wake.prompt.contains("issue_gone:41"), "{}", wake.prompt);
+    assert_eq!(
+        wake.prompt.matches("tool_sign_in:codex").count(),
+        1,
+        "{}",
+        wake.prompt
+    );
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
+        .is_none());
+}
+
+/// The scheduled read finds the closed Issue off the event loop.
+#[test]
+fn the_scheduled_read_finds_questions_whose_issue_closed() {
+    use gwt_core::decision_queue as queue;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    queue::register(
+        &repo,
+        &queue::Registration {
+            issue: Some(45),
+            kind: Some("scope".into()),
+            target: Some("export".into()),
+            question: Some("Should the export hold the notes?".into()),
+            materials: Some("The notes are long.".into()),
+            options: vec!["Yes".into(), "No".into()],
+            recommendation: Some("Yes".into()),
+            reason: Some("They were asked for.".into()),
+            against: Some("They may be long.".into()),
+            unknowns: Some("None".into()),
+            session_id: Some("session-1".into()),
+            ..Default::default()
+        },
+    )
+    .expect("question");
+    let entry = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo).join("45");
+    fs::create_dir_all(&entry).expect("cache entry");
+    fs::write(entry.join("meta.json"), r#"{"number":45,"state":"closed"}"#).expect("cache");
+
+    runtime.complete_scheduled_scan_for_test(
+        &repo,
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        "2026-08-10T01:00:00Z",
+        Ok(ScheduledSchedulerScanOutcome::DeferredToLiveDaemon),
+    );
+    let context = runtime.test_context();
+    assert_eq!(
+        runtime
+            .project_state(&context)
+            .expect("project state")
+            .gone_question_issues,
+        [45].into()
+    );
 }

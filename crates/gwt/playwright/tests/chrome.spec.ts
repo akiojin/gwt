@@ -8,7 +8,7 @@
  * SPEC-3038 US-1: the 56px Command Rail is grid-docked and always visible.
  * The SPEC-2356 hover-reveal machinery (peek 帯 + data-op-sidebar) is retired.
  */
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
@@ -32,36 +32,50 @@ test.describe("mobile project chrome", () => {
     await expect(page.locator("#app-version")).toBeVisible();
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      // Issue #7740: the header is a brand row plus one sideways-scrolling
-      // row, so a control is brought into view before it is measured. The
-      // version and its update Check button moved to the shared footer.
-      const controls = page.locator(".app-head__item, .project-actions > button:visible, .op-theme-toggle__option, .app-foot #app-version, #update-check-button:visible");
-      await expect(controls).toHaveCount(13);
-      for (const control of await controls.all()) {
-        await control.scrollIntoViewIfNeeded();
-        await expect(control).toBeInViewport({ ratio: 0.95 });
-        const bounds = await control.boundingBox();
-        expect(bounds!.width).toBeGreaterThanOrEqual(44);
-        expect(bounds!.height).toBeGreaterThanOrEqual(44);
-        expect(await control.evaluate(element => {
-          const box = element.getBoundingClientRect();
-          return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-        })).toBe(true);
-      }
-      expect((await page.locator(".project-bar").boundingBox())!.height, "brand row plus one row").toBeLessThanOrEqual(104);
-      const bar = await page.locator(".project-bar").boundingBox();
-      const rail = await page.locator(".op-rail").boundingBox();
-      const surface = await page.locator(".surface-area").boundingBox();
-      expect(bar!.x + bar!.width).toBeLessThanOrEqual(width);
-      expect(rail!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
-      expect(surface!.y).toBeGreaterThanOrEqual(rail!.y + rail!.height);
-      expect(surface!.height).toBeGreaterThan(0);
+      // The header is one row, the tabs stay at the bottom and More opens the
+      // rest of the navigation as a sheet between them.
+      const reachable = async (controls: Locator, count: number) => {
+        await expect(controls).toHaveCount(count);
+        for (const control of await controls.all()) {
+          await control.scrollIntoViewIfNeeded();
+          await expect(control).toBeInViewport({ ratio: 0.95 });
+          const bounds = await control.boundingBox();
+          expect(bounds!.width).toBeGreaterThanOrEqual(44);
+          expect(bounds!.height).toBeGreaterThanOrEqual(44);
+          expect(await control.evaluate(element => {
+            const box = element.getBoundingClientRect();
+            return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          })).toBe(true);
+        }
+      };
+      await reachable(page.locator(".project-actions > button:visible, .project-screens__tab, .app-tabs .app-head__item"), 10);
+      // The bar at the foot is one line of numbers; the version is under More.
+      expect((await page.locator(".app-foot").boundingBox())!.height).toBe(30);
+      await expect(page.locator(".app-foot__info, [data-server-url]:visible")).toBeHidden();
+      const bar = (await page.locator(".project-bar").boundingBox())!;
+      const surface = (await page.locator(".surface-area").boundingBox())!;
+      const tabs = (await page.locator(".app-tabs").boundingBox())!;
+      expect(bar.height).toBe(52);
+      expect(bar.x + bar.width).toBeLessThanOrEqual(width);
+      const screens = (await page.locator(".project-screens").boundingBox())!;
+      expect(screens.y, "the project's tabs start right below the header").toBe(bar.y + bar.height);
+      expect(surface.y, "the page starts right below them").toBe(screens.y + screens.height);
+      expect(surface.height).toBeGreaterThan(0);
+      expect(tabs.y + tabs.height, "the tabs rest on the bottom edge").toBe(844);
+      await expect(page.locator(".workspace-tools")).toBeHidden();
+      await page.screenshot({ path: testInfo.outputPath(`mobile-page-${width}-${theme}.png`) });
+      const more = page.locator('[data-destination="tab-more"]');
+      await more.tap();
+      await expect(page.locator(".workspace-tools")).toBeVisible();
+      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 12);
       const other = theme === "dark" ? "light" : "dark";
       await page.locator(`[data-theme-value="${other}"]`).tap();
       await expect(page.locator("html")).toHaveAttribute("data-theme", other);
       await page.locator(`[data-theme-value="${theme}"]`).tap();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.screenshot({ path: testInfo.outputPath(`mobile-chrome-${width}-${theme}.png`) });
+      await more.tap();
+      await expect(page.locator(".workspace-tools")).toBeHidden();
     }
     await page.setViewportSize({ width: 320, height: 568 });
     // SPEC #6476: a persistence diagnostic must not let the footer consume
@@ -77,7 +91,7 @@ test.describe("mobile project chrome", () => {
     const notice = page.locator(".workspace-state-notice");
     await expect(notice).toBeVisible();
     const noticeBounds = await notice.boundingBox();
-    for (const control of await page.locator(".app-head__item, .project-actions > button, .op-theme-toggle__option").all()) {
+    for (const control of await page.locator(".project-actions > button, .project-screens__tab").all()) {
       const bounds = await control.boundingBox();
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(noticeBounds!.y);
     }
@@ -105,8 +119,12 @@ test.describe("mobile project chrome", () => {
     })));
     await expect(notice).toHaveCount(0);
     await page.setViewportSize({ width: 1360, height: 900 });
-    await expect(page.locator(".project-bar")).toHaveCSS("height", "44px");
+    await expect(page.locator(".project-bar")).toHaveCSS("height", "52px");
     await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "22px");
+    // The three themes fit the narrower navigation as well.
+    await page.setViewportSize({ width: 900, height: 900 });
+    const side = (await page.locator(".workspace-tools").boundingBox())!, light = (await page.locator('[data-theme-value="light"]').boundingBox())!;
+    expect(light.x + light.width).toBeLessThanOrEqual(side.x + side.width - 8);
     expect(pageErrors.get(page)).toEqual([]);
   });
 });
@@ -118,40 +136,29 @@ test.describe("Operator chrome smoke", () => {
     await expect(page.locator(".project-bar")).toBeVisible();
     await expect(page.locator(".op-status-strip")).toBeVisible();
     await expect(page.locator("#op-theme-toggle")).toBeVisible();
-    await expect(page.locator("#op-strip-clock")).toHaveText(/\d{2}:\d{2}:\d{2}/);
-    // The Command Rail is always visible — no reveal state, no peek 帯.
-    await expect(page.locator(".op-rail")).toBeVisible();
+    await expect(page.locator("[data-server-url]")).toHaveText(await page.evaluate(() => location.origin));
+    // The navigation is always visible — no reveal state, no peek 帯.
+    await expect(page.locator(".workspace-tools")).toBeVisible();
     await expect(page.locator(".op-sidebar-peek")).toHaveCount(0);
     await expect(page.locator(".op-window-controls-peek")).toHaveCount(0);
     await expect(page.locator("html")).not.toHaveAttribute("data-op-sidebar", /.+/);
     await expect(page.locator("html")).not.toHaveAttribute("data-op-window-controls", /.+/);
   });
 
-  test("rail items are reachable without any reveal interaction", async ({ page }) => {
-    for (const id of [
-      '[data-surface="issues"]',
-      '[data-cmd="open-logs"]',
-      '[data-cmd="open-index"]',
-      '[data-cmd="open-profile"]',
-    ]) {
-      await expect(page.locator(id)).toBeVisible();
+  test("a project's screens are reachable from its tabs", async ({ page }) => {
+    for (const surface of ["chat", "needs", "issues"]) {
+      await expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toBeVisible();
+    }
+    await page.locator("[data-project-more]").click();
+    for (const surface of ["logs", "index", "profile"]) {
+      await expect(page.locator(`#project-more [data-surface="${surface}"]`)).toBeVisible();
     }
   });
 
-  test("hovering and focusing a rail item exposes its explanation outside the scroll area", async ({ page }) => {
-    const control = page.locator('.op-rail__item[data-cmd="open-logs"]');
-    const explanation = page.locator("#rail-control-explanation");
-    await control.hover();
-    await expect(explanation).toBeVisible();
-    await expect(explanation).toContainText("Logs");
-    await control.focus();
-    await expect(explanation).toBeVisible();
-  });
-
-  test("the retired command palette has no rail entry, DOM, or ⌘K / ⌘P shortcut (#7879)", async ({ page }) => {
+  test("the retired command palette has no rail entry or DOM, and ⌘K / ⌘P open no dialog (#7879)", async ({ page }) => {
     await expect(page.locator("#op-palette-button")).toHaveCount(0);
     await expect(page.locator(".op-palette-backdrop, .op-palette")).toHaveCount(0);
-    await expect(page.locator(".op-rail")).not.toContainText("⌘K");
+    await expect(page.locator(".workspace-tools")).not.toContainText("⌘K");
     const dialogs = page.locator('[role="dialog"][aria-modal="true"]:visible');
     const before = await dialogs.count();
     // Headed Chromium reserves the physical Meta+K chord for browser chrome
@@ -174,10 +181,9 @@ test.describe("Operator chrome reduced-motion", () => {
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL, "no GWT_PLAYWRIGHT_BASE_URL set");
   test.use({ reducedMotion: "reduce" });
 
-  test("the rail renders identically under prefers-reduced-motion", async ({ page }) => {
-    await expect(page.locator(".op-rail")).toBeVisible();
-    await expect(page.locator('[data-surface="issues"]')).toBeVisible();
-    // Issue #7880 (design item 137): Works has no rail entry.
-    await expect(page.locator('[data-surface="works"]')).toHaveCount(0);
+  test("the frame renders identically under prefers-reduced-motion", async ({ page }) => {
+    await expect(page.locator(".workspace-tools")).toBeVisible();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toBeVisible();
+    await expect(page.locator("[data-project-more]")).toBeVisible();
   });
 });

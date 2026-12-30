@@ -6,8 +6,7 @@ fn app_runtime_row_cleanup_candidate_exposes_merged_workspace_without_live_agent
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     record_legacy_workspace_work_event_for_test(&repo, {
@@ -62,8 +61,7 @@ fn app_runtime_row_cleanup_candidate_hides_grouped_live_agent_branch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     record_legacy_workspace_work_event_for_test(&repo, {
@@ -141,8 +139,7 @@ fn app_runtime_row_cleanup_candidate_hides_workspace_with_live_cwd_process() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     let worktree = repo.join("work/20260616-0203");
     fs::create_dir_all(&worktree).expect("create worktree");
@@ -325,8 +322,10 @@ fn app_runtime_status_thread_reports_process_exit_without_reader_eof() {
         },
     );
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the status event decides.
+    let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     let mut observed_status = None;
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
     while Instant::now() < deadline {
         if let Ok(events) = captured_events.lock() {
             observed_status = events.iter().find_map(|event| match event {
@@ -572,8 +571,7 @@ fn app_runtime_runtime_hook_stopped_keeps_active_agent_window_for_host_close() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -610,8 +608,7 @@ fn late_runtime_hook_stop_preserves_same_session_successor_generation() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
         "tab-1",
         "codex-1",
@@ -949,6 +946,45 @@ fn assert_pm_status_changed_case(current_claim: bool, registered_pm: bool, shoul
         )
     });
     drop(completed);
+    if should_refresh {
+        // Issue #8121: the notification also follows every PM title-activity
+        // record. Only a PM status write Active Work has not been rebuilt for
+        // requests another build.
+        let mut rebuilds_on_notification = |runtime: &mut AppRuntime| {
+            let requested = runtime.active_work_projection_requested_generation(&root);
+            owner_fixture_block_on(async {
+                before.runtime_hook(&event).await.unwrap();
+                owner.command(OwnerCommand::Health).await.unwrap();
+            });
+            relay_approval_owner_events(runtime, &id, &mut source);
+            runtime.active_work_projection_requested_generation(&root) != requested
+        };
+        assert!(
+            !rebuilds_on_notification(&mut runtime),
+            "a notification without a PM status write does not rebuild Work"
+        );
+        let status_path = gwt_core::pm_status::status_path(&root);
+        fs::create_dir_all(status_path.parent().unwrap()).unwrap();
+        fs::write(&status_path, b"{}\n").unwrap();
+        assert!(
+            rebuilds_on_notification(&mut runtime),
+            "a PM status write still rebuilds Work"
+        );
+        let requested = runtime.active_work_projection_requested_generation(&root);
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_eq!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "the watcher's report of the same write does not rebuild again"
+        );
+        fs::write(&status_path, b"{}\n{}\n").unwrap();
+        runtime.refresh_active_work_projection_for_pm_status_file(&root);
+        assert_ne!(
+            runtime.active_work_projection_requested_generation(&root),
+            requested,
+            "a write only the watcher reported rebuilds Work"
+        );
+    }
     close_test_owner_runtime(&mut runtime, &id);
 
     assert_eq!(status_after, status_before);
@@ -1375,6 +1411,7 @@ fn app_runtime_output_classifies_rendered_codex_approval_prompt() {
             seq,
             screen: None,
             screen_ansi: None,
+            screen_seq: seq,
         }),
     )
     .unwrap();
@@ -1399,14 +1436,14 @@ fn app_runtime_provider_auth_notice_parks_the_live_owner_from_pty_output() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id, repo) = monitor_owned_codex_output_fixture(temp.path());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let output = b"\x1b[2J\x1b[H\xe2\x96\xa0 Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.\r\n";
     process_test_owner_output(&mut runtime, &window_id, output);
     let persisted = owner_fixture_block_on(async {
         // test-hygiene: allow-wall-clock-deadline Observe the real Monitor failure transaction; elapsed time cannot establish handoff ownership.
         tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs.autonomous_records.iter().any(|record| {
                     record.issue_number == 42 && record.phase == gwt::AutonomousPhase::NeedsHuman
                 }) {
@@ -1524,7 +1561,7 @@ fn app_runtime_codex_directory_trust_prompt_escalates_only_monitor_owned_live_wi
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id, repo) = monitor_owned_codex_output_fixture(temp.path());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let prompt = b"\x1b[2J\x1b[HYou are in /tmp/managed-worktree\r\n\r\n\
         Do you trust the contents of this directory? Working with untrusted contents comes with higher\r\n\
         risk of prompt injection. Trusting the directory allows project-local config, hooks, and exec\r\n\
@@ -1535,7 +1572,7 @@ fn app_runtime_codex_directory_trust_prompt_escalates_only_monitor_owned_live_wi
         // test-hygiene: allow-wall-clock-deadline Observe the actual Monitor handoff transaction, not a guessed scheduling delay.
         tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs.autonomous_records.iter().any(|record| {
                     record.issue_number == 42 && record.phase == gwt::AutonomousPhase::NeedsHuman
                 }) {
@@ -1611,7 +1648,7 @@ fn app_runtime_directory_trust_prompt_is_inert_for_unowned_codex_window() {
         BackendEvent::TerminalPreview { .. }
     ));
     assert!(
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
             .map_or(true, |prefs| prefs.failed_issues.is_empty())
     );
     assert!(!runtime.window_approval_waiting.contains_key(&window_id));
@@ -1687,6 +1724,7 @@ fn app_runtime_generic_agent_uses_persisted_claude_provider_for_approval_prompt(
             seq,
             screen: None,
             screen_ansi: None,
+            screen_seq: seq,
         }),
     )
     .unwrap();
@@ -2009,7 +2047,7 @@ fn app_runtime_different_prompt_after_submit_emits_clear_then_waiting_reentry() 
 }
 
 #[test]
-fn app_runtime_pane_send_marks_resolution_before_delayed_submit() {
+fn only_the_terminal_answers_an_approval_and_marks_its_resolution() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id) = runtime_state_hook_fixture(temp.path());
@@ -2026,16 +2064,31 @@ fn app_runtime_pane_send_marks_resolution_before_delayed_submit() {
     let pane = owner_runtime_probe(&runtime, &window_id);
     let fingerprint = pane.policy.approval.unwrap().active_fingerprint;
 
-    let queued =
-        runtime.pane_send_input_to_window_events("client-1".to_string(), &window_id, "1\r", None);
+    // Words from a conversation are no answer to it.
+    let queued = runtime.pane_send_input_to_window_events(
+        "client-1".to_string(),
+        &window_id,
+        "Yes, go on\r",
+        None,
+    );
     assert!(queued.is_empty());
-    // The owner marks the exact prompt before dispatching the physical worker;
-    // its typed ACK proves that the delayed submit also completed successfully.
     let events = drain_browser_owner_input(&mut runtime);
-
     assert!(events
         .iter()
-        .any(|event| matches!(event.event, BackendEvent::PaneSendResult { ok: true, .. })));
+        .any(|event| matches!(event.event, BackendEvent::PaneSendResult { ok: false, .. })));
+    assert!(
+        !owner_runtime_probe(&runtime, &window_id)
+            .policy
+            .approval
+            .unwrap()
+            .resolution_started
+    );
+    // The owner marks the exact prompt before the keys reach the program; the
+    // typed ACK proves that they did.
+    assert!(runtime.terminal_input_events(&window_id, "1\r").is_empty());
+    assert!(drain_browser_owner_input(&mut runtime)
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::WindowCommandError { .. })));
     assert_eq!(
         owner_runtime_probe(&runtime, &window_id)
             .policy
@@ -2599,6 +2652,10 @@ fn stop_window_events_is_idempotent_when_already_stopped() {
         Some(WindowProcessStatus::Stopped)
     );
     // Idempotent: it still emits the authoritative Stopped status, never an error.
+    assert!(events.iter().any(|event| matches!(
+        &event.event,
+        BackendEvent::WindowState { state, .. } if *state == WindowProcessStatus::Stopped
+    )));
     assert!(events.iter().all(|event| !matches!(
         &event.event,
         BackendEvent::WindowState { state, .. } if *state == WindowProcessStatus::Error
@@ -2737,17 +2794,21 @@ fn log_entry_events_send_global_to_consumers_and_project_only_to_owner() {
 // preset in place, preserving the window id and re-registering its runtime.
 #[test]
 fn restart_window_events_relaunches_stopped_process_window_in_place() {
+    for status in [
+        WindowProcessStatus::Stopped,
+        WindowProcessStatus::Interrupted,
+    ] {
+        assert_process_window_restarts_in_place(status);
+    }
+}
+
+fn assert_process_window_restarts_in_place(status: WindowProcessStatus) {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "shell-1",
-        repo,
-        WindowPreset::Shell,
-        WindowProcessStatus::Stopped,
-    );
+    let tab =
+        sample_project_tab_with_window_at("tab-1", "shell-1", repo, WindowPreset::Shell, status);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let window_id = combined_window_id("tab-1", "shell-1");
     runtime.register_window("tab-1", "shell-1");
@@ -3087,8 +3148,7 @@ fn a_settled_screen_refusal_holds_even_while_usage_reads_healthy() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id) = quota_live_runtime(temp.path(), "codex");
     runtime.set_provider_usage_accounts(vec![codex_usage_account(26.0, false)]);
 

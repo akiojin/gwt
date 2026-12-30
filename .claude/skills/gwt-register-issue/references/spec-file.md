@@ -7,7 +7,7 @@ first; where it differs from this reference, the project spec wins.
 
 ## What changes from Issue registration
 
-- The owner is a file, not a `gwt-spec` Issue. There is no
+- The owner is a file, not a SPEC Issue. There is no
   `issue.spec.create` / `issue.spec.edit` / roundtrip step.
 - The identity is a spec ID chosen at registration, not a GitHub Issue
   number.
@@ -20,8 +20,11 @@ first; where it differs from this reference, the project spec wins.
 
 1. Run the duplicate search over the existing spec files as well as Issues
    (`gwt-search` with `scopes:["specs"]`, plus a search of `specs/` for the
-   same behavior). When a spec file already owns the behavior, change that
-   file instead of adding a new one.
+   same behavior). Then run `spec.similar` with the title and the purpose of
+   the draft: it names the nearest spec files. When a spec file already owns
+   the behavior, change that file instead of adding a new one. When none does,
+   name each similar one in the new file, by its ID, and say where the line
+   between the two is.
 2. Choose the area (the folder under `specs/`) and the spec ID.
    - The ID is unique across the whole repository, equals the file name
      without `.md`, and never changes or gets reused, even after the spec is
@@ -36,16 +39,29 @@ first; where it differs from this reference, the project spec wins.
    not open a pull request for a file that fails them.
 6. Commit the file on the branch this session was launched on (do not create
    or switch branches) and create the pull request through `gwt-manage-pr`.
-   - Never enable auto-merge on a pull request that touches `specs/`. It
-     needs approval from an identity other than its author.
+   - In `akiojin/gwt`, passing all required CI checks is the sole merge
+     condition for spec pull requests. No separate reviewer approval is
+     required. Covered PRs merge automatically when those checks pass.
+   - The `akiojin/gwt` Auto Merge PR workflow only enables auto-merge for
+     PRs by `akiojin` and `dependabot[bot]`. Leave enablement to repository
+     automation. Use `gwt-manage-pr` to confirm
+     that automation covers the pull request. If no automation covers it,
+     report the PR and its CI status to a maintainer and stop.
+   - In other repositories, follow the project's own approval and
+     auto-merge rules for spec pull requests.
    - Keep the pull request to spec files. Do not mix implementation changes
      into it.
-   - State in the pull request body the decisions the reviewer has to make
-     (the spec ID and area cannot be changed after the merge).
+   - Explain the choice of spec ID and area in the pull request body.
+     Neither can change after the merge.
 7. Return the spec ID, the file path, the pull request number, and the next
    step in the current user's language. The next step after the merge is the
    breakdown of the changed criteria into implementation Issues, each pinned
    to the spec ID, version, and commit SHA.
+   - Each implementation Issue takes its criteria on with one body line:
+     `Spec: specs/<area>/<spec-id>.md FR-001, FR-004〜FR-006`. This line is the
+     record of the responsible Issue: gwt shows progress from it, and a SPEC
+     Issue closes as completed only when every new or changed criterion has
+     exactly one such Issue.
 
 ## Changing an existing spec file
 
@@ -142,7 +158,7 @@ gate and is not replaced by this list.
 
 ## Common mistakes
 
-- Creating a `gwt-spec` Issue as well as the file. One design has one owner.
+- Creating a SPEC Issue as well as the file. One design has one owner.
 - Reusing the Issue-store body (`## 背景`, `## 成功基準`, checkbox criteria).
   Move the verification command of a success criterion into the
   `検証方法` of the matching acceptance criterion.

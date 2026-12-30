@@ -128,6 +128,37 @@ impl PollState {
     }
 }
 
+/// Backoff for one version whose automatic download failed. Discovery
+/// publishes each version once, so nothing else starts that download again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticDownloadRetry {
+    version: String,
+    failure_count: usize,
+}
+
+impl AutomaticDownloadRetry {
+    /// Record a failed download. Another version starts from the first wait.
+    pub fn after_failure(previous: Option<&Self>, version: &str) -> Self {
+        let failures = previous
+            .filter(|retry| retry.version == version)
+            .map_or(0, |retry| retry.failure_count);
+        Self {
+            version: version.to_string(),
+            failure_count: failures.saturating_add(1),
+        }
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Wait before the next attempt, capped like the update check.
+    pub fn wait(&self) -> Duration {
+        let idx = self.failure_count.saturating_sub(1);
+        POLL_INTERVAL_LADDER[idx.min(POLL_INTERVAL_LADDER.len() - 1)]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupUpdateAction {
     Publish,
@@ -546,6 +577,7 @@ pub fn prepare_and_persist_pending_update(
         downloaded_at: UtcTimestamp::now().to_rfc3339(),
         origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
         auto_apply_deferred: false,
+        target_exe: std::env::current_exe().ok(),
     };
     gwt_core::update::persist_pending_update_manifest(&manifest)?;
     Ok(manifest)
@@ -677,8 +709,11 @@ fn stage_graceful_update_apply_with_ops<T>(
         let _lock = gwt_core::update::pending_update_manifest_lock(
             &gwt_core::update::pending_update_dir(),
         )?;
-        if gwt_core::update::load_update_resume_marker().is_some() {
-            return Err("An update is already awaiting restart.".to_string());
+        if gwt_core::update::update_awaits_restart(UtcTimestamp::now()) {
+            return Err(gwt_core::update::update_awaiting_os_restart().map_or_else(
+                || "An update is already awaiting restart.".to_string(),
+                |waiting| gwt_core::update::os_restart_notice(&waiting.to_version),
+            ));
         }
         if respect_defer {
             let current = gwt_core::update::load_pending_update_manifest().ok_or_else(|| {
@@ -736,6 +771,7 @@ fn stage_graceful_update_apply_with_ops<T>(
                 recorded_at: UtcTimestamp::now().to_rfc3339(),
                 message: Some(err.clone()),
                 notify_on_gui_startup: false,
+                target_exe: marker.target_exe.clone(),
             };
             if let Err(error) = gwt_core::update::persist_update_apply_result(&result) {
                 gwt_core::update::log_update_event(
@@ -831,6 +867,8 @@ fn apply_pending_manifest_and_exit(
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: gwt_core::update::update_resume_target(),
+        os_restart_required: false,
     };
     stage_graceful_update_apply(manifest, &marker, true, || {
         retirement.retire(|| {}, || false)
@@ -852,6 +890,20 @@ pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
         Some(m) => m,
         None => return false,
     };
+    // Issue #8213 (FR-RC3): the payload belongs to the executable that staged
+    // it. Launching another executable (a checkout or measurement build)
+    // starts that executable as it is and leaves the payload for its owner.
+    let target = std::env::current_exe()
+        .map_or(gwt_core::update::PendingUpdateTarget::Unrecorded, |exe| {
+            manifest.target_for(&exe)
+        });
+    if target == gwt_core::update::PendingUpdateTarget::AnotherExecutable {
+        gwt_core::update::log_update_event(
+            "pending_for_another_executable",
+            &[("level", "info"), ("version", &manifest.version)],
+        );
+        return false;
+    }
     // Issue #3807 (AC-1): compare against the installed bundle, not only the
     // compiled version of this process.
     let current_version = gwt_core::update::effective_current_version();
@@ -878,6 +930,10 @@ pub fn try_apply_pending_update_at_bootstrap(startup_dir: &Path) -> bool {
                 ],
             );
         }
+        return false;
+    }
+    if target != gwt_core::update::PendingUpdateTarget::ThisExecutable {
+        // No recorded target: keep it staged for an explicit apply.
         return false;
     }
     let requires_elevation = std::env::current_exe().map_or(true, |exe| {
@@ -917,11 +973,12 @@ fn permits_pending_manifest_at_bootstrap(
 ) -> bool {
     if gwt_core::update::load_update_resume_marker()
         .is_some_and(|marker| marker.to_version == manifest.version)
+        && gwt_core::update::update_awaits_restart(UtcTimestamp::now())
     {
         // Both manual and automatic attempts must settle before another apply.
         return false;
     }
-    let attempted = gwt_core::update::load_update_apply_result().is_some_and(|result| {
+    let attempted = gwt_core::update::load_own_update_apply_result().is_some_and(|result| {
         result.to_version == manifest.version
             && result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
     });
@@ -932,10 +989,11 @@ fn permits_pending_manifest_at_bootstrap(
 /// project preference or recent-project entry cannot authorize an update.
 fn automatic_updates_enabled_at_bootstrap() -> bool {
     gwt::update_settings::enabled()
+        && gwt::update_settings::hours().allow_at(UtcTimestamp::now())
         && gwt::persistence::load_session_state(&gwt_core::paths::gwt_session_state_path())
             .is_ok_and(|session| {
                 session.tabs.iter().any(|tab| {
-                    gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
                         &tab.project_root,
                     ))
                     .is_ok_and(|prefs| prefs.autonomous_mode)
@@ -953,6 +1011,7 @@ fn should_apply_pending_at_bootstrap(pending_version: &str, current_version: &st
 
 #[cfg(test)]
 mod poll_state_tests {
+    use super::AutomaticDownloadRetry;
     use super::{commit_pending_manifest_with_ops, PollState, UpdateApplyOps, UtcTimestamp};
     use gwt_core::update::{InstallerKind, PendingUpdateManifest, PreparedPayload};
     use std::path::{Path, PathBuf};
@@ -1057,6 +1116,20 @@ mod poll_state_tests {
         let (should, next) = state.on_success_available("9.19.0");
         assert!(should);
         assert_eq!(next, FIVE_MIN);
+    }
+
+    #[test]
+    fn automatic_download_retry_backs_off_per_version() {
+        let mut retry = AutomaticDownloadRetry::after_failure(None, "9.133.0");
+        let mut waits = vec![retry.wait().as_secs() / 60];
+        for _ in 0..4 {
+            retry = AutomaticDownloadRetry::after_failure(Some(&retry), "9.133.0");
+            waits.push(retry.wait().as_secs() / 60);
+        }
+        assert_eq!(waits, [5, 10, 20, 60, 60]);
+        let newer = AutomaticDownloadRetry::after_failure(Some(&retry), "9.134.0");
+        assert_eq!(newer.version(), "9.134.0");
+        assert_eq!(newer.wait().as_secs() / 60, 5);
     }
 
     #[test]
@@ -1169,6 +1242,7 @@ mod poll_state_tests {
                 downloaded_at: "2026-05-10T12:00:00Z".to_string(),
                 origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
                 auto_apply_deferred: false,
+                target_exe: None,
             }
         }
     }
@@ -1330,6 +1404,46 @@ mod poll_state_tests {
         );
     }
 
+    /// Issue #8213 AC-5 (FR-RC3 / AC-120): a launch of an executable other
+    /// than the one the payload was staged for starts as it is. It neither
+    /// applies nor discards the payload. The staged version equals the
+    /// running one so a regression takes the discard branch instead of
+    /// spawning a helper and exiting the test process.
+    #[test]
+    fn issue_8213_bootstrap_leaves_a_payload_staged_for_another_executable() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let payload = home.path().join("prepared-binary");
+        std::fs::write(&payload, "prepared payload").unwrap();
+        let installed = home.path().join("installed").join("gwt");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "installed gwt").unwrap();
+        let manifest = gwt_core::update::PendingUpdateManifest {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            asset_url: "https://example.invalid/update".to_string(),
+            payload: gwt_core::update::PreparedPayload::PortableBinary {
+                path: payload.clone(),
+            },
+            downloaded_at: "2026-12-10T00:00:00Z".to_string(),
+            origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
+            auto_apply_deferred: false,
+            target_exe: Some(installed),
+        };
+        gwt_core::update::persist_pending_update_manifest(&manifest).unwrap();
+        let before = std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap();
+
+        assert!(!super::try_apply_pending_update_at_bootstrap(home.path()));
+
+        assert_eq!(
+            std::fs::read(gwt_core::update::pending_update_manifest_path()).unwrap(),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(payload).unwrap(),
+            "prepared payload"
+        );
+    }
+
     #[test]
     fn bootstrap_clears_stale_manifest_in_tempdir() {
         // Stage a stale manifest pointing at a real on-disk payload so
@@ -1349,6 +1463,7 @@ mod poll_state_tests {
             downloaded_at: "2026-05-10T12:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest_in(tempdir.path(), &manifest)
             .expect("persist");
@@ -1380,6 +1495,7 @@ mod poll_state_tests {
             downloaded_at: "2026-09-07T00:00:00Z".to_string(),
             origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
             auto_apply_deferred: false,
+            target_exe: None,
         };
         gwt_core::update::persist_pending_update_manifest(&manifest).expect("persist manifest");
         manifest
@@ -1397,6 +1513,8 @@ mod poll_state_tests {
             }],
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
+            os_restart_required: false,
         }
     }
 
@@ -1534,10 +1652,10 @@ mod poll_state_tests {
         let project = home.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         gwt::update_settings::set(Some(true)).unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        gwt::save_issue_monitor_prefs(
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        gwt::save_scheduler_prefs(
             &prefs_path,
-            &gwt::IssueMonitorPrefs {
+            &gwt::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -1560,7 +1678,7 @@ mod poll_state_tests {
         gwt::update_settings::set(Some(false)).unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
         gwt::update_settings::set(Some(true)).unwrap();
-        gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
+        gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
         std::fs::write(&session_path, "{invalid").unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
@@ -1837,7 +1955,7 @@ mod poll_state_tests {
             .to_string(),
         )
         .unwrap();
-        let prefs = gwt::issue_monitor_prefs_path_for_repo_path(&project);
+        let prefs = gwt::scheduler_prefs_path_for_repo_path(&project);
         std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
         let holder = std::fs::File::create_new(prefs.with_extension("authority.lock")).unwrap();
         fs2::FileExt::try_lock_exclusive(&holder).unwrap();

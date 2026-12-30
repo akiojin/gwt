@@ -9,7 +9,7 @@ Prepare an explicitly requested gwt release from a frozen develop snapshot to ma
 
 ## Completion
 
-Obtain approval for the version and changelog before dispatch. Prepare Release owns snapshot creation; never create or advance it locally. Keep the release bypass scoped and disarm on completion or abort. Verify the merged release workflow and published non-draft Release with all platform assets; PR creation alone is incomplete.
+Obtain approval for the version and changelog before dispatch. Prepare Release owns snapshot creation; never create or advance it locally. Verify the merged release workflow and published non-draft Release with all platform assets; PR creation alone is incomplete.
 
 ## References
 

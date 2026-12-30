@@ -15,7 +15,7 @@
 //! - R4: gh 2.103.3 found the same credential with the default and an empty
 //!   `GH_CONFIG_DIR`. Copilot CLI prefers its own saved sign-in to gh fallback.
 //!   The default probe asks the Copilot CLI itself for its authenticated login.
-//!   An isolated account uses its own gwt Keychain item and the CLI's highest
+//!   An isolated account uses its own item in the OS credential store and the CLI's highest
 //!   precedence token environment variable. Grok Build 1.0.92 uses `auth.json`
 //!   in its home and supports `grok login --device-auth`. In a temporary
 //!   `GROK_HOME`, `grok inspect --json` found that home's `config.toml`.
@@ -23,10 +23,11 @@
 //!   launch tools. That excluded a signed-in Grok absent from both inventories.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,8 @@ use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
 use serde_json::Value;
+
+use crate::github_apps::keys::{OsSecretStore, SecretStore};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
@@ -42,6 +45,9 @@ pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
 /// the provider's own credentials and is also used by the enrollment slice.
 pub const COPILOT_KEYCHAIN_SERVICE: &str = "gwt.accounts.copilot";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Claude Code asks its maker before it answers `/usage`. Every row of the
+/// usage waits for this one, and so does the notice that a limit is over.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const COPILOT_ADOPTION_OVERRIDES: &[&str] = &[
     COPILOT_TOKEN_ENV,
     "COPILOT_GH_HOST",
@@ -94,8 +100,10 @@ pub struct AccountLogin {
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
         Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
-        Some(AgentId::Copilot) if cfg!(target_os = "macos") => None,
-        Some(AgentId::Copilot) => Some("Adding Copilot accounts requires macOS Keychain."),
+        Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
+        Some(AgentId::Copilot) => Some(
+            "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
+        ),
         _ => Some("This provider allows only one account."),
     }
 }
@@ -103,6 +111,9 @@ pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
 pub fn pool_login_refusal(
     account: &crate::execution_environments::Account,
 ) -> Option<&'static str> {
+    if account.uses_api_key() {
+        return Some("This account uses an API key.");
+    }
     pool_login_tool_refusal(&account.tool).or_else(|| {
         (account.tool == "gh" && account.credential_home.is_none())
             .then_some("Manage the default account in Copilot CLI.")
@@ -166,9 +177,41 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
     })
 }
 
+/// Sign `tool` in the way it does on its own, without an account home of
+/// gwt's.
+pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
+    login_command(&crate::execution_environments::Account {
+        id: tool.to_owned(),
+        name: tool.to_owned(),
+        tool: tool.to_owned(),
+        credential_home: None,
+        added_at: None,
+        origin: None,
+        sign_in_identity: None,
+        api_key_end: None,
+    })
+}
+
+/// Whether the sign-in of `account` is still here, but its maker no longer
+/// takes it (scheduler FR-103).
+pub(crate) fn sign_in_was_refused(account: &crate::execution_environments::Account) -> bool {
+    let home = account.credential_home.as_deref().map(PathBuf::from);
+    !account.uses_api_key()
+        && home
+            .or_else(|| usual_home(&account.tool))
+            .is_some_and(|home| crate::sign_in_losses::is_lost(&account.tool, Some(&home)))
+}
+
 pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<SignIn> {
     let home = account.credential_home.as_deref().map(Path::new);
     if home.is_some_and(|home| !is_managed_home(&account.tool, &account.id, home)) {
+        return None;
+    }
+    if account.uses_api_key() {
+        // The key is read when a session starts, not each time a screen asks.
+        return home.map(|_| SignIn { identity: None });
+    }
+    if sign_in_was_refused(account) {
         return None;
     }
     if resolve_agent_id(&account.tool) == Some(AgentId::Copilot) {
@@ -181,7 +224,7 @@ pub fn pool_sign_in(account: &crate::execution_environments::Account) -> Option<
                     .is_some_and(|actual| actual.eq_ignore_ascii_case(identity))
             });
         }
-        let token = keychain_copilot_token(&account.id)?;
+        let token = saved_copilot_token(&account.id)?;
         let cwd = user_home().ok()?;
         let (key, path) = account_launch_env(&account.tool, home)?;
         let env = HashMap::from([(key.into(), path)]);
@@ -214,6 +257,11 @@ pub fn home_env_key(tool: &str) -> Option<&'static str> {
 /// `None` for the default account leaves the CLI's environment intact.
 pub fn account_launch_env(tool: &str, home: Option<&Path>) -> Option<(&'static str, String)> {
     Some((home_env_key(tool)?, home?.to_str()?.to_owned()))
+}
+
+/// The home of the tool's own sign-in, the default account.
+pub(crate) fn usual_home(tool: &str) -> Option<PathBuf> {
+    Some(gwt_config::home::user_home()?.join(local_home_name(&resolve_agent_id(tool)?)?))
 }
 
 fn local_home_name(agent: &AgentId) -> Option<&'static str> {
@@ -263,6 +311,24 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
     signed_in.then_some(SignIn { identity: None })
 }
 
+/// The email address of the sign-in at `home` (`None` is the tool's own), for
+/// a tool that keeps one where gwt can read it. It may be of an earlier
+/// sign-in, so ask [`sign_in_state`] whether there is one.
+pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
+    let agent = resolve_agent_id(tool)?;
+    let home = match home {
+        Some(home) => home.to_owned(),
+        None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),
+    };
+    match agent {
+        AgentId::ClaudeCode => gwt_core::usage::claude::read_profile_account_email(&home),
+        AgentId::Codex => fs::read_to_string(home.join("auth.json"))
+            .ok()
+            .and_then(|auth| gwt_core::usage::codex::parse_auth_account_label(&auth)),
+        _ => None,
+    }
+}
+
 fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     let read = |name| {
         let path = home.join(name);
@@ -280,14 +346,14 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         Some(AgentId::Codex) => {
             home.join("auth.json").is_file()
                 && matches!(
-                    crate::issue_monitor::provider_auth_state(
+                    crate::scheduler::provider_auth_state(
                         "codex",
-                        &crate::issue_monitor::ProviderAuthProbe {
+                        &crate::scheduler::ProviderAuthProbe {
                             codex_home: Some(home),
                             ..Default::default()
                         }
                     ),
-                    crate::issue_monitor::ProviderAuthState::Authenticated
+                    crate::scheduler::ProviderAuthState::Authenticated
                 )
         }
         Some(AgentId::GrokBuild) => read("auth.json").is_some_and(|auth| {
@@ -299,6 +365,203 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether each use of this account is billed instead of drawing on a plan:
+/// an API key, or for Claude Code a cloud provider. Of the tools' own
+/// sign-ins, only Codex and Claude Code say so.
+pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Account) -> bool {
+    if account.uses_api_key() {
+        return true;
+    }
+    let home = account.credential_home.as_deref().map(Path::new);
+    let Some(used) = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))
+    else {
+        return false;
+    };
+    match resolve_agent_id(&account.tool) {
+        Some(AgentId::Codex) => {
+            read_json(&used.join("auth.json")).is_some_and(|auth| codex_auth_uses_api_key(&auth))
+        }
+        Some(AgentId::ClaudeCode) => claude_is_billed_by_use(home, &used, |key| {
+            // The shell that runs the tests is not part of them.
+            gwt_core::env::var(key).ok().filter(|_| !cfg!(test))
+        }),
+        _ => false,
+    }
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// What `claude auth status` said about a home without a sign-in file, which
+/// is how macOS keeps one, and when. It is asked where a sign-in is looked
+/// for, never here: this is read for every waiting task.
+static CLAUDE_SAID_BILLED: Mutex<BTreeMap<PathBuf, (bool, Instant)>> = Mutex::new(BTreeMap::new());
+
+/// An answer this old is asked for again before a launch goes by it.
+const CLAUDE_SAID_IS_FRESH: Duration = Duration::from_secs(60);
+/// One that keeps work waiting is asked for again in the background.
+const CLAUDE_ASKED_AGAIN: Duration = Duration::from_secs(10 * 60);
+
+fn claude_said_billed(used: &Path) -> Option<(bool, Instant)> {
+    let said = CLAUDE_SAID_BILLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    said.get(used).copied()
+}
+
+/// Ask Claude Code how this account is paid for, where no file says so. Run it
+/// where work is about to start: it can take a moment.
+pub(crate) fn learn_how_it_is_billed(account: &crate::execution_environments::Account) {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let Some(used) = home.map(Path::to_path_buf).or_else(|| usual_home("claude")) else {
+        return;
+    };
+    if account.tool != "claude"
+        || account.uses_api_key()
+        || has_file_sign_in("claude", &used)
+        || claude_said_billed(&used).is_some_and(|(_, at)| at.elapsed() < CLAUDE_SAID_IS_FRESH)
+    {
+        return;
+    }
+    sign_in_state("claude", home);
+}
+
+/// Claude Code signs in with an API key or through a cloud provider where its
+/// settings or this computer's environment say so, or where no plan's sign-in
+/// is kept beside a saved key.
+fn claude_is_billed_by_use(
+    home: Option<&Path>,
+    used: &Path,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    const CLOUDS: [&str; 3] = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ];
+    let says = |text: &str| !matches!(text.trim(), "" | "0" | "false");
+    let set = |value: &Value| match value {
+        Value::String(text) => says(text),
+        Value::Bool(on) => *on,
+        Value::Number(_) => value.as_i64() != Some(0),
+        _ => false,
+    };
+    let by_settings = read_json(&used.join("settings.json")).is_some_and(|settings| {
+        let of_env = |key: &str| set(&settings["env"][key]);
+        set(&settings["apiKeyHelper"])
+            || of_env("ANTHROPIC_API_KEY")
+            || CLOUDS.iter().any(|key| of_env(key))
+    });
+    if by_settings
+        || CLOUDS
+            .iter()
+            .any(|key| env(key).is_some_and(|on| says(&on)))
+    {
+        return true;
+    }
+    // The file can be large, so it is read only where it decides.
+    let state = || {
+        read_json(&match home {
+            Some(home) => home.join(".claude.json"),
+            None => used.with_file_name(".claude.json"),
+        })
+    };
+    let said = claude_said_billed(used);
+    let on_a_plan = has_file_sign_in("claude", used) || said.is_some_and(|(billed, _)| !billed);
+    if let Some(key) = env("ANTHROPIC_API_KEY").filter(|key| says(key)) {
+        // Beside a plan it counts once the person let Claude Code use it.
+        let end: Vec<char> = key.trim().chars().rev().take(20).collect();
+        let end: String = end.into_iter().rev().collect();
+        let let_in = || {
+            state().is_some_and(|state| {
+                state["customApiKeyResponses"]["approved"]
+                    .as_array()
+                    .is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(&end)))
+            })
+        };
+        if !on_a_plan || let_in() {
+            ask_claude_in_the_background(home, used);
+            return true;
+        }
+    }
+    if on_a_plan {
+        return false;
+    }
+    let billed = said.is_some() || state().is_some_and(|state| has_secret(&state["primaryApiKey"]));
+    if billed {
+        ask_claude_in_the_background(home, used);
+    }
+    billed
+}
+
+/// Work waits for this: nobody asked yet, or a person may have signed in to a
+/// plan since.
+fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
+    static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+    if cfg!(test) {
+        return;
+    }
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if asked
+        .get(used)
+        .is_some_and(|at| at.elapsed() < CLAUDE_ASKED_AGAIN)
+    {
+        return;
+    }
+    asked.insert(used.to_path_buf(), Instant::now());
+    let home = home.map(Path::to_path_buf);
+    gwt_core::named_thread::spawn("gwt-sign-in-look", move || {
+        sign_in_state("claude", home.as_deref())
+    });
+}
+
+/// Whether nothing in the files of `account` says that it is signed in. A
+/// person who signed out leaves it like one who never signed in, so this alone
+/// does not tell them apart.
+pub(crate) fn files_show_no_sign_in(account: &crate::execution_environments::Account) -> bool {
+    let own = account.credential_home.as_deref().map(PathBuf::from);
+    let Some(home) = own.clone().or_else(|| usual_home(&account.tool)) else {
+        return false;
+    };
+    let home = home.as_path();
+    if account.uses_api_key() || has_file_sign_in(&account.tool, home) {
+        return false;
+    }
+    match resolve_agent_id(&account.tool) {
+        Some(AgentId::ClaudeCode) => {
+            claude_said_billed(home).is_none()
+                && read_json(&match own {
+                    Some(_) => home.join(".claude.json"),
+                    None => home.with_file_name(".claude.json"),
+                })
+                .is_none_or(|state| {
+                    !state["oauthAccount"].is_object() && !has_secret(&state["primaryApiKey"])
+                })
+        }
+        Some(AgentId::Codex) => {
+            // Codex can be set to keep its sign-in outside its files.
+            let elsewhere = usual_home("codex")
+                .and_then(|home| fs::read_to_string(home.join("config.toml")).ok())
+                .is_some_and(|config| config.contains("cli_auth_credentials_store"));
+            !elsewhere && !home.join("auth.json").exists()
+        }
+        Some(AgentId::GrokBuild) => true,
+        _ => false,
+    }
+}
+
+fn codex_auth_uses_api_key(auth: &Value) -> bool {
+    if let Some(mode) = auth["auth_mode"].as_str() {
+        return mode.eq_ignore_ascii_case("apikey");
+    }
+    has_secret(&auth["OPENAI_API_KEY"])
+        && !has_secret(&auth["tokens"]["access_token"])
+        && !has_secret(&auth["tokens"]["refresh_token"])
 }
 
 fn credential_paths(agent: &AgentId) -> &[&str] {
@@ -324,9 +587,6 @@ fn has_secret(value: &Value) -> bool {
 }
 
 fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
-    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
-        return false;
-    }
     let (args, credential_overrides): (&[&str], &[&str]) = match agent {
         AgentId::ClaudeCode => (&["auth", "status", "--json"], CLAUDE_AUTH_OVERRIDES),
         AgentId::Codex => (&["login", "status"], CODEX_AUTH_OVERRIDES),
@@ -337,13 +597,116 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     if agent == &AgentId::ClaudeCode && !home.unwrap_or(user_home).join(".claude.json").is_file() {
         return false;
     }
-    let Some(key) = home_env_key(agent.command()) else {
-        return false;
-    };
-    let mut options = SpawnOptions::new("Check local CLI sign-in")
+    account_cli(
+        agent,
+        home,
+        user_home,
+        "Check local CLI sign-in",
+        args,
+        credential_overrides,
+    )
+    .is_some_and(|output| {
+        if agent != &AgentId::ClaudeCode {
+            return output.success();
+        }
+        let said = serde_json::from_str::<Value>(&output.stdout)
+            .ok()
+            .filter(|body| output.success() && body["loggedIn"].as_bool() == Some(true));
+        if let (Some(body), Some(used)) = (
+            &said,
+            home.map(Path::to_path_buf).or_else(|| usual_home("claude")),
+        ) {
+            CLAUDE_SAID_BILLED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    used,
+                    (
+                        crate::setup_checks::claude_billed_by(body).is_some(),
+                        Instant::now(),
+                    ),
+                );
+        }
+        said.is_some()
+    })
+}
+
+/// What Claude Code answers when it is asked how much of its plan is left. It
+/// signs in by itself, as in a session; gwt only reads the answer.
+pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
+    // A folder without a project, so that there is none for it to look into.
+    let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
+    fs::create_dir_all(&nowhere).ok()?;
+    account_cli_in(
+        &nowhere,
+        USAGE_TIMEOUT,
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read Claude plan usage",
+        gwt_core::usage::claude::USAGE_QUESTION,
+        CLAUDE_AUTH_OVERRIDES,
+    )
+    .filter(process_console::SpawnOutput::success)
+    .map(|output| output.stdout)
+}
+
+/// The name of the plan Claude Code is signed in to, like `max`.
+pub(crate) fn ask_claude_plan(home: Option<&Path>) -> Option<String> {
+    let output = account_cli(
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read the Claude plan",
+        &["auth", "status", "--json"],
+        CLAUDE_AUTH_OVERRIDES,
+    )?;
+    let said = serde_json::from_str::<Value>(&output.stdout).ok()?;
+    said["subscriptionType"].as_str().map(str::to_owned)
+}
+
+/// Run the provider's own command against one account home, isolated from the
+/// credentials in this process's environment. Never in a test or a relocated
+/// gwt home, which must not reach the person's real sign-ins.
+fn account_cli(
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    account_cli_in(
+        user_home,
+        PROBE_TIMEOUT,
+        agent,
+        home,
+        user_home,
+        label,
+        args,
+        credential_overrides,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_cli_in(
+    folder: &Path,
+    timeout: Duration,
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
+        return None;
+    }
+    let key = home_env_key(agent.command())?;
+    let mut options = SpawnOptions::new(label)
         .env("HOME", user_home)
         .env("USERPROFILE", user_home)
-        .current_dir(user_home.to_path_buf())
+        .current_dir(folder.to_path_buf())
         .capture(true, false)
         .forward_output(false);
     options = if let Some(home) = home {
@@ -354,20 +717,15 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     for key in credential_overrides {
         options = options.env_remove(key);
     }
-    let result = spawn_logged_blocking_with_deadline(
+    spawn_logged_blocking_with_deadline(
         &process_console::global(),
         ProcessKind::AgentBootstrap,
         agent.command(),
         args,
         options,
-        Instant::now() + PROBE_TIMEOUT,
-    );
-    result.is_ok_and(|output| {
-        output.success()
-            && (agent != &AgentId::ClaudeCode
-                || serde_json::from_str::<Value>(&output.stdout)
-                    .is_ok_and(|body| body["loggedIn"].as_bool() == Some(true)))
-    })
+        Instant::now() + timeout,
+    )
+    .ok()
 }
 
 /// Verified provider program and optional in-memory credential for its child.
@@ -398,8 +756,9 @@ pub fn verified_copilot_launch(
     let (token, env_override) = if let Some(home) = home {
         let (key, value) =
             account_launch_env("gh", Some(home)).ok_or("Copilot credential home is not valid")?;
-        let token = keychain_copilot_token(account_id)
-            .ok_or("Copilot account has no Keychain credential")?;
+        let token = saved_copilot_token(account_id).ok_or(
+            "The token of this Copilot account is no longer in this computer's credential store",
+        )?;
         let mut env = env.clone();
         env.insert(key.into(), value);
         (Some(token), Some(env))
@@ -488,28 +847,40 @@ fn copilot_enrollment_identity(
     Ok(identity)
 }
 
-#[cfg(target_os = "macos")]
-mod copilot_keychain;
-
-#[cfg(target_os = "macos")]
-pub(crate) use copilot_keychain::{
-    read as keychain_copilot_token, remove as remove_copilot_token, save as save_copilot_token,
-};
-
-#[cfg(not(target_os = "macos"))]
-fn keychain_copilot_token(_account_id: &str) -> Option<String> {
-    None
+fn saved_copilot_token(id: &str) -> Option<String> {
+    let token = OsSecretStore::COPILOT_TOKENS.get(id).ok()?;
+    token.filter(|token| !token.is_empty())
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn save_copilot_token(_id: &str, _token: &str, _replace: bool) -> io::Result<()> {
-    Err(io::Error::other(
-        "Adding Copilot accounts requires macOS Keychain.",
-    ))
+pub(crate) fn save_copilot_token(id: &str, token: &str, replace: bool) -> io::Result<()> {
+    keep_copilot_token(&OsSecretStore::COPILOT_TOKENS, id, token, replace)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn remove_copilot_token(_id: &str) {}
+/// Without `replace`, a token that another account left under this id is not
+/// written over.
+fn keep_copilot_token(
+    tokens: &dyn SecretStore,
+    id: &str,
+    token: &str,
+    replace: bool,
+) -> io::Result<()> {
+    if !replace && tokens.get(id).map_err(io::Error::other)?.is_some() {
+        return Err(io::Error::other(
+            "This computer already keeps a Copilot token for this account.",
+        ));
+    }
+    tokens.put(id, token).map_err(io::Error::other)
+}
+
+pub(crate) fn remove_copilot_token(id: &str) {
+    if let Err(error) = OsSecretStore::COPILOT_TOKENS.delete(id) {
+        tracing::warn!(%error, "Could not remove an unused Copilot token");
+    }
+}
+
+mod sign_in_removal;
+pub(crate) use sign_in_removal::note_api_key;
+pub use sign_in_removal::{remove_requested_sign_ins, request_sign_in_removal};
 
 fn copilot_executable(
     env: &HashMap<String, String>,
@@ -720,7 +1091,7 @@ fn user_home() -> io::Result<PathBuf> {
 }
 
 /// Prepare the account's home and link only the provider's shared paths.
-/// Missing optional settings are skipped; history is shared from first use.
+/// Claude conversations stay in the home that owns them.
 pub fn prepare(tool: &str, account_id: &str) -> io::Result<PathBuf> {
     prepare_at(&user_home()?, tool, account_id)
 }
@@ -743,13 +1114,270 @@ pub fn is_managed_home(tool: &str, account_id: &str, home: &Path) -> bool {
         .is_ok_and(|managed| managed.is_some_and(|(_, path)| path == home))
 }
 
+/// Read-only callers can still display legacy sessions from the default home.
+/// Never fall back to that home for a missing or invalid managed account.
+pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
+    if session.execution_account.is_none() {
+        return gwt_core::usage::claude::claude_home();
+    }
+    account_session_home(
+        session,
+        "claude",
+        "CLAUDE_CONFIG_DIR",
+        ".claude",
+        "projects",
+    )
+}
+
+/// The home whose `sessions` hold the conversations of a Grok Build Session.
+pub fn grok_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
+    if session.execution_account.is_none() {
+        return gwt_core::usage::grok::grok_home();
+    }
+    account_session_home(session, "grok", "GROK_HOME", ".grok", "sessions")
+}
+
+fn account_session_home(
+    session: &gwt_agent::Session,
+    tool: &str,
+    env_key: &str,
+    usual: &str,
+    store: &str,
+) -> Option<PathBuf> {
+    let account = session.execution_account.as_ref()?;
+    // A model server has no home of its own; the tool uses its usual one.
+    if !(account.env_key == env_key || account.is_model_server())
+        || account.account_id.trim().is_empty()
+    {
+        return None;
+    }
+    let Some(path) = account.credential_home.as_deref() else {
+        // The enrolled default account uses the same HOME as sign_in_state.
+        // On Windows the OS profile can differ from the launch environment.
+        return user_home().ok().map(|home| home.join(usual));
+    };
+    let home = Path::new(path);
+    has_own_history(tool, &account.account_id, home, store).then(|| home.to_owned())
+}
+
+/// Every place where Claude accounts keep conversations: the default home and
+/// the home of each added account.
+pub(crate) fn claude_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    history_homes(
+        store,
+        "claude",
+        "projects",
+        gwt_core::usage::claude::claude_home(),
+    )
+}
+
+/// The same for Grok accounts.
+pub(crate) fn grok_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    history_homes(
+        store,
+        "grok",
+        "sessions",
+        gwt_core::usage::grok::grok_home(),
+    )
+}
+
+fn history_homes(
+    store: &crate::execution_environments::Store,
+    tool: &str,
+    history: &str,
+    default: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let added = store.accounts.iter().filter_map(|account| {
+        let home = Path::new(account.credential_home.as_deref()?);
+        let own = account.tool == tool && has_own_history(tool, &account.id, home, history);
+        own.then(|| home.to_owned())
+    });
+    default.into_iter().chain(added).collect()
+}
+
+/// An older account's home links to the history of the default one.
+fn has_own_history(tool: &str, account_id: &str, home: &Path, store: &str) -> bool {
+    is_managed_home(tool, account_id, home)
+        && home
+            .join(store)
+            .symlink_metadata()
+            .is_ok_and(|store| store.is_dir() && !is_link(&store))
+}
+
+/// The opaque fingerprint of the Claude account signed in to the given
+/// credential home (`None` is the default `~/.claude`). It is derived from
+/// profile metadata only, so a token refresh keeps it. `None` when the owner
+/// cannot be confirmed.
+pub fn claude_owner_identity(credential_home: Option<&str>) -> Option<String> {
+    let home = match credential_home {
+        Some(path) => PathBuf::from(path),
+        None => user_home().ok()?.join(".claude"),
+    };
+    gwt_core::usage::claude::read_profile_account_identity(&home)
+}
+
+/// Whether the account signed in now is the one that started the recorded
+/// Claude conversation. The default home is shared by every sign-in, so it
+/// requires a recorded owner; a managed home is checked when one was recorded.
+pub fn claude_conversation_owner_confirmed(account: &gwt_agent::ExecutionAccount) -> bool {
+    let current = account
+        .owner_identity
+        .as_ref()
+        .and_then(|_| claude_owner_identity(account.credential_home.as_deref()));
+    claude_conversation_owner_matches(account, current.as_deref())
+}
+
+pub(crate) fn claude_conversation_owner_matches(
+    account: &gwt_agent::ExecutionAccount,
+    current: Option<&str>,
+) -> bool {
+    match account.owner_identity.as_deref() {
+        Some(owner) => current == Some(owner),
+        // No sign-in owns a conversation on the user's own server.
+        None => account.credential_home.is_some() || account.is_model_server(),
+    }
+}
+
+/// Called after validating the selected account's managed home, right before
+/// the tool starts in `folder`. Previously enrolled accounts may still have the
+/// original shared history link.
+pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> {
+    let user_home = user_home()?;
+    private_claude_projects(&user_home, home)?;
+    take_over_given_answers(&user_home, home, folder)
+}
+
+/// Claude Code asks its first questions in every home it has not run in. The
+/// person answered them in their usual home, so an added account goes on where
+/// nobody watches. What tools may do, a sign-in and terms are asked for each
+/// account, and the usual home is only read.
+fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
+    let path = home.join(".claude.json");
+    let mut state = match fs::read(&path) {
+        // A file that Claude Code can't read either is left to it.
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(state)) => state,
+            _ => return Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error),
+    };
+    let Some(usual) = read_json(&user_home.join(".claude.json")) else {
+        return Ok(());
+    };
+    let welcome = skip_the_welcome_seen_before(&usual, &mut state);
+    let trust = trust_what_was_trusted_before(&usual, &mut state, folder);
+    if !welcome && !trust {
+        return Ok(());
+    }
+    let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic_private(&path, &body)
+}
+
+/// The welcome and the choice of a text style wait for a key.
+fn skip_the_welcome_seen_before(usual: &Value, state: &mut serde_json::Map<String, Value>) -> bool {
+    const WELCOME: [&str; 3] = ["hasCompletedOnboarding", "lastOnboardingVersion", "theme"];
+    let seen = Value::Bool(true);
+    if state.get(WELCOME[0]) == Some(&seen) || usual[WELCOME[0]] != seen {
+        return false;
+    }
+    for name in WELCOME {
+        if let Some(answer) = usual.get(name) {
+            state.insert(name.to_string(), answer.clone());
+        }
+    }
+    true
+}
+
+/// Whether the repository the tool starts in is trusted. Only a yes the person
+/// gave in their usual home for this very place counts, and an answer the
+/// added account already has stays.
+fn trust_what_was_trusted_before(
+    usual: &Value,
+    state: &mut serde_json::Map<String, Value>,
+    folder: &Path,
+) -> bool {
+    const TRUSTED: &str = "hasTrustDialogAccepted";
+    let Some(place) = place_claude_trusts(folder) else {
+        return false;
+    };
+    let is_the_place = |path: &str| {
+        Path::new(path).is_absolute() && dunce::canonicalize(path).is_ok_and(|path| path == place)
+    };
+    let Some(path) = usual["projects"].as_object().and_then(|projects| {
+        projects
+            .iter()
+            .find(|(path, answers)| answers[TRUSTED] == true && is_the_place(path))
+            .map(|(path, _)| path)
+    }) else {
+        return false;
+    };
+    let projects = state
+        .entry("projects")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(projects) = projects.as_object_mut() else {
+        return false;
+    };
+    if projects
+        .iter()
+        .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
+    {
+        return false;
+    }
+    let answers = projects
+        .entry(path)
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(answers) = answers.as_object_mut() else {
+        return false;
+    };
+    answers.insert(TRUSTED.to_string(), Value::Bool(true));
+    true
+}
+
+/// Claude Code keeps one answer for a repository and all its worktrees: under
+/// its main folder, or under the bare repository. Elsewhere it is the folder.
+fn place_claude_trusts(folder: &Path) -> Option<PathBuf> {
+    let folder = dunce::canonicalize(folder).ok()?;
+    if !folder.join(".git").exists() {
+        return Some(folder);
+    }
+    let common = gwt_core::repo_hash::repository_common_dir(&folder)?;
+    match common.file_name().is_some_and(|name| name == ".git") {
+        true => common.parent().map(Path::to_path_buf),
+        false => Some(common),
+    }
+}
+
+fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
+    let projects = home.join("projects");
+    match projects.symlink_metadata() {
+        Ok(meta) if is_link(&meta) => {
+            // Older homes linked this one directory into the default account.
+            // Unlink the alias only, never follow it for deletion.
+            if projects.canonicalize()? != user_home.join(".claude/projects").canonicalize()? {
+                return Err(io::Error::other("Unexpected Claude projects link"));
+            }
+            #[cfg(windows)]
+            fs::remove_dir(&projects)?;
+            #[cfg(unix)]
+            fs::remove_file(&projects)?;
+        }
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => return Err(io::Error::other("Invalid Claude projects directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::create_dir_all(projects)
+}
+
 fn prepare_at(user_home: &Path, tool: &str, account_id: &str) -> io::Result<PathBuf> {
     let (agent, destination) = managed_home(user_home, tool, account_id, true)?
         .expect("creating the managed directory always yields a path");
     if let Some(name) = local_home_name(&agent) {
         let source = user_home.join(name);
-        let (settings, history): (&[&str], &str) = match agent {
-            AgentId::ClaudeCode => (
+        let shared: &[&str] = match agent {
+            AgentId::ClaudeCode => {
+                private_claude_projects(user_home, &destination)?;
                 &[
                     "settings.json",
                     "CLAUDE.md",
@@ -757,19 +1385,23 @@ fn prepare_at(user_home: &Path, tool: &str, account_id: &str) -> io::Result<Path
                     "commands",
                     "skills",
                     "plugins",
-                ],
-                "projects",
-            ),
-            AgentId::Codex => (
-                &["config.toml", "AGENTS.md", "prompts", "skills", "rules"],
+                ]
+            }
+            AgentId::Codex => &[
+                "config.toml",
+                "AGENTS.md",
+                "prompts",
+                "skills",
+                "rules",
                 "sessions",
-            ),
-            AgentId::GrokBuild => (&["config.toml", "skills"], "sessions"),
+            ],
+            AgentId::GrokBuild => &["config.toml", "skills", "sessions"],
             _ => unreachable!("only tools with a local home share settings"),
         };
-        let history_path = source.join(history);
-        fs::create_dir_all(&history_path)?;
-        for name in settings.iter().copied().chain(std::iter::once(history)) {
+        if agent != AgentId::ClaudeCode {
+            fs::create_dir_all(source.join("sessions"))?;
+        }
+        for name in shared {
             let source = source.join(name);
             let target = destination.join(name);
             if source.exists()
@@ -937,6 +1569,139 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_added_account_skips_only_the_welcome_the_person_saw() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().join("added");
+        fs::create_dir(&home).unwrap();
+        let write = |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap();
+        let of = |path: &Path| read_json(path).unwrap();
+        let (usual, own) = (user.path().join(".claude.json"), home.join(".claude.json"));
+
+        // Nobody saw it yet, so Claude Code still shows it.
+        write(usual.clone(), serde_json::json!({"theme": "dark"}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert!(!own.exists());
+
+        write(
+            usual.clone(),
+            serde_json::json!({
+                "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+                "oauthAccount": {"accountUuid": "one"}, "primaryApiKey": "fixture-key",
+                "customApiKeyResponses": {"approved": ["fixture"]},
+                "bypassPermissionsModeAccepted": true,
+                "projects": {"/work": {"hasTrustDialogAccepted": true}},
+            }),
+        );
+        let account = serde_json::json!({"accountUuid": "two"});
+        write(own.clone(), serde_json::json!({"oauthAccount": account}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        let expected = serde_json::json!({
+            "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+            "oauthAccount": account,
+        });
+        assert_eq!(of(&own), expected);
+
+        // Later choices in either home stay as they are.
+        write(
+            own.clone(),
+            serde_json::json!({"hasCompletedOnboarding": true, "theme": "light"}),
+        );
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(of(&own)["theme"], "light");
+
+        fs::write(&own, "not json").unwrap();
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "not json");
+    }
+
+    #[test]
+    fn an_added_account_trusts_only_the_same_repository_the_person_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let identity = ["-c", "user.name=x", "-c", "user.email=x@example.invalid"];
+            let done = gwt_core::process::hidden_command("git")
+                .args(identity)
+                .args(args)
+                .current_dir(cwd)
+                .status();
+            assert!(done.unwrap().success(), "{args:?}");
+        };
+        for name in ["user/added", "main", "seed", "plain/inside", "other"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["main", "seed", "other"] {
+            git(&["init", "-q"], &root.join(name));
+            git(
+                &["commit", "-q", "--allow-empty", "-m", "x"],
+                &root.join(name),
+            );
+        }
+        git(
+            &["worktree", "add", "-q", "../tree", "-b", "tree"],
+            &root.join("main"),
+        );
+        git(&["clone", "-q", "--bare", "seed", "bare.git"], &root);
+        git(
+            &["worktree", "add", "-q", "../bare-tree", "-b", "t"],
+            &root.join("bare.git"),
+        );
+
+        let (user, home) = (root.join("user"), root.join("user/added"));
+        let (usual, own) = (user.join(".claude.json"), home.join(".claude.json"));
+        let key = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let yes = serde_json::json!({"hasTrustDialogAccepted": true});
+        let said = serde_json::json!({"projects": {
+            key("main"): {
+                "hasTrustDialogAccepted": true, "allowedTools": ["Bash"],
+                "enabledMcpjsonServers": ["one"], "mcpServers": {"two": {}},
+                "hasClaudeMdExternalIncludesApproved": true,
+            },
+            key("bare.git"): yes, key("plain"): yes,
+            key("other"): {"hasTrustDialogAccepted": false},
+        }})
+        .to_string();
+        fs::write(&usual, &said).unwrap();
+        let added = |folder: &str| {
+            let _ = fs::remove_file(&own);
+            take_over_given_answers(&user, &home, &root.join(folder)).unwrap();
+            read_json(&own)
+        };
+
+        for (folder, place) in [
+            ("main", "main"),
+            ("tree", "main"),
+            ("bare-tree", "bare.git"),
+            ("plain", "plain"),
+        ] {
+            let only = serde_json::json!({"projects": {key(place): yes}});
+            assert_eq!(added(folder), Some(only), "{folder}");
+        }
+        for folder in ["other", "seed", "plain/inside"] {
+            assert_eq!(added(folder), None, "{folder}");
+        }
+        assert_eq!(fs::read_to_string(&usual).unwrap(), said);
+
+        // What the added account has of its own stays, a no above all.
+        for answers in [
+            serde_json::json!({"hasTrustDialogAccepted": false}),
+            serde_json::json!({"hasTrustDialogAccepted": true, "allowedTools": ["Read"]}),
+        ] {
+            let kept = serde_json::json!({"projects": {key("main"): answers}}).to_string();
+            fs::write(&own, &kept).unwrap();
+            take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+            assert_eq!(fs::read_to_string(&own).unwrap(), kept);
+        }
+        let tools = serde_json::json!({"allowedTools": ["Read"]});
+        let before = serde_json::json!({"projects": {key("main"): tools, key("other"): tools}});
+        fs::write(&own, before.to_string()).unwrap();
+        take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+        let mut after = before;
+        after["projects"][key("main")]["hasTrustDialogAccepted"] = true.into();
+        assert_eq!(read_json(&own), Some(after));
+    }
+
+    #[test]
     fn login_uses_the_account_home_and_clears_inherited_credentials() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -1013,6 +1778,127 @@ mod tests {
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
         }
+    }
+
+    #[test]
+    fn a_codex_account_with_only_an_api_key_is_billed_per_request() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("account");
+        fs::create_dir(&root).unwrap();
+        let account = |tool: &str| crate::execution_environments::Account {
+            id: "fixture".into(),
+            tool: tool.into(),
+            name: "Fixture".into(),
+            credential_home: Some(root.to_str().unwrap().into()),
+            added_at: None,
+            origin: None,
+            sign_in_identity: None,
+            api_key_end: None,
+        };
+        assert!(!is_billed_by_api_key(&account("codex")), "not signed in");
+        for (auth, billed) in [
+            (r#"{"OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#, true),
+            (r#"{"tokens":{"refresh_token":"fixture"}}"#, false),
+            (
+                r#"{"OPENAI_API_KEY":"fixture","tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            (
+                r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fixture"}}"#,
+                false,
+            ),
+            ("{", false),
+        ] {
+            fs::write(root.join("auth.json"), auth).unwrap();
+            assert_eq!(is_billed_by_api_key(&account("codex")), billed, "{auth}");
+            assert!(!is_billed_by_api_key(&account("claude")));
+        }
+    }
+
+    #[test]
+    fn claude_code_is_billed_by_use_where_its_settings_or_its_saved_key_say_so() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = crate::execution_environments::Store::default();
+        store.register_account("claude");
+        let billed = || is_billed_by_api_key(&store.accounts[0]);
+        let own = home.path().join(".claude");
+        fs::create_dir_all(&own).unwrap();
+        assert!(!billed(), "nothing is known");
+        fs::write(
+            home.path().join(".claude.json"),
+            r#"{"primaryApiKey":"fixture"}"#,
+        )
+        .unwrap();
+        assert!(billed());
+        let plan = r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#;
+        fs::write(own.join(".credentials.json"), plan).unwrap();
+        assert!(!billed(), "a plan is used first");
+        for (settings, expected) in [
+            (r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#, true),
+            (r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}"#, false),
+            (r#"{"apiKeyHelper":"print-key"}"#, true),
+            (r#"{"env":{"ANTHROPIC_API_KEY":"fixture"}}"#, true),
+            ("{", false),
+        ] {
+            fs::write(own.join("settings.json"), settings).unwrap();
+            assert_eq!(billed(), expected, "{settings}");
+        }
+
+        // What this computer's environment hands to Claude Code.
+        let with = |set: &[(&str, &str)]| {
+            claude_is_billed_by_use(None, &own, |key| {
+                let found = set.iter().find(|(name, _)| *name == key);
+                found.map(|(_, value)| value.to_string())
+            })
+        };
+        assert!(with(&[("CLAUDE_CODE_USE_VERTEX", "1")]));
+        assert!(!with(&[("CLAUDE_CODE_USE_VERTEX", "0")]));
+        let key = [("ANTHROPIC_API_KEY", "fixture-0123456789-0123456789")];
+        assert!(!with(&key), "Claude Code asks before it leaves the plan");
+        let let_in = r#"{"customApiKeyResponses":{"approved":["123456789-0123456789"]}}"#;
+        fs::write(home.path().join(".claude.json"), let_in).unwrap();
+        assert!(with(&key));
+        assert!(!with(&[]));
+        fs::write(home.path().join(".claude.json"), "{}").unwrap();
+        assert!(!with(&key));
+        fs::remove_file(own.join(".credentials.json")).unwrap();
+        assert!(with(&key), "there is nothing else to sign in with");
+    }
+
+    #[test]
+    fn claude_projects_are_private_even_after_a_legacy_share() {
+        let home = tempfile::tempdir().unwrap();
+        let source = home.path().join(".claude");
+        let shared = source.join("projects");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(source.join("CLAUDE.md"), "settings").unwrap();
+        let (_, old) = managed_home(home.path(), "claude", "old", true)
+            .unwrap()
+            .unwrap();
+        link_shared(&shared.canonicalize().unwrap(), &old.join("projects")).unwrap();
+        // Windows can fall back to an independent directory copy. Existing
+        // local files must survive, while neither home may see later writes.
+        fs::write(shared.join("original"), "default").unwrap();
+        let first = prepare_at(home.path(), "claude", "old").unwrap();
+        let second = prepare_at(home.path(), "claude", "new").unwrap();
+        assert!(!first.join("projects/original").exists());
+        assert!(!second.join("projects/original").exists());
+        assert_eq!(
+            fs::read_to_string(first.join("CLAUDE.md")).unwrap(),
+            "settings"
+        );
+        fs::write(first.join("projects/own"), "private").unwrap();
+        prepare_at(home.path(), "claude", "old").unwrap();
+        assert!(first.join("projects/own").is_file());
+        assert!(!shared.join("own").exists());
+        assert!(!second.join("projects/own").exists());
+        assert_eq!(
+            fs::read_to_string(shared.join("original")).unwrap(),
+            "default"
+        );
     }
 
     #[test]
@@ -1096,6 +1982,39 @@ mod tests {
         );
         env.insert("PATH".into(), "bin".into());
         assert_eq!(copilot_executable(&env, &[], root.path()), None);
+    }
+
+    #[test]
+    fn a_copilot_token_is_replaced_only_on_request() {
+        #[derive(Default)]
+        struct Tokens(std::cell::RefCell<HashMap<String, String>>);
+        impl SecretStore for Tokens {
+            fn put(&self, name: &str, secret: &str) -> Result<(), String> {
+                self.0.borrow_mut().insert(name.into(), secret.into());
+                Ok(())
+            }
+            fn get(&self, name: &str) -> Result<Option<String>, String> {
+                Ok(self.0.borrow().get(name).cloned())
+            }
+            fn delete(&self, _: &str) -> Result<(), String> {
+                unreachable!("a save removes no token")
+            }
+        }
+        let tokens = Tokens::default();
+        keep_copilot_token(&tokens, "gh-2", "first", false).unwrap();
+        let refused = keep_copilot_token(&tokens, "gh-2", "second", false).unwrap_err();
+        assert!(!refused.to_string().contains("second"));
+        assert_eq!(tokens.0.borrow()["gh-2"], "first");
+        keep_copilot_token(&tokens, "gh-2", "second", true).unwrap();
+        assert_eq!(tokens.0.borrow()["gh-2"], "second");
+    }
+
+    /// Wherever gwt can keep the token, a second account can be added.
+    #[test]
+    fn copilot_accounts_need_a_credential_store_and_no_certain_system() {
+        let refusal = pool_login_tool_refusal("gh");
+        let has_store = cfg!(any(target_os = "macos", windows));
+        assert_eq!(refusal.is_none(), has_store, "{refusal:?}");
     }
 
     #[test]

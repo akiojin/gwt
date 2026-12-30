@@ -14,17 +14,16 @@ SCRIPT = Path(__file__).with_name("ci_sync_relation.py")
 
 
 class WorkflowPolicyTests(unittest.TestCase):
-    def test_paired_measurement_is_outside_pull_request_cancellation(self):
+    def test_python_runner_reports_e5_failures_and_runs_the_ci_script_tests(self):
         workflow = (SCRIPT.parent.parent / ".github/workflows/test.yml").read_text(encoding="utf-8")
         header, jobs = workflow.split("\njobs:", 1)
         self.assertIn("github.run_id", header,
                       "workflow-wide cancellation must not kill a base-only run")
-        self.assertNotIn("test-windows-verify-timings", jobs,
-                         "PR correctness gates must not wait for a schedule benchmark")
-        self.assertNotIn("verify_timings", jobs,
-                         "the nightly measurement needs no PR path classifier")
         runner = jobs.split("\n  test-python-runner:", 1)[1].split("\n  test-index-e2e:", 1)[0]
         self.assertIn("Run ignored e2e tests with real e5 model", runner)
+        self.assertIn("steps.real-model.outcome == 'failure'", runner.split("e5_failed:", 1)[1].splitlines()[0],
+                      "a failure of the tests themselves has to be reported too")
+        self.assertIn("id: real-model", runner)
         signal = jobs.split("\n  test-index-e2e:", 1)[1].split("\n  test-windows-core-build:", 1)[0]
         self.assertIn("needs.test-python-runner.outputs.e5_failed == 'true'", signal)
         self.assertNotIn("pip install", signal)

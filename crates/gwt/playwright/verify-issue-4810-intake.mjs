@@ -155,7 +155,7 @@ try {
   await mkdir(preferences, { recursive: true });
   await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, launch_auto: false,
-    max_active_agents: 1, allowed_labels: [], priority_order: [481003], terminal_queue_auto_refill: false, auto_apply_updates: false,
+    max_active_agents: 1, priority_order: [481003], auto_apply_updates: false,
     terminal_queues: { [hostname().trim().toLowerCase().replace(/(?:\.local)+$/, "") || "unknown-host"]: { entries: [{ number: 481003, queued_at: issues[2].updatedAt, queued_by: "fixture" }] } } }));
   const seededQueue = await envelope("issue.monitor.queue.list");
   if (!seededQueue.entries?.some(entry => entry.number === 481003)) throw new Error(`Trusted fixture missing from this terminal queue: ${JSON.stringify(seededQueue)}`);
@@ -199,9 +199,8 @@ try {
   const testEnv = { ...env, HOME: process.env.HOME || homedir(), USERPROFILE: process.env.USERPROFILE || homedir(), NODE_PATH: join(deps, "node_modules"),
     GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: home, GWT_PLAYWRIGHT_PROJECT_ROOT: project, GWT_PLAYWRIGHT_FEEDBACK_INTAKE: "1" };
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
-  const args = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-feedback-live.spec.ts",
+  const args = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "scheduler-feedback-live.spec.ts",
     "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...process.argv.slice(2)];
-  if (!args.includes("--headed")) args.push("--headed");
   await finish(start(process.execPath, args, testEnv, root, "", true), 600_000);
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { try { await cleanup(); } catch (error) { console.error(error); process.exitCode = 1; } }

@@ -21,12 +21,12 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command as TokioCommand;
 
+use super::command::{next_spawn_id, push_end, push_start};
 use super::hub::ProcessConsoleHub;
 use super::kind::ProcessKind;
 use super::line::{ProcessLine, ProcessStream};
@@ -74,8 +74,6 @@ impl std::error::Error for ProcessDeadlineExpired {}
 thread_local! {
     static TEST_POST_REAP_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-
-static SPAWN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(test, feature = "test-support"))]
 type SpawnReadyHook = (ReadyBudget, Box<dyn FnOnce() + Send>);
@@ -149,6 +147,8 @@ pub struct SpawnOptions {
     pub label: String,
     /// Stable internal caller label for GitHub budget attribution.
     pub github_caller: Option<String>,
+    /// The repository a GitHub call is for, when its arguments do not say.
+    pub github_repository: Option<String>,
     /// Working directory passed to the child.
     pub current_dir: Option<PathBuf>,
     /// Extra env entries to set / override.
@@ -171,8 +171,9 @@ pub struct SpawnOptions {
 impl SpawnOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            label: label.into(),
+            label: super::redact_line(&label.into()),
             github_caller: None,
+            github_repository: None,
             current_dir: None,
             envs: Vec::new(),
             remove_env: Vec::new(),
@@ -189,6 +190,11 @@ impl SpawnOptions {
         self
     }
 
+    pub fn github_repository(mut self, repository: impl Into<String>) -> Self {
+        self.github_repository = Some(repository.into());
+        self
+    }
+
     pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.current_dir = Some(dir.into());
         self
@@ -199,25 +205,35 @@ impl SpawnOptions {
         self
     }
 
-    fn with_scoped_path(self) -> Self {
-        let names_path = |key: &OsString| {
-            if cfg!(windows) {
-                key.to_string_lossy().eq_ignore_ascii_case("PATH")
-            } else {
-                key.as_os_str() == "PATH"
-            }
-        };
-        if !self.inherit_env
-            || self.envs.iter().any(|(key, _)| names_path(key))
-            || self.remove_env.iter().any(names_path)
-        {
+    /// Hands the caller thread's environment overrides (SPEC #4072) to the
+    /// child, which would otherwise inherit only the process environment.
+    /// Explicit `env` / `env_remove` entries win. HOME stays with the readers
+    /// that resolve it through `gwt_home()`: a child receives it only when
+    /// the caller passes it explicitly.
+    fn with_scoped_env(mut self) -> Self {
+        if !self.inherit_env {
             return self;
         }
-        match crate::env::override_for("PATH") {
-            Some(Some(path)) => self.env("PATH", path),
-            Some(None) => self.env_remove("PATH"),
-            None => self,
+        let same_name = |left: &std::ffi::OsStr, right: &str| {
+            if cfg!(windows) {
+                left.to_string_lossy().eq_ignore_ascii_case(right)
+            } else {
+                left == right
+            }
+        };
+        for (key, value) in crate::env::overrides().iter() {
+            if same_name(std::ffi::OsStr::new("HOME"), key)
+                || self.envs.iter().any(|(named, _)| same_name(named, key))
+                || self.remove_env.iter().any(|named| same_name(named, key))
+            {
+                continue;
+            }
+            self = match value {
+                Some(value) => self.env(key, value),
+                None => self.env_remove(key),
+            };
         }
+        self
     }
 
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
@@ -291,7 +307,7 @@ pub fn spawn_logged_blocking(
         kind,
         program,
         &args,
-        options.with_scoped_path(),
+        options.with_scoped_env(),
     ))
 }
 
@@ -313,7 +329,7 @@ pub fn capture_gh_blocking(
         ProcessKind::Gh,
         program,
         &args,
-        options.forward_output(false),
+        options.forward_output(false).with_scoped_env(),
         crate::operation_deadline::current(),
         false,
     ))
@@ -335,7 +351,7 @@ pub fn spawn_logged_blocking_with_deadline(
         kind,
         program,
         &args,
-        options.with_scoped_path(),
+        options.with_scoped_env(),
         deadline,
     ))
 }
@@ -357,8 +373,8 @@ fn block_on_spawn(
     let deadline = crate::operation_deadline::current();
     let span = tracing::Span::current();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
-    #[cfg(any(test, feature = "test-support"))]
-    let home = crate::test_support::gwt_home_override();
+    let env_overrides = crate::env::overrides();
+    let console_scope = super::ProcessConsoleScope::current();
     #[cfg(any(test, feature = "test-support"))]
     let mut ready = TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
@@ -371,8 +387,8 @@ fn block_on_spawn(
                     let _span = span.enter();
                     let _deadline =
                         deadline.map(crate::operation_deadline::ScopedOperationDeadline::enter);
-                    #[cfg(any(test, feature = "test-support"))]
-                    let _home = home.as_ref().map(crate::test_support::ScopedGwtHome::set);
+                    let _env_overrides = env_overrides.install();
+                    let _console_scope = super::ProcessConsoleScope::enter(console_scope);
                     #[cfg(any(test, feature = "test-support"))]
                     TEST_SPAWN_READY.with(|slot| *slot.borrow_mut() = ready.take());
                     #[cfg(test)]
@@ -428,12 +444,52 @@ pub async fn spawn_logged_with_deadline(
     spawn_logged_inner(hub, kind, program, args, options, Some(deadline), true).await
 }
 
+/// Give `gh` the token of the account this process writes with, when that is
+/// not the person's (github-identity-separation FR-010, FR-013).
+async fn use_github_identity(
+    options: &mut SpawnOptions,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    let Some(identity) = crate::github_identity::current() else {
+        return Ok(());
+    };
+    let mut call = crate::github_identity::GitHubCall::new(&gh_arg_strings(args));
+    if let Some(repository) = &options.github_repository {
+        call.repository = Some(repository.clone());
+    }
+    if call.reads_as_owner {
+        return Ok(());
+    }
+    // Getting a token can ask the credential store and GitHub.
+    let asked = tokio::task::spawn_blocking(move || identity.credential(&call));
+    let answer = match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), asked)
+            .await
+            .map_err(|_| deadline_error(ProcessDeadlineExpired::default()))?,
+        None => asked.await,
+    }
+    .map_err(std::io::Error::other)?
+    .map_err(std::io::Error::other)?;
+    if let Some(credential) = answer {
+        let [first, rest @ ..] = crate::github_identity::TOKEN_VARIABLES;
+        options.envs.retain(|(name, _)| {
+            !crate::github_identity::TOKEN_VARIABLES
+                .iter()
+                .any(|own| name == own)
+        });
+        options.envs.push((first.into(), credential.token.into()));
+        options.remove_env.extend(rest.map(OsString::from));
+    }
+    Ok(())
+}
+
 async fn spawn_logged_inner(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
     program: impl Into<OsString>,
     args: &[impl AsRef<std::ffi::OsStr>],
-    options: SpawnOptions,
+    mut options: SpawnOptions,
     deadline: Option<Instant>,
     manage_gh_quota: bool,
 ) -> std::io::Result<SpawnOutput> {
@@ -471,6 +527,9 @@ async fn spawn_logged_inner(
             return Err(std::io::Error::other(detail));
         }
     }
+    if matches!(kind, ProcessKind::Gh) {
+        use_github_identity(&mut options, args, deadline).await?;
+    }
     // Issue #3604 AC-3: an exhausted GitHub budget refuses the call here, so a
     // rate-limited window stops producing spawns, log noise, and generic
     // "network error" reports until its measured reset passes. Issue #3928
@@ -504,10 +563,10 @@ async fn spawn_logged_inner(
             Some(caller) => crate::github_budget::spawn_source_for_caller(args, caller),
             None => crate::github_budget::spawn_source(args),
         };
-        ledger.record_spawn_from(crate::github_quota::classify_gh_args(args), &source, now);
+        ledger.record_gh_spawn(args, &source, now);
     }
     let program = program.into();
-    let spawn_id = SPAWN_ID.fetch_add(1, Ordering::Relaxed);
+    let spawn_id = next_spawn_id();
     let started_at = Instant::now();
     if matches!(kind, ProcessKind::Git) {
         // Issue #3629 AC-7: feed the per-thread git spawn counter so "must
@@ -522,7 +581,7 @@ async fn spawn_logged_inner(
     // `spawn_id` marker. The synthetic line uses the kind's hub so a
     // gh / docker / runner spawn lands under the right tab.
     if options.forward_output {
-        push_command_banner_to_hub(
+        push_start(
             hub,
             kind,
             spawn_id,
@@ -638,6 +697,7 @@ async fn spawn_logged_inner(
     let deadline = match ready_hook {
         Some((ReadyBudget::Shared(budget), ready)) => {
             ready();
+            // test-hygiene: allow-wall-clock-deadline test seam: the shared budget starts at observed readiness so fixture startup is never charged to it
             Some(Instant::now() + budget)
         }
         Some((ReadyBudget::StopAtReadiness { cleanup }, ready)) => {
@@ -718,7 +778,7 @@ async fn spawn_logged_inner(
         }
         let duration_ms = started_at.elapsed().as_millis() as u64;
         if options.forward_output {
-            push_command_summary_to_hub(hub, kind, spawn_id, &options.label, None, duration_ms);
+            push_end(hub, kind, spawn_id, &options.label, None, duration_ms);
         }
         trace_process_end(
             kind,
@@ -779,7 +839,7 @@ async fn spawn_logged_inner(
     let exit_code = status.code();
 
     if options.forward_output {
-        push_command_summary_to_hub(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
+        push_end(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
     }
     trace_process_end(
         kind,
@@ -861,6 +921,7 @@ async fn reconcile_github_quota(
     use crate::github_quota::{self, GitHubQuota};
 
     let quota = github_quota::classify_gh_args(args);
+    settle_sign_in(options, quota, success, &stderr);
     if quota == GitHubQuota::Free {
         return stderr;
     }
@@ -886,6 +947,31 @@ async fn reconcile_github_quota(
     let annotated = github_quota::annotate_rate_limited_stderr(&block, &stderr, now);
     github_quota::global().record_exhaustion(block);
     annotated
+}
+
+/// Remember what this call showed about the person's own sign-in. A call with
+/// another token, a GitHub App's or the environment's, shows nothing.
+fn settle_sign_in(
+    options: &SpawnOptions,
+    quota: crate::github_quota::GitHubQuota,
+    success: bool,
+    stderr: &str,
+) {
+    use crate::{github_budget::BudgetLedger, github_identity::TOKEN_VARIABLES, github_sign_in};
+
+    let given = options
+        .envs
+        .iter()
+        .any(|(name, _)| TOKEN_VARIABLES.iter().any(|own| name == own));
+    if given || github_sign_in::environment_has_token() {
+        return;
+    }
+    if !success {
+        github_sign_in::refused(&BudgetLedger::global(), stderr);
+    } else if quota != crate::github_quota::GitHubQuota::Free {
+        // `gh` answers some calls without asking GitHub.
+        github_sign_in::accepted(&BudgetLedger::global());
+    }
 }
 
 async fn probe_rate_limit(
@@ -1011,45 +1097,6 @@ fn trace_cleanup_grace_exceeded(spawn_id: u64, forward_output: bool) {
     }
 }
 
-fn push_command_banner_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    current_dir: Option<&std::path::Path>,
-) {
-    let banner = match current_dir {
-        Some(dir) => format!("$ {label} (cwd={})", dir.display()),
-        None => format!("$ {label}"),
-    };
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        banner,
-    ));
-}
-
-fn push_command_summary_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-) {
-    if kind == ProcessKind::Git {
-        crate::process::notify_git_command_finished(label, duration_ms);
-    }
-    let exit = exit_code.map_or_else(|| "?".to_string(), |code| code.to_string());
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        format!("→ exit={exit} ({duration_ms}ms)"),
-    ));
-}
-
 fn finish_failed_launch(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
@@ -1067,7 +1114,7 @@ fn finish_failed_launch(
             ProcessStream::Stderr,
             redact::redact_line(&format!("process launch failed: {error}")),
         ));
-        push_command_summary_to_hub(hub, kind, spawn_id, label, None, duration_ms);
+        push_end(hub, kind, spawn_id, label, None, duration_ms);
         tracing::info!(
             target: SUMMARY_TARGET,
             kind = kind.as_str(),
@@ -1552,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn git_completion_observer_covers_both_summary_paths_only_for_git() {
+    fn git_completion_observer_hears_only_of_git() {
         thread_local! {
             static OBSERVED: std::cell::RefCell<Vec<(String, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -1562,30 +1609,10 @@ mod tests {
         crate::process::set_git_command_observer(observe);
         std::thread::spawn(|| {
             let hub = ProcessConsoleHub::new();
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Git,
-                1,
-                "git rev-parse --git-common-dir",
-                Some(0),
-                120,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Git, 2, "git status", Some(0), 340);
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Docker,
-                3,
-                "docker ps",
-                Some(0),
-                500,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Docker, 4, "docker ps", Some(0), 500);
+            push_end(&hub, ProcessKind::Git, 1, "git status", Some(0), 340);
+            push_end(&hub, ProcessKind::Docker, 2, "docker ps", Some(0), 500);
             OBSERVED.with(|observed| {
-                assert_eq!(
-                    *observed.borrow(),
-                    vec![
-                        ("git rev-parse --git-common-dir".to_string(), 120),
-                        ("git status".to_string(), 340)
-                    ]
-                )
+                assert_eq!(*observed.borrow(), vec![("git status".to_string(), 340)])
             });
         })
         .join()
@@ -1594,6 +1621,8 @@ mod tests {
 
     use std::ffi::OsString;
     use std::io::Write;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1709,6 +1738,42 @@ mod tests {
         fn make_writer(&'writer self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// Every place a command is shown in: the log and the Console.
+    #[test]
+    fn a_command_is_shown_without_the_secrets_in_it() {
+        let secret = "not-a-real-one";
+        let url = format!("https://name:{secret}@host.invalid/owner/repo.git");
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(trace.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // `check-ref-format` reads no repository and contacts nobody.
+            let args = ["check-ref-format", url.as_str()];
+            crate::process::run_git_logged(&args, None).unwrap();
+            crate::process::run_git_logged_with_stdin(&args, None, b"").unwrap();
+            spawn_logged_blocking(
+                &crate::process_console::global(),
+                ProcessKind::Git,
+                "git",
+                &args,
+                SpawnOptions::new(format!("git {}", args.join(" "))),
+            )
+            .unwrap();
+        });
+        let mut shown = trace.contents();
+        // Another test's subscriber can switch single events off, so the number
+        // of them is not fixed; none may show the secret.
+        assert!(shown.contains("check-ref-format"), "{shown}");
+        for line in crate::process_console::global().snapshot_kind(ProcessKind::Git) {
+            shown.push_str(&line.message);
+        }
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("host.invalid/owner/repo.git"), "{shown}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2061,6 +2126,40 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_blocking_spawn_hands_the_thread_overrides_to_the_child() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let _pin =
+            crate::test_support::ScopedEnvOverride::set("GWT_SPEC_4072_CHILD_PROBE", "pinned");
+        let _hidden = crate::test_support::ScopedEnvOverride::unset("USER");
+        let _explicit =
+            crate::test_support::ScopedEnvOverride::set("GWT_SPEC_4072_EXPLICIT", "pin");
+        let output = spawn_logged_blocking(
+            &ProcessConsoleHub::new(),
+            ProcessKind::Git,
+            "/usr/bin/env",
+            &[] as &[&str],
+            SpawnOptions::new("scoped environment").env("GWT_SPEC_4072_EXPLICIT", "caller"),
+        )
+        .expect("spawn env with thread overrides");
+
+        let has = |line: &str| output.stdout.lines().any(|seen| seen == line);
+        assert!(has("GWT_SPEC_4072_CHILD_PROBE=pinned"), "{}", output.stdout);
+        assert!(has("GWT_SPEC_4072_EXPLICIT=caller"), "{}", output.stdout);
+        assert!(
+            !output.stdout.lines().any(|line| line.starts_with("USER=")),
+            "a hidden variable must not reach the child: {}",
+            output.stdout
+        );
+        assert!(
+            !has(&format!("HOME={}", home.path().display())),
+            "the HOME pin is not handed to a child implicitly: {}",
+            output.stdout
+        );
+    }
+
     #[tokio::test]
     async fn spawn_logged_can_capture_sensitive_stdout_without_forwarding_it() {
         let hub = ProcessConsoleHub::new();
@@ -2351,9 +2450,35 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Discriminator, not latency: a call that waits for the fixture cannot return before its 60s, and the bound sits 30s from either outcome.
             started.elapsed() < FINITE_SLEEP_TERMINATION_BOUND,
             "finite sleep outlived the scoped deadline: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// github-api-budget FR-012: `gh` refusing the person's sign-in is
+    /// remembered; refusing another token says nothing about the person.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gh_refusing_the_persons_sign_in_is_remembered() {
+        use crate::github_sign_in::{problem, SignInProblem};
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let _no_token = crate::github_identity::TOKEN_VARIABLES
+            .map(crate::test_support::ScopedEnvOverride::unset);
+        let refused = |options: SpawnOptions| async {
+            let args = ["-c", "echo 'HTTP 401: Bad credentials' >&2; exit 1"];
+            let hub = ProcessConsoleHub::new();
+            let output = spawn_logged(&hub, ProcessKind::Gh, "sh", &args, options).await;
+            assert!(!output.expect("sh runs").success());
+            problem(&crate::github_budget::BudgetLedger::global())
+        };
+        let app = SpawnOptions::new("test app token").env("GH_TOKEN", "ghs_app");
+        assert_eq!(refused(app).await, None);
+        assert_eq!(
+            refused(SpawnOptions::new("test sign-in")).await,
+            Some(SignInProblem::SignedOut)
         );
     }
 
@@ -2668,7 +2793,9 @@ mod tests {
     /// Observe fixture readiness before starting the deadline under test.
     /// The outer guard diagnoses a hung fixture, not a slow process startup.
     fn wait_for_pid_file(path: &std::path::Path) -> u32 {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a fixture that never records its pid; the observed pid file decides.
         let deadline = Instant::now() + crate::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a fixture that never records its pid; the observed pid file decides.
         while std::time::Instant::now() < deadline {
             if let Some(pid) = std::fs::read_to_string(path)
                 .ok()
@@ -2686,8 +2813,10 @@ mod tests {
 
     #[cfg(windows)]
     fn wait_for_process_exit_windows(pid: u32) {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         let deadline = Instant::now() + crate::deadline_budget::HANG_GUARD;
         let filter = format!("PID eq {pid}");
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         while std::time::Instant::now() < deadline {
             let output = crate::process::hidden_command("tasklist")
                 .args(["/FI", filter.as_str(), "/NH"])
@@ -2725,6 +2854,7 @@ mod tests {
     fn wait_for_process_exit(pid: u32) {
         // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         let deadline = std::time::Instant::now() + crate::deadline_budget::HANG_GUARD;
+        // test-hygiene: allow-wall-clock-deadline Hang guard for a process that never exits; the observed exit decides.
         while std::time::Instant::now() < deadline {
             let status = crate::process::hidden_command("kill")
                 .args(["-0", &pid.to_string()])

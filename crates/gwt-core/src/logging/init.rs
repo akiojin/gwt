@@ -102,11 +102,20 @@ fn filter_with_scope_spans(
     directive: &str,
 ) -> Result<EnvFilter, tracing_subscriber::filter::ParseError> {
     EnvFilter::try_new(directive).map(|filter| {
-        filter.add_directive(
-            "gwt_log_scope=trace"
-                .parse()
-                .expect("static scope directive"),
-        )
+        filter
+            .add_directive(
+                "gwt_log_scope=trace"
+                    .parse()
+                    .expect("static scope directive"),
+            )
+            // Developer Mode decides by its own setting what it creates, so a
+            // log level must not drop part of it unseen (SPEC developer-mode
+            // FR-015). Debug keeps the records off the UI forwarder.
+            .add_directive(
+                format!("{}=debug", super::DEVELOPER_LOG_TARGET)
+                    .parse()
+                    .expect("static developer directive"),
+            )
     })
 }
 
@@ -165,6 +174,7 @@ pub fn init(config: LoggingConfig) -> Result<LoggingHandles, String> {
     // observes the line events for live forwarding hooks.
     let router =
         super::ProjectLogRouter::new(non_blocking, config.retention_days, config.log_dir.clone());
+    writer::observe_losses(&router);
     let fmt = fmt_layer::build_routed(router.clone()).with_filter(FilterFn::new(|metadata| {
         !metadata.target().starts_with("gwt.process.line")
     }));
@@ -192,6 +202,7 @@ pub fn init(config: LoggingConfig) -> Result<LoggingHandles, String> {
         .with(ui)
         .try_init()
         .map_err(|e| format!("subscriber init failed: {e}"))?;
+    super::panic_record::install(config.log_dir.clone());
 
     if let Some(err) = invalid_directive_error {
         tracing::warn!(

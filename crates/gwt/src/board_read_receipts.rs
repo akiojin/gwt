@@ -209,9 +209,6 @@ fn observation_entries(
 }
 
 fn local_history_is_current(repo: &Path, expected_total: Option<usize>) -> io::Result<()> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Ok(());
-    }
     #[derive(Deserialize)]
     struct Manifest {
         segments: Vec<Segment>,
@@ -279,7 +276,7 @@ fn unread_entries(
 
 pub(crate) fn registered_pm(repo: &Path, session: &str) -> bool {
     crate::pm_registry::session_is_registered_pm(
-        &project_store(repo).join("project-state/pm.json"),
+        &project_store(repo).join("project-state/agents.json"),
         session,
     )
 }
@@ -307,9 +304,6 @@ fn unread_cursor_path(repo: &Path, session: &str) -> PathBuf {
 /// Capture a position represented by the manifest before starting a complete
 /// read. Uncommitted or later appends remain after this position.
 pub fn complete_read_cursor(repo: &Path) -> Option<PromptBoardCursor> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return None;
-    }
     #[derive(Deserialize)]
     struct Manifest {
         active_segment: String,
@@ -370,11 +364,6 @@ fn read_cursor(path: &Path) -> io::Result<PromptBoardCursor> {
 }
 
 pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Result<String> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let path = unread_cursor_path(repo, session);
     let _lock = lock_cursor(&path)?;
     let cursor = read_cursor(&path)?;
@@ -402,11 +391,6 @@ pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Resul
 }
 
 fn bounded_pm_unread(repo: &Path, session: &str) -> io::Result<(Vec<BoardEntry>, bool)> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let scope = crate::board_audience::current_session_board_scope(repo, Some(session))
         .map_err(io::Error::other)?;
     let cursor = read_cursor(&unread_cursor_path(repo, session))?;
@@ -610,7 +594,7 @@ mod tests {
 
     fn register_pm(repo: &Path, session: &str) {
         crate::pm_registry::save_pm_prefs(
-            &project_store(repo).join("project-state/pm.json"),
+            &project_store(repo).join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.into(),
@@ -921,6 +905,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"{corrupt");
         fs::remove_file(path).unwrap();
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            // test-hygiene: allow-wall-clock-deadline Input value, not a wait: a deadline that has already expired.
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         );
         assert!(pm_prompt_context(tmp.path(), "pm-session")
@@ -1035,8 +1020,11 @@ mod tests {
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + std::time::Duration::from_millis(100);
         let parent = std::thread::spawn(move || {
+            // The contract is a return at the deadline, so real time must pass.
+            // Start it here, next to the call, so thread startup cannot spend it.
+            // test-hygiene: allow-wall-clock-deadline The parent must return when this real deadline passes while the decoder is blocked.
+            let deadline = Instant::now() + std::time::Duration::from_secs(1);
             let result = bounded_pm_prompt_context_with(deadline, move || {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
@@ -1044,10 +1032,11 @@ mod tests {
             });
             result_tx.send(result).unwrap();
         });
-        entered_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        let early_result = result_rx.recv_timeout(std::time::Duration::from_secs(5));
+        gwt_core::test_support::recv_event(&entered_rx, "the decoder entering");
+        // The decoder stays blocked until the release below, so a parent that
+        // joins it never reports.
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the parent's report decides the verdict.
+        let early_result = result_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         // Always release/join before asserting so a RED run leaves no worker behind.
         release_tx.send(()).unwrap();
         parent.join().unwrap();
@@ -1060,7 +1049,8 @@ mod tests {
 
     #[test]
     fn issue_3713_pm_prompt_child_inherits_deadline_and_preserves_completed_results() {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        // test-hygiene: allow-wall-clock-deadline Input value the completed results must not reach; no verdict waits on it.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         assert_eq!(
             bounded_pm_prompt_context_with(deadline, move || {
                 assert_eq!(gwt_core::operation_deadline::current(), Some(deadline));

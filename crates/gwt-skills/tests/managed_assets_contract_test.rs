@@ -276,6 +276,65 @@ fn bundled_skill_entrypoints_are_short_routers_with_delivered_references() {
     }
 }
 
+/// design-phase-agent AC-019 / AC-021: every playbook says when to use the
+/// technique, its form, the mistakes and the proof, and each of its examples
+/// in gwt exists.
+#[test]
+fn technique_playbooks_are_complete_and_their_examples_exist() {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let references = workspace_root.join(".claude/skills/gwt-techniques/references");
+    let playbooks = fs::read_dir(&references)
+        .expect("playbooks")
+        .map(|entry| entry.expect("playbook").path())
+        .filter(|path| !path.ends_with("choosing.md") && !path.ends_with("router-audit.md"))
+        .collect::<Vec<_>>();
+    assert_eq!(playbooks.len(), 7);
+    for path in playbooks {
+        let text = fs::read_to_string(&path).expect("playbook text");
+        let headings = text
+            .lines()
+            .filter(|line| line.starts_with("## "))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headings,
+            [
+                "## Use it when",
+                "## Leave it out when",
+                "## Smallest correct form",
+                "## Examples",
+                "## Common mistakes",
+                "## How a test shows it"
+            ],
+            "{}",
+            path.display()
+        );
+        for stack in ["- Rust, in gwt: ", "- JavaScript, in gwt: "] {
+            let examples = text
+                .lines()
+                .filter(|line| line.starts_with(stack))
+                .collect::<Vec<_>>();
+            assert!(!examples.is_empty(), "{}: {stack}", path.display());
+            for example in examples {
+                // `path` (`text in it`), one or more in a line.
+                let quoted = example.split('`').skip(1).step_by(2).collect::<Vec<_>>();
+                assert!(quoted.len() >= 2 && quoted.len() % 2 == 0, "{example}");
+                for pair in quoted.chunks(2) {
+                    let source = fs::read_to_string(workspace_root.join(pair[0]))
+                        .unwrap_or_else(|error| panic!("{example}: {error}"));
+                    assert!(source.contains(pair[1]), "{} has no `{}`", pair[0], pair[1]);
+                }
+            }
+        }
+        for stack in ["- Unity: ", "- Python: "] {
+            assert!(
+                text.lines().any(|line| line.starts_with(stack)),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
 #[test]
 fn repository_local_release_remains_a_codex_only_router() {
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -481,6 +481,51 @@ fn t149_normalize_fetch_refspec_is_idempotent_when_already_wildcard() {
 }
 
 #[test]
+fn normalize_fetch_refspec_keeps_several_configured_refspecs() {
+    const WILDCARD: &str = "+refs/heads/*:refs/remotes/origin/*";
+    const PULLS: &str = "+refs/pull/*/head:refs/remotes/origin/pr/*";
+    const NOTES: &str = "+refs/notes/*:refs/notes/*";
+    let upstream = tempfile::tempdir().unwrap();
+    init_normal_repo(upstream.path());
+    commit_initial(upstream.path());
+
+    for (configured, expected) in [
+        (vec![WILDCARD, PULLS], vec![WILDCARD, PULLS]),
+        (vec![NOTES, PULLS], vec![NOTES, PULLS, WILDCARD]),
+    ] {
+        let local = tempfile::tempdir().unwrap();
+        init_normal_repo(local.path());
+        commit_initial(local.path());
+        add_remote(
+            local.path(),
+            "origin",
+            upstream.path().to_str().expect("upstream path"),
+        );
+        set_remote_fetch_refspec(local.path(), "origin", configured[0]);
+        let added = gwt_core::process::hidden_command("git")
+            .args(["config", "--add", "remote.origin.fetch", configured[1]])
+            .current_dir(local.path())
+            .status()
+            .expect("git config --add");
+        assert!(added.success());
+
+        // A rollback restores one value, so it must not be handed one of many.
+        assert_eq!(normalize_fetch_refspec(local.path()).unwrap(), None);
+        let output = gwt_core::process::hidden_command("git")
+            .args(["config", "--get-all", "remote.origin.fetch"])
+            .current_dir(local.path())
+            .output()
+            .expect("git config --get-all");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn t150_normalize_fetch_refspec_preserves_other_remotes() {
     // RED: only the `origin` remote should be touched; user-managed remotes
     // such as `upstream` must keep whatever refspec the user configured.

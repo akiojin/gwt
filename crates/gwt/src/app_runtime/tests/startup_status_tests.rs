@@ -57,8 +57,8 @@ fn policy_owner_fixture(
     init_repo_with_initial_commit(&project);
     seed_owner_fixture_roster(&project, 8);
     configure_owner_fixture_tools(&project, &[provider.command()]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             prefs.enabled = true;
             prefs.autonomous_mode = true;
@@ -84,7 +84,52 @@ fn policy_owner_hook(
     status: &str,
 ) {
     let session = pane.session.as_ref().unwrap();
-    let mut event = runtime_hook_state_for_event(status, source, &session.id);
+    let event = runtime_hook_state_for_event(status, source, &session.id);
+    policy_owner_event(owner, pane, event);
+}
+
+/// The report Claude Code sends when an error ended a turn.
+#[cfg(unix)]
+fn policy_owner_turn_failure(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    cause: &str,
+    said: &str,
+) -> gwt::project_runtime::test_support::OwnerRuntimeProbe {
+    policy_owner_tell(owner, pane, &policy_owner_failure_event(pane, cause, said));
+    owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap()
+}
+
+#[cfg(unix)]
+fn policy_owner_failure_event(
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    cause: &str,
+    said: &str,
+) -> gwt::RuntimeHookEvent {
+    let session = pane.session.as_ref().unwrap();
+    let mut event = runtime_hook_state_for_event("running", "StopFailure", &session.id);
+    event.kind = gwt::RuntimeHookEventKind::Forward;
+    event.status = None;
+    event.turn_failure = Some(Box::new(gwt::daemon_runtime::HookTurnFailure {
+        cause: cause.into(),
+        said: Some(said.into()),
+    }));
+    policy_owner_event_now(pane, event)
+}
+
+fn policy_owner_event(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    event: gwt::RuntimeHookEvent,
+) {
+    policy_owner_tell(owner, pane, &policy_owner_event_now(pane, event));
+}
+
+fn policy_owner_event_now(
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    mut event: gwt::RuntimeHookEvent,
+) -> gwt::RuntimeHookEvent {
+    let session = pane.session.as_ref().unwrap();
     event.project_root = session
         .project_state_root
         .as_ref()
@@ -92,9 +137,17 @@ fn policy_owner_hook(
     event.branch = Some(session.branch.clone());
     event.agent_session_id = None;
     event.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    event
+}
+
+fn policy_owner_tell(
+    owner: &gwt::project_runtime::test_support::ProjectOwnerHarness,
+    pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
+    event: &gwt::RuntimeHookEvent,
+) {
     owner_fixture_block_on(async {
         assert_eq!(
-            pane.runtime_hook(&event).await.unwrap(),
+            pane.runtime_hook(event).await.unwrap(),
             reqwest::StatusCode::NO_CONTENT,
         );
         owner
@@ -231,6 +284,15 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     let screen = "■ Selected model is at capacity. Please try again later.\n› ";
     let current = policy_owner_screen(&owner, &pane, screen);
     let due = current.capacity_resume.unwrap().due.unwrap();
+    // decision-queue FR-019: the window says that nobody has to answer.
+    let goes_on = || {
+        let probe = owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap();
+        assert_eq!(probe.status, WindowProcessStatus::Waiting);
+        let detail = probe.detail.unwrap();
+        assert!(detail.contains("Selected model is at capacity"), "{detail}");
+        detail.ends_with(gwt::pm_hold::GOES_ON_BY_ITSELF)
+    };
+    assert!(goes_on());
     policy_owner_hook(&owner, &pane, "Stop", "waiting");
     assert_eq!(
         owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation))
@@ -266,6 +328,7 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     policy_owner_screen(&owner, &pane, "Working again\n› ");
     policy_owner_hook(&owner, &pane, "PreToolUse", "running");
     policy_owner_screen(&owner, &pane, screen);
+    assert!(!goes_on(), "it failed once more");
     owner_fixture_block_on(owner.tick_runtime_policy(due + Duration::from_secs(120))).unwrap();
     let retried = owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation))
         .unwrap()
@@ -277,6 +340,110 @@ fn codex_capacity_resume_submits_once_after_a_quiet_minute() {
     );
     pane.pty.write_input(b"GWT_INPUT_BARRIER\r").unwrap();
     assert!(!capacity_output_through(&mut output, "GWT_INPUT_BARRIER").contains("[gwt]"));
+    super::pane_control_tests::control_close(&owner, &pane);
+}
+
+/// skill-system-and-hooks FR-237: Claude Code names what ended the turn. What
+/// passes by itself is tried once more for each failure; the rest waits.
+#[cfg(unix)]
+#[test]
+fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
+    use gwt::pm_hold::GOES_ON_BY_ITSELF;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (owner, pane) = policy_owner_fixture(
+        temp.path(),
+        gwt_agent::AgentId::ClaudeCode,
+        "stty -echo; while IFS= read -r line; do printf 'GWT_INPUT:%s\\n' \"$line\"; done",
+    );
+    let mut output = owner.subscribe();
+    let overloaded = "API Error: 529 Overloaded. This is a server-side issue.";
+    let probe = || owner_fixture_block_on(owner.probe(&pane.id, pane.incarnation)).unwrap();
+    // What the PM hears of the last status.
+    let mut statuses = owner.subscribe();
+    let mut told = || {
+        let mut last = None;
+        while let Ok(event) = statuses.try_recv() {
+            if let gwt::project_runtime::events::OwnerEvent::Status { stopped_by, .. } = event {
+                last = Some(stopped_by);
+            }
+        }
+        last.expect("a status was published")
+    };
+
+    // A person has to act on this one, and gwt says which.
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    let billing = policy_owner_turn_failure(&owner, &pane, "billing_error", "Payment required");
+    assert_eq!(billing.status, WindowProcessStatus::Waiting);
+    let error = billing.policy.api_error.unwrap();
+    assert!(!error.transient && error.summary == "Payment required");
+    assert!(billing.capacity_resume.unwrap().due.is_none());
+    assert!(!billing.detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+    assert_eq!(told().as_deref(), Some("Payment required"));
+
+    // The next turn ends on one that passes, already painted when it is told.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    assert_eq!(probe().status, WindowProcessStatus::Running);
+    policy_owner_screen(&owner, &pane, &format!("● {overloaded}\n› "));
+    assert!(probe().capacity_resume.unwrap().due.is_none(), "not told");
+    let failure = policy_owner_failure_event(&pane, "server_error", overloaded);
+    policy_owner_tell(&owner, &pane, &failure);
+    let failed = probe();
+    assert_eq!(failed.status, WindowProcessStatus::Waiting);
+    let due = failed.capacity_resume.unwrap().due.expect("one try is due");
+    // Its hook got no answer in time, so the same news comes once more.
+    policy_owner_tell(&owner, &pane, &failure);
+    assert_eq!(probe().capacity_resume.unwrap().due, Some(due));
+    assert_eq!(told(), None, "gwt answers it first");
+    owner_fixture_block_on(owner.tick_runtime_policy(due)).unwrap();
+    let observed = capacity_output_through(&mut output, "verification gates still apply.\r\n");
+    assert!(observed.contains("[gwt] Automated retry"), "{observed}");
+    assert!(probe().detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+    // It did not answer, so it waits for someone after all.
+    owner_fixture_block_on(owner.tick_runtime_policy(due + Duration::from_secs(61))).unwrap();
+    assert!(!probe().detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+    assert!(told().unwrap().contains("Overloaded"));
+
+    // It failed again: gwt does not go round in circles.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    policy_owner_tell(&owner, &pane, &failure);
+    assert_eq!(probe().status, WindowProcessStatus::Running, "old news");
+    let again = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    assert_eq!(again.status, WindowProcessStatus::Waiting);
+    let resume = again.capacity_resume.unwrap();
+    assert!(resume.attempted && resume.due.is_none());
+    assert!(told().unwrap().contains("Overloaded"), "now it is news");
+
+    // A turn came to its end, so the next failure is another one.
+    policy_owner_hook(&owner, &pane, "Stop", "idle");
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    let later = policy_owner_turn_failure(&owner, &pane, "server_error", overloaded);
+    assert!(later.capacity_resume.unwrap().due.is_some());
+    assert!(later.detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
+
+    // Someone cut the turn off meanwhile, and says how it goes on.
+    policy_owner_hook(&owner, &pane, "Interrupt", "idle");
+    assert!(probe().capacity_resume.unwrap().due.is_none());
+    assert!(told().unwrap().contains("someone interrupted its turn"));
+    policy_owner_screen(&owner, &pane, "› ");
+    assert_eq!(probe().status, WindowProcessStatus::Idle);
+
+    let at = |time: &str, event: &gwt::RuntimeHookEvent| {
+        let mut event = event.clone();
+        event.occurred_at = format!("2026-12-29T00:{time}Z");
+        policy_owner_tell(&owner, &pane, &event);
+        probe().status
+    };
+    let session = &pane.session.as_ref().unwrap().id;
+    let works = runtime_hook_state_for_event("running", "PreToolUse", session);
+    let works = policy_owner_event_now(&pane, works);
+    // The clock of the PC was set back. What comes now is news all the same.
+    assert_eq!(at("10:00", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:03", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Waiting);
+    // It went on within that second, and the same news comes once more.
+    assert_eq!(at("05:04", &works), WindowProcessStatus::Running);
+    assert_eq!(at("05:04.200", &failure), WindowProcessStatus::Running);
     super::pane_control_tests::control_close(&owner, &pane);
 }
 
@@ -519,7 +686,7 @@ fn the_window_snapshot_carries_the_api_error_state_and_reason() {
 
     let observed = |runtime: &AppRuntime| {
         runtime
-            .issue_monitor_window_snapshot_for_tab("tab-1", "2026-09-22T01:13:00Z")
+            .scheduler_window_snapshot_for_tab("tab-1", "2026-09-22T01:13:00Z")
             .expect("snapshot")
             .windows
             .into_iter()
@@ -632,6 +799,10 @@ fn a_live_quota_notice_becomes_a_hold_only_after_the_settle_window() {
         Some(WindowProcessStatus::Waiting),
         "a live but quota-blocked pane must not read as a healthy idle agent"
     );
+    // Issue #9052: the work goes on with another tool, never with a second
+    // session of the limited one.
+    assert!(runtime.pane_is_out_of_quota_on_another_tool(&window_id, "codex"));
+    assert!(!runtime.pane_is_out_of_quota_on_another_tool(&window_id, "claude"));
 }
 
 /// Issue #3616: a hook arrival proves the agent is working, so the candidate is
@@ -652,7 +823,7 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
     pane.pane
         .lock()
         .unwrap()
-        .process_bytes(format!("\x1b[2J\x1b[H{CLAUDE_USAGE_LIMIT_SCREEN}").as_bytes());
+        .process_bytes(format!("\x1b[2J\x1b[H{}", current_claude_usage_limit_screen()).as_bytes());
     // The existing observation seam supplies policy time; the host's deadline
     // loop cannot race the synthetic settle interval ahead of the tool hook.
     let first_seen = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::hours(1);
@@ -687,6 +858,8 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
         "the agent ran a tool after the notice appeared, so it is not blocked"
     );
 
+    // Its turn ended with the notice, and the account reads as used up.
+    policy_owner_hook(&owner, &pane, "Stop", "idle");
     let mut exhausted = gwt_core::usage::ProviderUsage::degraded(
         gwt_core::usage::UsageProvider::ClaudeCode,
         gwt_core::usage::UsageState::Ok,
@@ -723,6 +896,87 @@ fn agent_activity_abandons_a_pending_quota_candidate() {
     assert!(recovered.policy.released_quota_notice.is_none());
     assert!(recovered.policy.quota_hold.is_none());
     assert!(pane.pty.try_wait().unwrap().is_none());
+    close_test_owner_runtime(&mut runtime, &window_id);
+    assert!(pane.pty.tree_exit_confirmed());
+}
+
+/// Issue #3616: Claude Code names the limit itself when a turn ends on it, so
+/// the notice on the screen needs no two minutes to be believed. Neither the
+/// report nor the notice makes a hold alone.
+#[test]
+fn a_turn_the_cli_reports_as_refused_holds_as_soon_as_its_notice_shows() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, window_id) =
+        startup_policy_runtime(temp.path(), gwt_agent::AgentId::ClaudeCode);
+    let owner = project_owner_fixture(&mut runtime, &window_id);
+    let pane = owner_runtime_probe(&runtime, &window_id);
+    let paint = |screen: &str| {
+        pane.pane
+            .lock()
+            .unwrap()
+            .process_bytes(format!("\x1b[2J\x1b[H{screen}").as_bytes());
+    };
+    let refused = || {
+        let session = pane.session.as_ref().unwrap();
+        let mut event = runtime_hook_state_for_event("running", "StopFailure", &session.id);
+        event.kind = gwt::RuntimeHookEventKind::Forward;
+        event.status = None;
+        event.project_root = session
+            .project_state_root
+            .as_ref()
+            .map(|root| root.display().to_string());
+        event.agent_session_id = None;
+        event.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        owner_fixture_block_on(async {
+            assert_eq!(
+                pane.runtime_hook(&event).await.unwrap(),
+                reqwest::StatusCode::NO_CONTENT,
+            );
+            owner
+                .command(gwt::project_runtime::events::OwnerCommand::Health)
+                .await
+                .unwrap();
+        });
+        owner_runtime_probe(&runtime, &window_id)
+    };
+
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    paint("> running cargo test");
+    let without_a_notice = refused();
+    assert!(without_a_notice.policy.quota_hold.is_none());
+    assert_eq!(without_a_notice.status, WindowProcessStatus::Running);
+
+    // The turn went on, so the report is spent.
+    policy_owner_hook(&owner, &pane, "PreToolUse", "running");
+    paint(&current_claude_usage_limit_screen());
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let observe = || {
+        owner_fixture_block_on(owner.observe_runtime_policy(
+            &pane.id,
+            pane.incarnation,
+            now,
+            Instant::now(),
+        ))
+        .unwrap();
+        owner_runtime_probe(&runtime, &window_id)
+    };
+    assert!(observe().policy.quota_hold.is_none());
+
+    let held = refused();
+    assert!(held.policy.quota_hold.is_some());
+    assert_eq!(held.status, WindowProcessStatus::Waiting);
+
+    // Reported before the notice was painted.
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    paint("> go on");
+    assert!(refused().policy.quota_hold.is_none());
+    paint(&current_claude_usage_limit_screen());
+    assert!(observe().policy.quota_hold.is_some());
+
     close_test_owner_runtime(&mut runtime, &window_id);
     assert!(pane.pty.tree_exit_confirmed());
 }
@@ -821,7 +1075,7 @@ fn the_usage_snapshot_tick_promotes_a_settled_candidate() {
     pane.pane
         .lock()
         .unwrap()
-        .process_bytes(format!("\x1b[2J\x1b[H{CLAUDE_USAGE_LIMIT_SCREEN}").as_bytes());
+        .process_bytes(format!("\x1b[2J\x1b[H{}", current_claude_usage_limit_screen()).as_bytes());
     let first_seen = gwt_core::timestamp::UtcTimestamp::now() + time::Duration::hours(1);
     owner_fixture_block_on(owner.observe_runtime_policy(
         &pane.id,
@@ -845,7 +1099,7 @@ fn the_usage_snapshot_tick_promotes_a_settled_candidate() {
         .split("fn observe_owner_screen_policy(")
         .next()
         .unwrap();
-    assert!(tick.contains(".quota_candidate_since"));
+    assert!(tick.contains(".quota_candidate_due"));
     assert!(tick.contains("self.observe_owner_screen_policy"));
     pane.pane.lock().unwrap().process_bytes(b"\x1b[2J\x1b[H");
     owner_fixture_block_on(owner.observe_runtime_policy(
@@ -932,12 +1186,15 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let script = "printf '\\n> read the file\\n\\n'; \
-         printf \"You've hit your weekly limit \\302\\267 resets Aug 20 at 6am (Asia/Tokyo)\\n\"; \
+    let (reset_date, printed_reset) = upcoming_claude_reset();
+    let script = format!(
+        "printf '\\n> read the file\\n\\n'; \
+         printf \"You've hit your weekly limit \\302\\267 resets {printed_reset} at 6am (Asia/Tokyo)\\n\"; \
          read -r release; \
          printf '/usage-credits to finish what you are working on.\\n'; \
-         sleep 30";
-    let (owner, pane) = policy_owner_fixture(temp.path(), gwt_agent::AgentId::ClaudeCode, script);
+         sleep 30"
+    );
+    let (owner, pane) = policy_owner_fixture(temp.path(), gwt_agent::AgentId::ClaudeCode, &script);
     policy_owner_hook(&owner, &pane, "PreToolUse", "running");
     let mut output = owner.subscribe();
     let wait_screen = |output: &mut tokio::sync::broadcast::Receiver<
@@ -1012,7 +1269,7 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
         .policy
         .quota_hold
         .expect("the owner recorded its hold");
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         ..
@@ -1022,17 +1279,10 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
     };
     assert_eq!(provider, "claude");
     let local = settled.local_datetime();
-    let expected_reset = [local.year(), local.year() + 1]
-        .into_iter()
-        .map(|year| {
-            time::Date::from_calendar_date(year, time::Month::August, 20)
-                .unwrap()
-                .with_hms(6, 0, 0)
-                .unwrap()
-                .assume_offset(local.offset())
-        })
-        .find(|reset| reset > &local)
-        .unwrap();
+    let expected_reset = reset_date
+        .with_hms(6, 0, 0)
+        .unwrap()
+        .assume_offset(local.offset());
     let expected_reset =
         gwt_core::timestamp::UtcTimestamp::from_unix_seconds(expected_reset.unix_timestamp())
             .unwrap()
@@ -2675,7 +2925,7 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
 
     runtime.bootstrap();
     assert!(
-        !runtime.issue_monitor_materializer_ready(),
+        !runtime.scheduler_materializer_ready(),
         "bootstrap must not advertise a ready materializer before the canvas drain"
     );
 
@@ -2691,21 +2941,21 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
     assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
 
     let delivery_id = "launch:startup-canvas-gate";
-    runtime.issue_monitor_launch_deliveries.insert(
+    runtime.scheduler_launch_deliveries.insert(
         delivery_id.to_string(),
-        super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message: "seeded so the replay settles without a launch".to_string(),
             session_mode: gwt_agent::SessionMode::Normal,
         },
     );
-    runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    runtime.auto_launch_scheduler_delivery_events_for_project(
         &worktree,
         4804,
         gwt::LinkedIssueKind::Issue,
         Some(delivery_id.to_string()),
-        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        gwt::SchedulerLaunchSessionStrategy::FreshRequired,
     );
     // Only queued bootstrap work is run here. The restore's initial worker
     // uses sample_runtime's fixture runner, and no LaunchComplete is applied.
@@ -2721,17 +2971,28 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
     }
     runtime.handle_startup_generation_reaper_completed();
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1),
         "reaper completion alone must retain the delivery until restore panes are registered"
     );
-    assert!(!runtime.issue_monitor_materializer_ready());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(!runtime.scheduler_materializer_ready());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
 
     handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let deadline = runtime
+        .project_state_for_tab("tab-auto")
+        .unwrap()
+        .startup_pm_wait_until
+        .unwrap();
+    assert!(runtime.pending_auto_resume_sources.is_empty());
+    assert_eq!(
+        runtime.scheduler_launch_queue.len(),
+        1,
+        "a replay must not overtake the waiting restore"
+    );
+    with_inline_startup_admission(&mut runtime, |runtime| {
+        runtime.retry_startup_pm_waits(deadline)
+    });
 
     let agent_windows = runtime.tabs[0]
         .workspace
@@ -2742,19 +3003,19 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
         .count();
     assert_eq!(agent_windows, 1);
     assert_eq!(runtime.pending_auto_resume_sources.len(), 1);
-    assert!(runtime.deferred_issue_monitor_launches.is_none());
-    assert!(runtime.issue_monitor_materializer_ready());
+    assert!(runtime.deferred_scheduler_launches.is_none());
+    assert!(runtime.scheduler_materializer_ready());
     assert_eq!(
-        runtime.issue_monitor_launch_queue.len(),
+        runtime.scheduler_launch_queue.len(),
         1,
         "both startup conditions release the sentinel delivery to the FIFO exactly once"
     );
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
     assert!(runtime.pending_launch_delivery_acks.is_empty());
     assert!(runtime.runtimes.is_empty());
     assert!(runtime.active_agent_sessions.is_empty());
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab_cached("tab-auto", "2026-10-21T00:00:00Z")
+        .scheduler_window_snapshot_for_tab_cached("tab-auto", "2026-10-21T00:00:00Z")
         .expect("restored canvas snapshot");
     assert_eq!(snapshot.windows.len(), 1);
     assert_eq!(
@@ -2806,7 +3067,7 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
         gwt_agent::LaunchRoute::Autonomous
     );
     assert!(actual.pty.try_wait().unwrap().is_none());
-    assert_eq!(runtime.issue_monitor_launch_queue.len(), 1);
+    assert_eq!(runtime.scheduler_launch_queue.len(), 1);
     close_test_owner_runtime(&mut runtime, &window_id);
     assert!(actual.pty.tree_exit_confirmed());
     owner_fixture_block_on(owner.shutdown());
@@ -2863,6 +3124,37 @@ fn startup_reaper_reclaims_a_durably_idle_holder_the_prefilter_calls_unknown() {
         "the coarse prefilter still cannot classify a durably Idle holder"
     );
 
+    // A seat that waits for the end of a usage limit has no process either, and
+    // goes on with this very work after it.
+    let status_of = || {
+        gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
+            .expect("load ledger")
+            .expect("ledger")
+            .current_effective_status()
+    };
+    let wait = |at_limit: bool| {
+        let saved = serde_json::from_value(serde_json::json!({
+            "windows": [{
+                "id": "agent-1", "title": "Claude Code", "preset": "agent",
+                "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                "z_index": 1, "status": "waiting", "session_id": session_id,
+                "at_limit": at_limit,
+            }],
+            "next_z_index": 2,
+        }))
+        .expect("saved windows");
+        let path = gwt::persistence::workspace_state_path(&worktree);
+        gwt::save_workspace_state(&path, &saved).expect("save windows");
+    };
+    wait(true);
+    let summary = runtime.reap_startup_defunct_active_generations(&worktrees);
+    assert_eq!((summary.protected, summary.reaped), (1, 0));
+    assert_eq!(
+        status_of(),
+        Some(gwt::cli::execution_state::ExecutionControlStatus::Active)
+    );
+    wait(false);
+
     let summary = runtime.reap_startup_defunct_active_generations(&worktrees);
 
     assert_eq!(
@@ -2870,10 +3162,7 @@ fn startup_reaper_reclaims_a_durably_idle_holder_the_prefilter_calls_unknown() {
         "the exact stage decides, not the prefilter"
     );
     assert_eq!(
-        gwt::cli::execution_state::load_generation_ledger(&worktree, owner)
-            .expect("load ledger")
-            .expect("ledger")
-            .current_effective_status(),
+        status_of(),
         Some(gwt::cli::execution_state::ExecutionControlStatus::Blocked)
     );
 }
@@ -3347,22 +3636,22 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
         gwt::cli::execution_state::ExecutionControlStatus::Blocked
     );
     let observations =
-        gwt::issue_monitor_worker::read_execution_observations(&repo, &[terminal_owner.number]);
+        gwt::scheduler_worker::read_execution_observations(&repo, &[terminal_owner.number]);
     assert_eq!(
         observations[&terminal_owner.number].settlement,
-        gwt::IssueMonitorExecutionSettlement::Interrupted,
+        gwt::SchedulerExecutionSettlement::Interrupted,
         "unfinished delivery must reach the existing Monitor fresh-launch recovery"
     );
     let mut monitor = test_monitor(Default::default());
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: terminal_owner.number,
         title: "Interrupted update delivery".into(),
         labels: Vec::new(),
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::Ready,
+        readiness: gwt::SchedulerReadiness::Ready,
         updated_at: None,
     });
     monitor.complete_active_launch_at(
@@ -3372,7 +3661,7 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
     );
     let now = "2026-10-15T00:05:00Z";
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-repo", now)
+        .scheduler_window_snapshot_for_tab("tab-repo", now)
         .unwrap();
     assert_eq!(
         snapshot.windows[0].issue_number,
@@ -3390,18 +3679,18 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
 
     // The periodic reaper must preserve the same restore provenance across
     // queue drain and launch preparation, even before any PTY sidecar exists.
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
             ..Default::default()
         },
     )
     .unwrap();
-    let daemon = gwt::IssueMonitorAuthorityFence::current_process();
+    let daemon = gwt::SchedulerAuthorityFence::current_process();
     let (_, _daemon_lease) =
-        gwt::establish_issue_monitor_authority_fence(&prefs_path, &daemon, |_| false).unwrap();
+        gwt::establish_scheduler_authority_fence(&prefs_path, &daemon, |_| false).unwrap();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     for phase in ["queued", "inflight", "released"] {
@@ -3422,14 +3711,7 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
             .unwrap()
             .remove(&prefs_path);
         runtime
-            .enqueue_issue_monitor_scan_worker(
-                &repo,
-                &prefs_path,
-                "tab-repo",
-                now,
-                Vec::new(),
-                None,
-            )
+            .enqueue_scheduler_scan_worker(&repo, &prefs_path, "tab-repo", now, Vec::new(), None)
             .unwrap();
         let (root, prefs, at, outcome) = run_scheduled_scan_to_completion(&tasks, &recorded);
         super::super::wait_scan_generation_reaper(&prefs);
@@ -3493,7 +3775,10 @@ fn bootstrap_hands_its_worktree_inventory_to_the_startup_ingest() {
     runtime.blocking_tasks = spawner;
     runtime.bootstrap();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // The ingest event decides. The guard only ends a run in which the worker
+    // finished without sending it.
+    // test-hygiene: allow-wall-clock-deadline hang guard; the event decides the outcome
+    let hang_guard = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
     let local_branches = loop {
         let carried = events
             .lock()
@@ -3509,10 +3794,11 @@ fn bootstrap_hands_its_worktree_inventory_to_the_startup_ingest() {
             break carried;
         }
         assert!(
-            Instant::now() < deadline,
-            "the startup ingest never completed"
+            // test-hygiene: allow-wall-clock-deadline hang guard; the event decides the outcome
+            Instant::now() < hang_guard,
+            "the startup ingest worker finished without its event"
         );
-        // test-hygiene: allow-short-duration polling completed ingest event under an independent deadline; event arrival establishes ordering
+        // test-hygiene: allow-short-duration polling completed ingest event; event arrival establishes ordering
         thread::sleep(Duration::from_millis(20));
     };
     let local_branches =
@@ -3594,7 +3880,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
     let projection_path = gwt_core::paths::gwt_workspace_projection_path(&project_key);
     let before = worktree_listings_on_this_thread();
 
-    let event = AppRuntime::prepare_work_events_ingest(
+    let (event, unfinished) = AppRuntime::prepare_work_events_ingest(
         repo,
         &work_items_path,
         &state_path,
@@ -3609,6 +3895,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
             ..
         })
     ));
+    assert!(!unfinished);
     assert_eq!(
         worktree_listings_on_this_thread() - before,
         1,
@@ -3634,6 +3921,7 @@ fn work_events_ingest_tick_lists_worktrees_once() {
         &projection_path,
         None,
     )
+    .0
     .is_none());
     assert_eq!(worktree_listings_on_this_thread() - before, 1);
     assert_eq!(fs::read(&work_items_path).ok(), work_items);
@@ -3720,7 +4008,7 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
     runtime.bootstrap();
 
     assert!(
-        !runtime.issue_monitor_materializer_ready(),
+        !runtime.scheduler_materializer_ready(),
         "the bootstrap reaper and canvas drain both precede materializer readiness"
     );
     assert_eq!(
@@ -3729,31 +4017,28 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
         "the reaper must not run synchronously inside bootstrap"
     );
     let delivery_id = "launch:startup-reaper-gate";
-    runtime.issue_monitor_launch_deliveries.insert(
+    runtime.scheduler_launch_deliveries.insert(
         delivery_id.to_string(),
-        super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message: "seeded so the replay settles without a launch".to_string(),
             session_mode: gwt_agent::SessionMode::Normal,
         },
     );
-    let early = runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    let early = runtime.auto_launch_scheduler_delivery_events_for_project(
         &repo,
         owner.number,
         gwt::LinkedIssueKind::Issue,
         Some(delivery_id.to_string()),
-        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        gwt::SchedulerLaunchSessionStrategy::FreshRequired,
     );
     assert!(
         early.is_empty(),
         "a launch delivery must wait for the startup reaper"
     );
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1)
     );
 
@@ -3764,15 +4049,12 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
     );
     runtime.startup_auto_resume_ready_events();
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1),
         "canvas-ready alone must retain the delivery while the reaper is pending"
     );
-    assert!(!runtime.issue_monitor_materializer_ready());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(!runtime.scheduler_materializer_ready());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
     // Keep any canvas-ready blocking work queued; only the bootstrap reaper
     // captured before the canvas event runs in this test.
     for task in queued {
@@ -3794,17 +4076,17 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
         )));
     let released = runtime.handle_startup_generation_reaper_completed();
     assert!(
-        runtime.deferred_issue_monitor_launches.is_none(),
+        runtime.deferred_scheduler_launches.is_none(),
         "reaper completion releases deliveries after canvas registration"
     );
-    assert!(runtime.issue_monitor_materializer_ready());
+    assert!(runtime.scheduler_materializer_ready());
     assert_eq!(released.iter().filter(|event| matches!(&event.event,
-        BackendEvent::IssueMonitorToast { issue_number: Some(issue), message, .. }
+        BackendEvent::SchedulerToast { issue_number: Some(issue), message, .. }
             if *issue == owner.number && message == "seeded so the replay settles without a launch"
     )).count(), 1, "both startup conditions release the seeded delivery exactly once");
-    assert!(runtime.issue_monitor_launch_queue.is_empty());
+    assert!(runtime.scheduler_launch_queue.is_empty());
     assert!(
-        runtime.issue_monitor_launch_preparations.is_empty(),
+        runtime.scheduler_launch_preparations.is_empty(),
         "the settled delivery reports its existing failure without starting another launch"
     );
 }
@@ -3827,12 +4109,10 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    runtime.deferred_issue_monitor_launches = Some(Vec::new());
+    runtime.deferred_scheduler_launches = Some(Vec::new());
     let now = "2026-10-23T00:00:00Z";
 
-    assert!(runtime
-        .issue_monitor_scheduled_tick_events_at(now)
-        .is_empty());
+    assert!(runtime.scheduler_scheduled_tick_events_at(now).is_empty());
     assert!(
         tasks.lock().unwrap().is_empty(),
         "an unready canvas must not start a scan that can claim or expire launches"
@@ -3840,13 +4120,52 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
     assert!(runtime
         .project_states
         .values()
-        .all(|state| state.issue_monitor_scheduled_scans_in_flight.is_empty()));
+        .all(|state| state.scheduler_scheduled_scans_in_flight.is_empty()));
 
-    runtime.deferred_issue_monitor_launches = None;
-    runtime.issue_monitor_scheduled_tick_events_at(now);
+    runtime.deferred_scheduler_launches = None;
+    runtime.scheduler_scheduled_tick_events_at(now);
     assert_eq!(
         tasks.lock().unwrap().len(),
         1,
         "canvas readiness must resume the normal scheduled worker"
     );
+}
+
+/// The Project Manager's own notice says that it starts a new conversation and
+/// why. The same refusal is not told a second time as a failed restore.
+#[test]
+fn a_refused_conversation_of_the_project_manager_is_told_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let refused = "Cannot resume Claude Code without the original conversation account.";
+    let told = |worktree: &Path, error: &str| {
+        let session = gwt_agent::Session::new(worktree, "", gwt_agent::AgentId::ClaudeCode);
+        runtime
+            .restore_launch_failure_notification_events(
+                "tab-1",
+                &session,
+                super::super::startup::RestoreOrigin::Automatic,
+                true,
+                error.into(),
+            )
+            .len()
+    };
+    let pm = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&pm).unwrap();
+    assert_eq!(told(&pm, refused), 0);
+    assert_eq!(told(&pm, "The runner is not installed."), 1);
+    assert_eq!(told(&repo, refused), 1, "nobody else tells it for a task");
 }

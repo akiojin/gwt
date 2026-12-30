@@ -121,6 +121,15 @@ impl ScopedOperationDeadline {
         });
         Self { previous }
     }
+
+    /// Give one step a deadline of its own, also when the surrounding
+    /// operation has used its time up. Only for a step that must not be left
+    /// out: the surrounding operation takes that much longer.
+    pub fn enter_own(deadline: Instant) -> Self {
+        Self {
+            previous: CURRENT_DEADLINE.with(|current| current.replace(Some(deadline))),
+        }
+    }
 }
 
 impl Drop for ScopedOperationDeadline {
@@ -646,6 +655,23 @@ fn deadline_error(operation: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_with_its_own_deadline_runs_after_the_surrounding_one_expired() {
+        let home = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let _clock = ScopedOperationClock::set(start);
+        let _expired = ScopedOperationDeadline::enter(start);
+        let lock = || NamedFileLock::acquire(&home.path().join("record.lock"), "record");
+        assert!(lock().is_err());
+        {
+            let own = start + Duration::from_secs(5);
+            let _own = ScopedOperationDeadline::enter_own(own);
+            assert_eq!(current(), Some(own));
+            assert!(lock().is_ok());
+        }
+        assert_eq!(current(), Some(start));
+    }
 
     #[test]
     fn shared_holders_run_together_and_exclude_exclusive_holders_both_ways() {

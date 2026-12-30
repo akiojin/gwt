@@ -24,7 +24,10 @@ pub(super) enum PmRequestTaskOperation {
         request: gwt::protocol::PmRequestTaskUserRequest,
         task_key: Option<String>,
     },
-    Update(gwt::protocol::PmRequestTaskUpdateRequest),
+    Update {
+        request: gwt::protocol::PmRequestTaskUpdateRequest,
+        task_key: Option<String>,
+    },
     Complete {
         request: gwt::protocol::PmRequestTaskCompleteRequest,
         task_key: Option<String>,
@@ -209,7 +212,11 @@ fn request_task_result(
             };
             (request, action)
         }
-        PmRequestTaskOperation::Update(request) => {
+        PmRequestTaskOperation::Update {
+            mut request,
+            task_key,
+        } => {
+            request.task.id = resolve_request_task_id(store, request.task.id, task_key)?;
             let task_id = request.task.id.clone();
             let receipt = store.apply(
                 &Actor {
@@ -325,16 +332,241 @@ fn empty(availability: PmConversationAvailability, detail: &str) -> PmConversati
 const DECISION_ANSWER_REQUEST_BASE: u64 = 1 << 62;
 const DECISION_ANSWER_ACK_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// What the user does with one card of the decision queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DecisionRequest {
+    Answer(String),
+    Defer,
+    Reopen,
+}
+
+impl DecisionRequest {
+    pub(super) fn action(&self) -> &'static str {
+        match self {
+            Self::Answer(_) => "answer",
+            Self::Defer => "defer",
+            Self::Reopen => "reopen",
+        }
+    }
+}
+
+/// A yes to the first order starts the project (first-run-setup FR-051).
+/// Blocking.
+fn start_after_first_order(proxy: &super::AppEventProxy, root: &std::path::Path) {
+    match gwt::start_after_first_order(root) {
+        Ok(None) => {}
+        Ok(Some(start)) => proxy.send(UserEvent::FirstOrderAgreed {
+            project_root: root.to_path_buf(),
+            not_started: start.err(),
+        }),
+        Err(error) => {
+            tracing::warn!(%error, "the start after the first order is tried again later");
+        }
+    }
+}
+
+/// Write one answer to the queue and tell the client that asked. Blocking.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decide(
+    proxy: super::AppEventProxy,
+    root: std::path::PathBuf,
+    reply_client: ClientId,
+    id: String,
+    request_id: u64,
+    task_decision: String,
+    request: DecisionRequest,
+) {
+    let action = request.action();
+    use gwt_core::decision_queue as queue;
+    let outcome = match &request {
+        DecisionRequest::Answer(text) => {
+            queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
+        }
+        DecisionRequest::Defer => queue::defer(&root, &task_decision),
+        DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
+    };
+    let question = outcome.as_ref().ok().map(|item| item.question.clone());
+    let error = outcome.err().map(|error| error.to_string());
+    if error.is_none() && request != DecisionRequest::Defer {
+        // Before the PM hears of it, so that what it starts can start.
+        if matches!(request, DecisionRequest::Answer(_)) {
+            if let Err(error) = gwt::take_start_answers(&root) {
+                tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+            }
+            start_after_first_order(&proxy, &root);
+        }
+        if let Ok(deliveries) = queue::pending_deliveries(&root) {
+            proxy.send(UserEvent::DecisionAnswersPending {
+                project_root: root.clone(),
+                deliveries,
+            });
+        }
+    }
+    proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+        &reply_client,
+        BackendEvent::DecisionResult {
+            id,
+            request_id,
+            decision_id: task_decision,
+            action: action.to_owned(),
+            ok: error.is_none(),
+            error,
+            decisions: gwt::pm_current::load_decisions(&root),
+        },
+    )]));
+    // After the answer is on its way: a busy record must not hold it.
+    let said = match &request {
+        DecisionRequest::Answer(text) => Some(text.as_str()),
+        DecisionRequest::Reopen => Some("The user took this up again. It waits for a new answer."),
+        DecisionRequest::Defer => None,
+    };
+    if let (Some(question), Some(text), true) = (question, said, gwt::overall_pm::enabled()) {
+        if let Err(error) = gwt::overall_pm::conversation::note_decision(
+            &gwt::overall_pm::project_key(&root),
+            &question,
+            text,
+        ) {
+            tracing::warn!(%error, "the overall PM was not told of an answered decision");
+        }
+    }
+}
+
+/// Put an ended question back, unless the work it was about is over: then
+/// nobody waits for a new answer, and the PM is the one to tell.
+fn reopen_decision(
+    root: &std::path::Path,
+    id: &str,
+) -> gwt_core::Result<gwt_core::decision_queue::DecisionItem> {
+    use gwt_core::decision_queue as queue;
+    let answered_for = queue::list(root, None, true)?
+        .into_iter()
+        .find(|item| item.id == id && item.answer.is_some())
+        .and_then(|item| item.issue);
+    if let Some(number) = answered_for {
+        let closed = gwt::issue_cache::issue_cache_root_for_repo_path(root)
+            .and_then(|cache| {
+                gwt_github::Cache::new(cache).load_meta(gwt_github::IssueNumber(number))
+            })
+            .is_some_and(|meta| meta.state == "closed");
+        if closed {
+            return Err(gwt_core::GwtError::Config(format!(
+                "#{number} is finished, so nobody waits for a new answer. Tell the PM what should change."
+            )));
+        }
+    }
+    queue::reopen(root, id)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DecisionAnswerInFlight {
     key: String,
     project_root: std::path::PathBuf,
     decision_id: String,
     waiter: gwt_core::decision_queue::Waiter,
+    news: usize,
     started: std::time::Instant,
 }
 
+fn first_order_start_key(project_root: &std::path::Path) -> String {
+    format!("first order\n{}", project_root.display())
+}
+
 impl AppRuntime {
+    /// Start the project like its Start button does. What a person did since
+    /// they answered wins. Once in the life of this process: a start that was
+    /// refused said why, and Start is there.
+    pub(crate) fn start_with_the_first_order(
+        &mut self,
+        project_root: &std::path::Path,
+        not_started: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let Some(context) = self.project_context_for_root(project_root) else {
+            return Vec::new();
+        };
+        // The start can come long after the answer, so nobody in particular
+        // hears why it did not come: the project does, and Home.
+        if let Some(message) = not_started {
+            let event = BackendEvent::ProjectStartRefused {
+                message: message.clone(),
+                needs_account: false,
+            };
+            return vec![
+                OutboundEvent::project(context.project_key.clone(), event)
+                    .with_error_project_root(&context.project_root),
+                self.home_hears_why(&context, &message, false),
+            ];
+        }
+        // A start kept until the save ends would come back as a press of Start,
+        // and a Stop does not wait for the save. The next scan asks again.
+        let saving = self
+            .scheduler_profile_saves
+            .contains_key(&context.project_key);
+        if saving
+            || !gwt::agreed_first_order_waits_for_the_start(project_root)
+            || !self
+                .decision_answers_sent
+                .insert(first_order_start_key(project_root))
+        {
+            return Vec::new();
+        }
+        let mut events = self.handle_frontend_event_for_project(
+            &context,
+            ClientId::default(),
+            gwt::FrontendEvent::SetSchedulerEnabled { enabled: true },
+        );
+        let why = events.iter().find_map(|event| match &event.event {
+            BackendEvent::ProjectStartRefused {
+                message,
+                needs_account,
+            } => Some((message.clone(), *needs_account)),
+            BackendEvent::SchedulerToast { level, message, .. } if level == "error" => {
+                Some((message.clone(), false))
+            }
+            _ => None,
+        });
+        if let Some((message, needs_account)) = why {
+            events.push(self.home_hears_why(&context, &message, needs_account));
+        }
+        events.push(self.hub_state_broadcast());
+        events
+    }
+
+    /// A person turned the work off on the screen. That wins over a yes that
+    /// has not started the project yet, also when the switch could not be saved
+    /// in time. Only a person starts it then.
+    pub(super) fn give_up_the_start_with_the_first_order(&mut self, context: &ProjectContext) {
+        let root = context.project_root.clone();
+        if !gwt::agreed_first_order_waits_for_the_start(&root) {
+            return;
+        }
+        // At once in this process, and for the next one in the file.
+        self.decision_answers_sent
+            .insert(first_order_start_key(&root));
+        let _ = self.blocking_tasks.try_spawn(move || {
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+            if let Err(error) = gwt::mutate_scheduler_prefs(&path, |prefs| {
+                prefs.start_gate.leave_the_start_to_a_person()
+            }) {
+                tracing::warn!(%error, "a start that a person took back is kept only until gwt closes");
+            }
+        });
+    }
+
+    /// Home shows every project, so it says which one did not start.
+    fn home_hears_why(
+        &self,
+        context: &ProjectContext,
+        message: &str,
+        needs_account: bool,
+    ) -> OutboundEvent {
+        let tab = self.tab(&context.tab_id);
+        let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+        OutboundEvent::hub(BackendEvent::ProjectStartRefused {
+            message: format!("{name}: {message}"),
+            needs_account,
+        })
+    }
+
     pub(super) fn pm_request_task_events(
         &self,
         context: &ProjectContext,
@@ -403,7 +635,6 @@ impl AppRuntime {
                     request_id,
                     version: None,
                     snapshot: version.is_none(),
-                    reports: Vec::new(),
                     current: None,
                     error: Some("This window has no registered PM.".to_owned()),
                     current_error: None,
@@ -425,7 +656,7 @@ impl AppRuntime {
         let pending_update = self.pending_update.clone();
         let window_id = window_id.to_owned();
         let proxy = self.proxy.for_project(context.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Keep reads and completion enqueue ordered across concurrent viewers.
             let mut reader = reader
                 .lock()
@@ -442,11 +673,6 @@ impl AppRuntime {
                 request_id,
                 version: Some(next_version),
                 snapshot: version.is_none(),
-                reports: data
-                    .reports
-                    .into_iter()
-                    .map(gwt::protocol::PmReportView::from)
-                    .collect(),
                 current: data.current.map(Box::new),
                 error: data.error,
                 current_error: data.current_error,
@@ -467,14 +693,18 @@ impl AppRuntime {
         window_id: &str,
         request_id: u64,
         decision_id: String,
-        answer: Option<String>,
+        request: DecisionRequest,
     ) -> Vec<OutboundEvent> {
-        let root = self
-            .window_lookup
-            .get(window_id)
-            .and_then(|address| self.tab(&address.tab_id))
-            .filter(|tab| tab.project_root == context.project_root)
-            .map(|tab| tab.project_root.clone());
+        // The queue is the project's: a screen without a window names that.
+        let root = if window_id == context.project_key.as_str() {
+            Some(context.project_root.clone())
+        } else {
+            self.window_lookup
+                .get(window_id)
+                .and_then(|address| self.tab(&address.tab_id))
+                .filter(|tab| tab.project_root == context.project_root)
+                .map(|tab| tab.project_root.clone())
+        };
         let Some(root) = root else {
             return vec![OutboundEvent::reply(
                 &client_id,
@@ -482,7 +712,7 @@ impl AppRuntime {
                     id: window_id.to_owned(),
                     request_id,
                     decision_id,
-                    action: if answer.is_some() { "answer" } else { "defer" }.to_owned(),
+                    action: request.action().to_owned(),
                     ok: false,
                     error: Some("The selected project window is unavailable; reload the current project before retrying.".to_owned()),
                     decisions: None,
@@ -496,7 +726,7 @@ impl AppRuntime {
             window_id,
             request_id,
             decision_id,
-            answer,
+            request,
         )
     }
 
@@ -511,39 +741,22 @@ impl AppRuntime {
         reply_id: &str,
         request_id: u64,
         decision_id: String,
-        answer: Option<String>,
+        request: DecisionRequest,
     ) -> Vec<OutboundEvent> {
-        let action = if answer.is_some() { "answer" } else { "defer" };
+        let action = request.action();
         let reply_client = client_id.clone();
         let id = reply_id.to_owned();
         let task_decision = decision_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            use gwt_core::decision_queue as queue;
-            let outcome = match &answer {
-                Some(text) => queue::answer(&root, &task_decision, text, queue::AnsweredBy::User),
-                None => queue::defer(&root, &task_decision),
-            };
-            let error = outcome.err().map(|error| error.to_string());
-            if error.is_none() && answer.is_some() {
-                if let Ok(deliveries) = queue::pending_deliveries(&root) {
-                    proxy.send(UserEvent::DecisionAnswersPending {
-                        project_root: root.clone(),
-                        deliveries,
-                    });
-                }
-            }
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &reply_client,
-                BackendEvent::DecisionResult {
-                    id,
-                    request_id,
-                    decision_id: task_decision,
-                    action: action.to_owned(),
-                    ok: error.is_none(),
-                    error,
-                    decisions: gwt::pm_current::load_decisions(&root),
-                },
-            )]));
+            decide(
+                proxy,
+                root,
+                reply_client,
+                id,
+                request_id,
+                task_decision,
+                request,
+            )
         });
         match spawn {
             Ok(()) => Vec::new(),
@@ -580,7 +793,17 @@ impl AppRuntime {
                 continue;
             };
             let proxy = self.proxy.for_project(context);
+            // gwt was closed, or the tab was, between the yes and the start.
+            let start_waits = !self
+                .decision_answers_sent
+                .contains(&first_order_start_key(&root));
             let _ = self.blocking_tasks.try_spawn(move || {
+                if start_waits {
+                    if let Err(error) = gwt::take_start_answers(&root) {
+                        tracing::warn!(%error, "an answer that lets work start is taken over later");
+                    }
+                    start_after_first_order(&proxy, &root);
+                }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
                     Ok(deliveries) if !deliveries.is_empty() => {
                         proxy.send(UserEvent::DecisionAnswersPending {
@@ -611,9 +834,15 @@ impl AppRuntime {
         // An unacknowledged attempt is retried instead of blocking the answer.
         self.decision_answers_in_flight
             .retain(|_, attempt| attempt.started.elapsed() < DECISION_ANSWER_ACK_WINDOW);
+        // Nobody asks again for an answer whose agent never came back.
+        self.decision_answers_held
+            .retain(|_, (_, since)| since.elapsed() < super::overall_pm::OWNER_WAIT * 5);
         let mut events = Vec::new();
         for delivery in deliveries {
-            let key = format!("{}\n{:?}", delivery.decision_id, delivery.waiter);
+            let key = format!(
+                "{}\n{}\n{:?}",
+                delivery.decision_id, delivery.news, delivery.waiter
+            );
             if self.decision_answers_sent.contains(&key)
                 || self
                     .decision_answers_in_flight
@@ -626,7 +855,7 @@ impl AppRuntime {
                 Waiter::Session { session_id } => Some(session_id.clone()),
                 Waiter::Pm => self.pm_session_for_root(project_root).cloned(),
             };
-            let window_id = session_id.and_then(|session_id| {
+            let window_of = |waits: &dyn Fn(&str) -> bool| {
                 self.tabs
                     .iter()
                     .filter(|tab| tab.project_root == project_root)
@@ -635,16 +864,45 @@ impl AppRuntime {
                             .persisted()
                             .windows
                             .iter()
-                            .find(|window| window.session_id.as_deref() == Some(&session_id))
+                            .find(|window| window.session_id.as_deref().is_some_and(waits))
                             .map(|window| combined_window_id(&tab.id, &window.id))
                     })
+            };
+            // A restart, a resume or a change of account gave the conversation
+            // that waits another session.
+            let window_id = session_id.and_then(|session_id| {
+                window_of(&|id| id == session_id).or_else(|| {
+                    window_of(&|id| {
+                        gwt_agent::session_continues(&self.sessions_dir, id, &session_id)
+                    })
+                })
             });
             let Some(window_id) = window_id else {
                 continue;
             };
+            // The answer stays pending, and the next look tries again.
+            if self.keyboard_is_taken(&window_id) {
+                continue;
+            }
             let Some(runtime) = self.runtimes.get(&window_id) else {
                 continue;
             };
+            // An agent that is still starting loses what is typed. A tool that
+            // never says that it has started takes the answer in the end.
+            if self.window_status(&window_id) == Some(gwt::WindowProcessStatus::Starting) {
+                let starting = (window_id.clone(), runtime.incarnation);
+                let held = self.decision_answers_held.entry(key.clone());
+                let (held_for, since) =
+                    held.or_insert_with(|| (starting.clone(), std::time::Instant::now()));
+                // Another start of the same agent gets its own time.
+                if *held_for != starting {
+                    (*held_for, *since) = (starting, std::time::Instant::now());
+                }
+                if since.elapsed() < super::overall_pm::OWNER_WAIT {
+                    continue;
+                }
+            }
+            self.decision_answers_held.remove(&key);
             let command = gwt::project_runtime::events::OwnerCommand::SendInput {
                 id: runtime.owner_pane_id.clone(),
                 incarnation: runtime.incarnation,
@@ -659,6 +917,7 @@ impl AppRuntime {
                     project_root: project_root.to_path_buf(),
                     decision_id: delivery.decision_id,
                     waiter: delivery.waiter,
+                    news: delivery.news,
                     started: std::time::Instant::now(),
                 },
             );
@@ -689,6 +948,7 @@ impl AppRuntime {
                 &attempt.project_root,
                 &attempt.decision_id,
                 &attempt.waiter,
+                attempt.news,
             ) {
                 tracing::warn!(
                     error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),
@@ -780,7 +1040,7 @@ impl AppRuntime {
         let window_id = window_id.to_owned();
         let session_id = id.to_owned();
         let proxy = self.proxy.for_project(context.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Serialize reads and their completion enqueue so multiple viewers
             // cannot replay an older snapshot after a newer append.
             let mut reader = reader

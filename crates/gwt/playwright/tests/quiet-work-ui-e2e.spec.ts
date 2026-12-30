@@ -55,7 +55,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await page.locator(".issue-other-summary").click();
 
     const linkedWork = page.locator(".workspace-detail-section").filter({
-      has: page.locator(".workspace-detail-section-title", { hasText: "Linked Work" }),
+      has: page.locator(".workspace-detail-section-title", { hasText: "Linked to" }),
     });
     const prLink = linkedWork.getByRole("link", { name: "PR #2856", exact: true });
     await expect(prLink).toBeVisible();
@@ -106,9 +106,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     );
 
     // The workspace detail now belongs to the Issues surface, under Other.
-    await expect(page.locator(".issue-bridge-root .knowledge-heading")).toHaveText(
-      "Cached work items",
-    );
+    await expect(page.locator(".issue-bridge-root .tasks-screen")).toHaveCount(1);
     // Producing continuation lives on the Work. A Session-level Resume
     // reopens the conversation with input enabled; producing authority is
     // recovered by the backend continuation coordinator when applicable.
@@ -141,6 +139,11 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     const diagnosis = page.locator(
       '[data-section="execution-diagnosis"][data-severity="warning"]',
     );
+    // gwt's own records are folded, and their heading says that one needs a look.
+    const records = page.locator('details[data-section="records"]');
+    await expect(records.locator("> summary")).toHaveText("gwt's records of this work · something needs a look");
+    await expect(diagnosis).toBeHidden();
+    await records.locator("> summary").click();
     await expect(diagnosis).toBeVisible();
     await expect(diagnosis).toHaveAttribute("aria-label", "Execution diagnosis");
     await expect(diagnosis).toContainText("Blocked");
@@ -177,7 +180,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     const guidance = group.locator(".workspace-detail-session-guidance");
     await expect(guidance).toHaveCount(1);
     await expect(guidance).toHaveText(
-      "No previous session to open. Continue work can start a new one.",
+      "No previous session to open. \"Continue work\" starts a new one.",
     );
   });
 
@@ -218,9 +221,10 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await expect(diagnostics).not.toHaveAttribute("open", "");
     await expect(diagnostics.locator("summary")).toHaveText("Diagnostics (4)");
     const lifecycle = page.locator(".workspace-detail-section").filter({
-      has: page.locator(".workspace-detail-section-title", { hasText: "Lifecycle" }),
+      has: page.locator(".workspace-detail-section-title", { hasText: "History" }),
     });
     await expect(lifecycle).not.toContainText("board-event-raw-4");
+    await page.locator('details[data-section="records"] > summary').click();
     await diagnostics.locator("summary").click();
     await expect(diagnostics).toContainText("board-event-raw-4");
     await diagnostics.locator("summary").click();
@@ -286,7 +290,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
 
     const linkedWork = page.locator(".workspace-detail-section").filter({
       has: page.locator(".workspace-detail-section-title", {
-        hasText: "Linked Work",
+        hasText: "Linked to",
       }),
     });
     await expect(linkedWork).toBeVisible();
@@ -431,9 +435,14 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     expect(errors).toEqual([]);
   });
 
-  test("Release Notes opens as a modal-style op-global-window", async ({
+  test("the version label opens the gwt updates screen", async ({
     page,
   }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error: Error) => errors.push(error.message));
+    page.on("console", (message: any) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
     await installEmbeddedRoutes(page);
     await installBackend(page);
     await page.goto(APP_URL);
@@ -444,23 +453,21 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
 
     const release = page.locator("#release-notes-window");
     await expect(release).toBeVisible();
-    await expect(release).toHaveAttribute("role", "dialog");
-    await expect(release).toHaveClass(/op-global-window/);
-
-    const cssPosition = await release.evaluate(
-      (el) => getComputedStyle(el as HTMLElement).position,
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "updates");
+    const current = release.locator('.gwt-updates__release[data-version="9.42.1"]');
+    await expect(current.locator(".gwt-updates__release-head")).toHaveAttribute("aria-expanded", "true");
+    // SPEC #5016 AC-019: the typed tree renders as elements; raw HTML stays text.
+    const body = current.locator(".knowledge-markdown-body");
+    await expect(body.locator("li strong")).toHaveText("ui:");
+    await expect(body.locator("li code")).toHaveText("gwt");
+    await expect(body.locator("li a")).toHaveAttribute(
+      "href",
+      "https://example.com/notes",
     );
-    expect(cssPosition).toBe("fixed");
+    await expect(body.locator("b")).toHaveCount(0);
+    await expect(body).toContainText("<b>raw</b>");
 
-    await expect(
-      release.locator(".release-notes-sidebar-item.is-selected"),
-    ).toHaveAttribute("data-version", "9.42.1");
-    await expect(release.locator(".release-notes-content h2")).toHaveText(
-      "v9.42.1",
-    );
-
-    await page.keyboard.press("Escape");
-    await expect(release).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 });
 
@@ -649,7 +656,37 @@ async function installBackend(
         sections: [
           {
             heading: "Fixed",
-            items: ["Quiet Work UI guardrails."],
+            items: ["**ui:** Quiet Work UI guardrails. See `gwt` <b>raw</b>"],
+            // SPEC #5016 AC-019: the host sends a typed Markdown tree.
+            body_tree: [
+              {
+                type: "list",
+                ordered: false,
+                items: [
+                  {
+                    children: [
+                      {
+                        type: "paragraph",
+                        children: [
+                          {
+                            type: "strong",
+                            children: [{ type: "text", text: "ui:" }],
+                          },
+                          { type: "text", text: " Quiet Work UI guardrails. See " },
+                          { type: "code", text: "gwt" },
+                          { type: "text", text: " <b>raw</b> " },
+                          {
+                            type: "link",
+                            href: "https://example.com/notes",
+                            children: [{ type: "text", text: "notes" }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
           },
         ],
       },

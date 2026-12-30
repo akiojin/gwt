@@ -367,14 +367,14 @@ fn close_project_reopen_registers_restored_windows_without_changing_other_projec
             "a",
             "window-a",
             root_a.clone(),
-            WindowPreset::Board,
+            WindowPreset::Logs,
             WindowProcessStatus::Stopped,
         ),
         sample_project_tab_with_window_at(
             "b",
             "window-b",
             root_b,
-            WindowPreset::Board,
+            WindowPreset::Logs,
             WindowProcessStatus::Stopped,
         ),
     ];
@@ -385,7 +385,7 @@ fn close_project_reopen_registers_restored_windows_without_changing_other_projec
     let other_id = combined_window_id("b", "window-b");
     let other_generation = runtime.window_lifecycle_generations.lock().unwrap()[&other_id];
     runtime.persist().unwrap();
-    assert!(runtime.persist_dispatcher.wait_idle(Duration::from_secs(5)));
+    assert!(runtime.persist_dispatcher.wait_idle());
     runtime.close_project_tab_events("a");
     assert!(!runtime
         .window_lookup

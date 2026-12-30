@@ -50,6 +50,10 @@ pub struct SkillState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     pub session_id: String,
+    /// The agent CLI's own ID of the conversation that started the skill. It
+    /// also names a conversation no gwt session was launched for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +91,16 @@ pub fn save(worktree: &Path, skill: &str, state: &SkillState) -> io::Result<()> 
     }
     let serialized = serde_json::to_string_pretty(state)
         .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-    fs::write(path, serialized)
+    // Replacing a file ignores that it is read-only, so that is checked here.
+    if fs::metadata(&path).is_ok_and(|file| file.permissions().readonly()) {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("{} is read-only", path.display()),
+        ));
+    }
+    // A reader, or the next start after a crash, sees the old state or the new
+    // one, never half of it.
+    crate::atomic_file::write_atomic(&path, serialized.as_bytes())
 }
 
 /// Flip an existing skill-state file to `active: false`. Returns
@@ -110,6 +123,7 @@ mod tests {
 
     fn sample_state(session: &str) -> SkillState {
         SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(1935),
@@ -123,6 +137,35 @@ mod tests {
     fn load_returns_none_when_file_is_absent() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path(), "plan-spec").unwrap(), None);
+    }
+
+    #[test]
+    fn save_replaces_the_file_whole_and_respects_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), "plan-spec", &sample_state("sess-1")).unwrap();
+        let path = state_path(dir.path(), "plan-spec");
+        // A reader that opened the old file keeps reading the old state.
+        #[cfg(unix)]
+        let mut open = fs::File::open(&path).unwrap();
+        save(dir.path(), "plan-spec", &sample_state("sess-2")).unwrap();
+        #[cfg(unix)]
+        {
+            let mut old = String::new();
+            io::Read::read_to_string(&mut open, &mut old).unwrap();
+            assert!(old.contains("sess-1"), "{old}");
+        }
+
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        assert!(save(dir.path(), "plan-spec", &sample_state("sess-3")).is_err());
+        fs::set_permissions(&path, writable).unwrap();
+        assert_eq!(
+            load(dir.path(), "plan-spec").unwrap(),
+            Some(sample_state("sess-2"))
+        );
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

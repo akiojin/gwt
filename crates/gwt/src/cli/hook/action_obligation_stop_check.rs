@@ -17,7 +17,11 @@ use std::path::Path;
 
 use super::{envelope::stop_hook_active_from, HookOutput};
 use crate::cli::{
-    action_obligation::{self, ObligationKind},
+    action_obligation::{
+        self,
+        user_directive::{self, UserDirective},
+        ObligationKind,
+    },
     execution_state,
 };
 
@@ -31,6 +35,65 @@ fn session_execution_completed(worktree: &Path, session: &str) -> bool {
                 && record.status == execution_state::ExecutionControlStatus::Completed
                 && execution_state::integrity_ok(&record)
     )
+}
+
+/// The Issue whose running Execution this session holds.
+fn issue_at_work(worktree: &Path, session: &str) -> Option<u64> {
+    execution_state::load(worktree)
+        .ok()
+        .flatten()
+        .filter(|record| {
+            record.primary_session_id == session
+                && record.status == execution_state::ExecutionControlStatus::Active
+                && execution_state::integrity_ok(record)
+        })
+        .map(|record| record.owner_number)
+}
+
+fn prompt_of(input: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()?
+        .get("prompt")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// managed-hooks-v2 FR-152: what the agent is told when the user pauses the
+/// work, changes what it covers, or says something that can mean more than one
+/// thing. Runs after the prompt was recorded.
+pub(crate) fn directive_context(
+    worktree: &Path,
+    input: &str,
+    session: Option<&str>,
+    is_pm: bool,
+) -> Option<String> {
+    let prompt = prompt_of(input)?;
+    let from_gwt = user_directive::sent_by_gwt(&prompt);
+    let directive = user_directive::user_directive(&prompt).filter(|_| !from_gwt);
+    if is_pm {
+        return directive.map(user_directive::pm_context);
+    }
+    if crate::scheduler_review::review_dispatch_session_active() {
+        return None;
+    }
+    let worktree = gwt_core::paths::resolve_current_worktree_root(worktree);
+    let session = session?.trim();
+    let paused = action_obligation::paused_since(&worktree, session);
+    if let Some(issue) = issue_at_work(&worktree, session)
+        .filter(|_| paused.is_some() && action_obligation::takes_all_back(&prompt))
+    {
+        return Some(user_directive::taken_back_context(issue));
+    }
+    let Some(directive) = directive else {
+        return paused
+            .map(|since| user_directive::still_paused_context(&since.to_rfc3339_seconds()));
+    };
+    let issue = issue_at_work(&worktree, session);
+    let nothing_asked = issue.is_none()
+        && paused.is_none()
+        && action_obligation::open_kinds(&worktree, session).is_empty();
+    // "Stop" with no work open is an answer in a conversation.
+    (!nothing_asked).then(|| user_directive::worker_context(directive, issue))
 }
 
 /// Name the Session holding this worktree's execution control record when the
@@ -62,7 +125,7 @@ pub fn handle_user_prompt_submit(worktree: &Path, input: &str) {
     handle_user_prompt_submit_with_context(
         worktree,
         input,
-        crate::issue_monitor_review::review_dispatch_session_active(),
+        crate::scheduler_review::review_dispatch_session_active(),
     );
 }
 
@@ -89,15 +152,7 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     else {
         return;
     };
-    let Some(prompt) = serde_json::from_str::<serde_json::Value>(input)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("prompt")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-    else {
+    let Some(prompt) = prompt_of(input) else {
         return;
     };
     let kind = action_obligation::classify_prompt(&prompt);
@@ -106,7 +161,8 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     // automatic-prompt classifier so notifications never arm even IssueUpdate.
     if super::is_resident_pm_worktree(worktree)
         && (crate::pm_conversation::internal_prompt(&prompt)
-            || kind != Some(ObligationKind::IssueUpdate))
+            || (kind != Some(ObligationKind::IssueUpdate)
+                && action_obligation::withdrawal(&prompt).is_none()))
     {
         return;
     }
@@ -121,8 +177,22 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     {
         return;
     }
-    if let Err(error) = action_obligation::mark_from_prompt(&resolved, &session_id, &prompt) {
+    let scope_changed = !super::is_resident_pm_worktree(worktree)
+        && user_directive::user_directive(&prompt) == Some(UserDirective::ScopeChange)
+        && issue_at_work(&resolved, &session_id).is_some();
+    let recorded = if scope_changed {
+        action_obligation::mark_scope_change(&resolved, &session_id, &prompt)
+    } else {
+        action_obligation::mark_from_prompt(&resolved, &session_id, &prompt).map(|_| ())
+    };
+    if let Err(error) = recorded {
         tracing::warn!(?error, "action obligation arming failed");
+    }
+    if action_obligation::takes_all_back(&prompt) && issue_at_work(&resolved, &session_id).is_some()
+    {
+        if let Err(error) = action_obligation::pause(&resolved, &session_id) {
+            tracing::warn!(%error, "the pause could not be recorded");
+        }
     }
 }
 
@@ -135,7 +205,7 @@ pub fn handle_with_input(
         worktree,
         input,
         current_session,
-        crate::issue_monitor_review::review_dispatch_session_active(),
+        crate::scheduler_review::review_dispatch_session_active(),
     )
 }
 
@@ -186,7 +256,7 @@ pub(crate) fn handle_with_input_with_context(
     }
     // A declared wait lets the watchdog observe an idle pane. The obligations
     // remain open and resume blocking Stop as soon as the wait ends.
-    if super::execution_control_stop_check::active_monitor_wait(&resolved, Some(session), None) {
+    if super::execution_control_stop_check::may_pause(&resolved, Some(session), None) {
         return HookOutput::Silent;
     }
     // Issue #4454: an obligation armed before this window lost (or never
@@ -214,6 +284,39 @@ pub(crate) fn handle_with_input_with_context(
         );
         return HookOutput::Silent;
     }
+    // Issue #3393 AC-20: what the same outage kept open three times in a row
+    // cannot be settled by one more turn. It stays open and holds only the
+    // operations that need it settled.
+    let suspended = crate::cli::obligation_suspension::suspended(&resolved, session.trim(), &open);
+    open.retain(|kind| !suspended.iter().any(|failure| failure.kind == *kind));
+    if open.is_empty() {
+        let list = suspended
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{} (`{}` failed {} times in a row: {})",
+                    failure.kind.as_str(),
+                    failure.operation,
+                    failure.count,
+                    failure.cause
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        super::diagnostics::record_stop_gate_decision(
+            &resolved,
+            serde_json::json!({
+                "message": "Stop released with suspended obligations: the same failure kept them open",
+                "gate": "action-obligation-stop-check",
+                "issue": 3393,
+                "session_id": session.trim(),
+                "suspended": suspended,
+            }),
+        );
+        return HookOutput::system_message(format!(
+            "Warning: Stop no longer waits for {list}. It is still open: run the operation again once GitHub answers. Completion and Ready wait for it."
+        ));
+    }
     let kinds = open
         .iter()
         .map(|kind| kind.as_str())
@@ -238,6 +341,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".gwt")).unwrap();
         dir
+    }
+
+    // Issue #3393 AC-20/AC-21: an outage holds Stop for two failures, and
+    // never what the agent can still settle.
+    #[test]
+    fn the_same_outage_releases_stop_the_third_time() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        action_obligation::mark_from_prompt(dir.path(), "sess-1", "Issue #1 にコメントを追加して")
+            .unwrap();
+        for held in [true, true, false] {
+            let mut answer = serde_json::json!({
+                "error_category": "external", "error_code": "EXTERNAL_TIMEOUT",
+            });
+            crate::cli::obligation_suspension::note_failure(
+                dir.path(),
+                Some("sess-1"),
+                "issue.comment",
+                "1",
+                &mut answer,
+            );
+            let output = handle_with_input(dir.path(), "{}", Some("sess-1"));
+            assert_eq!(matches!(output, HookOutput::StopBlock { .. }), held);
+            if let HookOutput::SystemMessage(text) = output {
+                assert!(text.contains("issue.comment` failed 3 times"), "{text}");
+                assert!(text.contains("still open"), "{text}");
+            }
+        }
+        action_obligation::mark_from_prompt(dir.path(), "sess-1", "バグを修正して").unwrap();
+        let HookOutput::StopBlock { reason } = handle_with_input(dir.path(), "{}", Some("sess-1"))
+        else {
+            panic!("work the agent can do still holds Stop");
+        };
+        assert!(reason.contains("[implementation]"), "{reason}");
     }
 
     // T-242 core: open producing obligations block Stop; settlement passes;
@@ -268,6 +410,47 @@ mod tests {
             handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
         );
+    }
+
+    /// A task that only reads has nothing to verify, so nothing holds its Stop.
+    /// The same session still owes what it is asked to build afterwards.
+    #[test]
+    fn a_task_that_only_reads_may_stop() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = mk_worktree();
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-1");
+        let say = |prompt: &str| {
+            handle_user_prompt_submit(
+                dir.path(),
+                &serde_json::json!({ "prompt": prompt }).to_string(),
+            );
+            handle_with_input(dir.path(), "{}", Some("sess-1"))
+        };
+        assert_eq!(
+            say("仕様を、今のコードとテストと読み比べてください。読むだけです。ファイルの変更はしないでください。作業名を求められたら「仕様と実装の照合」で登録してください。"),
+            HookOutput::Silent
+        );
+        let HookOutput::StopBlock { reason } = say("見つけた抜けを修正して") else {
+            panic!("work that changes something is owed");
+        };
+        assert!(reason.contains("[implementation]"), "{reason}");
+
+        // Neither what the agent says at the end, nor what it read, nor a later
+        // word of the user takes that away.
+        for input in [
+            serde_json::json!({ "last_assistant_message": "読むだけです。ファイルは変更していません。" }),
+            serde_json::json!({ "tool_response": { "stdout": "読むだけです。ファイルは変更しないでください。" } }),
+        ] {
+            let output = handle_with_input(dir.path(), &input.to_string(), Some("sess-1"));
+            assert!(matches!(output, HookOutput::StopBlock { .. }), "{output:?}");
+        }
+        assert!(matches!(
+            say("読むだけです。残りの一覧を作って"),
+            HookOutput::StopBlock { .. }
+        ));
     }
 
     /// Issue #5790: the PM cannot settle execution obligations, including
@@ -456,6 +639,113 @@ mod tests {
             ),
             "a producing session keeps the prompt-to-action gate"
         );
+    }
+
+    // managed-hooks-v2 FR-152, FR-153.
+    #[test]
+    fn a_pause_keeps_the_request_and_lets_the_turn_end() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let session = "sess-paused";
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+        let dir = mk_worktree();
+        let worktree = dir.path();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree);
+        let say = |prompt: &str| {
+            let input = serde_json::json!({ "prompt": prompt }).to_string();
+            handle_user_prompt_submit_with_context(worktree, &input, false);
+            directive_context(worktree, &input, Some(session), false)
+        };
+        let held = || {
+            matches!(
+                handle_with_input(worktree, "{}", Some(session)),
+                HookOutput::StopBlock { .. }
+            )
+        };
+        let open = || action_obligation::open_kinds(worktree, session);
+
+        assert_eq!(say("止めて"), None, "no work is open");
+        assert_eq!(say("バグを修正して"), None);
+        assert!(held());
+        assert!(say("止めて").unwrap().contains("ask once"));
+        assert!(
+            held(),
+            "words that can mean more than one thing change nothing"
+        );
+
+        let told = say("いったん止めて").unwrap();
+        assert!(told.contains("undo nothing"), "{told}");
+        assert!(!told.contains("scheduler.wait"), "{told}");
+        assert!(!held());
+        assert_eq!(open(), [ObligationKind::Implementation]);
+        for prompt in ["どこまで進んだ？", "[gwt] 作業を続けて"] {
+            assert!(say(prompt).unwrap().contains("asked to pause"), "{prompt}");
+            assert!(!held(), "{prompt}");
+        }
+        assert!(!matches!(
+            handle_with_input(worktree, "{}", Some("another")),
+            HookOutput::StopBlock { .. }
+        ));
+        assert_eq!(say("続けて"), None);
+        assert!(held(), "the request is owed again");
+
+        say("いったん止めて");
+        assert_eq!(say("やっぱりやめて"), None);
+        assert_eq!(action_obligation::paused_since(worktree, session), None);
+        assert!(open().is_empty());
+
+        // On the work of an Issue the Issue has to say what it covers now.
+        execution_state::materialize_at_launch(
+            worktree,
+            execution_state::ExecutionOwnerKind::Issue,
+            42,
+            session,
+            "$gwt-execute",
+            false,
+        )
+        .unwrap();
+        let told = say("テストの追加はやらなくていい").unwrap();
+        assert!(told.contains("Issue #42"), "{told}");
+        assert!(
+            open().is_empty(),
+            "words that only may leave a part out owe nothing"
+        );
+        let told = say("範囲を画面だけに絞って").unwrap();
+        assert!(told.contains("comment on Issue #42"), "{told}");
+        assert_eq!(open(), [ObligationKind::IssueUpdate]);
+        assert!(say("いったん止めて")
+            .unwrap()
+            .contains("`params.number` 42"));
+        assert_eq!(
+            super::super::execution_control_stop_check::handle_with_input(
+                worktree,
+                "{}",
+                Some(session)
+            ),
+            HookOutput::Silent
+        );
+
+        // Taking the task back pauses it: the scheduler must not go on alone.
+        assert_eq!(say("続けて"), None);
+        assert_eq!(action_obligation::paused_since(worktree, session), None);
+        let told = say("やっぱりやめて").unwrap();
+        assert!(told.contains("no review, merge or new start"), "{told}");
+        assert!(action_obligation::paused_since(worktree, session).is_some());
+        assert_eq!(say("やっぱりやめて。バグを修正して"), None);
+        assert_eq!(action_obligation::paused_since(worktree, session), None);
+
+        let pm = |prompt: &str| {
+            let input = serde_json::json!({ "prompt": prompt }).to_string();
+            directive_context(worktree, &input, Some("pm-session"), true)
+        };
+        assert!(pm("いったん止めて").unwrap().contains("the whole project"));
+        assert!(pm("やめて").unwrap().contains("Name the task"));
+        assert_eq!(pm("[gwt] 止めて"), None);
+        assert_eq!(pm("進み具合は？"), None);
     }
 
     /// The exemption is keyed on the PM worktree alone: an ordinary agent in

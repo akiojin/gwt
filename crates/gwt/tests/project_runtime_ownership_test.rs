@@ -27,7 +27,7 @@ fn remaining_project_state_has_one_project_owner() {
         "pending_pm_wakes",
         "pending_pm_worktree_preparations",
         "pending_launch_wizard_materializations",
-        "issue_monitor_scheduled_scans_in_flight",
+        "scheduler_scheduled_scans_in_flight",
     ] {
         assert!(
             project.contains(&format!("{field}:")),

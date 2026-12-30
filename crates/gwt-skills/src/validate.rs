@@ -1,7 +1,7 @@
 //! YAML frontmatter validation for SKILL.md files.
 //!
-//! This module provides the same validation logic used by `build.rs` at
-//! compile time, exposed as a testable public API.
+//! `crates/gwt-core/build.rs` includes this file to validate SKILL.md
+//! frontmatter at compile time; the same functions are the testable public API.
 
 /// Extract the YAML frontmatter block (between `---` delimiters) from a
 /// markdown file. Returns `None` if no frontmatter is found.
@@ -19,18 +19,66 @@ pub fn extract_frontmatter(content: &str) -> Option<&str> {
 /// correct. Returns `Ok(())` if valid or no frontmatter present, `Err` with
 /// the parse error otherwise.
 pub fn validate_frontmatter(content: &str) -> Result<(), String> {
-    if let Some(fm) = extract_frontmatter(content) {
-        serde_yaml::from_str::<serde_yaml::Value>(fm)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    } else {
-        Ok(())
+    parse_frontmatter(content).map(|_| ())
+}
+
+fn parse_frontmatter(content: &str) -> Result<Option<serde_yaml::Value>, String> {
+    extract_frontmatter(content)
+        .map(|fm| serde_yaml::from_str::<serde_yaml::Value>(fm).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+/// Validate a SKILL.md frontmatter under the gwt build rule: it must be valid
+/// YAML and set non-empty `name` and `description` strings. gwt ships the same
+/// skills to Claude Code and Codex, and Codex requires both fields.
+pub fn validate_skill_frontmatter(content: &str) -> Result<(), String> {
+    let frontmatter =
+        parse_frontmatter(content)?.ok_or_else(|| "missing YAML frontmatter".to_string())?;
+    for field in ["name", "description"] {
+        match frontmatter.get(field).and_then(serde_yaml::Value::as_str) {
+            Some(text) if !text.trim().is_empty() => {}
+            _ => return Err(format!("frontmatter must set a non-empty `{field}` string")),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_frontmatter_with_name_and_description_is_ok() {
+        let content = "---\nname: test\ndescription: Use when testing.\n---\n# Body";
+        assert_eq!(validate_skill_frontmatter(content), Ok(()));
+    }
+
+    #[test]
+    fn skill_frontmatter_rejects_missing_or_empty_fields() {
+        for (content, field) in [
+            ("# Just markdown", "frontmatter"),
+            ("---\n---\n# Body", "name"),
+            ("---\nname: test\n---\n# Body", "description"),
+            (
+                "---\nname: test\ndescription: \"  \"\n---\n# Body",
+                "description",
+            ),
+            ("---\nname: [a]\ndescription: d\n---\n# Body", "name"),
+        ] {
+            let error = validate_skill_frontmatter(content).unwrap_err();
+            assert!(error.contains(field), "{content:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn skill_frontmatter_reports_yaml_errors_like_validate_frontmatter() {
+        let content = "---\nname: test\n  bad indent: [\n---\n# Body";
+        assert_eq!(
+            validate_skill_frontmatter(content),
+            validate_frontmatter(content)
+        );
+        assert!(validate_frontmatter(content).is_err());
+    }
 
     #[test]
     fn extract_valid_frontmatter() {
@@ -60,6 +108,15 @@ mod tests {
         let content = "---\nname: test\n  bad indent: [\n---\n# Body";
         let result = validate_frontmatter(content);
         assert!(result.is_err(), "expected error for malformed YAML");
+    }
+
+    #[test]
+    fn validate_malformed_yaml_reports_the_parser_message() {
+        let content = "---\nname: test\n  bad indent: [\n---\n# Body";
+        let parser = serde_yaml::from_str::<serde_yaml::Value>("\nname: test\n  bad indent: [")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(validate_frontmatter(content), Err(parser));
     }
 
     #[test]

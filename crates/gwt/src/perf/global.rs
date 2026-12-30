@@ -13,6 +13,7 @@
 //! collection must never be able to break the path it measures.
 
 use std::{
+    borrow::Cow,
     io,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -26,6 +27,7 @@ use gwt_core::workspace_projection::io_profile::{ProjectionIoProfileScope, Proje
 
 use super::{
     budget::PerfBudgets,
+    developer::{self, Cpu, CpuClock},
     record::{PerfRecord, PerfStream, PerfUnit},
     route::PerfRoute,
     self_budget::SelfBudgetGovernor,
@@ -63,6 +65,13 @@ impl PerfRuntime {
         })
     }
 
+    /// Follow changed settings. Records already written stay, except those the
+    /// new retention period no longer covers.
+    pub fn reconfigure(&mut self, config: &PerfConfig) -> io::Result<()> {
+        *self = Self::from_config(config)?;
+        Ok(())
+    }
+
     /// Whether collection and persistence are enabled.
     pub fn is_enabled(&self) -> bool {
         self.sink.is_enabled()
@@ -90,15 +99,18 @@ impl PerfRuntime {
         );
     }
 
-    /// Record one phase of a route (Issue #4283 AC-5): an unbudgeted sample
-    /// that attributes the route total to its dominant step.
+    /// Record one phase of a route (Issue #4283 AC-5): a sample that
+    /// attributes the route total to its dominant step. It has a budget only
+    /// when the phase is a whole path of its own (Issue #8104).
     pub fn record_route_phase(&mut self, route: PerfRoute, phase: &str, elapsed: Duration) {
+        let target = route.phase_target(phase);
+        let budget = super::path_budget::budget_for_target(&target);
         self.record(
             PerfStream::Ui,
-            route.phase_target(phase),
+            target,
             None,
             elapsed.as_secs_f64() * 1_000.0,
-            None,
+            budget,
         );
     }
 
@@ -143,15 +155,17 @@ impl PerfRuntime {
         );
     }
 
-    /// Record one phase of a gwtd operation (Issue #8111 AC-1): an unbudgeted
-    /// sample next to `gwtd:<operation>`, like a route phase.
+    /// Record one phase of a gwtd operation (Issue #8111 AC-1): a sample next
+    /// to `gwtd:<operation>`, budgeted like a route phase.
     pub fn record_operation_phase(&mut self, operation: &str, phase: &str, elapsed: Duration) {
+        let target = operation_phase_target(operation, phase);
+        let budget = super::path_budget::budget_for_target(&target);
         self.record(
             PerfStream::Op,
-            operation_phase_target(operation, phase),
+            target,
             None,
             elapsed.as_secs_f64() * 1_000.0,
-            None,
+            budget,
         );
     }
 
@@ -217,7 +231,7 @@ impl PerfRuntime {
 }
 
 /// The perf-log `target` for one named phase of a gwtd operation.
-fn operation_phase_target(operation: &str, phase: &str) -> String {
+pub(crate) fn operation_phase_target(operation: &str, phase: &str) -> String {
     format!("phase:{OPERATION_TARGET_PREFIX}{operation}.{phase}")
 }
 
@@ -257,9 +271,27 @@ pub fn install(config: &PerfConfig) -> bool {
     installed
 }
 
+/// Follow a saved change of the performance settings without a restart.
+///
+/// Does nothing in a process that installed no collector. The previous sink
+/// stays in force when the new one cannot be opened.
+pub fn reconfigure(config: &PerfConfig) -> bool {
+    let Some(installed) = GLOBAL.get() else {
+        return false;
+    };
+    let Ok(mut runtime) = installed.lock() else {
+        return false;
+    };
+    let applied = runtime.reconfigure(config).is_ok();
+    ENABLED.store(runtime.is_enabled(), Ordering::Relaxed);
+    applied
+}
+
 /// Install the collector from `~/.gwt/config.toml`, falling back to defaults.
 pub fn install_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
+    developer::install(&settings.developer_mode);
+    developer::begin_reserved_capture(&settings.developer_mode);
     install(&settings.perf)
 }
 
@@ -270,6 +302,7 @@ pub fn install_from_settings() -> bool {
 /// writes nothing at all otherwise.
 pub fn install_appending_to_established_log_from_settings() -> bool {
     let settings = gwt_config::Settings::load().unwrap_or_default();
+    developer::install_short_lived(&settings.developer_mode);
     let Ok(runtime) = PerfRuntime::appending_to_established_log(&settings.perf) else {
         return false;
     };
@@ -286,7 +319,7 @@ pub fn is_installed() -> bool {
     GLOBAL.get().is_some()
 }
 
-/// The install-time kill switch, read without a foreground I/O mutex.
+/// The kill switch in force, read without a foreground I/O mutex.
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
@@ -304,12 +337,42 @@ fn with_runtime(action: impl FnOnce(&mut PerfRuntime)) {
 
 /// Record one end-to-end route measurement, or do nothing when uninstalled.
 pub fn record_route(route: PerfRoute, elapsed: Duration) {
+    record_route_with_cpu(route, elapsed, None);
+}
+
+// Every `record_*` below keeps the perf sample first: the detail may be the one
+// that fills a capture, and a sample taken after it would lose its mark.
+fn record_route_with_cpu(route: PerfRoute, elapsed: Duration, clock: Option<CpuClock>) {
+    let cpu = CpuClock::since(clock);
     with_runtime(|runtime| runtime.record_route(route, elapsed));
+    developer::record_route(route, None, elapsed, cpu);
 }
 
 /// Record one route phase, or do nothing when uninstalled.
-pub fn record_route_phase(route: PerfRoute, phase: &str, elapsed: Duration) {
-    with_runtime(|runtime| runtime.record_route_phase(route, phase, elapsed));
+pub fn record_route_phase(route: PerfRoute, phase: &'static str, elapsed: Duration) {
+    record_phase(route, phase.into(), elapsed, None);
+}
+
+/// Record one part of a route phase as `<phase>.<part>`, or do nothing when
+/// uninstalled. Both words come from the source, never from data.
+pub fn record_route_phase_part(
+    route: PerfRoute,
+    phase: &'static str,
+    part: &'static str,
+    elapsed: Duration,
+) {
+    record_phase(route, format!("{phase}.{part}").into(), elapsed, None);
+}
+
+fn record_phase(
+    route: PerfRoute,
+    phase: Cow<'static, str>,
+    elapsed: Duration,
+    clock: Option<CpuClock>,
+) {
+    let cpu = CpuClock::since(clock);
+    with_runtime(|runtime| runtime.record_route_phase(route, &phase, elapsed));
+    developer::record_route(route, Some(phase), elapsed, cpu);
 }
 
 /// Record one route metric, or do nothing when uninstalled.
@@ -325,6 +388,7 @@ pub fn record_operation_phase(operation: &str, phase: &str, elapsed: Duration) {
 /// Record one gwtd operation measurement, or do nothing when uninstalled.
 pub fn record_operation(operation: &str, elapsed: Duration, read_only: bool) {
     with_runtime(|runtime| runtime.record_operation(operation, elapsed, read_only));
+    developer::record_operation(operation, elapsed);
 }
 
 /// Startup milestones occur once, rather than at a sampling frequency. Keep
@@ -342,23 +406,30 @@ pub(crate) fn record_startup_sample(record: &PerfRecord) {
 pub struct RouteTimer {
     route: PerfRoute,
     started: Instant,
+    cpu: Option<CpuClock>,
 }
 
 impl RouteTimer {
     /// Start timing `route`.
     pub fn start(route: PerfRoute) -> Self {
-        Self::from_start(route, Instant::now())
+        let mut timer = Self::from_start(route, Instant::now());
+        timer.cpu = CpuClock::start();
+        timer
     }
 
     /// Record from a boundary captured before the work was admitted.
     pub(crate) fn from_start(route: PerfRoute, started: Instant) -> Self {
-        Self { route, started }
+        Self {
+            route,
+            started,
+            cpu: None,
+        }
     }
 }
 
 impl Drop for RouteTimer {
     fn drop(&mut self) {
-        record_route(self.route, self.started.elapsed());
+        record_route_with_cpu(self.route, self.started.elapsed(), self.cpu);
     }
 }
 
@@ -404,6 +475,12 @@ impl Drop for ProjectionIoPhases {
         };
         let totals = scope.finish();
         with_runtime(|runtime| runtime.record_projection_io(&self.target, &totals));
+        if let ProjectionIoTarget::Route(route) = self.target {
+            for (phase, total) in totals.recorded() {
+                let phase = Some(phase.name().into());
+                developer::record_route(route, phase, total.elapsed, Cpu::Unattributed);
+            }
+        }
     }
 }
 
@@ -417,6 +494,7 @@ pub struct RoutePhaseClock {
     route: PerfRoute,
     started: Instant,
     last_mark: Instant,
+    last_mark_cpu: Option<CpuClock>,
 }
 
 impl RoutePhaseClock {
@@ -427,6 +505,7 @@ impl RoutePhaseClock {
             route,
             started: now,
             last_mark: now,
+            last_mark_cpu: CpuClock::start(),
         }
     }
 
@@ -437,19 +516,17 @@ impl RoutePhaseClock {
     /// span between the last mark and the route's own end belongs to whoever
     /// finishes it. Recording the clock's total lets a reader subtract it from
     /// `route:<route>` and see that remainder (Issue #4283 AC-5).
-    pub fn mark_total(&self, phase: &str) {
+    pub fn mark_total(&self, phase: &'static str) {
         record_route_phase(self.route, phase, self.started.elapsed());
     }
 
     /// Record the span since the previous mark as `phase`.
-    pub fn mark(&mut self, phase: &str) {
+    pub fn mark(&mut self, phase: &'static str) {
         let now = Instant::now();
-        record_route_phase(
-            self.route,
-            phase,
-            now.saturating_duration_since(self.last_mark),
-        );
+        let elapsed = now.saturating_duration_since(self.last_mark);
+        record_phase(self.route, phase.into(), elapsed, self.last_mark_cpu);
         self.last_mark = now;
+        self.last_mark_cpu = CpuClock::start();
     }
 }
 
@@ -835,6 +912,35 @@ mod tests {
         assert!(!gwt_logs_dir().join("perf").exists());
     }
 
+    /// SPEC always-on-performance-measurement AC-019.
+    #[test]
+    fn a_running_collector_stops_and_resumes_with_the_saved_setting() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = ScopedGwtHome::set(home.path());
+        let mut runtime =
+            PerfRuntime::from_config(&PerfConfig::default()).expect("create perf runtime");
+        let record = |runtime: &mut PerfRuntime| {
+            // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
+            runtime.record_operation("issue.view", Duration::from_millis(9), true);
+            read_all().len()
+        };
+        assert_eq!(record(&mut runtime), 1);
+
+        runtime
+            .reconfigure(&PerfConfig {
+                enabled: false,
+                ..PerfConfig::default()
+            })
+            .expect("stop");
+        assert!(!runtime.is_enabled());
+        assert_eq!(record(&mut runtime), 1, "existing records stay, no new one");
+
+        runtime
+            .reconfigure(&PerfConfig::default())
+            .expect("start again");
+        assert_eq!(record(&mut runtime), 2);
+    }
+
     #[test]
     fn configured_budget_overrides_reach_the_recorded_violation() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -862,12 +968,12 @@ mod tests {
         let mut runtime =
             PerfRuntime::from_config(&PerfConfig::default()).expect("create perf runtime");
 
-        let started = Instant::now();
+        let started = gwt_core::test_support::thread_cpu_time();
         for _ in 0..2_000 {
             // test-hygiene: allow-short-duration synthetic measurement value recorded as data; nothing waits on it
             runtime.record_route(PerfRoute::PromptSend, Duration::from_millis(1));
         }
-        let elapsed = started.elapsed();
+        let used = gwt_core::test_support::thread_cpu_time() - started;
 
         let perf_dir = gwt_logs_dir().join("perf");
         assert!(perf_dir.exists());
@@ -876,8 +982,8 @@ mod tests {
             "the burst must have produced a daily log"
         );
         assert!(
-            elapsed < Duration::from_secs(20),
-            "2000 samples took {elapsed:?}; collection must stay cheap"
+            used < Duration::from_secs(20),
+            "2000 samples used {used:?} of CPU; collection must stay cheap"
         );
     }
 }

@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt::{issue_monitor as monitor, pm_registry as pm};
+use gwt::{pm_registry as pm, scheduler as monitor};
 use gwt_agent::{AgentId, AgentStatus, Session};
 use gwt_core::process::{hidden_command, scrub_git_env};
 use serde_json::{json, Value};
@@ -29,7 +29,7 @@ const REPEATS: usize = 5;
 const POLL: Duration = Duration::from_millis(100);
 const TIMEOUT: Duration = Duration::from_secs(60);
 const OPEN: usize = 1001;
-const QUIT: usize = 1005;
+const QUIT: usize = 1006;
 type Hwnd = *mut c_void;
 
 #[link(name = "user32")]
@@ -82,7 +82,9 @@ struct Running(Child);
 impl Drop for Running {
     fn drop(&mut self) {
         // Let native Quit finish; never kill a browser process or an entire process tree.
+        // test-hygiene: allow-wall-clock-deadline Cleanup of an owned process; it is killed afterwards.
         let deadline = Instant::now() + Duration::from_secs(5);
+        // test-hygiene: allow-wall-clock-deadline Cleanup of an owned process; it is killed afterwards.
         while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < deadline {
             std::thread::sleep(POLL);
         }
@@ -173,12 +175,12 @@ impl Fixture {
         let mut prefs = pm::PmPrefs::default();
         prefs.settings.auto_start = false;
         pm::save_pm_prefs(&pm::pm_prefs_path_for_repo_path(&self.repo), &prefs).unwrap();
-        let monitor = monitor::IssueMonitorPrefs {
+        let monitor = monitor::SchedulerPrefs {
             enabled: false,
             ..Default::default()
         };
-        let prefs_path = monitor::issue_monitor_prefs_path_for_repo_path(&self.repo);
-        monitor::save_issue_monitor_prefs(&prefs_path, &monitor).unwrap();
+        let prefs_path = monitor::scheduler_prefs_path_for_repo_path(&self.repo);
+        monitor::save_scheduler_prefs(&prefs_path, &monitor).unwrap();
         fs::write(
             home.join(".gwt/config.toml"),
             "[usage]\ncodex_enabled = false\nclaude_account_enabled = false\n",
@@ -190,6 +192,7 @@ impl Fixture {
                 title: "Fixture".into(),
                 project_root: self.repo.clone(),
                 kind: gwt::ProjectKind::Git,
+                migration_pending: false,
             }],
             legacy_active_tab_id: None,
             recent_projects: Vec::new(),
@@ -360,6 +363,7 @@ fn startup_metric_and_native_command_contract() {
         "let tray_copy_url =",
         "let tray_open_project",
         "let tray_clone",
+        "let tray_needs_you",
         "let tray_quit",
     ] {
         let position = menu.find(item).expect("native menu item construction");
@@ -393,6 +397,7 @@ fn startup_tray_under_large_stopped_session_load() {
         let started = Instant::now();
         let mut child = Running(command.spawn().expect("spawn checkout gwt"));
         let mut hwnd = None;
+        // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
         while started.elapsed() < TIMEOUT {
             hwnd = tray_window(child.0.id());
             if hwnd.is_some() || child.0.try_wait().unwrap().is_some() {
@@ -407,6 +412,7 @@ fn startup_tray_under_large_stopped_session_load() {
         // Wait for buffered instrumentation, but never mistake a baseline without
         // TrayReady for a passing sample or send its already-ready Open action.
         let flush = Instant::now();
+        // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
         while hwnd.is_some() && ready.is_none() && flush.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(POLL);
             text = logs(&log_dir);
@@ -421,6 +427,7 @@ fn startup_tray_under_large_stopped_session_load() {
                 let click = Instant::now();
                 click_sent_at = Some(gwt_core::timestamp::UtcTimestamp::now());
                 menu_command(hwnd, OPEN);
+                // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
                 while click.elapsed() < Duration::from_secs(2) {
                     text = logs(&log_dir);
                     // The writer is asynchronous and polling has its own latency;
@@ -453,11 +460,13 @@ fn startup_tray_under_large_stopped_session_load() {
                         probe_timeouts += 1;
                         break;
                     }
+                    // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
                     if started.elapsed() >= Duration::from_secs(600) {
                         break;
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
+                // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
                 dispatch_observation_complete = started.elapsed() >= Duration::from_secs(600)
                     && child.0.try_wait().unwrap().is_none();
             }
@@ -585,6 +594,8 @@ fn startup_update_resume_under_large_session_load() {
             }],
             attempt: 1,
             helper_pid: None,
+            target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
     }
@@ -619,6 +630,7 @@ fn startup_update_resume_under_large_session_load() {
     let mut common_dir_spawns = std::collections::HashSet::new();
     let mut process_logging_seen = false;
     let mut phases = Vec::new();
+    // test-hygiene: allow-wall-clock-deadline Observation window of an opt-in measurement.
     while started.elapsed() < TIMEOUT && child.0.try_wait().unwrap().is_none() {
         if browser.is_none() {
             if let Ok(url) = fs::read_to_string(&url_file) {

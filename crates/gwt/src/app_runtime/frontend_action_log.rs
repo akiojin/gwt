@@ -138,6 +138,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::RestartWedgedOwner { .. } => {
             FrontendUserActionLog::new("restart_wedged_owner", "project")
         }
+        FrontendEvent::RepairProjectRecord { .. } => {
+            FrontendUserActionLog::new("repair_project_record", "project")
+        }
         FrontendEvent::RefreshOrphanDaemons => {
             FrontendUserActionLog::new("refresh_orphan_daemons", "project")
         }
@@ -147,6 +150,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::FrontendReady => FrontendUserActionLog::new("frontend_ready", "app"),
         FrontendEvent::RetryWorkspaceStateLoad => {
             FrontendUserActionLog::new("retry_workspace_state_load", "workspace")
+        }
+        FrontendEvent::RestoreWorkspaceStateCopy { .. } => {
+            FrontendUserActionLog::new("restore_workspace_state_copy", "workspace")
         }
         FrontendEvent::SetClaudeAccountUsageEnabled { enabled } => {
             FrontendUserActionLog::new("set_claude_account_usage_enabled", "usage")
@@ -167,11 +173,18 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GithubRepositorySearch { query } => {
             FrontendUserActionLog::new("github_repository_search", "project").count(query.len())
         }
-        FrontendEvent::CloneProjectStart { url, parent_path } => {
-            FrontendUserActionLog::new("clone_project_start", "project")
-                .count(url.len())
-                .mode(parent_path)
+        FrontendEvent::PutUnderGit { github_name, .. } => {
+            FrontendUserActionLog::new("put_under_git", "project").mode(if github_name.is_some() {
+                "github"
+            } else {
+                "local"
+            })
         }
+        FrontendEvent::CloneProjectStart {
+            url, parent_path, ..
+        } => FrontendUserActionLog::new("clone_project_start", "project")
+            .count(url.len())
+            .mode(parent_path),
         FrontendEvent::ReopenRecentProject { path, .. } => {
             FrontendUserActionLog::new("reopen_recent_project", "project").target(path)
         }
@@ -227,6 +240,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateTerminalGrid { id, .. } => {
             FrontendUserActionLog::new("update_terminal_grid", "terminal").window(id)
         }
+        FrontendEvent::UseTerminalHere { id } => {
+            FrontendUserActionLog::new("use_terminal_here", "terminal").window(id)
+        }
         FrontendEvent::ListWindows => FrontendUserActionLog::new("list_windows", "window"),
         FrontendEvent::ListFleetPanes => FrontendUserActionLog::new("list_fleet_panes", "window"),
         FrontendEvent::CloseWindow { id, .. } => {
@@ -241,6 +257,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
         }
+        FrontendEvent::AddFollowUpTask { issue_number, .. } => {
+            FrontendUserActionLog::new("add_follow_up_task", "issue")
+                .target(format!("#{issue_number}"))
+        }
+        FrontendEvent::StopTask {
+            issue_number, how, ..
+        } => FrontendUserActionLog::new("stop_task", "issue")
+            .target(format!("#{issue_number}"))
+            .mode(match how {
+                gwt::scheduler::TaskStopHow::AfterSave => "after_save",
+                gwt::scheduler::TaskStopHow::Now => "now",
+                gwt::scheduler::TaskStopHow::Keep => "keep",
+            }),
         FrontendEvent::RestartWindow { id } => {
             FrontendUserActionLog::new("restart_window", "window").window(id)
         }
@@ -306,6 +335,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
+        FrontendEvent::RetryBoardSharing { project_root, .. } => {
+            FrontendUserActionLog::new("retry_board_sharing", "settings").target(project_root)
+        }
         FrontendEvent::OpenBoardOriginAgent {
             id,
             origin_session_id,
@@ -346,6 +378,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_profile", "profile")
                 .window(id)
                 .profile(profile_name)
+        }
+        FrontendEvent::ExportLogs { id, .. } => {
+            FrontendUserActionLog::new("export_logs", "logs").window(id)
         }
         FrontendEvent::LoadLogs { id, .. } => {
             FrontendUserActionLog::new("load_logs", "logs").window(id)
@@ -400,24 +435,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .window(id)
                 .target(number.to_string())
         }
-        FrontendEvent::UpdateKnowledgeBridgePhase {
-            id,
-            issue_number,
-            target_phase,
-            ..
-        } => FrontendUserActionLog::new("update_knowledge_bridge_phase", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(target_phase.as_deref().unwrap_or("backlog")),
-        FrontendEvent::SetIssueAutonomousTarget {
-            id,
-            issue_number,
-            enabled,
-            ..
-        } => FrontendUserActionLog::new("set_issue_autonomous_target", "knowledge")
-            .window(id)
-            .target(issue_number.to_string())
-            .mode(if *enabled { "include" } else { "exclude" }),
+        FrontendEvent::EditIssue { id, number, .. } => {
+            FrontendUserActionLog::new("edit_issue", "knowledge")
+                .window(id)
+                .target(number.to_string())
+        }
         FrontendEvent::RebuildIndexCell {
             project_root,
             scope,
@@ -454,6 +476,39 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => {
             FrontendUserActionLog::new("resume_workspace_agent", "workspace").target(session_id)
         }
+        FrontendEvent::ReplyToTaskNote { issue_number, .. } => {
+            FrontendUserActionLog::new("reply_to_task_note", "workspace")
+                .target(issue_number.to_string())
+        }
+        FrontendEvent::StartByHand { ask } => FrontendUserActionLog::new("start_by_hand", "launch")
+            .target(
+                ask.issue_number
+                    .map(|number| number.to_string())
+                    .unwrap_or_default(),
+            ),
+        FrontendEvent::SaveStartNote { issue_number, .. } => {
+            FrontendUserActionLog::new("save_start_note", "workspace")
+                .target(issue_number.to_string())
+        }
+        FrontendEvent::ReportMergedCheck {
+            issue_number,
+            works,
+            ..
+        } => FrontendUserActionLog::new("report_merged_check", "workspace")
+            .target(issue_number.to_string())
+            .mode(if *works { "works" } else { "fails" }),
+        FrontendEvent::StageSessionFiles {
+            session_id, files, ..
+        } => FrontendUserActionLog::new("stage_session_files", "workspace")
+            .target(session_id)
+            .mode(files.len().to_string()),
+        FrontendEvent::ContinueSession {
+            operation_id,
+            session_id,
+            ..
+        } => FrontendUserActionLog::new("continue_session", "workspace")
+            .target(session_id)
+            .mode(operation_id),
         FrontendEvent::ContinueWork {
             operation_id,
             work_id,
@@ -585,6 +640,24 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 None => action,
             }
         }
+        // What the person wrote about their agents stays out of the log.
+        FrontendEvent::StartFirstRunSetup { crew } => {
+            FrontendUserActionLog::new("start_first_run_setup", "first_run_setup")
+                .target(format!("agents:{}", crew.agents.len()))
+        }
+        FrontendEvent::StartToolSignIn { tool } => {
+            FrontendUserActionLog::new("start_tool_sign_in", "first_run_setup").agent(tool)
+        }
+        // The name and email address stay out of the log.
+        FrontendEvent::SaveGitIdentity { .. } => {
+            FrontendUserActionLog::new("save_git_identity", "first_run_setup")
+        }
+        FrontendEvent::StartGithubSignIn { .. } => {
+            FrontendUserActionLog::new("start_github_sign_in", "first_run_setup")
+        }
+        FrontendEvent::GithubApps { .. } => {
+            FrontendUserActionLog::new("github_apps", "agent_settings")
+        }
         FrontendEvent::AddExecutionEnvironment { via_tool, .. } => {
             FrontendUserActionLog::new("add_execution_environment", "execution_environments")
                 .agent(via_tool)
@@ -597,13 +670,37 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_execution_environment", "execution_environments")
                 .target(environment_id.clone())
         }
+        FrontendEvent::ChangeContainer { change, .. } => {
+            FrontendUserActionLog::new("change_container", "containers").mode(change.action.name())
+        }
         FrontendEvent::DeleteTheme { number, .. } => {
             FrontendUserActionLog::new("delete_theme", "themes").target(number.to_string())
         }
-        FrontendEvent::SetProjectExecutionEnvironments { .. } => FrontendUserActionLog::new(
-            "set_project_execution_environments",
+        FrontendEvent::ChangeTheme { number, change, .. } => FrontendUserActionLog::new(
+            match change {
+                gwt::themes::ThemeChange::Describe { .. } => "describe_theme",
+                gwt::themes::ThemeChange::Stop => "stop_theme",
+                gwt::themes::ThemeChange::Restart => "restart_theme",
+                gwt::themes::ThemeChange::Unfinished { .. } => "unfinished_theme",
+            },
+            "themes",
+        )
+        .target(number.to_string()),
+        FrontendEvent::SetProjectAccounts { account_ids } => FrontendUserActionLog::new(
+            if account_ids.is_some() {
+                "choose_project_accounts"
+            } else {
+                "use_computer_accounts"
+            },
             "execution_environments",
         ),
+        FrontendEvent::SetProjectRunsOn { .. } => {
+            FrontendUserActionLog::new("choose_where_tasks_run", "execution_environments")
+        }
+        FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
+            FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
+                .target(environment_id.clone())
+        }
         FrontendEvent::SetPmExecutionEnvironments { .. } => {
             FrontendUserActionLog::new("set_pm_execution_environments", "execution_environments")
         }
@@ -631,8 +728,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("test_agent_backend_connection", "agent_backends")
             .agent(agent.as_str())
             .target(sanitize_ui_action_url(base_url)),
-        FrontendEvent::StartMigration { tab_id } => {
-            FrontendUserActionLog::new("start_migration", "migration").target(tab_id)
+        FrontendEvent::StartMigration { tab_id, recover } => {
+            let action = match recover {
+                None => "start_migration",
+                Some(gwt::LayoutRecovery::Restore) => "restore_migration",
+                Some(gwt::LayoutRecovery::Keep) => "keep_migration",
+            };
+            FrontendUserActionLog::new(action, "migration").target(tab_id)
         }
         FrontendEvent::SkipMigration { tab_id } => {
             FrontendUserActionLog::new("skip_migration", "migration").target(tab_id)
@@ -643,8 +745,28 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetSystemSettings => {
             FrontendUserActionLog::new("get_system_settings", "settings")
         }
+        FrontendEvent::GetNotificationSettings => {
+            FrontendUserActionLog::new("get_notification_settings", "settings")
+        }
+        FrontendEvent::UpdateNotificationSettings { .. } => {
+            FrontendUserActionLog::new("update_notification_settings", "settings")
+        }
+        FrontendEvent::MarkNotices { .. } => FrontendUserActionLog::new("mark_notices", "home"),
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
+        }
+        // The text of a report never enters the action log.
+        FrontendEvent::BugReport { request, .. } => {
+            use gwt::cli::user_report::BugReportRequest;
+            FrontendUserActionLog::new("bug_report", "feedback").mode(match request {
+                BugReportRequest::Open => "open",
+                BugReportRequest::Preview { .. } => "preview",
+                BugReportRequest::Send { .. } => "send",
+                BugReportRequest::Show { .. } => "show",
+                BugReportRequest::Resend { .. } => "resend",
+                BugReportRequest::Check { .. } => "check",
+                BugReportRequest::Follow { .. } => "follow",
+            })
         }
         FrontendEvent::GetHookDoctor { repair, .. } => {
             FrontendUserActionLog::new("get_hook_doctor", "settings").mode(if *repair {
@@ -657,6 +779,17 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_user_hooks", "settings").mode(match change {
                 gwt::user_hooks::UserHookChange::Register { .. } => "register",
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
+                gwt::user_hooks::UserHookChange::Switch { .. } => "switch",
+            })
+        }
+        // The text of a memory never enters the action log.
+        FrontendEvent::ProjectMemory { change, .. } => {
+            use gwt_core::project_memory::MemoryChange;
+            FrontendUserActionLog::new("project_memory", "settings").mode(match change {
+                None => "list",
+                Some(MemoryChange::Edit { .. }) => "edit",
+                Some(MemoryChange::Forget { .. }) => "forget",
+                Some(MemoryChange::Restore(_)) => "restore",
             })
         }
         FrontendEvent::GetBoardAuthStatus => {
@@ -675,6 +808,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_board_oauth_port", "settings")
                 .target(port.to_string())
         }
+        FrontendEvent::UpdateBoardDiscussions { enabled, .. } => {
+            FrontendUserActionLog::new("update_board_discussions", "settings")
+                .target(format!("{enabled:?}"))
+        }
         FrontendEvent::GetProjectBoardConfig { project_root } => {
             FrontendUserActionLog::new("get_project_board_config", "settings").target(project_root)
         }
@@ -687,8 +824,29 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             codex_trust_managed_hooks,
             ..
         } => FrontendUserActionLog::new("update_system_settings", "settings")
-            .target(language)
+            .target(language.as_deref().unwrap_or_default())
             .force(codex_trust_managed_hooks.unwrap_or(false)),
+        FrontendEvent::DeveloperMode { request, .. } => {
+            FrontendUserActionLog::new("developer_mode", "settings").mode(request.name())
+        }
+        FrontendEvent::Team { request, .. } => {
+            FrontendUserActionLog::new("team", "settings").mode(request.name())
+        }
+        FrontendEvent::OwnMachines { request, .. } => {
+            FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
+        }
+        FrontendEvent::StandingInstructions { request, .. } => {
+            FrontendUserActionLog::new("standing_instructions", "settings").mode(request.name())
+        }
+        FrontendEvent::GetMachineSettings => {
+            FrontendUserActionLog::new("get_machine_settings", "settings")
+        }
+        FrontendEvent::LookAtProjectsFolder { .. } => {
+            FrontendUserActionLog::new("look_at_projects_folder", "settings")
+        }
+        FrontendEvent::UpdateMachineSettings { .. } => {
+            FrontendUserActionLog::new("update_machine_settings", "settings")
+        }
         FrontendEvent::GetAutostartStatus => {
             FrontendUserActionLog::new("get_autostart_status", "settings")
         }
@@ -722,11 +880,23 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
         }
+        FrontendEvent::StartOverallPm { .. } => {
+            FrontendUserActionLog::new("start_overall_pm", "pm")
+        }
+        FrontendEvent::HomeMessageMove { message_id, .. } => {
+            FrontendUserActionLog::new("home_message_move", "pm").target(message_id)
+        }
+        FrontendEvent::HomeMessageCancel { message_id, .. } => {
+            FrontendUserActionLog::new("home_message_cancel", "pm").target(message_id)
+        }
         FrontendEvent::HomeAnswerDecision { decision_id, .. } => {
             FrontendUserActionLog::new("home_answer_decision", "pm").target(decision_id)
         }
         FrontendEvent::HomeDeferDecision { decision_id, .. } => {
             FrontendUserActionLog::new("home_defer_decision", "pm").target(decision_id)
+        }
+        FrontendEvent::HomeReopenDecision { decision_id, .. } => {
+            FrontendUserActionLog::new("home_reopen_decision", "pm").target(decision_id)
         }
         FrontendEvent::ReopenPmRequestTask { id, .. } => {
             FrontendUserActionLog::new("reopen_pm_request_task", "pm").window(id)
@@ -754,10 +924,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("defer_decision", "pm")
             .window(id)
             .target(decision_id),
-        FrontendEvent::SetIssueMonitorEnabled { enabled } => {
+        FrontendEvent::ReopenDecision {
+            id, decision_id, ..
+        } => FrontendUserActionLog::new("reopen_decision", "pm")
+            .window(id)
+            .target(decision_id),
+        FrontendEvent::SetSchedulerEnabled { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_enabled", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
+        FrontendEvent::SetProjectAutonomy {
+            force_stop: Some(_),
+            ..
+        } => FrontendUserActionLog::new("set_project_autonomy", "project").mode("force_stop"),
         FrontendEvent::SetProjectAutonomy { running, .. } => {
             FrontendUserActionLog::new("set_project_autonomy", "project").mode(if *running {
                 "start"
@@ -765,9 +944,33 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "stop"
             })
         }
-        FrontendEvent::SetIssueMonitorAutonomousMode { enabled } => {
+        FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
+        }
+        FrontendEvent::SetUpdateHours { hours } => {
+            FrontendUserActionLog::new("set_update_hours", "update").mode(match hours {
+                gwt::update_settings::UpdateHours::Any => "any",
+                gwt::update_settings::UpdateHours::Night => "night",
+            })
+        }
+        FrontendEvent::SetProjectBaseBranch { branch } => {
+            FrontendUserActionLog::new("set_project_base_branch", "project").mode(
+                if branch.is_some() {
+                    "chosen"
+                } else {
+                    "automatic"
+                },
+            )
+        }
+        FrontendEvent::SetProjectMark { mark, picture } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
+                "picture"
+            } else if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
         }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
@@ -776,19 +979,18 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "off"
             })
         }
-        FrontendEvent::IssueMonitorProfilesSet { profiles, .. } => {
+        FrontendEvent::SchedulerProfilesSet { profiles, .. } => {
             FrontendUserActionLog::new("issue_monitor_profiles_set", "issue_monitor")
                 .target(profiles.len().to_string())
         }
-        FrontendEvent::SetIssueMonitorMaxActiveAgents { max_active_agents } => {
+        FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => {
             FrontendUserActionLog::new("set_issue_monitor_max_active_agents", "issue_monitor")
                 .target(
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
                 )
         }
-        FrontendEvent::SetIssueMonitorAllowedLabels { allowed_labels, .. } => {
-            FrontendUserActionLog::new("set_issue_monitor_allowed_labels", "issue_monitor")
-                .count(allowed_labels.len())
+        FrontendEvent::SetSchedulerDeliveryLimits { .. } => {
+            FrontendUserActionLog::new("set_issue_monitor_delivery_limits", "issue_monitor")
         }
         FrontendEvent::GetRepositoryLabels { refresh } => {
             FrontendUserActionLog::new("get_repository_labels", "issue_monitor").mode(if *refresh {
@@ -797,57 +999,47 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "cached"
             })
         }
-        FrontendEvent::ReorderIssueMonitorIssues { issue_numbers } => {
+        FrontendEvent::ReorderSchedulerIssues { issue_numbers } => {
             FrontendUserActionLog::new("reorder_issue_monitor_issues", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueuePush { issue_numbers } => {
+        FrontendEvent::SchedulerQueuePush { issue_numbers, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_push", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueueRemove { issue_numbers } => {
+        FrontendEvent::SchedulerQueueRemove { issue_numbers } => {
             FrontendUserActionLog::new("issue_monitor_queue_remove", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::IssueMonitorQueueMove { issue_number, .. } => {
+        FrontendEvent::SchedulerQueueAdopt { .. } => {
+            FrontendUserActionLog::new("issue_monitor_queue_adopt", "issue_monitor")
+        }
+        FrontendEvent::SchedulerQueueMove { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_move", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::SetIssueMonitorAutoRefill { enabled, .. } => {
-            FrontendUserActionLog::new("set_issue_monitor_auto_refill", "issue_monitor")
-                .mode(if *enabled { "on" } else { "off" })
-        }
-        FrontendEvent::SetIssueMonitorTier {
-            issue_number, tier, ..
-        } => FrontendUserActionLog::new("set_issue_monitor_tier", "issue_monitor")
-            .target(issue_number.to_string())
-            .mode(tier.to_string()),
-        FrontendEvent::OpenIssueMonitor => {
+        FrontendEvent::OpenScheduler => {
             FrontendUserActionLog::new("open_issue_monitor", "issue_monitor")
         }
-        FrontendEvent::ListIssueMonitor => {
+        FrontendEvent::ListScheduler => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
         }
-        FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
-            FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
-                .mode(if *launch { "launch" } else { "register" })
-                .count(title.len())
-        }
-        FrontendEvent::IssueMonitorLaunchNow { issue_number, .. } => {
-            FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")
-                .target(issue_number.to_string())
+        FrontendEvent::AddTask { task, queue, .. } => {
+            FrontendUserActionLog::new("add_task", "issue_monitor")
+                .mode(if *queue { "queue" } else { "register" })
+                .count(task.title.len())
         }
         // Issue #3628 (AC-3): an operator recovery that changes launch
         // eligibility is exactly the kind of deliberate action worth a record.
-        FrontendEvent::IssueMonitorRequeue { issue_number } => {
+        FrontendEvent::SchedulerRequeue { issue_number } => {
             FrontendUserActionLog::new("issue_monitor_requeue", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::IssueMonitorConfigureIssue { issue_number, .. } => {
+        FrontendEvent::SchedulerConfigureIssue { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_configure_issue", "issue_monitor")
                 .target(issue_number.to_string())
         }
-        FrontendEvent::IssueMonitorConfigureProfile => {
+        FrontendEvent::SchedulerConfigureProfile => {
             FrontendUserActionLog::new("issue_monitor_configure_profile", "issue_monitor")
         }
         // SPEC-3431 FR-018: the PM launcher is a deliberate user action worth
@@ -873,36 +1065,67 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("set_pm_launch_profile", "pm")
             .agent(agent_id)
             .target(model.as_deref().unwrap_or_default()),
-        FrontendEvent::RestartPmAgent => FrontendUserActionLog::new("restart_pm_agent", "pm"),
+        FrontendEvent::GetPmRepair { .. } => FrontendUserActionLog::new("get_pm_repair", "pm"),
+        FrontendEvent::RepairPmRegistration { .. } => {
+            FrontendUserActionLog::new("repair_pm_registration", "pm")
+        }
+        FrontendEvent::RestartPmAgent { .. } => {
+            FrontendUserActionLog::new("restart_pm_agent", "pm")
+        }
         // These events can contain high-volume, high-frequency, or sensitive
         // payloads. They are handled by more specific logs or diagnostics.
         FrontendEvent::StartupAutoResumeReady { .. }
         | FrontendEvent::ProjectAggregateAck { .. }
         | FrontendEvent::ProjectClientAttention { .. }
+        | FrontendEvent::NativeNotificationPermission { .. }
         | FrontendEvent::StartupFirstFrame { .. }
         | FrontendEvent::StartupTerminalReady { .. }
-        | FrontendEvent::AgentIssueMonitorScanNow { .. }
+        | FrontendEvent::AgentSchedulerScanNow { .. }
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
+        | FrontendEvent::LoadToday { .. }
+        | FrontendEvent::LoadSessionHistory { .. }
+        | FrontendEvent::LoadSessionWork { .. }
+        | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadStartByHand { .. }
+        | FrontendEvent::LoadTaskTokens { .. }
+        | FrontendEvent::LoadStartNote { .. }
+        | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
+        | FrontendEvent::LoadPmOverview { .. }
+        | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }
+        | FrontendEvent::Repository { .. }
+        | FrontendEvent::LoadContainers { .. }
+        | FrontendEvent::LoadSpecs { .. }
+        | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }
         | FrontendEvent::LoadPmRequestTask { .. }
-        | FrontendEvent::GetIssueMonitorProfiles
+        | FrontendEvent::GetSchedulerProfiles
         | FrontendEvent::GetExecutionEnvironments
         | FrontendEvent::AddPoolAccount { .. }
         | FrontendEvent::SignInPoolAccount { .. }
         | FrontendEvent::SaveCopilotAccount { .. }
+        | FrontendEvent::SaveApiKeyAccount { .. }
+        | FrontendEvent::ModelServer { .. }
         | FrontendEvent::MovePoolAccount { .. }
         | FrontendEvent::UsePoolAccount { .. }
+        | FrontendEvent::SetAccountOrder { .. }
+        | FrontendEvent::SetAccountUsed { .. }
+        | FrontendEvent::RenamePoolAccount { .. }
         | FrontendEvent::DeletePoolAccount { .. }
         | FrontendEvent::ResumeNextPoolAccount { .. }
         | FrontendEvent::PoolAccountLoginInput { .. }
         | FrontendEvent::ClosePoolAccountLogin { .. }
         | FrontendEvent::GetProjectEnvironmentSet
+        | FrontendEvent::ListProjectPictures
+        | FrontendEvent::GetProjectBaseBranch
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
+        | FrontendEvent::GetSetupChecks
+        | FrontendEvent::InspectProject { .. }
+        | FrontendEvent::FindProjectFolders
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }
@@ -910,6 +1133,8 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::ReportKnowledgeError { .. }
         | FrontendEvent::ProjectViewReady { .. }
         | FrontendEvent::GetProjectExecutionStatus { .. }
+        // Asked for every second while the list is open.
+        | FrontendEvent::LoadCommandOutput { .. }
         | FrontendEvent::CheckKnowledgeRevision { .. } => return None,
     };
     Some(log)

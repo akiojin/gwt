@@ -85,7 +85,7 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
     // Last wins: a pane that failed twice is reporting the newer failure.
     let (line, rest) = lines[start..].iter().rev().find_map(|(line, native)| {
         split_prefix(line)
-            .or_else(|| native.then(|| split_codex_capacity(line)).flatten())
+            .or_else(|| native.then(|| split_codex_stop(line)).flatten())
             .map(|rest| (*line, rest))
     })?;
 
@@ -110,7 +110,11 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
 /// Render one line for a reader who will not see the pane, naming the account
 /// when the caller knows it.
 pub fn describe_provider_api_error(error: &ProviderApiError, provider: Option<&str>) -> String {
-    let mut out = String::from("Provider API error");
+    let mut out = String::from(if error.is_codex_interrupted() {
+        "Turn stopped"
+    } else {
+        "Provider API error"
+    });
     if let Some(provider) = provider.filter(|provider| !provider.is_empty()) {
         out.push_str(&format!(" ({provider})"));
     }
@@ -154,10 +158,104 @@ fn split_prefix(line: &str) -> Option<&str> {
         .or_else(|| rest.starts_with('(').then_some(rest))
 }
 
-fn split_codex_capacity(line: &str) -> Option<&str> {
+const CODEX_AT_CAPACITY: &str = "Selected model is at capacity";
+const CODEX_INTERRUPTED: &str = "Conversation interrupted";
+
+/// Codex says in a line of its own why a turn stopped before its end.
+fn split_codex_stop(line: &str) -> Option<&str> {
     let message = line.strip_prefix("■ ")?;
-    let suffix = message.strip_prefix("Selected model is at capacity")?;
-    matches!(suffix.chars().next(), None | Some('.' | ',')).then_some(message)
+    let whole = |sentence: &str, ends: &[char]| {
+        message
+            .strip_prefix(sentence)
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with(ends))
+    };
+    (whole(CODEX_AT_CAPACITY, &['.', ',']) || whole(CODEX_INTERRUPTED, &['.', '-', '–', '—']))
+        .then_some(message)
+}
+
+impl ProviderApiError {
+    /// The provider had too much to do, whatever this account has left.
+    pub fn is_a_crowd(&self) -> bool {
+        let summary = self.summary.to_ascii_lowercase();
+        self.http_status.is_some()
+            || ["rejected (429)", "temporarily limiting", "high load"]
+                .iter()
+                .any(|words| summary.contains(words))
+    }
+
+    /// A retry later is enough.
+    pub fn is_codex_at_capacity(&self) -> bool {
+        self.transient && self.summary.starts_with(CODEX_AT_CAPACITY)
+    }
+
+    /// The turn was cut off and nothing goes on by itself.
+    pub fn is_codex_interrupted(&self) -> bool {
+        self.summary.starts_with(CODEX_INTERRUPTED)
+    }
+}
+
+/// A turn whose CLI told gwt that an error ended it, and which error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFailure {
+    pub error: ProviderApiError,
+    /// The cause passes by itself, so the agent can be told once to go on.
+    pub passes: bool,
+    /// What it said, where that is the usage limit of the plan, as its screen
+    /// shows it. The words need not stand there any more.
+    pub plan_limit: Option<String>,
+}
+
+impl TurnFailure {
+    /// `cause` is the `error` of Claude Code's `StopFailure`, and `said` what it
+    /// shows the person.
+    pub fn new(cause: &str, said: Option<&str>) -> Self {
+        let said = said.unwrap_or_default();
+        let plan_limit = describes_a_quota_block(&said.to_ascii_lowercase());
+        let shown = detect_provider_api_error(said);
+        let words = summarize(said);
+        let summary = match &shown {
+            Some(error) => error.summary.clone(),
+            None if !words.is_empty() && !plan_limit => words,
+            None => match cause {
+                "rate_limit" => "The provider refuses requests for now",
+                "authentication_failed" => "The provider did not accept the sign-in",
+                "oauth_org_not_allowed" => "The organization does not allow this sign-in",
+                "account_on_hold" => "The account is on hold",
+                "billing_error" => "The provider reported a problem with the payment",
+                "invalid_request" => "The provider did not accept the request",
+                "model_not_found" => "The model is not available",
+                "server_error" => "The provider had an error",
+                "max_output_tokens" => "The answer reached its longest length",
+                "cloud_credential_error" => "The cloud credentials were not accepted",
+                _ => "An error that the tool did not name",
+            }
+            .to_string(),
+        };
+        let passes = matches!(cause, "rate_limit" | "server_error" | "max_output_tokens");
+        let needs_a_person = matches!(
+            cause,
+            "authentication_failed"
+                | "oauth_org_not_allowed"
+                | "account_on_hold"
+                | "billing_error"
+                | "invalid_request"
+                | "model_not_found"
+                | "cloud_credential_error"
+        );
+        let http_status = shown.and_then(|error| error.http_status);
+        Self {
+            error: ProviderApiError {
+                transient: passes
+                    || !needs_a_person && is_transient(http_status, &summary.to_ascii_lowercase()),
+                http_status,
+                summary,
+            },
+            passes: passes && !plan_limit,
+            // On a screen this line tells a refusal from talk about one, and a
+            // report does not carry it.
+            plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
+        }
+    }
 }
 
 /// Whether this line is prose *about* an error rather than the error itself.
@@ -214,8 +312,11 @@ fn parse_http_status(summary: &str) -> Option<u16> {
 /// Quota exhaustion is a different diagnosis with a different remedy and its
 /// own detector, so it is declined here even when it arrives wearing a status.
 fn describes_a_quota_block(summary: &str) -> bool {
+    // "Server is temporarily limiting requests (not your usage limit)".
+    let summary = summary.replace("not your usage limit", "");
     summary.contains("usage limit")
         || summary.contains("weekly limit")
+        || summary.contains("spend limit")
         || summary.contains("limit reached")
         || summary.contains("resets at")
         || summary.contains("purchase more credits")
@@ -237,6 +338,92 @@ fn is_transient(http_status: Option<u16>, summary: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// skill-system-and-hooks FR-237.
+    #[test]
+    fn the_cause_a_cli_names_says_whether_the_turn_can_go_on() {
+        let overloaded = TurnFailure::new(
+            "server_error",
+            Some("API Error: 529 Overloaded. This is a server-side issue."),
+        );
+        assert!(overloaded.passes && overloaded.error.transient);
+        assert_eq!(overloaded.error.http_status, Some(529));
+        assert!(overloaded.error.summary.contains("Overloaded"));
+
+        for cause in ["rate_limit", "max_output_tokens"] {
+            assert!(TurnFailure::new(cause, None).passes, "{cause}");
+        }
+        // Both are for a moment, says the maker's list of errors.
+        for said in [
+            "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+            "API Error: Request rejected (429) · this may be a temporary capacity issue",
+        ] {
+            let crowd = TurnFailure::new("rate_limit", Some(said));
+            assert!(crowd.passes && crowd.error.is_a_crowd(), "{said}");
+            assert_eq!(crowd.plan_limit, None);
+        }
+        for cause in [
+            "authentication_failed",
+            "oauth_org_not_allowed",
+            "account_on_hold",
+            "billing_error",
+            "invalid_request",
+            "model_not_found",
+            "cloud_credential_error",
+        ] {
+            let failure = TurnFailure::new(cause, Some("API Error: 500 try again later"));
+            assert!(!failure.passes && !failure.error.transient, "{cause}");
+        }
+        // Nobody knows whether it passes, so nothing is sent.
+        for cause in ["unknown", "of_a_later_version"] {
+            let failure = TurnFailure::new(cause, Some("API Error: Connection error."));
+            assert!(!failure.passes && failure.error.transient, "{cause}");
+        }
+        // The limit of a plan comes as the same cause as a crowd.
+        for (words, name) in [
+            ("You've hit your weekly limit", "weekly"),
+            (
+                "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
+                "monthly",
+            ),
+        ] {
+            let limit = TurnFailure::new("rate_limit", Some(words));
+            assert!(!limit.passes);
+            let refusal = limit.plan_limit.expect("the words of the limit");
+            let now = crate::timestamp::UtcTimestamp::now();
+            let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+            assert_eq!(
+                notice.provider,
+                Some(crate::usage::UsageProvider::ClaudeCode)
+            );
+            assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+            assert!(!limit.error.summary.contains(name));
+        }
+        assert_eq!(overloaded.plan_limit, None);
+    }
+
+    /// pm-agent FR-3431-R7.
+    #[test]
+    fn an_interrupted_codex_turn_is_a_stop_and_talk_about_it_is_not() {
+        for native in [
+            "■ Conversation interrupted - use /feedback if something went wrong",
+            "■ Conversation interrupted - tell the model what to do differently.",
+            "■ Conversation interrupted",
+        ] {
+            let stopped = detect_provider_api_error(&pane(native)).expect(native);
+            assert!(stopped.is_codex_interrupted() && !stopped.is_codex_at_capacity());
+            let told = describe_provider_api_error(&stopped, Some("codex"));
+            assert!(told.starts_with("Turn stopped (codex): Conversation interrupted"));
+            assert!(told.contains("resumes when told to continue"));
+        }
+        for prose in [
+            "Conversation interrupted - use /feedback if something went wrong",
+            "⏺ ■ Conversation interrupted - use /feedback",
+            "■ Conversation interrupted twice today, says the log",
+        ] {
+            assert_eq!(detect_provider_api_error(&pane(prose)), None, "{prose}");
+        }
+    }
 
     #[test]
     fn codex_capacity_turn_end_is_native_not_quoted_prose() {

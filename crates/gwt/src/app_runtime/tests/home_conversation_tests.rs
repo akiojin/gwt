@@ -113,9 +113,13 @@ fn home_answers_and_defers_through_the_queue_without_a_pm() {
                 question: Some("Which storage should the queue use?".into()),
                 materials: Some("Both options pass the existing tests.".into()),
                 options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+                option_effects: Vec::new(),
                 recommendation: Some("Keep JSON".into()),
+                against: Some("None found".into()),
+                unknowns: Some("None".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap()
@@ -238,6 +242,87 @@ fn a_project_connection_cannot_use_the_home_send() {
     assert_eq!(value["ok"], false);
 }
 
+/// pm-conversation-home FR-031: a project's page reads the chat with its own
+/// PM, not the conversations of every open project.
+#[test]
+fn a_read_that_names_a_project_returns_that_project_alone() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tabs = ["one", "two"].map(|id| {
+        let root = temp.path().join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        sample_project_tab(id, id, root, ProjectKind::Git, &[])
+    });
+    // One answer in the second project's queue.
+    use gwt_core::decision_queue as queue;
+    let root = temp.path().join("two");
+    let asked = queue::OwnerDecision {
+        target: "storage",
+        question: "Which storage?",
+        materials: "Both pass.",
+        options: &["Keep JSON", "Move to SQLite"],
+        reason: "Nothing else changes.",
+    };
+    let asked = queue::register_owner_decision(&root, &asked, false).unwrap();
+    queue::answer(&root, &asked.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), tabs.into(), Some("one"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let two = runtime.project_key_for_tab("two").unwrap().to_string();
+    let status = gwt_core::pm_status::PmStatusInput {
+        items: vec![gwt_core::pm_status::PmStatusItem {
+            kind: gwt_core::pm_status::PmStatusItemKind::Working,
+            text: "The guide".into(),
+            started_at: gwt_core::timestamp::UtcTimestamp::now(),
+        }],
+        next_trigger: "The checks end".into(),
+        user_action: None,
+        stale_after_minutes: 15,
+    };
+    gwt_core::pm_status::set_status(&root, status, None).unwrap();
+    let mut read = |project: Option<&str>| -> Vec<(String, usize, bool)> {
+        hub_event(
+            &mut runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1,
+                "project_key": project}),
+        );
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        let replies = std::mem::take(&mut *recorded.lock().unwrap());
+        replies
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|event| match event.event {
+                BackendEvent::HomeConversation { projects, .. } => Some(projects),
+                _ => None,
+            })
+            .expect("the conversation")
+            .into_iter()
+            .map(|project| {
+                let present = project.pm_present.is_some();
+                (project.project_key, project.answered.len(), present)
+            })
+            .collect()
+    };
+    // Home reads every project and draws neither answers nor what a PM is on.
+    assert_eq!(
+        read(None)
+            .iter()
+            .map(|(_, answers, _)| answers)
+            .sum::<usize>(),
+        0
+    );
+    assert_eq!(read(None).len(), 2);
+    assert!(read(None).iter().all(|(_, _, present)| !present));
+    assert_eq!(read(Some(&two)), [(two.clone(), 1, true)]);
+    assert!(read(Some("ffffffffffffffff")).is_empty());
+}
+
 /// Issue #7654: a project page reads the waiting count of every open
 /// project's decision queue, with no PM window, so its header and status bar
 /// count what Home shows.
@@ -256,14 +341,24 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
                 question: Some(format!("Which {target}?")),
                 materials: Some("Both options work.".into()),
                 options: vec!["Keep".into(), "Change".into()],
+                option_effects: Vec::new(),
                 recommendation: Some("Keep".into()),
+                against: Some("None found".into()),
+                unknowns: Some("None".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                from_pm: false,
             },
         )
         .unwrap();
     }
     let (mut runtime, recorded, tasks, project_key) = home_runtime(temp.path());
+    // issue-completion-settlement FR-034: a merged task to check counts too.
+    let root = runtime.tabs[0].project_root.clone();
+    let mut merged = [7, 8]
+        .map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::AwaitingVerification));
+    merged[0].own_checks = 2;
+    runtime.replace_knowledge_monitor_snapshot(&root, &merged);
     let scope = ClientScope::Project(runtime.test_context().project_key.clone());
     let immediate = runtime.handle_frontend_event_in_scope(
         "project".into(),
@@ -297,6 +392,315 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
     assert_eq!(replies[0]["request_id"], 4);
     assert_eq!(
         replies[0]["projects"],
-        serde_json::json!([{"project_key": project_key, "waiting_count": 3}])
+        serde_json::json!([{"project_key": project_key, "waiting_count": 3, "checks_count": 1, "asking_count": 0}])
     );
+}
+
+/// decision-queue AC-010: an agent that asks in its terminal waits for the
+/// person as a decision does, and is not counted twice.
+#[test]
+fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    queue::register(
+        temp.path(),
+        &queue::Registration {
+            issue: Some(1),
+            kind: Some("product".into()),
+            target: Some("name".into()),
+            question: Some("Which name?".into()),
+            materials: Some("Both fit.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Keep".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
+            reason: None,
+            session_id: Some("asked-the-queue".into()),
+            from_pm: false,
+        },
+    )
+    .unwrap();
+    let (mut runtime, recorded, tasks, _) = home_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    let mut persisted = empty_workspace_state();
+    let waiting = WindowProcessStatus::Waiting;
+    for (id, session, status) in [
+        ("asks", "asks", waiting),
+        ("names-what", "names-what", waiting),
+        ("in-the-queue", "asked-the-queue", waiting),
+        ("on-its-quota", "on-its-quota", waiting),
+        ("goes-on-elsewhere", "goes-on-elsewhere", waiting),
+        ("told-to-go-on", "told-to-go-on", waiting),
+        ("no-account", "no-account", waiting),
+        ("pm", "resident-pm", waiting),
+        ("works", "works", WindowProcessStatus::Running),
+        ("done", "done", WindowProcessStatus::Idle),
+    ] {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.session_id = Some(session.into());
+        window.purpose_title = Some(format!("Task of {id}"));
+        window.linked_issue_number = (id == "asks").then_some(42);
+        persisted.windows.push(window);
+        runtime
+            .window_hook_states
+            .insert(format!("tab-1::{id}"), status);
+    }
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    let state = runtime.project_state_for_root_mut(&root).unwrap();
+    state.pm_sessions.insert(root, "resident-pm".into());
+    for (id, detail) in [
+        ("names-what", "Approval needed"),
+        (
+            "on-its-quota",
+            "Claude usage limit reached — resumes after 2026-12-27T09:00:00Z",
+        ),
+        ("goes-on-elsewhere", "Resuming with another account"),
+        (
+            "told-to-go-on",
+            "Provider API error (claude) HTTP 529: Overloaded. gwt tells it so in a minute.",
+        ),
+        (
+            "no-account",
+            "Waiting to resume (no signed-in account for this tool)",
+        ),
+    ] {
+        runtime
+            .window_details
+            .insert(format!("tab-1::{id}"), detail.into());
+    }
+    runtime.rebuild_window_lookup();
+
+    hub_event(
+        &mut runtime,
+        serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+    );
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    runtime.handle_frontend_event_in_scope(
+        "project".into(),
+        serde_json::from_value(
+            serde_json::json!({"kind": "load_decision_counts", "request_id": 2}),
+        )
+        .unwrap(),
+        &scope,
+    );
+    runtime.scan_waiting_decisions();
+    tasks.lock().unwrap().drain(..).for_each(|task| task());
+
+    let recorded = recorded.lock().unwrap();
+    let replies: Vec<serde_json::Value> = recorded
+        .iter()
+        .filter_map(|event| match event {
+            UserEvent::Dispatch(events) => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .collect();
+    let project =
+        |kind: &str| &replies.iter().find(|reply| reply["kind"] == kind).unwrap()["projects"][0];
+    assert_eq!(
+        project("home_conversation")["asking"],
+        serde_json::json!([
+            {"window_id": "tab-1::asks", "issue_number": 42, "title": "Task of asks"},
+            {"window_id": "tab-1::names-what", "title": "Task of names-what", "detail": "Approval needed"},
+            {"window_id": "tab-1::no-account", "title": "Task of no-account",
+                "detail": "It cannot go on: no signed-in account for this tool."},
+        ])
+    );
+    let counts = project("decision_counts");
+    assert_eq!(
+        (&counts["waiting_count"], &counts["asking_count"]),
+        (&serde_json::json!(1), &serde_json::json!(3))
+    );
+    let menu = recorded.iter().find_map(|event| match event {
+        UserEvent::WaitingDecisionsCounted { waiting, .. } => Some(waiting.count),
+        _ => None,
+    });
+    assert_eq!(menu, Some(4), "the menu bar counts the same");
+}
+
+/// Issue #6476 AC-032: a phone's answer goes the way Home's does, checked
+/// against what waits, and only while its access is open.
+#[test]
+fn a_phone_reads_and_answers_only_its_own_project() {
+    use gwt::mobile_project::{MobileAsk, MobileProjectRequest};
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let register = |target: &str| {
+        queue::register(
+            temp.path(),
+            &queue::Registration {
+                issue: Some(6476),
+                kind: Some("product".into()),
+                target: Some(target.into()),
+                question: Some("Which name?".into()),
+                materials: Some("Both fit.".into()),
+                options: vec!["Keep".into(), "Rename".into()],
+                option_effects: Vec::new(),
+                recommendation: Some("Keep".into()),
+                reason: None,
+                session_id: Some("waiting-agent".into()),
+                against: Some("Links to the old name break.".into()),
+                unknowns: Some("None".into()),
+                from_pm: false,
+            },
+        )
+        .unwrap()
+        .item
+        .id
+    };
+    let (name, report) = (register("name"), register("feedback:1"));
+    let (mut runtime, recorded, tasks, project_key) = home_runtime(temp.path());
+    let project = gwt_core::repo_hash::ProjectKey::parse(&project_key).unwrap();
+    let other = gwt_core::repo_hash::ProjectKey::parse("ffffffffffffffff").unwrap();
+    let run = || tasks.lock().unwrap().drain(..).for_each(|task| task());
+
+    let mut view = |project: &gwt_core::repo_hash::ProjectKey| {
+        let (reply, mut view) = tokio::sync::mpsc::channel(1);
+        let project = project.clone();
+        let events = runtime.mobile_project_events(MobileProjectRequest::View { project, reply });
+        assert!(events.is_empty());
+        run();
+        view.try_recv().ok()
+    };
+    assert!(view(&other).is_none(), "another project is not shown");
+    let seen = view(&project).unwrap();
+    assert_eq!(seen.questions.len(), 2);
+
+    let choose = |question: &str| MobileAsk::Choose {
+        question: question.into(),
+        option: 1,
+    };
+    let mut ask = |project, id, ask, allowed: bool| {
+        let events = runtime.carry_out_ask(
+            project,
+            "home".into(),
+            id,
+            ("phone".into(), ask),
+            move || allowed,
+        );
+        run();
+        let mut results = decision_results(&recorded);
+        results.extend(
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    UserEvent::Dispatch(events) => Some(events.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .chain(events)
+                .map(|event| serde_json::to_value(&event.event).unwrap())
+                .filter(|value| value["kind"] == "pane_send_result"),
+        );
+        results
+            .into_iter()
+            .find(|result| result["request_id"] == id)
+            .map(|result| result["error"].as_str().map(str::to_owned))
+    };
+    let waiting = || queue::snapshot(temp.path()).unwrap().waiting_count;
+    assert_eq!(ask(&project, 1, choose(&name), false), None);
+    for (id, project, asked, words) in [
+        (2, &other, choose(&name), "not open"),
+        (3, &project, choose(&report), "on your computer"),
+        (4, &project, choose("gone"), "no longer waits"),
+        (
+            5,
+            &project,
+            MobileAsk::Tell { text: "Hi".into() },
+            "No Project Manager",
+        ),
+    ] {
+        let error = ask(project, id, asked, true).unwrap().unwrap();
+        assert!(error.contains(words), "{error}");
+    }
+    assert_eq!(waiting(), 2);
+    assert_eq!(ask(&project, 6, choose(&name), true), Some(None));
+    assert_eq!(waiting(), 1);
+    let pending = queue::pending_deliveries(temp.path()).unwrap();
+    assert!(pending[0].message.contains("2. Rename"));
+}
+
+/// tray-only-browser-front-door FR-017: the menu bar counts what Home counts,
+/// with no page open, and an older scan never replaces a newer one.
+#[test]
+fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let raise = |root: &Path, target: &str| {
+        let registration = queue::Registration {
+            issue: Some(7007),
+            kind: Some("product".into()),
+            target: Some(target.into()),
+            question: Some(format!("Which {target}?")),
+            materials: Some("Both options work.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Keep".into()),
+            reason: None,
+            against: Some("None found".into()),
+            unknowns: Some("None found".into()),
+            session_id: Some("waiting-agent".into()),
+            from_pm: false,
+        };
+        queue::register(root, &registration).unwrap();
+    };
+    raise(temp.path(), "storage");
+    raise(temp.path(), "ordering");
+    let (mut runtime, recorded, tasks, _) = home_runtime(temp.path());
+    let label = |runtime: &AppRuntime| {
+        let snapshot = runtime.tray_snapshot_after_aggregate_refresh();
+        snapshot.waiting.menu_label()
+    };
+    assert_eq!(label(&runtime), "Needs you");
+
+    runtime.scan_waiting_decisions();
+    runtime.scan_waiting_decisions();
+    let mut counted = Vec::new();
+    for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+        task();
+        // The overall PM asks through a queue of its own.
+        if counted.is_empty() {
+            gwt::overall_pm::set_enabled(true).unwrap();
+            let own = gwt::overall_pm::home_root();
+            fs::create_dir_all(&own).unwrap();
+            raise(&own, "release day");
+        }
+        counted.extend(std::mem::take(&mut *recorded.lock().unwrap()));
+    }
+    // The newer scan ends first.
+    for event in counted.into_iter().rev() {
+        if let UserEvent::WaitingDecisionsCounted {
+            scan,
+            waiting,
+            tasks,
+        } = event
+        {
+            runtime.waiting_decisions_counted(scan, waiting, tasks);
+        }
+        assert_eq!(label(&runtime), "Needs you (3)");
+    }
+
+    // What the badges of a page count too: a merged task to check.
+    let root = runtime.tabs[0].project_root.clone();
+    let mut merged = [pm_wake_inbox_item(
+        7,
+        gwt::MonitorInboxState::AwaitingVerification,
+    )];
+    merged[0].own_checks = 2;
+    runtime.replace_knowledge_monitor_snapshot(&root, &merged);
+    runtime.scan_waiting_decisions();
+    let task = tasks.lock().unwrap().remove(0);
+    task();
+    let counted = std::mem::take(&mut *recorded.lock().unwrap());
+    assert!(counted.iter().any(|event| matches!(
+        event,
+        UserEvent::WaitingDecisionsCounted { waiting, .. } if waiting.count == 4
+    )));
 }

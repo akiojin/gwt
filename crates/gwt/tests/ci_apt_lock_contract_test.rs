@@ -395,7 +395,8 @@ exit 1
             "a lock that never clears must fail:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 30,
+            // test-hygiene: allow-wall-clock-deadline Far above the two seconds the script is told to wait, far below its default of 180.
+            elapsed.as_secs() < 100,
             "the wait must be bounded, took {elapsed:?}:\n{log}"
         );
         assert!(

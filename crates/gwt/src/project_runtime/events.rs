@@ -115,6 +115,19 @@ pub struct OwnerRequest {
     pub command: OwnerCommand,
 }
 
+impl OwnerCommand {
+    /// Attach the words a resumed agent reads first, when there are any.
+    pub fn with_first_message(self, text: Option<String>) -> Self {
+        match text {
+            Some(text) => Self::WithFirstMessage {
+                text,
+                command: Box::new(self),
+            },
+            None => self,
+        }
+    }
+}
+
 /// A pre-row audit observation, never a Session, claim or physical launch grant.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,12 +159,17 @@ pub struct OwnerMonitorLaunchRejection {
     /// prove the exact unclaimed delivery and absence of live/pending work.
     #[serde(default)]
     pub preparation_exhausted: bool,
-    pub expected_delivery: Option<Box<crate::issue_monitor::PendingIssueMonitorLaunchDelivery>>,
-    pub expected_profile: Option<crate::IssueMonitorLaunchProfile>,
+    /// Why the GUI could not prepare the launch, when it is none of the
+    /// refusals the owner proves again. The owner settles it only while the
+    /// exact delivery is unclaimed, so no work can be cut off by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    pub expected_delivery: Option<Box<crate::scheduler::PendingSchedulerLaunchDelivery>>,
+    pub expected_profile: Option<crate::SchedulerLaunchProfile>,
     /// Original saved head and pool; only a pre-command answer refusal uses this readset.
     pub expected_profile_readset: Option<(
-        Option<crate::IssueMonitorLaunchProfile>,
-        Vec<crate::IssueMonitorLaunchProfile>,
+        Option<crate::SchedulerLaunchProfile>,
+        Vec<crate::SchedulerLaunchProfile>,
     )>,
     pub expected_handoff: Option<Box<crate::autonomous_handoff::AutonomousQuestionHandoff>>,
     pub expected_session: Option<Box<gwt_agent::Session>>,
@@ -212,6 +230,12 @@ pub enum OwnerCommand {
     UpdateLayout {
         layout: crate::persistence::PersistedWindowRegistry,
     },
+    /// End the process of an agent without work, and keep its window,
+    /// conversation and worktree. Refused while the agent is in use.
+    ReleaseSeat {
+        id: String,
+        incarnation: u64,
+    },
     CloseStoppedSession {
         session_id: String,
         expected: Box<gwt_agent::Session>,
@@ -241,7 +265,7 @@ pub enum OwnerCommand {
         delivery_id: Option<String>,
     },
     AgentSwitch {
-        action: Box<crate::issue_monitor::AgentSwitchAction>,
+        action: Box<crate::scheduler::AgentSwitchAction>,
     },
     DriveAgentSwitch,
     Health,
@@ -250,6 +274,13 @@ pub enum OwnerCommand {
         client_id: String,
         operation_id: String,
         work_id: String,
+    },
+    /// Run one launch command with the words the resumed agent reads first.
+    /// The command keeps its own operation identity, so its receipt, replay
+    /// and cancellation stay those of the plain launch.
+    WithFirstMessage {
+        text: String,
+        command: Box<OwnerCommand>,
     },
     PendingCancel {
         id: String,
@@ -269,6 +300,10 @@ pub enum OwnerCommand {
         rows: u16,
     },
     LaunchConfiguredShell {
+        /// Ordinary terminal windows (including their restoration) do not create Work.
+        /// Omission keeps the original Start Work contract and its exact replay envelope.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        terminal_window_only: bool,
         id: String,
         operation_id: String,
         config: Box<crate::launch_wizard::ShellLaunchConfig>,
@@ -354,7 +389,7 @@ pub struct OwnerFinalScreen {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OwnerEvent {
     AgentSwitch {
-        snapshot: crate::issue_monitor::AgentSwitchSnapshot,
+        snapshot: crate::scheduler::AgentSwitchSnapshot,
     },
     ProjectExecutionStatus {
         status: crate::protocol::ProjectExecutionStatusView,
@@ -364,6 +399,9 @@ pub enum OwnerEvent {
         id: String,
         incarnation: u64,
         message: String,
+        /// Absent for a note that belongs to no stage.
+        #[serde(default)]
+        stage: Option<crate::launch_stage::LaunchStage>,
     },
     PreparationOutput {
         operation_id: String,
@@ -428,6 +466,10 @@ pub enum OwnerEvent {
         /// tell a hook-observed Running from the launch placeholder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hook_status: Option<crate::WindowProcessStatus>,
+        /// Why the turn of the agent ended before its end, when nothing goes on
+        /// by itself: what its PM hears.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
     },
     WindowRemoved {
         id: String,
@@ -441,6 +483,9 @@ pub enum OwnerEvent {
         error: Option<String>,
         #[serde(default)]
         explicit_stop: bool,
+        /// The seat had no work and gave back its process.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        released: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         final_screen: Option<OwnerFinalScreen>,
     },

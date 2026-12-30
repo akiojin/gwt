@@ -80,7 +80,7 @@ impl AdminError {
             Self::RepositoryStorage => ("repository_storage", "Credential storage is inside a repository or worktree; no registry was opened.", "Select a trusted user home outside repositories; do not place credentials in source control."),
             Self::ClockUnavailable => ("clock_unavailable", "Trusted Unix time is unavailable; no registry was opened.", "Repair the Host clock and retry."),
             Self::Storage(StoreError::Busy) => ("busy", "The coordinator registry lock is held; this request did not change registry authority.", "Stop the coordinator or other administrator, then retry."),
-            Self::Storage(StoreError::UnsupportedPrivateStorage) => ("unsupported_private_storage", "Private storage validation is unavailable on this platform.", "Use a supported Unix host; Windows requires a private ACL adapter."),
+            Self::Storage(StoreError::UnsupportedPrivateStorage) => ("unsupported_private_storage", "Private storage validation is unavailable on this platform.", "Run the coordinator on macOS or Linux; it does not run on Windows."),
             Self::Storage(StoreError::CommitUncertain | StoreError::Unusable) => ("commit_uncertain", "The registry commit outcome is uncertain; authority may have changed.", "Run status to reopen and inspect current public records; do not automatically repeat issuance."),
             Self::Storage(StoreError::Credential(CredentialError::ClockRollback)) => ("clock_rollback", "The current clock predates the registry watermark; operation refused.", "Restore trusted time and run status; do not reset or replace the registry."),
             Self::Storage(StoreError::Credential(CredentialError::Unauthorized | CredentialError::Expired)) => ("unauthorized", "The credential is unknown, revoked or expired for this operation.", "Inspect status and explicitly choose a current credential."),
@@ -148,6 +148,10 @@ pub fn run(
             return Err(AdminError::InvalidRequest)
         }
         _ => {}
+    }
+    // The server does not run there, so credentials it issues would be useless.
+    if cfg!(windows) {
+        return Err(StoreError::UnsupportedPrivateStorage.into());
     }
     if !home.is_absolute() || home.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(AdminError::UnsafeHome);

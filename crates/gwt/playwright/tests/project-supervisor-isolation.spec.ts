@@ -3,6 +3,7 @@
  * frames are injected. Only the captured disposable Session runtime sidecar is
  * temporarily changed to reproduce an exact retirement failure (AC-6).
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
@@ -10,6 +11,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { gotoLiveGwt, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { openAgent } from "./_helpers/agent-entry";
 import { startManagedBrowserSource } from "./_helpers/managed-browser-source";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -24,7 +26,7 @@ type Pane = { id: string; gui_id: string; incarnation: number; session_id: strin
 type Fixture = { a: Project; b: Project; pa: Pane; pb: Pane; pages: Page[]; errors: string[]; theme: string };
 
 test.skip(!BASE || !HOME, "requires a browser-check checkout and fresh HOME");
-test.use({ headless: false, viewport: { width: 1440, height: 960 } });
+test.use({ viewport: { width: 1440, height: 960 } });
 test.setTimeout(240_000);
 
 let managedSource: Awaited<ReturnType<typeof startManagedBrowserSource>> | undefined;
@@ -122,9 +124,9 @@ async function prepareProject(page: Page, directory: string, label: string, memb
   expect(key, "canonical project_store.hash").toMatch(/^[a-f0-9]{16}$/);
   const prefs = join(HOME, ".gwt/projects", key, "project-state");
   await mkdir(prefs, { recursive: true });
-  await writeFile(join(prefs, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(prefs);
   await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false,
-    terminal_queue_auto_refill: false, max_active_agents: 1, priority_order: [],
+    max_active_agents: 1, priority_order: [],
     // Stable fixture members still pass through the real owner's reservation.
     // Random catalog initials make independent fixture projects collide.
     agent_roster: { schema_version: 1, revision: 1, members: [{
@@ -313,11 +315,7 @@ async function fixture(page: Page, info: TestInfo): Promise<Fixture> {
       }, pane.session_id);
       return pane.gui_id;
     }, { timeout: 30_000 }).not.toBe("");
-    const work = current.locator(`.work-row[data-window-id="${pane.gui_id}"]`);
-    await expect(work).toBeVisible({ timeout: 30_000 });
-    await work.getByRole("button", { name: "Open terminal", exact: true }).click();
-    await expect(current.locator(`.works-full .works-terminal[data-window-id="${pane.gui_id}"] .xterm-helper-textarea`))
-      .toBeVisible();
+    await openAgent(current, pane.gui_id);
     await expect.poll(() => current.evaluate(id => (window as any).__gwtTerminalTestApi?.metrics(id)?.isReady, pane.gui_id),
       { timeout: 30_000 }).toBe(true);
   }
@@ -488,9 +486,8 @@ test("A output saturation and exact owner kill preserve B Session, pane and Hub"
       await expect(hub.locator(`[data-project-health="${f.b.key}"]`)).toHaveAttribute("data-state", "healthy");
       expect(await assertLiveSession(f.b, f.pb)).toEqual(before);
       await echo(bPage, f.b, f.pb, "AFTER_KILL");
-      await hub.locator('[data-hub-action="clone"]').click();
-      await expect(hub.getByRole("dialog", { name: "Clone Project" })).toBeVisible();
-      await hub.getByRole("button", { name: "Cancel", exact: true }).click();
+      await hub.locator('[data-hub-action="open-project"]').click();
+      await expect(hub.locator("[data-open-project]")).toBeVisible();
       expect(f.errors, "zero console/page errors across A, B and Hub").toEqual([]);
       await info.attach(`owner-isolation-${f.theme}`, { body: Buffer.from(JSON.stringify({ baseline_ms: baseline,
         saturated_ms: loaded, b_session: before, a_pid: f.a.endpoint.pid, b_pid: f.b.endpoint.pid,

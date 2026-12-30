@@ -124,15 +124,76 @@ pub fn load_snapshot(
     selected_profile: Option<&str>,
 ) -> Result<ProfileSnapshotView, ProfileServiceError> {
     let path = config_path()?;
-    load_snapshot_at(&path, selected_profile)
+    load_snapshot_at(&path, selected_profile, &BTreeMap::new())
 }
 
+/// `project_names` holds the name of each project gwt lists, by project key.
 pub fn load_snapshot_at(
     path: &Path,
     selected_profile: Option<&str>,
+    project_names: &BTreeMap<String, String>,
 ) -> Result<ProfileSnapshotView, ProfileServiceError> {
     let mut settings = load_settings_or_default(path)?;
-    snapshot_from_settings(&mut settings, selected_profile, std::env::vars())
+    let mut snapshot = snapshot_from_settings(&mut settings, selected_profile, std::env::vars())?;
+    for entry in &mut snapshot.profiles {
+        entry.assigned_projects = settings
+            .profiles
+            .project_environments
+            .iter()
+            .flatten()
+            .filter(|(_, name)| **name == entry.name)
+            .filter_map(|(key, _)| project_names.get(key).cloned())
+            .collect();
+        entry.assigned_projects.sort();
+    }
+    Ok(snapshot)
+}
+
+/// The sets by name, without any variable of theirs or of this machine.
+pub fn environment_set_names_at(path: &Path) -> Result<ProfileSnapshotView, ProfileServiceError> {
+    let mut settings = load_settings_or_default(path)?;
+    let mut snapshot = snapshot_from_settings(&mut settings, None, std::iter::empty())?;
+    snapshot.merged_preview.clear();
+    for profile in &mut snapshot.profiles {
+        profile.env_vars.clear();
+        profile.disabled_env.clear();
+    }
+    Ok(snapshot)
+}
+
+/// Whether the machine's default can become `name`, or `name` can be deleted.
+pub fn check_change(name: &str, delete: bool) -> Result<(), ProfileServiceError> {
+    let settings = load_settings_or_default(&config_path()?)?;
+    if delete {
+        deletable(&settings, name)
+    } else {
+        known(&settings, name)
+    }
+}
+
+fn known(settings: &Settings, name: &str) -> Result<(), ProfileServiceError> {
+    if name == "default" || settings.profiles.get(name).is_some() {
+        Ok(())
+    } else {
+        Err(ProfileServiceError::NotFound(name.to_string()))
+    }
+}
+
+fn deletable(settings: &Settings, name: &str) -> Result<(), ProfileServiceError> {
+    if name == "default" {
+        return Err(ProfileServiceError::InvalidInput(
+            "default profile cannot be deleted".to_string(),
+        ));
+    }
+    if settings.profiles.project_environments.is_some()
+        && settings.profiles.active.as_deref() == Some(name)
+    {
+        return Err(ProfileServiceError::InvalidInput(
+            "Choose another device default before deleting this environment variable set."
+                .to_string(),
+        ));
+    }
+    known(settings, name)
 }
 
 pub fn create_profile(name: &str) -> Result<(), ProfileServiceError> {
@@ -267,27 +328,7 @@ pub fn delete_profile(name: &str) -> Result<(), ProfileServiceError> {
 pub fn delete_profile_at(path: &Path, name: &str) -> Result<(), ProfileServiceError> {
     Settings::try_update_at_path(path, |settings| {
         let name = require_non_empty("profile name", name)?;
-        if name == "default" {
-            return Err(ProfileServiceError::InvalidInput(
-                "default profile cannot be deleted".to_string(),
-            ));
-        }
-        if settings.profiles.project_environments.is_some()
-            && settings.profiles.active.as_deref() == Some(name)
-        {
-            return Err(ProfileServiceError::InvalidInput(
-                "Choose another device default before deleting this environment variable set."
-                    .to_string(),
-            ));
-        }
-        if settings
-            .profiles
-            .profiles
-            .iter()
-            .all(|profile| profile.name != name)
-        {
-            return Err(ProfileServiceError::NotFound(name.to_string()));
-        }
+        deletable(settings, name)?;
         settings
             .profiles
             .delete_profile(name)
@@ -381,6 +422,7 @@ where
                         .count()
                 },
             ),
+            assigned_projects: Vec::new(),
         })
         .collect();
 
@@ -474,13 +516,56 @@ mod tests {
     #[test]
     fn load_snapshot_at_missing_file_returns_default_profile_snapshot() {
         let temp = tempdir().expect("tempdir");
-        let snapshot = load_snapshot_at(&config_path(&temp), None).expect("default snapshot");
+        let snapshot = load_snapshot_at(&config_path(&temp), None, &BTreeMap::new())
+            .expect("default snapshot");
 
         assert_eq!(snapshot.active_profile, "default");
         assert_eq!(snapshot.selected_profile, "default");
         assert_eq!(snapshot.profiles.len(), 1);
         assert!(snapshot.profiles[0].is_default);
         assert!(snapshot.profiles[0].is_active);
+    }
+
+    #[test]
+    fn a_set_names_the_listed_projects_that_use_it_and_counts_the_others() {
+        let temp = tempdir().expect("tempdir");
+        let path = config_path(&temp);
+        create_profile_at(&path, "review").expect("create set");
+        Settings::update_project_environment_assignments(&path, |profiles| {
+            profiles.migrate_environment_assignments([]);
+            for (key, set) in [
+                ("a", "review"),
+                ("b", "review"),
+                ("gone", "review"),
+                ("c", "default"),
+            ] {
+                profiles.register_environment_project(key);
+                profiles.assign_environment(key, Some(set)).expect("assign");
+            }
+            Ok(())
+        })
+        .expect("assignments");
+        let names = [
+            ("a", "Shop"),
+            ("b", "Atelier"),
+            ("c", "Site"),
+            ("d", "Unassigned"),
+        ]
+        .map(|(key, name)| (key.to_string(), name.to_string()))
+        .into();
+
+        let snapshot = load_snapshot_at(&path, None, &names).expect("snapshot");
+
+        let set = |name: &str| {
+            let entry = snapshot.profiles.iter().find(|entry| entry.name == name);
+            let entry = entry.expect("listed set");
+            (
+                entry.assigned_projects.join(", "),
+                entry.assigned_project_count,
+            )
+        };
+        assert_eq!(set("review"), ("Atelier, Shop".to_string(), 3));
+        assert_eq!(set("default"), ("Site".to_string(), 1));
     }
 
     #[test]
@@ -595,7 +680,8 @@ mod tests {
         );
 
         delete_profile_at(&path, "dev").expect("delete profile");
-        let snapshot = load_snapshot_at(&path, Some("dev")).expect("load snapshot");
+        let snapshot =
+            load_snapshot_at(&path, Some("dev"), &BTreeMap::new()).expect("load snapshot");
         assert_eq!(snapshot.active_profile, "default");
         assert_eq!(snapshot.selected_profile, "default");
     }
@@ -610,7 +696,8 @@ mod tests {
         save_profile_at(&path, "dev", "review", "Review profile", &[], &[])
             .expect("rename profile");
 
-        let snapshot = load_snapshot_at(&path, Some("review")).expect("load renamed snapshot");
+        let snapshot = load_snapshot_at(&path, Some("review"), &BTreeMap::new())
+            .expect("load renamed snapshot");
         assert_eq!(snapshot.active_profile, "review");
         assert_eq!(snapshot.selected_profile, "review");
         assert!(snapshot

@@ -39,6 +39,9 @@ pub struct ProviderLimitScreenMatch {
     pub notice: ProviderLimitNotice,
     pub region: &'static str,
     pub pattern: &'static str,
+    /// Which limit the tool names, such as `weekly` or `fable weekly`, in lower
+    /// case. `None`: it names none, or says only that it is a usage limit.
+    pub limit: Option<String>,
 }
 
 /// Classify the tail of `screen` as a provider usage-limit notice.
@@ -64,17 +67,43 @@ pub fn detect_provider_limit_screen_match(
 
 fn detect_provider_limit_screen_match_with_clock(
     screen: &str,
-    now: impl FnOnce() -> OffsetDateTime,
+    now: impl Fn() -> OffsetDateTime,
 ) -> Option<ProviderLimitScreenMatch> {
     let lines: Vec<&str> = screen.lines().collect();
+    if let Some(reset) = claude_limit_footer(&lines) {
+        let now = now();
+        let text = normalize_tail(reset);
+        let resets_at = parse_reset(&text, &text.to_ascii_lowercase(), now);
+        if resets_at.is_none_or(|reset| reset.timestamp() > now.unix_timestamp()) {
+            return Some(ProviderLimitScreenMatch {
+                notice: ProviderLimitNotice {
+                    provider: Some(UsageProvider::ClaudeCode),
+                    resets_at,
+                },
+                region: "input_footer",
+                pattern: "claude_limit_footer",
+                limit: None,
+            });
+        }
+    }
+    let mut standing = None;
     for response in native_screen_responses(&lines) {
+        // An answer or a tool call below a refusal: the agent went on.
+        if is_agent_output(response[0]) {
+            standing = None;
+            continue;
+        }
         let trimmed = response[0].trim();
         let text = normalize_tail(&response.join("\n"));
         let haystack = text.to_ascii_lowercase();
         let (provider, region, pattern) = if trimmed == "What do you want to do?"
             && response[1..].iter().any(|line| {
                 let option = line.trim();
-                option.starts_with("❯ ") && option.contains("Wait for limit to reset")
+                // Claude Code 2.1.291 says "Wait", and 2.1.358 "Stop and wait".
+                option.starts_with("❯ ")
+                    && option
+                        .to_ascii_lowercase()
+                        .contains("wait for limit to reset")
             }) {
             (
                 UsageProvider::ClaudeCode,
@@ -99,7 +128,8 @@ fn detect_provider_limit_screen_match_with_clock(
             let Some((provider, pattern)) = native else {
                 continue;
             };
-            if !states_a_limit_was_reached(&haystack)
+            if !(states_a_limit_was_reached(&haystack)
+                || pattern == "claude_usage_credits" && named_limit(&haystack).is_some())
                 || !states_a_consequence(&haystack)
                 || is_model_fallback(&haystack)
             {
@@ -107,45 +137,148 @@ fn detect_provider_limit_screen_match_with_clock(
             }
             (provider, "provider_response", pattern)
         };
-        return Some(ProviderLimitScreenMatch {
+        let now = now();
+        let resets_at = parse_reset(&text, &haystack, now);
+        // The screen keeps a notice after the limit it announced has ended. A
+        // newer one may stand below it.
+        if resets_at.is_some_and(|reset| reset.timestamp() <= now.unix_timestamp()) {
+            continue;
+        }
+        standing.get_or_insert(ProviderLimitScreenMatch {
             notice: ProviderLimitNotice {
                 provider: Some(provider),
-                resets_at: parse_reset(&text, &haystack, now()),
+                resets_at,
             },
             region,
             pattern,
+            limit: named_limit(&haystack),
         });
     }
-    None
+    standing
+}
+
+/// The words between "hit your" and "limit" of a refusal.
+fn named_limit(haystack: &str) -> Option<String> {
+    let (_, rest) = haystack.split_once("hit your ")?;
+    let (name, _) = rest.split_once(" limit")?;
+    (name != "usage" && name.split(' ').count() <= 4).then(|| name.to_string())
+}
+
+/// Whether the end of `screen` shows that the tool works on a turn. Codex and
+/// Claude Code both say how to interrupt it for as long as they do.
+pub fn shows_work(screen: &str) -> bool {
+    let lines: Vec<&str> = screen
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..]
+        .iter()
+        .any(|line| line.contains("esc to interrupt"))
+}
+
+/// Newer Claude Code (seen on 2.1.358) says it under its own input box, where
+/// neither an answer nor a file can put words: "⚠ Usage limit reached · limit
+/// resets 2:30pm". The notice above the box is indented there like any tool
+/// output, so it proves nothing by itself.
+fn claude_limit_footer<'a>(lines: &'a [&'a str]) -> Option<&'a str> {
+    let rule = |line: &&str| {
+        let line = line.trim();
+        line.chars().count() >= 20 && line.chars().all(|character| character == '─')
+    };
+    let below = lines.iter().rposition(rule)?;
+    lines[..below].iter().rposition(rule)?;
+    lines[below + 1..]
+        .iter()
+        .map(|line| after_glyph(line.trim()))
+        .find(|line| line.starts_with("Usage limit reached · limit resets "))
+}
+
+/// The words of a line that the CLI starts with one sign of its own.
+fn after_glyph(line: &str) -> &str {
+    match line.split_once(' ') {
+        Some((sign, words))
+            if sign.chars().count() == 1 && !sign.chars().any(char::is_alphanumeric) =>
+        {
+            words.trim_start()
+        }
+        _ => line,
+    }
 }
 
 /// Recognize a native request to sign in again without treating a quota reset,
 /// model fallback, or a generic HTTP authorization failure as reauthentication.
+///
+/// The screen keeps the notice after the person signed in and the agent went
+/// on, so one with a later answer or tool call of the agent below it is over.
 pub fn detect_provider_auth_notice(screen: &str) -> Option<UsageProvider> {
     let lines: Vec<&str> = screen.lines().collect();
-    let detected = native_screen_responses(&lines).find_map(|response| {
-        let text = normalize_tail(&response.join("\n"));
-        let haystack = text.to_ascii_lowercase();
-        if states_a_limit_was_reached(&haystack) || is_model_fallback(&haystack) {
-            return None;
+    let mut standing = None;
+    for response in native_screen_responses(&lines) {
+        if let Some(provider) = auth_notice(response) {
+            standing = Some(provider);
+        } else if standing.is_some() && is_agent_output(response[0]) {
+            standing = None;
         }
-        if text.starts_with("■ Your access token could not be refreshed")
-            && (haystack.contains("please log out and sign in again")
-                || haystack.contains("please sign in again"))
-        {
-            Some(UsageProvider::Codex)
-        } else if text.starts_with("API Error: 401 ")
+    }
+    standing
+}
+
+/// How many requests to sign in again `screen` shows, also ones further up. One
+/// more than before is a new refusal, however much of the old one is left.
+pub fn count_provider_auth_notices(screen: &str) -> usize {
+    let lines: Vec<&str> = screen.lines().collect();
+    responses_from(&lines, 0)
+        .filter(|response| auth_notice(&response[..response.len().min(TAIL_LINES)]).is_some())
+        .count()
+}
+
+/// A line that the CLI starts with the sign of its agent: an answer or a tool
+/// call. What it says about hooks can follow a refusal too.
+fn is_agent_output(line: &str) -> bool {
+    ["⏺ ", "● ", "• "].iter().any(|sign| {
+        line.strip_prefix(sign)
+            .is_some_and(|said| !(said.starts_with("Ran ") && said.contains(" hook")))
+    })
+}
+
+fn auth_notice(response: &[&str]) -> Option<UsageProvider> {
+    let text = normalize_tail(&response.join("\n"));
+    let haystack = text.to_ascii_lowercase();
+    if states_a_limit_was_reached(&haystack) || is_model_fallback(&haystack) {
+        return None;
+    }
+    if text.starts_with("■ Your access token could not be refreshed")
+        && (haystack.contains("please log out and sign in again")
+            || haystack.contains("please sign in again"))
+    {
+        Some(UsageProvider::Codex)
+    } else if claude_asks_to_sign_in(after_glyph(&text))
+        || (text.starts_with("API Error: 401 ")
             && (haystack.contains("oauth access token has expired")
                 || haystack.contains("oauth token has expired"))
             && (haystack.contains("re-authenticate to continue")
-                || haystack.contains("please run /login"))
-        {
-            Some(UsageProvider::ClaudeCode)
-        } else {
-            None
-        }
-    });
-    detected
+                || haystack.contains("please run /login")))
+    {
+        Some(UsageProvider::ClaudeCode)
+    } else {
+        None
+    }
+}
+
+/// The words of Claude Code 2.1.358 when its login no longer works.
+fn claude_asks_to_sign_in(text: &str) -> bool {
+    text.starts_with("Please run /login · API Error: 401 ")
+        || [
+            "Login expired",
+            "OAuth token revoked",
+            "Login reached its time limit",
+            "Not logged in",
+        ]
+        .iter()
+        .any(|cause| {
+            text.strip_prefix(cause)
+                .is_some_and(|rest| rest.starts_with(" · Please run /login"))
+        })
 }
 
 /// Shared tail boundary and quotation protection for provider-native notices.
@@ -155,6 +288,10 @@ fn native_screen_responses<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a
         .rposition(|line| !line.trim().is_empty())
         .unwrap_or(0)
         .saturating_sub(TAIL_LINES - 1);
+    responses_from(lines, start)
+}
+
+fn responses_from<'a>(lines: &'a [&'a str], start: usize) -> impl Iterator<Item = &'a [&'a str]> {
     let mut fenced = false;
     lines.iter().enumerate().filter_map(move |(index, line)| {
         let trimmed = line.trim();
@@ -249,12 +386,14 @@ fn normalize_tail(screen: &str) -> String {
 
 /// Pull the first reset instant the notice states, in the caller's zone.
 fn parse_reset(tail: &str, haystack: &str, now: OffsetDateTime) -> Option<UtcTimestamp> {
-    const ANCHORS: [&str; 5] = [
+    const ANCHORS: [&str; 6] = [
         "try again at ",
         "will reset at ",
         "resets at ",
         "reset at ",
         "resets ",
+        // The limit menu of Claude Code 2.1.358.
+        "continue automatically at ",
     ];
     let local_now = PrimitiveDateTime::new(now.date(), now.time());
     for anchor in ANCHORS {
@@ -283,9 +422,9 @@ fn parse_reset_clause(rest: &str, local_now: PrimitiveDateTime) -> Option<Primit
 
 /// A month/day reset, with the year either printed or inferred.
 ///
-/// A year-less date resolves to its next occurrence: a December notice read in
-/// January must not schedule a hold eleven months in the past, which
-/// `retry_ready` would silently treat as "ready".
+/// A year-less date is the occurrence closest to now. A limit lasts days, not
+/// months: "Jan 2" read in December is ahead, and "Dec 31" read in January has
+/// passed. Taking the next occurrence would hold the provider for a year.
 fn parse_dated(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
     let cleaned = strip_ordinal_suffixes(rest);
     let mut tokens = cleaned.split_whitespace().peekable();
@@ -314,21 +453,19 @@ fn parse_dated(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDate
             .with_hms(hour, minute, 0)
             .ok();
     }
-    for year in [local_now.year(), local_now.year() + 1] {
-        let Ok(candidate) = Date::from_calendar_date(year, month, day)
-            .and_then(|date| date.with_hms(hour, minute, 0))
-        else {
-            continue;
-        };
-        if candidate > local_now {
-            return Some(candidate);
-        }
-    }
-    None
+    [-1, 0, 1]
+        .into_iter()
+        .filter_map(|offset| {
+            Date::from_calendar_date(local_now.year() + offset, month, day)
+                .and_then(|date| date.with_hms(hour, minute, 0))
+                .ok()
+        })
+        .min_by_key(|candidate| (*candidate - local_now).abs())
 }
 
-/// `3pm`, `3:30 pm`, `15:00` — Claude prints only a wall-clock time, so the
-/// instant is its next occurrence at or after `local_now`.
+/// `3pm`, `3:30 pm`, `15:00` — a bare wall-clock time is later today, or
+/// early tomorrow for a rolling window that crosses midnight. One that would
+/// be more than half a day into tomorrow has passed today instead.
 fn parse_time_of_day(rest: &str, local_now: PrimitiveDateTime) -> Option<PrimitiveDateTime> {
     let cleaned = rest.trim_start();
     let mut tokens = cleaned.split_whitespace();
@@ -339,7 +476,15 @@ fn parse_time_of_day(rest: &str, local_now: PrimitiveDateTime) -> Option<Primiti
     if today > local_now {
         return Some(today);
     }
-    local_now.date().next_day()?.with_hms(hour, minute, 0).ok()
+    let tomorrow = local_now
+        .date()
+        .next_day()?
+        .with_hms(hour, minute, 0)
+        .ok()?;
+    if tomorrow - local_now <= time::Duration::hours(12) {
+        return Some(tomorrow);
+    }
+    Some(today)
 }
 
 /// Split `3pm` / `3:30` / `15:00` / `12:46` (+ a detached `PM`) into 24h parts.
@@ -584,16 +729,60 @@ Running cargo test -p gwt
     }
 
     #[test]
-    fn a_bare_time_already_past_today_rolls_to_tomorrow() {
-        let screen = "Claude usage limit reached. Your limit will reset at 3pm.";
+    fn a_bare_time_after_midnight_rolls_to_tomorrow() {
+        let screen = "Claude usage limit reached. Your limit will reset at 3am.";
 
         let notice =
-            notice_at(screen, datetime!(2026-08-16 16:00:00 +09:00)).expect("claude notice");
+            notice_at(screen, datetime!(2026-08-16 23:00:00 +09:00)).expect("claude notice");
 
         assert_eq!(
             notice.resets_at.map(UtcTimestamp::to_rfc3339_seconds),
-            Some("2026-08-17T06:00:00Z".to_string()),
+            Some("2026-08-16T18:00:00Z".to_string()),
         );
+    }
+
+    /// The screen outlives the limit. Reading it later must not start a new
+    /// hold until the next day, month or year.
+    #[test]
+    fn a_notice_whose_reset_has_passed_is_over() {
+        for (reset, live, over) in [
+            (
+                "3pm",
+                datetime!(2026-08-16 14:59:59 +09:00),
+                datetime!(2026-08-16 15:00:00 +09:00),
+            ),
+            (
+                "3pm",
+                datetime!(2026-08-16 01:00:00 +09:00),
+                datetime!(2026-08-16 21:00:00 +09:00),
+            ),
+            (
+                "Aug 16 at 6am",
+                datetime!(2026-08-10 09:00:00 +09:00),
+                datetime!(2026-08-16 09:00:00 +09:00),
+            ),
+            (
+                "Dec 31 at 6am",
+                datetime!(2026-12-26 09:00:00 +09:00),
+                datetime!(2027-01-02 09:00:00 +09:00),
+            ),
+            (
+                "Aug 16, 2026 6:00 AM",
+                datetime!(2026-08-10 09:00:00 +09:00),
+                datetime!(2026-08-16 09:00:00 +09:00),
+            ),
+        ] {
+            let screen = format!(
+                "You've hit your weekly limit · resets {reset}\n/usage-credits to continue."
+            );
+            assert!(notice_at(&screen, live).is_some(), "{reset} at {live}");
+            let renewed = format!("{screen}\n\n{}", screen.replace(reset, "Feb 3, 2027 6am"));
+            assert!(
+                notice_at(&renewed, over).is_some_and(|notice| notice.resets_at.is_some()),
+                "a newer notice below {reset}"
+            );
+            assert_eq!(notice_at(&screen, over), None, "{reset} at {over}");
+        }
     }
 
     #[test]
@@ -651,8 +840,8 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         );
     }
 
-    /// A year-less date resolves to the next occurrence, so a December notice
-    /// read in January does not schedule a hold eleven months in the past.
+    /// A year-less date resolves to the closest occurrence, so a January reset
+    /// read in December is days ahead, not eleven months in the past.
     #[test]
     fn a_year_less_date_rolls_into_the_next_year_when_it_has_already_passed() {
         let screen =
@@ -718,6 +907,142 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         }
     }
 
+    /// Read from the screen of Claude Code 2.1.358 itself, against a server of
+    /// our own that refused it.
+    #[test]
+    fn claude_says_its_limit_below_the_input_box() {
+        let now = datetime!(2026-12-26 13:30:00 UTC);
+        let rule = "─".repeat(60);
+        let screen = |notice: &str, footer: &str| {
+            format!("❯ say hi\n  ⎿  {notice}\n\n∷ Usage limit reached · set to continue automatically at 2:30pm\n\n{rule}\n❯ \n{rule}\n{footer}  ⏵⏵ auto mode on (shift+tab to cycle)\n\n\n")
+        };
+        let notice = "You've hit your 5-hour limit · resets 2:30pm (UTC)";
+        let footer = "  ⚠ Usage limit reached · limit resets 2:30pm\n    Continuing automatically at 2:30pm · esc to cancel\n";
+        let found = notice_at(&screen(notice, footer), now).expect("the CLI's own footer");
+        assert_eq!(found.provider, Some(UsageProvider::ClaudeCode));
+        assert_eq!(
+            found.resets_at,
+            Some("2026-12-26T14:30:00Z".parse().unwrap())
+        );
+
+        // The same words above the box can be the output of a tool.
+        assert_eq!(notice_at(&screen(notice, ""), now), None);
+        assert_eq!(
+            notice_at(&format!("{footer}{}", screen("hi", "")), now),
+            None
+        );
+        // The footer of a limit that has ended.
+        let later = datetime!(2026-12-26 14:31:00 UTC);
+        assert_eq!(notice_at(&screen(notice, footer), later), None);
+    }
+
+    #[test]
+    fn claude_says_that_its_login_has_ended() {
+        for words in [
+            "∷ Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing\n  token.",
+            "⏺ Login expired · Please run /login",
+            "OAuth token revoked · Please run /login",
+        ] {
+            let rule = "─".repeat(60);
+            let screen = format!("❯ again\n\n{words}\n\n{rule}\n❯ Once fixed, send a message\n{rule}\n  ⏵⏵ auto mode on\n\n");
+            assert_eq!(
+                detect_provider_auth_notice(&screen),
+                Some(UsageProvider::ClaudeCode),
+                "{words}"
+            );
+        }
+        for words in [
+            "⏺ The log says \"Login expired · Please run /login\".",
+            "⏺ Bash(cat log)\n  ⎿ Login expired · Please run /login",
+            "Login expired, so I signed in again.",
+        ] {
+            assert_eq!(detect_provider_auth_notice(words), None, "{words}");
+        }
+    }
+
+    /// Codex goes on with a turn it began before the limit, and an agent goes on
+    /// after its account was changed. The old refusal stays on the screen.
+    #[test]
+    fn a_limit_notice_is_over_once_the_agent_goes_on_below_it() {
+        let notice = "■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.";
+        let now = datetime!(2026-12-27 09:00:00 +09:00);
+        for (below, stands) in [
+            ("", true),
+            ("\n\n› go on", true),
+            ("\n\n› go on\n\n• Working (3s • esc to interrupt)", false),
+            (
+                "\n\n› go on\n\n• Done.\n\n› Ask Codex to do anything",
+                false,
+            ),
+            (&format!("\n› go on\n• Reading.\n{notice}"), true),
+        ] {
+            let screen = format!("{notice}{below}");
+            assert_eq!(notice_at(&screen, now).is_some(), stands, "{screen}");
+        }
+        assert!(shows_work("• Working (3s • esc to interrupt)\n\n› \n"));
+        assert!(!shows_work(&format!(
+            "esc to interrupt\n{}",
+            "line\n".repeat(TAIL_LINES)
+        )));
+    }
+
+    #[test]
+    fn a_refusal_names_its_limit() {
+        let now = datetime!(2026-12-27 09:00:00 +09:00);
+        let limit = |screen: &str| {
+            detect_provider_limit_screen_match_with_clock(screen, || now).map(|it| it.limit)
+        };
+        let credits = "/usage-credits to finish what you are working on.";
+        for (name, is) in [
+            ("weekly", Some("weekly")),
+            ("session", Some("session")),
+            ("Fable weekly", Some("fable weekly")),
+            ("holiday", Some("holiday")),
+            ("usage", None),
+        ] {
+            assert_eq!(
+                limit(&format!("You've hit your {name} limit\n{credits}")),
+                Some(is.map(str::to_owned)),
+                "{name}"
+            );
+        }
+        let codex = "■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.";
+        assert_eq!(limit(codex), Some(None));
+        assert_eq!(limit(&format!("You've hit your stride\n{credits}")), None);
+    }
+
+    #[test]
+    fn a_sign_in_notice_is_over_once_the_agent_goes_on_below_it() {
+        let notice = "⏺ Please run /login · API Error: 401 OAuth token has expired.";
+        let codex = "■ Your access token could not be refreshed. Please log out and sign in again.";
+        for (screen, stands) in [
+            (format!("{notice}\n\n❯ go on"), 1),
+            (format!("{notice}\n⏺ Ran 1 stop hook (ctrl+o to expand)"), 1),
+            (format!("⏺ Bash(ls)\n  ⎿ a\n{notice}"), 1),
+            (format!("{notice}\n\n❯ go on\n\n⏺ Bash(git status)"), 0),
+            (format!("{notice}\n❯ go on\n⏺ Reading it.\n{notice}"), 2),
+            (format!("{codex}\n\n› go on"), 1),
+            (
+                format!("{codex}\n\n› go on\n\n• Working (3s • esc to interrupt)"),
+                0,
+            ),
+        ] {
+            assert_eq!(
+                detect_provider_auth_notice(&screen).is_some(),
+                stands > 0,
+                "{screen}"
+            );
+            assert_eq!(
+                count_provider_auth_notices(&screen),
+                stands.max(1),
+                "{screen}"
+            );
+        }
+        let above = format!("{notice}\n{}", "  more\n".repeat(20));
+        assert_eq!(detect_provider_auth_notice(&above), None);
+        assert_eq!(count_provider_auth_notices(&above), 1);
+    }
+
     #[test]
     fn claude_native_rate_limit_options_identify_the_waiting_provider() {
         // Wording read from the installed Claude Code 2.1.291 menu.
@@ -729,11 +1054,30 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
         assert_eq!(notice.resets_at, None);
     }
 
+    /// The words of Claude Code 2.1.358 at the real weekly limit of a plan whose
+    /// credits are used up too.
+    #[test]
+    fn the_limit_menu_of_a_newer_claude_is_a_refusal() {
+        let refusal = "You've hit your monthly spend limit · raise it at clau.de/usage-credits\nYour weekly limit resets Dec 31 at 6am (Asia/Tokyo)";
+        let menu = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at Dec 31 at 6am\n  3. Add funds to continue with usage credits";
+        let now = datetime!(2026-12-29 19:32:00 +09:00);
+        let shown = notice_at(&format!("{refusal}\n\n{menu}"), now).expect("the menu");
+        assert_eq!(shown.provider, Some(UsageProvider::ClaudeCode));
+        let reset = Some("2026-12-30T21:00:00Z".parse().unwrap());
+        assert_eq!(shown.resets_at, reset);
+        // By itself the screen is no refusal while someone moves in the menu.
+        let paying = menu.replace("❯ 1", "  1").replace("  3", "❯ 3");
+        assert_eq!(notice_at(&paying, now), None);
+        let closed = format!("{refusal}\n/usage-credits to finish what you're working on.\n\n❯ ");
+        let closed = notice_at(&closed, now).expect("what is left without the menu");
+        assert_eq!(closed.resets_at, reset);
+    }
+
     #[test]
     fn native_refusals_remain_recognizable_when_the_pane_soft_wraps() {
         for (screen, provider) in [
             ("■ You've hit your\nusage limit. Visit https://chatgpt.com/codex/settings/usage\nto purchase more credits or try again at Oct 8, 2026 6am.", UsageProvider::Codex),
-            ("You've hit your weekly limit · resets Aug 20 at\n6am (Asia/Tokyo)\n/usage-credits to finish what you're working on.", UsageProvider::ClaudeCode),
+            ("You've hit your weekly limit · resets Oct 8 at\n6am (Asia/Tokyo)\n/usage-credits to finish what you're working on.", UsageProvider::ClaudeCode),
         ] {
             let notice = notice_at(screen, datetime!(2026-10-05 14:31:32 +09:00))
                 .expect("wrapping preserves the native refusal region");

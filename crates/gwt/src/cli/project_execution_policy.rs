@@ -277,7 +277,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = gwt_core::test_support::socket_tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _session = gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "fixture-pm");
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", "fixture-pm");
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [

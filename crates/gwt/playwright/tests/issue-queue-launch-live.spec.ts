@@ -3,10 +3,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
+import { printFixtureState, startIssueQueueLaunchFixture } from "./_helpers/issue-queue-launch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { openTaskIssue, setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
 
 let rosterReadSequence = 0;
 async function readCanonicalRoster(page: Page): Promise<any> {
@@ -25,6 +27,16 @@ async function readCanonicalRoster(page: Page): Promise<any> {
   expect(Array.isArray(reply.roster.members)).toBe(true);
   return reply.roster;
 }
+// The roster transaction commits the matching project generation (#8576).
+async function projectAssignments(home: string, key: string): Promise<Record<string, any>> {
+  const machineState = join(home, ".gwt/machine-state");
+  const core = JSON.parse(await readFile(join(machineState, "roster.json"), "utf8"));
+  const file = JSON.parse(await readFile(join(home, ".gwt/projects", key, "project-state/agents.json"), "utf8"));
+  if (file.source_key !== undefined && file.source_key !== key) throw new Error("Wrong project Agent record");
+  const committed = file.pending && file.pending.transaction_id === core.sources?.[key]?.record_transaction_id
+    ? file.pending : file.record;
+  return committed?.agents?.assignments ?? {};
+}
 function durableRoster(roster: any) {
   const fields = ["agent_member_id", "agent_id", "name", "pm_eligible", "pm_project_key", "created_at",
     "origin_session_id", "last_issue_number", "last_spec_number", "last_owner_project_key", "assignment"];
@@ -36,6 +48,7 @@ test.describe("Issue queue real backend launch", () => {
   test.skip(process.env.GWT_PLAYWRIGHT_QUEUE_LAUNCH !== "1", "requires checkout binaries and isolated provider fixture");
   test.setTimeout(240_000);
   test.use({ viewport: { width: 1600, height: 1100 } });
+  test.afterEach(({}, info) => printFixtureState(info));
 
   test("Issue #3788 Continue resolves a cloned Work with legacy history", async ({ page }, info) => {
     const errors: string[] = [];
@@ -149,10 +162,9 @@ test.describe("Issue queue real backend launch", () => {
       expect(fixture.ownedPid).not.toBe(previousPid);
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: issueNumbers });
-      await page.getByRole("group", { name: "Issues controls", exact: true })
-        .getByRole("button", { name: "Start", exact: true }).click();
+      await setRunAutomatically(page, true);
       await expect.poll(async () => (await fixture.launchIssues()).sort((a, b) => a - b),
         { timeout: 180_000, message: "all five real provider handoffs after restart" }).toEqual(issueNumbers);
       await expect.poll(async () => {
@@ -178,75 +190,6 @@ test.describe("Issue queue real backend launch", () => {
       try { await page.close(); } finally { await fixture.stop(); }
     }
     expect(errors, "zero console/page errors including shutdown").toEqual([]);
-  });
-
-  for (const savedLimit of [0, 2]) test(`Issue #6922 Start refills the queue on its first scan with saved limit ${savedLimit}`, async ({ page }, info) => {
-    const fixture = await startIssueQueueLaunchFixture(info, {
-      additionalIssueNumbers: [45, 46, 47],
-      monitorPreferences: { enabled:false, terminal_queue_auto_refill:false, terminal_queue_auto_refill_limit:savedLimit },
-    });
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    const theme = info.project.name.includes("light") ? "light" : "dark";
-    const prefs = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
-    const expectedLimit = savedLimit || 3;
-    try {
-      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-      await gotoLiveGwt(page, fixture.url, { enableTestBridge:true });
-      await page.locator('[data-surface="issues"]').click();
-      const controls = page.getByRole("group", { name:"Issues controls", exact:true });
-      const refill = controls.getByRole("switch", { name:"Auto-refill", exact:true });
-      await expect(refill).toHaveAttribute("aria-checked", "false");
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      const settings = page.locator('[data-settings-panel="issues"]');
-      await expect(settings.getByLabel("Refill limit", { exact:true })).toHaveValue(String(savedLimit));
-      await page.locator('[data-surface="issues"]').click();
-      await refill.click();
-      await expect.poll(async () => (await prefs()).terminal_queue_auto_refill_limit).toBe(expectedLimit);
-      await expect(refill).toHaveAttribute("aria-checked", "true");
-      await expect(() => {
-        const envelope = fixture.fixtureOperation("issue.monitor.status");
-        expect(envelope.ok, JSON.stringify(envelope)).toBe(true);
-        expect(JSON.parse(envelope.output).saved_config).toMatchObject({
-          terminal_queue_auto_refill:true, terminal_queue_auto_refill_limit:expectedLimit,
-        });
-      }).toPass({ timeout:10_000 });
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      await expect(settings.getByLabel("Refill limit", { exact:true })).toHaveValue(String(expectedLimit));
-      await page.locator('[data-surface="issues"]').click();
-      const beforeStart = await prefs();
-      expect(beforeStart.enabled).toBe(false);
-      expect(Object.values(beforeStart.terminal_queues ?? {}).flatMap((queue: any) => queue.entries)).toEqual([]);
-      await expect(page.locator('[data-role="monitor-refill-guidance"]')).toBeVisible();
-      await expect(page.locator('[data-queue-column="queued"] .knowledge-empty')).toContainText("Start the project to begin Auto-refill.");
-      // Issue #7728: Issues has no own Start; the project stop/start in Settings starts it.
-      await expect(controls.getByRole("button", { name:"Start", exact:true })).toHaveCount(0);
-      await controls.getByRole("button", { name:"Issues settings", exact:true }).click();
-      const projectStart = settings.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-action="start"]');
-      await expect(projectStart).toBeVisible();
-      const cursor = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence);
-      await projectStart.click();
-      await page.locator('[data-surface="issues"]').click();
-      const firstScan = await page.waitForFunction(({ cursor, previousScan }) => {
-        return ((window as any).__gwtPlaywrightMessages ?? []).find(({ sequence, payload }: any) =>
-          sequence > cursor && payload.kind === "issue_monitor_status" && payload.status.enabled
-          && payload.status.last_scan_at && payload.status.last_scan_at !== previousScan)?.payload.status;
-      }, { cursor, previousScan:beforeStart.last_scan_at }, { timeout:90_000 }).then(handle => handle.jsonValue());
-      expect(firstScan.terminal_queue).toHaveLength(expectedLimit);
-      expect(firstScan.terminal_queue.every((entry: any) => entry.queued_by === "auto-refill")).toBe(true);
-      await expect(page.locator('[data-queue-column="queued"] .knowledge-row')).toHaveCount(expectedLimit);
-      await expect(page.locator('[data-role="monitor-refill-guidance"]')).toBeHidden();
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await info.attach(`refill-first-scan-${savedLimit}-${theme}`, {
-        body:JSON.stringify({ beforeStart, firstScan, saved:await prefs() }, null, 2), contentType:"application/json",
-      });
-      await info.attach(`refill-${savedLimit}-${theme}`, { body:await page.screenshot(), contentType:"image/png" });
-      expect(errors).toEqual([]);
-    } finally {
-      try { await page.close(); } finally { await fixture.stop(); }
-    }
-    expect(errors, "zero console/page errors including owned process cleanup").toEqual([]);
   });
 
   test("roster Manual same-value save updates machine policy before autonomous queue launch", async ({ page }, info) => {
@@ -389,9 +332,9 @@ test.describe("Issue queue real backend launch", () => {
     const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
     const intent = async (operation: string) => (await preferences()).agent_switch_intents?.[operation];
     const openPlans = async (memberId: string) => {
-      await current.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
       const agents = current.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       return agents.locator(".roster-plans");
     };
@@ -588,7 +531,7 @@ test.describe("Issue queue real backend launch", () => {
         const source = await readFile(provider, "utf8");
         const lineHandler = "readline.createInterface({input:process.stdin}).on('line', line => {";
         if (macOsSwitch) {
-          env.RUST_LOG = "info,gwt::issue_monitor::switch_checkpoint::macos=debug";
+          env.RUST_LOG = "info,gwt::scheduler::switch_checkpoint::macos=debug";
           // The real TUI reads raw input. Darwin's canonical PTY buffer drops the full checkpoint prompt.
           await writeFile(provider, source.replace(lineHandler, "process.stdin.setRawMode(true);\n" + lineHandler));
           return;
@@ -799,9 +742,9 @@ test.describe("Issue queue real backend launch", () => {
         expect(observation.inbox.find((row: any) => row.issue_number === 43)).toMatchObject({
           claim_id: replacement.claim, launched_window_id: replacement.confirmation.window_id });
       };
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
       const plans = agents.locator(".roster-plans");
       await plans.getByRole("button", { name: "Refresh plans", exact: true }).click();
@@ -1580,9 +1523,9 @@ request.catch(() => {});
         expect(resumedNormal.current_hook_event).toMatchObject({ event: "Stop", outcome: "normal" });
         expect((await fixture.actorEvents()).some((entry: any) => entry.stage === "normal_n2_started"
           && entry.operation === waiting.operation)).toBe(false);
-        await page.locator('.op-rail__surface[data-surface="agents"]').click();
+        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
         const resumedAgents = page.getByRole("region", { name: "Main pane", exact: true })
-          .locator(".agents-surface:not(.agents-surface--preview)");
+          .locator(".agents-surface");
         await resumedAgents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
         await expect(resumedAgents.locator(".roster-switch-status")).toContainText(/cancelled|Cancelled/);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
@@ -2138,10 +2081,10 @@ request.catch(() => {});
     const owner = (snapshot: any) => snapshot.members.find((member: any) =>
       member.issues.some((issue: any) => issue.issue_number === fixture.issueNumber));
     const openMemberPlans = async (memberId: string) => {
-      await current.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
       const main = current.getByRole("region", { name: "Main pane", exact: true });
       await expect(main).toHaveAttribute("data-surface", "agents");
-      const agents = main.locator(".agents-surface:not(.agents-surface--preview)");
+      const agents = main.locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
       return agents.locator(".roster-plans");
     };
@@ -2259,7 +2202,7 @@ request.catch(() => {});
       const restoredPlans = await openMemberPlans(target.agent_member_id);
       await expect(restoredPlans.locator(`.roster-plan[data-issue-number="${fixture.issueNumber}"] .roster-plan-reason`))
         .toHaveText("Assigned by you");
-      await expect(current.getByRole("region", { name: "Main pane", exact: true }).locator(".roster-detail h3"))
+      await expect(current.getByRole("region", { name: "Main pane", exact: true }).locator('.roster-row[aria-selected="true"] h3'))
         .toHaveText(target.name);
       expect(await fixture.launches(), "disabled Issues stays idle across restart").toEqual([]);
       await info.attach(`agent-schedule-ui-restored-${theme}`, { body: await current.screenshot(), contentType: "image/png" });
@@ -2297,13 +2240,8 @@ request.catch(() => {});
           .toMatchObject({ session_id: sessionId, issue_number: fixture.issueNumber });
         await openMemberPlans(memberId);
         const main = current.getByRole("region", { name: "Main pane", exact: true });
-        await expect(main.locator(".roster-capacity-note")).toContainText("Busy 1 / Team");
-        await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("In Works");
-        await openWorks(current);
-        await expect(main).toHaveAttribute("data-surface", "works");
-        if (await main.locator(".works-full:not([hidden])").isVisible())
-          await main.locator('.works-full [data-action="back"]').click();
-        await expect(main.locator(`.work-row[data-window-id="${agent.window_id}"]`)).toBeVisible();
+        await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("Working");
+        await openAgent(current, agent.window_id);
         return { activity, agent, memberId };
       };
       await expect.poll(async () => field(await session(), "agent_session_id"),
@@ -2458,11 +2396,13 @@ request.catch(() => {});
       const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
-      const metric = issues.locator('[data-metric="active"]');
-      await expect(metric).toHaveText("Active 0 · 0 issues · PM 0", { timeout: 60_000 });
+      const running = issues.locator('.knowledge-row[data-group="active"]');
       const row = issues.locator(`[data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
-      await row.dragTo(issues.locator('[data-queue-column="queued"] h3'));
+      await expect(running).toHaveCount(0);
+      await showTasks(issues, "unqueued");
+      await row.getByRole("checkbox").check();
+      await issues.getByRole("toolbar", { name: "Selected tasks" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 90_000 }).toBe(1);
       const launch = (await fixture.launches())[0];
       const activity = () => page.evaluate(() => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -2470,7 +2410,7 @@ request.catch(() => {});
         .filter((snapshot: any) => snapshot?.project_key === location.pathname.split("/")[2] && snapshot.host_id
           && Number.isFinite(Date.parse(snapshot.observed_at)))
         .sort((left: any, right: any) => Date.parse(left.observed_at) - Date.parse(right.observed_at)).at(-1));
-      await expect(metric).toHaveText("Active 1 · 1 issue · PM 0", { timeout: 60_000 });
+      await expect(running).toHaveCount(1, { timeout: 60_000 });
       await expect.poll(async () => (await activity())?.agents?.some((agent: any) => agent.session_id === launch.gwt_session_id)).toBe(true);
       const live = await activity();
       const agent = live.agents.find((agent: any) => agent.session_id === launch.gwt_session_id);
@@ -2478,27 +2418,20 @@ request.catch(() => {});
       expect(agent.runtime_incarnation).toBeGreaterThan(0);
       expect(() => process.kill(launch.pid, 0)).not.toThrow();
       await info.attach(`local-live-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-      await openWorks(page);
-      if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-      const main = page.getByRole("region", { name: "Main pane", exact: true });
-      await expect(main).toHaveAttribute("data-surface", "works");
-      const workRow = main.locator(`.work-row[data-window-id="${agent.window_id}"]`);
-      await expect(workRow.locator(".terminal-text-preview")).toBeVisible();
-      await workRow.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(main.locator(`.works-full .works-terminal[data-window-id="${agent.window_id}"] .xterm`)).toBeVisible();
+      const terminal = await openAgent(page, agent.window_id);
+      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "task");
+      await expect(terminal.locator(".xterm")).toBeVisible();
       const currentSurface = info.outputPath(`current-agent-surface-${theme}.png`);
       await page.screenshot({ path: currentSurface });
       await info.attach(`current-agent-surface-${theme}`, { path: currentSurface, contentType: "image/png" });
-      await page.locator('.op-rail__surface[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(issueWindow).toBeVisible();
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: agent.window_id, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => {
         try { process.kill(launch.pid, 0); return false; } catch { return true; }
       }, { timeout: 60_000, message: "the exact provider child exited and was reaped" }).toBe(true);
-      await expect(metric).toHaveText("Active 0 · 0 issues · PM 0", { timeout: 60_000 });
+      await expect(running).toHaveCount(0, { timeout: 60_000 });
       expect((await activity()).agents).toEqual([]);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(0);
       await expect(row).toBeVisible();
       await expect(row.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
       await expect(row).not.toContainText("Shown in Agents");
@@ -2544,7 +2477,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2555,8 +2488,8 @@ request.catch(() => {});
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [43, 44] });
       await expect.poll(() => fixture.launchIssues(), { timeout: 90_000 }).toEqual([43]);
       const source = (await fixture.launches())[0];
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="43"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="44"]')).toBeVisible();
+      await expect(issues.locator('[data-group="active"][data-issue-number="43"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="44"]')).toBeVisible();
       expect(source.gwt_session_id).toBeTruthy();
       await expect.poll(() => nativeSession(source.gwt_session_id!), { timeout: 45_000 }).toBe(source.provider_session_id);
       await expect.poll(() => sourceActivity(source.gwt_session_id!)).toMatchObject({ issue_number: 43 });
@@ -2566,11 +2499,9 @@ request.catch(() => {});
       expect(() => process.kill(source.pid, 0)).not.toThrow();
       expect(await fixture.launchIssues(), "the occupied slot keeps the successor queued").toEqual([43]);
 
-      const controls = page.getByRole("group", { name: "Issues controls", exact: true });
       if (stopBeforeExit) {
-        await controls.getByRole("button", { name: "Stop", exact: true }).click();
+        await setRunAutomatically(page, false);
         await expect.poll(preferences).toMatchObject({ enabled: false, autonomous_mode: true });
-        await expect(controls.getByRole("button", { name: "Start", exact: true })).toBeVisible();
         expect(() => process.kill(source.pid, 0), "Stop preserves the running provider").not.toThrow();
       }
 
@@ -2582,8 +2513,8 @@ request.catch(() => {});
       if (stopBeforeExit) {
         // OFF clears Monitor bindings itself, so also require physical exit and live-census removal.
         await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);
-        await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
-        await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="44"]')).toBeVisible();
+        await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
+        await expect(issues.locator('[data-group="queued"][data-issue-number="44"]')).toBeVisible();
         expect((await preferences()).enabled).toBe(false);
         expect(await fixture.launchIssues(), "explicit Stop prevents successor launch").toEqual([43]);
         const successorClaims = fixture.requests.filter(request => request.method === "POST"
@@ -2592,7 +2523,7 @@ request.catch(() => {});
         await info.attach(`stopped-after-exit-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
         await info.attach("stopped-after-exit", { body: JSON.stringify({ enabled: false,
           source, launches: await fixture.launches(), successorClaims }), contentType: "application/json" });
-        await controls.getByRole("button", { name: "Start", exact: true }).click();
+        await setRunAutomatically(page, true);
         await expect.poll(preferences).toMatchObject({ enabled: true, autonomous_mode: true });
       }
       await expect.poll(() => fixture.launchIssues(), { timeout: 90_000,
@@ -2604,9 +2535,8 @@ request.catch(() => {});
       expect(target.provider_session_id).not.toBe(source.provider_session_id);
       await expect.poll(() => nativeSession(target.gwt_session_id!), { timeout: 45_000 }).toBe(target.provider_session_id);
       expect(() => process.kill(target.pid, 0)).not.toThrow();
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="44"]')).toBeVisible();
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('[data-group="active"][data-issue-number="44"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       const sourceRow = issues.locator('[data-issue-number="43"]');
       await expect(sourceRow).toBeVisible();
       await expect(sourceRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
@@ -2676,11 +2606,10 @@ request.catch(() => {});
         "issue_monitor_profiles");
       expect(profileReply.profiles).toEqual(profiles);
       await expect.poll(async () => (await preferences()).launch_profiles).toEqual(profiles);
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [43, 44] });
-      await page.getByRole("group", { name: "Issues controls", exact: true })
-        .getByRole("button", { name: "Start", exact: true }).click();
+      await setRunAutomatically(page, true);
       await expect.poll(async () => (await fixture.launchIssues()).sort(), { timeout: 90_000 }).toEqual([43, 44]);
       const launches = await fixture.launches();
       for (const launch of launches) {
@@ -2693,7 +2622,7 @@ request.catch(() => {});
       await expect.poll(async () => (await readCanonicalRoster(page)).members
         .filter((member: any) => launches.some(launch => launch.gwt_session_id === member.assignment?.session_id)).length).toBe(2);
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       const reply = fixture.scheduleOperation("issue.monitor.schedule.read");
       expect(reply.ok, JSON.stringify(reply)).toBe(true);
       const schedule = JSON.parse(reply.output);
@@ -2704,9 +2633,9 @@ request.catch(() => {});
       expect(selected).toBeTruthy();
       const selectedLaunch = launches.find(launch => launch.gwt_session_id === selected.assignment.session_id)!;
       const otherLaunch = launches.find(launch => launch.gwt_session_id !== selected.assignment.session_id)!;
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${automatic.agent_member_id}"]`).click();
       const plan = agents.locator('.roster-plan[data-issue-number="45"]');
       await plan.getByRole("combobox", { name: "Assign issue #45 to member", exact: true }).selectOption(selected.agent_member_id);
@@ -2715,7 +2644,7 @@ request.catch(() => {});
       const fixed = await reservation();
       await agents.locator(`.roster-row[data-member-id="${selected.agent_member_id}"]`).click();
       await expect(agents.locator('.roster-plan[data-issue-number="45"] .roster-plan-reason')).toHaveText("Assigned by you");
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
 
       const otherWindow = (await activity()).agents.find((agent: any) => agent.session_id === otherLaunch.gwt_session_id).window_id;
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
@@ -2736,7 +2665,7 @@ request.catch(() => {});
       expect((await readCanonicalRoster(page)).members.find((member: any) =>
         member.agent_member_id === selected.agent_member_id).assignment).toEqual(selected.assignment);
       expect(() => process.kill(selectedLaunch.pid, 0)).not.toThrow();
-      const queued = issues.locator('[data-queue-column="queued"] [data-issue-number="45"]');
+      const queued = issues.locator('[data-group="queued"][data-issue-number="45"]');
       await expect(queued).toBeVisible();
       expect(await fixture.launchIssues()).toHaveLength(2);
       const fixedClaims = fixture.requests.filter(request => request.method === "POST"
@@ -2757,8 +2686,8 @@ request.catch(() => {});
       expect(() => process.kill(successor.pid, 0)).not.toThrow();
       await expect.poll(async () => (await activity())?.agents?.map((agent: any) => agent.session_id))
         .toEqual([successor.gwt_session_id]);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       await info.attach("fixed-assignment-exit-admission", { body: JSON.stringify({
         fixed, selected, otherLaunch, selectedLaunch, successor, fixedClaims,
       }, null, 2), contentType: "application/json" });
@@ -2802,7 +2731,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2822,7 +2751,7 @@ request.catch(() => {});
       expect(originalComments).toEqual([expect.objectContaining({ body: foreignBody })]);
       const foreignComment = originalComments[0];
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [44, 45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       const previousScan = (await preferences()).last_scan_at;
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: sourceWindow, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => {
@@ -2851,9 +2780,8 @@ request.catch(() => {});
       const foreignRow = issues.locator('[data-issue-number="44"]');
       await expect(foreignRow).toContainText("Claimed elsewhere");
       await expect(foreignRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -2896,7 +2824,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -2913,7 +2841,7 @@ request.catch(() => {});
       expect(() => process.kill(source.pid, 0)).not.toThrow();
       const sourceWindow = (await activity()).agents[0].window_id;
       await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_push", issue_numbers: [44, 45] });
-      await expect(issues.locator('[data-queue-column="queued"] [data-issue-number="45"]')).toBeVisible();
+      await expect(issues.locator('[data-group="queued"][data-issue-number="45"]')).toBeVisible();
       await expect.poll(dependent, { timeout: 90_000 }).toMatchObject({
         state: "blocked_by_dependency", dependency: { blocked_by: [{ number: 43 }] },
       });
@@ -2944,13 +2872,12 @@ request.catch(() => {});
       expect(await preferences()).toMatchObject({ enabled: true, autonomous_mode: true });
       await expect.poll(async () => (await inbox())?.find((row: any) => row.issue.number === 43)?.issue.state)
         .toBe("open");
-      const dependentRow = issues.locator('[data-queue-column="queued"] [data-issue-number="44"]');
+      const dependentRow = issues.locator('[data-group="queued"][data-issue-number="44"]');
       await expect(dependentRow).toContainText("Blocked by dependency");
       await expect(dependentRow).toContainText("Blocked by #43");
       await expect(dependentRow.locator('[data-action="focus-surface-window"]')).toHaveCount(0);
-      await expect(issues.locator('[data-queue-column="active"] .knowledge-row')).toHaveCount(1);
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="45"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
+      await expect(issues.locator('[data-group="active"][data-issue-number="45"]')).toBeVisible();
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       expect(fixture.requests.some(request => request.method === "POST"
         && request.url === "/repos/fixture/queue/issues/44/comments")).toBe(false);
@@ -2996,7 +2923,7 @@ request.catch(() => {});
     try {
       await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const issues = page.locator('.workspace-window[data-preset="issue"] .issue-bridge-root');
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
@@ -3058,6 +2985,12 @@ request.catch(() => {});
         .toEqual([other.gwt_session_id]);
       expect(() => process.kill(other.pid, 0)).not.toThrow();
       const otherWindow = (await activity()).agents[0].window_id;
+      // Issue #7608: an Issue whose provider exits by itself is retried, and its retry competes
+      // for the slot it just freed. Take it out of the queue, so only the hold decides.
+      await sendLiveGwtEvent(page, { kind: "issue_monitor_queue_remove", issue_numbers: [44] });
+      await expect.poll(async () => Object.values((await preferences()).terminal_queues)
+        .flatMap((queue: any) => queue.entries).map((entry: any) => entry.number), { timeout: 30_000 }).toEqual([43]);
+      expect(exited(other.pid), "leaving the queue does not stop the running provider").toBe(false);
       await sendLiveGwtEvent(page, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
       await expect.poll(() => exited(other.pid), { timeout: 60_000 }).toBe(true);
       await expect.poll(async () => (await activity())?.agents, { timeout: 60_000 }).toEqual([]);
@@ -3075,7 +3008,7 @@ request.catch(() => {});
         .some((entry: any) => entry.number === 43)).toBe(true);
       expect(sourceClaims(), "ordinary exit and rescan must not claim the held Issue").toBe(beforeClaims);
       expect(await fixture.launchIssues()).toEqual([43, 44]);
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 0 · 0 issues · PM 0");
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(0);
       await expect(issues.locator('[data-issue-number="43"]')).toBeVisible();
       await info.attach(`operator-hold-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
 
@@ -3095,8 +3028,8 @@ request.catch(() => {});
       await expect.poll(async () => (await activity())?.agents?.map((agent: any) => agent.session_id))
         .toEqual([resumed.gwt_session_id]);
       expect(await hold()).toBeUndefined();
-      await expect(issues.locator('[data-queue-column="active"] [data-issue-number="43"]')).toBeVisible();
-      await expect(issues.locator('[data-metric="active"]')).toHaveText("Active 1 · 1 issue · PM 0");
+      await expect(issues.locator('[data-group="active"][data-issue-number="43"]')).toBeVisible();
+      await expect(issues.locator('.knowledge-row[data-group="active"]')).toHaveCount(1);
       await info.attach("operator-hold-exit-requeue", { body: JSON.stringify({
         source, other, stopped, held, beforeClaims, resumed, launches: await fixture.launches(),
       }, null, 2), contentType: "application/json" });
@@ -3136,7 +3069,7 @@ request.catch(() => {});
     }
     const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
     const machine = async (file: string) => JSON.parse(await readFile(join(fixture.home, ".gwt/machine-state", file), "utf8"));
-    const assignments = async (key: string) => Object.values((await machine("agent-registry.json")).project_assignments[key] ?? {})
+    const assignments = async (key: string) => Object.values(await projectAssignments(fixture.home, key))
       .filter((assignment: any) => assignment.role !== "pm");
     const sourceOperation = randomUUID();
     const savedIntent = async () => (await preferences()).agent_switch_intents?.[sourceOperation];
@@ -3256,9 +3189,9 @@ request.catch(() => {});
       expect(await workerIssues()).toEqual([sourceIssue, otherIssue]);
       expect(await assignments(projectKey)).toEqual([]);
       expect(fixture.processAlive(other.pid)).toBe(true);
-      await page.locator('.op-rail__surface[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface:not(.agents-surface--preview)");
+        .locator(".agents-surface");
       await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
       const progress = agents.locator(".roster-switch-status");
       const refresh = agents.getByRole("button", { name: "Refresh plans", exact: true });
@@ -3317,6 +3250,8 @@ request.catch(() => {});
     test.setTimeout(1_500_000);
     const fixture = await startIssueQueueLaunchFixture(info, {
       autonomousMode: true, secondProject: { issueNumbers: [45] },
+      // Issue #8971: a native runner's HOME is not retained; keep every project's logs.
+      restoreDiagnostics: true,
       // Keep the ordinary retry path, with a wait short enough for a native CI host.
       monitorPreferences: { max_active_agents: 1, autonomous_tuning: { max_attempts: 3, stuck_timeout_secs: 1800,
         heartbeat_interval_secs: 120, merge_watch_timeout_secs: 3600, deliver_fix_loop_cap: 5,
@@ -3389,7 +3324,7 @@ request.catch(() => {});
     // The shared budget's own refusal, as each project's Host recorded it.
     const capacityRefusals = async (number: number) =>
       (await logRows(row => row.fields.issue_number === number
-        && String(row.fields.reason ?? "").startsWith("Machine Agent capacity is occupied;")))
+        && String(row.fields.reason ?? "").startsWith("Limit of work at once reached:")))
         .map(row => row.timestamp);
     // Issue #7758 AC-1: where each daemon control's time to ACK went on this host.
     const controlTimings = async () =>
@@ -3435,6 +3370,18 @@ request.catch(() => {});
       await info.attach(`shared-pool-${stage}-first-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
       await info.attach(`shared-pool-${stage}-second-${theme}`, { body: await secondPage.screenshot(), contentType: "image/png" });
     };
+    // Return the slot and keep the Issue held, so only the other project can take it.
+    const stopHeld = async (number: number, read: () => Promise<any>, project?: string) => {
+      const identity = (await status(project)).inbox.find((row: any) => row.issue_number === number);
+      const confirmation = (await read()).launch_confirmations[number];
+      const stopped = operationOutput("issue.monitor.stop", await fixture.operationAsync("issue.monitor.stop", {
+        number, reason: "Issue #7451 slot return", remove_from_queue: false, claim_id: identity.claim_id,
+        delivery_id: confirmation.delivery_id, window_id: identity.launched_window_id }, project));
+      expect(stopped).toMatchObject({ status: "stopped", removed_from_queue: false, runtime_stop: "requested" });
+      return { identity, stopped };
+    };
+    const heldIssue = async (number: number, read: () => Promise<any>) =>
+      (await read()).failed_issues?.find((entry: any) => entry.issue_number === number);
     let closeRequest: { windowId: string; at: string } | undefined;
     const closeResult = () => closeRequest
       ? fixture.ownerCloseResult(closeRequest.windowId, closeRequest.at)
@@ -3446,12 +3393,12 @@ request.catch(() => {});
       expect(fixture.second.key).toBeTruthy();
       expect(fixture.second.key).not.toBe(firstKey);
       await gotoLiveGwt(page, liveGwtProjectUrl(fixture.url, firstKey), { enableTestBridge: true });
-      await page.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await sendLiveGwtEvent(page, { kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
       await expect.poll(() => machine("agent-settings.json")).toMatchObject({ mode: "manual", manual_limit: 1 });
       await gotoLiveGwt(secondPage, liveGwtProjectUrl(fixture.url, fixture.second.key), { enableTestBridge: true });
-      await secondPage.locator('[data-surface="issues"]').click();
+      await chooseInNavigation(secondPage, '.project-screens [data-surface="issues"]');
       await expect(secondPage.locator("html")).toHaveAttribute("data-theme", theme);
 
       // 1. The original owner takes the only machine slot.
@@ -3464,7 +3411,7 @@ request.catch(() => {});
         { timeout: 60_000 }).toEqual([source.gwt_session_id]);
       const sourceRuntime = (await activity(page)).agents[0];
       const sourceWindow = sourceRuntime.window_id;
-      const sourceAssignment = (await machine("agent-registry.json")).project_assignments[firstKey];
+      const sourceAssignment = await projectAssignments(fixture.home, firstKey);
       expect(Object.values(sourceAssignment)).toEqual([expect.objectContaining({
         project_key: firstKey, issue_number: 43, session_id: source.gwt_session_id })]);
 
@@ -3491,17 +3438,16 @@ request.catch(() => {});
       expect(held.inbox.find((row: any) => row.issue_number === 45)?.state).not.toBe("launched");
       expect(await fixture.launchIssues()).toEqual([43]);
       expect(liveProcesses("original owner still live", sourceProcess)).toEqual([sourceProcess]);
-      expect((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}).toEqual({});
+      // A member is named before the slot is asked for, so a refused try still
+      // holds its assignment until it is taken back. It must not stay.
+      await expect.poll(() => projectAssignments(fixture.home, fixture.second.key), { timeout: 60_000,
+        message: "a refused launch gives its member back" }).toEqual({});
+      expect(await fixture.launchIssues()).toEqual([43]);
       await shots("occupied");
 
       // 3. The original owner returns the slot; its Issue stays held.
-      const identity = (await status()).inbox.find((row: any) => row.issue_number === 43);
-      const confirmation = (await preferences()).launch_confirmations[43];
       mark("stop original owner");
-      const stopped = operationOutput("issue.monitor.stop", await fixture.operationAsync("issue.monitor.stop", {
-        number: 43, reason: "Issue #7451 slot return", remove_from_queue: false, claim_id: identity.claim_id,
-        delivery_id: confirmation.delivery_id, window_id: identity.launched_window_id }));
-      expect(stopped).toMatchObject({ status: "stopped", removed_from_queue: false, runtime_stop: "requested" });
+      const { identity, stopped } = await stopHeld(43, preferences);
       await waitForExit("original owner exited", sourceProcess);
       // Remove the exited diagnostic pane so only the hold keeps the Issue from relaunching.
       const windows = async () => JSON.parse(await readFile(join(fixture.home, ".gwt", "projects", firstKey, "workspace.json"), "utf8")).windows;
@@ -3517,7 +3463,7 @@ request.catch(() => {});
       });
       await expect.poll(async () => (await windows()).some((window: any) => window.session_id === source.gwt_session_id),
         { timeout: 30_000 }).toBe(false);
-      const hold = async () => (await preferences()).failed_issues?.find((entry: any) => entry.issue_number === 43);
+      const hold = () => heldIssue(43, preferences);
       await expect.poll(hold, { timeout: 30_000 }).toMatchObject({ message: "stopped: Issue #7451 slot return" });
 
       // 4. The second project is admitted by its own ordinary retry.
@@ -3528,13 +3474,12 @@ request.catch(() => {});
       expect(liveProcesses("only the second project is live", sourceProcess, otherProcess)).toEqual([otherProcess]);
       expect(other.gwt_session_id).not.toBe(source.gwt_session_id);
       expect(await realpath(other.cwd)).not.toBe(await realpath(source.cwd));
-      await expect.poll(async () => Object.values((await machine("agent-registry.json")).project_assignments[fixture.second.key] ?? {}),
+      await expect.poll(async () => Object.values(await projectAssignments(fixture.home, fixture.second.key)),
         { timeout: 60_000 }).toEqual([expect.objectContaining({
         project_key: fixture.second.key, issue_number: 45, session_id: other.gwt_session_id })]);
       expect(await hold(), "admitting the other project does not release the operator hold").toBeTruthy();
       await expect.poll(async () => (await activity(secondPage))?.agents?.map((agent: any) => agent.session_id),
         { timeout: 60_000 }).toEqual([other.gwt_session_id]);
-      const otherWindow = (await activity(secondPage)).agents[0].window_id;
       await shots("admitted");
 
       // 5. An explicit resume of the original owner waits for the slot too.
@@ -3556,9 +3501,14 @@ request.catch(() => {});
       expect(liveProcesses("second project still live", otherProcess)).toEqual([otherProcess]);
 
       // 6. The second project returns the slot and the original owner resumes.
-      mark("request second project exit");
-      await sendLiveGwtEvent(secondPage, { kind: "terminal_input", id: otherWindow, data: "GWT_FIXTURE_EXIT\r" });
+      // Issue #7608: a provider that exits by itself is retried, and its retry competes for
+      // the slot it just freed. The admission order is not promised, so hold the Issue.
+      await expect.poll(async () => !!(await secondPreferences()).launch_confirmations?.[45]?.delivery_id, { timeout: 30_000 }).toBe(true);
+      mark("stop second project");
+      await stopHeld(45, secondPreferences, fixture.second.project);
       await waitForExit("second project exited", otherProcess);
+      await expect.poll(() => heldIssue(45, secondPreferences), { timeout: 30_000 })
+        .toMatchObject({ message: "stopped: Issue #7451 slot return" });
       await expect.poll(() => fixture.launchIssues(), { timeout: 420_000,
         message: "the original owner resumes in the returned slot" }).toEqual([43, 45, 43]);
       const resumed = (await fixture.launches())[2];
@@ -3567,6 +3517,7 @@ request.catch(() => {});
       expect(await realpath(resumed.cwd), "the original owner continues in its saved worktree").toBe(await realpath(source.cwd));
       await expect.poll(() => inboxState(43), { timeout: 60_000 }).toBe("launched");
       expect(await hold()).toBeUndefined();
+      expect(await heldIssue(45, secondPreferences), "the second project's Issue stays held").toBeTruthy();
       expect(await fixture.launchIssues()).toEqual([43, 45, 43]);
       await shots("resumed");
       await info.attach("issue-7451-shared-pool", { body: JSON.stringify({
@@ -3586,7 +3537,7 @@ request.catch(() => {});
       const observedAt = new Date().toISOString();
       const [launches, first, second, policy, registry, capacity, ownerClose] = await Promise.all([
         fixture.launches(), status(), status(fixture.second.project),
-        machine("agent-settings.json"), machine("agent-registry.json"), machine("agent-capacity.json"),
+        machine("agent-settings.json"), machine("roster.json"), machine("agent-capacity.json"),
         closeResult(),
       ].map(promise => promise.catch(failure => String(failure))));
       await info.attach("issue-7451-failure-state", { body: JSON.stringify({
@@ -3600,7 +3551,7 @@ request.catch(() => {});
     expect(errors, "zero console/page errors including owned fixture cleanup").toEqual([]);
   });
 
-  test("Backlog drag launches once and Blocked generation stays stopped after app restart", async ({ page }, info) => {
+  test("Adding to the queue launches once and Blocked generation stays stopped after app restart", async ({ page }, info) => {
     const fixture = await startIssueQueueLaunchFixture(info, { page });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -3617,12 +3568,12 @@ request.catch(() => {});
       const issueWindow = page.locator('.workspace-window[data-preset="issue"]');
       await expect(issueWindow).toBeVisible();
       const issues = issueWindow.locator(".issue-bridge-root");
-      const backlog = issues.locator('[data-queue-column="backlog"]');
-      const queued = issues.locator('[data-queue-column="queued"]');
-      const row = backlog.locator(`[data-issue-number="${fixture.issueNumber}"]`);
+      const row = issues.locator(`.knowledge-row[data-group="backlog"][data-issue-number="${fixture.issueNumber}"]`);
       await expect(row).toBeVisible({ timeout: 60_000 });
       expect(await fixture.launches(), "Backlog alone must not admit a launch").toEqual([]);
-      await row.dragTo(queued.locator("h3"));
+      await showTasks(issues, "unqueued");
+      await row.getByRole("checkbox").check();
+      await issues.getByRole("toolbar", { name: "Selected tasks" }).getByRole("button", { name: "Add to queue" }).click();
       await expect.poll(async () => (await fixture.launches()).length,
         { timeout: 90_000, message: "real provider process launched by queue admission" }).toBe(1);
       const launch = (await fixture.launches())[0];
@@ -3686,13 +3637,8 @@ request.catch(() => {});
       const retained = await agentWindow(restored);
       expect(retained.session_id).toBe(launch.gwt_session_id);
       expect(typeof retained.id === "string" && retained.id.length > 0).toBe(true);
-      // The stopped diagnostic remains in the catalog; Works only shows live census members.
+      // The stopped diagnostic remains in the catalog.
       await expect(restored.locator(`.workspace-window[data-id="${retained.id}"]`)).toHaveCount(1);
-      await openWorks(restored);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-      await expect(restored.locator(`.work-row[data-window-id="${retained.id}"]`)).toHaveCount(0);
-      await expect(restored.locator(".works-empty")).toHaveText("No local agents are active.");
       expect(await fixture.launches(), "Blocked generation must not launch another provider after restore completes").toHaveLength(1);
       expect(fixture.executionStatus(launch.cwd).ecr_status).toBe("blocked");
       expect(errors, "console/page errors including app restart").toEqual([]);
@@ -3787,8 +3733,8 @@ request.catch(() => {});
 
       // The restored orphan must have a guarded close action even though its
       // Issue-linked branch is intentionally absent from Other.
-      await restored.locator('[data-surface="issues"]').click();
-      await restored.locator(`.knowledge-row[data-issue-number="${fixture.issueNumber}"]`).click();
+      await chooseInNavigation(restored, '.project-screens [data-surface="issues"]');
+      await openTaskIssue(restored.locator(".surface-knowledge"), fixture.issueNumber);
       const orphanCard = restored.locator(`.knowledge-related-work[data-work-id="${seed.successorId}"]`);
       await expect(orphanCard).toBeVisible();
       await expect(orphanCard.locator('[data-action="close-work-done"]')).toBeEnabled();
@@ -3864,14 +3810,8 @@ request.catch(() => {});
       await expect.poll(async () => ["running", "idle"].includes((await agentWindow(restored, fresh.gwt_session_id!))?.status),
         { timeout: 60_000 }).toBe(true);
       const freshWindow = await agentWindow(restored, fresh.gwt_session_id!);
-      await openWorks(restored);
-      if (await restored.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-        await restored.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-      const tile = restored.locator(`.work-row[data-window-id="${freshWindow.id}"]`);
-      await expect(tile).toBeVisible();
-      await tile.getByRole("button", { name: "Open terminal", exact: true }).click();
-      await expect(restored.locator(".works-full-meta")).toContainText("Interactive");
-      await expect(restored.locator(`.works-full .works-terminal[data-window-id="${freshWindow.id}"] .xterm-helper-textarea`)).toBeVisible();
+      const terminal = await openAgent(restored, freshWindow.id);
+      await expect(terminal.locator(".xterm-helper-textarea")).toBeVisible();
       expect(errors, "console/page errors including cold restart and fresh launch").toEqual([]);
       await info.attach(`active-orphan-recovered-${theme}`, { body: await restored.screenshot(), contentType: "image/png" });
       await info.attach("active-orphan-recovery", { body: JSON.stringify({ execution, start,

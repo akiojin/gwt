@@ -8,6 +8,7 @@ import { appendFile, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from './_helpers/live-gwt';
+import { openPmTerminal } from "./_helpers/pm-settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? '';
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? '';
@@ -60,6 +61,9 @@ function pastedBodyVisible(contents: string, canary: string) {
 async function text(page: Page, id: string, maxLines = 150) {
   return page.evaluate(({ id, maxLines }) => (window as any).__gwtTerminalTestApi.bufferText(id, maxLines), { id, maxLines });
 }
+function pmTerminal(page: Page, id: string) {
+  return page.locator(`.workspace-window[data-id="${id}"] .terminal-root`);
+}
 async function composer(page: Page, id: string) {
   const contents = await text(page, id);
   return contents.slice(contents.lastIndexOf('›'));
@@ -69,7 +73,7 @@ async function input(page: Page, id: string, data: string) {
 }
 async function pause(page: Page, value: boolean) {
   await sendLiveGwtEvent(page, { kind: 'set_pm_paused', paused: value });
-  await expect.poll(async () => (await json(join(STATE, 'pm.json'))).settings.paused).toBe(value);
+  await expect.poll(async () => (await json(join(STATE, 'agents.json'))).settings.paused).toBe(value);
 }
 async function inbox(page: Page, items: any[]) {
   const path = join(HOME, 'signal-inbox.json');
@@ -116,7 +120,7 @@ test.describe('Windows real PM wake submission', () => {
         await pause(page, true);
         await sendLiveGwtEvent(page, { kind: 'open_pm_agent' });
         await expect.poll(async () => {
-          session = (await json(join(STATE, 'pm.json'))).registration?.session_id ?? '';
+          session = (await json(join(STATE, 'agents.json'))).registration?.session_id ?? '';
           return session;
         }, { timeout: 90_000 }).not.toBe('');
         id = await page.waitForFunction(session => {
@@ -145,9 +149,8 @@ test.describe('Windows real PM wake submission', () => {
             await new Promise(resolve => setTimeout(resolve, 200));
           }
         })();
-        await page.locator('#op-pm-entry').click();
-        await page.getByRole('button', { name: 'Execution log', exact: true }).click();
-        await expect(page.locator('.pm-conversation-log')).toBeVisible();
+        await openPmTerminal(page);
+        await expect(pmTerminal(page, id)).toBeVisible();
         await expect.poll(() => composer(page, id), { timeout: 60_000 }).toMatch(/Ask Codex|Trust and continue/);
         // Trust only the fixture whose source and generated hooks this wrapper
         // created. This is a one-time provider setup screen, never a wake retry.
@@ -179,9 +182,8 @@ test.describe('Windows real PM wake submission', () => {
             await page.waitForFunction(id => ((window as any).__gwtPlaywrightMessages ?? []).findLast((row: any) =>
               row.payload.kind === 'window_state' && row.payload.window_id === id)?.payload.state === 'idle', id,
             { timeout: 90_000 });
-            session = (await json(join(STATE, 'pm.json'))).registration.session_id;
-            await page.getByRole('button', { name: 'Execution log', exact: true }).click();
-            await expect(page.locator('.pm-conversation-log')).toBeVisible();
+            session = (await json(join(STATE, 'agents.json'))).registration.session_id;
+            await expect(pmTerminal(page, id)).toBeVisible();
             await expect.poll(() => composer(page, id), { timeout: 30_000 }).toContain('Ask Codex');
             // Only the periodic case needs standing work. The signal producer
             // supplies its own inbox, so prevent an unrelated periodic wake
@@ -192,7 +194,7 @@ test.describe('Windows real PM wake submission', () => {
           }
           // Exercise the existing explicit PM policy opt-in, and inspect the
           // actual generated leaf before giving the provider diagnostic input.
-          const pmPrefs = await json(join(STATE, 'pm.json'));
+          const pmPrefs = await json(join(STATE, 'agents.json'));
           // Match the materializer's canonical PM checkout source, including
           // Git's checkout line endings. Delivery hashes remain byte-exact.
           const sourcePath = join(pmPrefs.registration.worktree_path, 'PM-TRANSPORT.md');
@@ -262,7 +264,7 @@ test.describe('Windows real PM wake submission', () => {
             const quietMillis = clearScan - latestClear!;
             expect(quietMillis).toBeGreaterThanOrEqual(0);
             expect(quietMillis, 'the negative scan occurs before the full configured interval')
-              .toBeLessThan(pmPrefs.settings.loop_interval_secs * 1000);
+              .toBeLessThan((await json(join(HOME, '.gwt/machine-state/pm-settings.json'))).settings.loop_interval_secs * 1000);
             cadence = { draft, composingScan, duringInput, clears, clearScan, latestClear, quietMillis, afterClear };
             await writeFile(join(HOME, `wake-cadence-${theme}.json`), JSON.stringify(cadence, null, 2));
             await pause(page, true);
@@ -390,7 +392,7 @@ test.describe('Windows real PM wake submission', () => {
             nativePromptMatches: await matching(), providerTurn, providerStarted: await providerEvents('task_started'),
             observedAt: new Date().toISOString() });
           await writeFile(join(HOME, `wake-evidence-${theme}.json`), JSON.stringify(evidence, null, 2));
-          await expect(page.locator('.pm-conversation-log')).toBeVisible();
+          await expect(pmTerminal(page, id)).toBeVisible();
           await page.screenshot({ path: join(HOME, `wake-${kind}-${theme}.png`) });
           console.log(`Real ${kind} wake acknowledged once (${theme}, operation ${verified.operation_id})`);
           expect((await json(join(STATE, 'issue-monitor.json'))).autonomous_mode).toBe(false);

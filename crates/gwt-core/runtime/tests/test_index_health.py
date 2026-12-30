@@ -113,9 +113,10 @@ class IndexHealthTests(unittest.TestCase):
         issue = cache_root / "1939"
         sections = issue / "sections"
         sections.mkdir(parents=True, exist_ok=True)
+        (issue / "body.md").write_text("<!-- gwt-spec id=test version=1 -->", encoding="utf-8")
         (issue / "meta.json").write_text(
             '{"number":1939,"title":"Project index SPEC",'
-            '"labels":["gwt-spec","phase/review"],"state":"open",'
+            '"labels":[],"state":"open",'
             '"updated_at":"2026-04-21T00:00:00Z","comment_ids":[]}'
         )
         (sections / "spec.md").write_text(

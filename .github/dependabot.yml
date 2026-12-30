@@ -40,6 +40,18 @@ updates:
       - "dependencies"
       - "automerge"
     open-pull-requests-limit: 10
+    # Issue #8355: これらは互いの型を公開 API に持つため、片方だけを上げると
+    # 同じ型が 2 版になりコンパイルできない（PR #8116 / #8119、#8230 / #8231）。
+    # 同じ PR で一緒に更新させる。
+    groups:
+      notify:
+        patterns:
+          - "notify"
+          - "notify-debouncer-mini"
+      windows-registry:
+        patterns:
+          - "windows-registry"
+          - "windows-result"
     # Issue #5724 / PR #5702: 0.11 removes LowerHex from digest output.
     # Revisit after the hash formatting call sites have been migrated together.
     ignore:

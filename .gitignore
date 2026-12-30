@@ -111,6 +111,8 @@ __pycache__/
 # 仕様の正本を specs/ のファイルへ戻す決定に伴い、この ignore は解除する。
 # 仕様管理の正本は specs/core/spec-management.md（#8148）。
 tasks/spec-*/
+# FR-007: the registry is generated (scripts/spec-bindings.mjs) and never committed.
+specs/registry.yaml
 package-lock.json
 # SPEC #6943 AC-2: the React layer builds from a committed, pinned lockfile.
 !crates/gwt/web-react/package-lock.json

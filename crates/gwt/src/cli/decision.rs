@@ -32,6 +32,18 @@ pub enum DecisionCommand {
     Defer {
         id: String,
     },
+    /// Say where an answer was written down, or why it need not be.
+    Record {
+        id: String,
+        outcome: queue::RecordOutcome,
+    },
+    /// Take back a decision whose premise is gone.
+    Withdraw {
+        id: String,
+        gone: queue::GonePremise,
+        subject: String,
+        reason: String,
+    },
 }
 
 fn failed(error: gwt_core::GwtError) -> SpecOpsError {
@@ -71,6 +83,7 @@ pub fn run<E: CliEnv>(
     match command {
         DecisionCommand::Register(mut registration) => {
             registration.session_id = super::pm::ambient_session_id();
+            registration.from_pm = super::pm::caller_is_registered_pm(env.repo_path());
             let outcome = queue::register(&repo, &registration).map_err(failed)?;
             render(
                 out,
@@ -85,11 +98,29 @@ pub fn run<E: CliEnv>(
             issue,
             include_closed,
         } => {
-            let decisions = queue::list(&repo, issue, include_closed).map_err(failed)?;
+            let mut decisions =
+                serde_json::json!(queue::list(&repo, issue, include_closed).map_err(failed)?);
+            for gone in crate::decision_premises::gone(&repo, &[]) {
+                for decision in decisions.as_array_mut().into_iter().flatten() {
+                    if decision["id"] == gone.id.as_str() {
+                        decision["premise_gone"] = gone.why.as_str().into();
+                    }
+                }
+            }
             let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
+            let unrecorded: Vec<_> = queue::unrecorded(&repo)
+                .map_err(failed)?
+                .into_iter()
+                .filter(|item| issue.is_none() || item.issue == issue)
+                .map(|item| {
+                    serde_json::json!({"id": item.id, "issue": item.issue,
+                        "question": item.question, "answer": item.answer})
+                })
+                .collect();
             render(
                 out,
-                serde_json::json!({"waiting_count": waiting, "decisions": decisions}),
+                serde_json::json!({"waiting_count": waiting, "decisions": decisions,
+                    "not_recorded": unrecorded}),
             );
         }
         DecisionCommand::Attach { id } => {
@@ -104,12 +135,53 @@ pub fn run<E: CliEnv>(
         }
         DecisionCommand::Answer { id, answer } => {
             let by = settle_authority(env, "decision.answer")?;
+            if by == AnsweredBy::Pm && queue::is_for_the_user(&repo, &id).map_err(failed)? {
+                return Err(SpecOpsError::from(ApiError::PermissionDenied {
+                    message: format!(
+                        "decision {id} asks what the product should be, so only a person answers it; it stays open. Tell the user it is waiting"
+                    ),
+                }));
+            }
             let decision = queue::answer(&repo, &id, &answer, by).map_err(failed)?;
             render(
                 out,
                 serde_json::json!({
                     "decision": decision,
                     "delivery": "gwtd delivers the answer to each waiting session",
+                }),
+            );
+        }
+        DecisionCommand::Record { id, outcome } => {
+            // The agent that waited for the answer writes it into its Issue.
+            let waiter = super::pm::ambient_session_id()
+                .filter(|_| !super::pm::caller_is_registered_pm(env.repo_path()));
+            // Moved to another account, it is another session by now.
+            let sessions = gwt_core::paths::gwt_sessions_dir();
+            let waited = waiter.map(|own| {
+                move |id: &str| id == own || gwt_agent::session_continues(&sessions, &own, id)
+            });
+            let waited = waited
+                .as_ref()
+                .map(|waited| waited as &dyn Fn(&str) -> bool);
+            let decision = queue::record(&repo, &id, outcome, waited).map_err(failed)?;
+            render(out, serde_json::json!({"decision": decision}));
+        }
+        DecisionCommand::Withdraw {
+            id,
+            gone,
+            subject,
+            reason,
+        } => {
+            let by = settle_authority(env, "decision.withdraw")?;
+            let decision =
+                queue::withdraw(&repo, &id, gone, &subject, &reason, by).map_err(failed)?;
+            let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
+            render(
+                out,
+                serde_json::json!({
+                    "waiting_count": waiting,
+                    "decision": decision,
+                    "delivery": "gwtd tells each waiting session that the decision is withdrawn",
                 }),
             );
         }
@@ -129,7 +201,7 @@ pub fn run<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use crate::cli::env::TestEnv;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use serde_json::{json, Value};
     use std::path::Path;
 
@@ -156,6 +228,8 @@ mod tests {
             "materials": "Both options pass the existing tests.",
             "options": ["Keep JSON", "Move to SQLite"],
             "recommendation": "Keep JSON",
+            "against": "One file grows with every decision.",
+            "unknowns": "How large it gets in a year.",
         })
     }
 
@@ -187,7 +261,7 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let _agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
 
         let error = invoke(&repo, "decision.register", json!({"issue": 7742})).unwrap_err();
         for field in ["kind", "target", "question", "materials"] {
@@ -202,8 +276,32 @@ mod tests {
             json!([])
         );
 
+        // What reaches the user says what speaks against it and what nobody
+        // knows yet (FR-031); saying so in words is enough.
+        for field in ["against", "unknowns"] {
+            let mut one_sided = product("storage");
+            one_sided[field] = json!("  ");
+            let error = invoke(&repo, "decision.register", one_sided).unwrap_err();
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains("found nothing"), "{error}");
+        }
+        assert_eq!(
+            invoke(&repo, "decision.list", json!({})).unwrap()["decisions"],
+            json!([])
+        );
+
         let first = invoke(&repo, "decision.register", product("Queue storage")).unwrap();
         assert_eq!(first["created"], true);
+        assert_eq!(
+            (
+                &first["decision"]["against"],
+                &first["decision"]["unknowns"]
+            ),
+            (
+                &json!("One file grows with every decision."),
+                &json!("How large it gets in a year.")
+            )
+        );
         assert_eq!(
             first["decision"]["waiters"],
             json!([{"role": "session", "session_id": "agent-a"}])
@@ -213,7 +311,7 @@ mod tests {
         forged["session_id"] = json!("someone-else");
         assert!(invoke(&repo, "decision.register", forged).is_err());
 
-        let _other = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
         let second = invoke(&repo, "decision.register", product(" queue  STORAGE ")).unwrap();
         assert_eq!(second["created"], false);
         assert_eq!(second["duplicate_of_existing"], true);
@@ -229,6 +327,52 @@ mod tests {
         );
     }
 
+    /// Issue #9174 AC-3: the question a PM registers waits once, with its
+    /// options, and the answer goes to whichever PM is registered by then. It
+    /// needs no Issue; an agent's question still does.
+    #[test]
+    fn a_pm_question_waits_once_and_its_answer_goes_to_the_pm() {
+        use gwt_core::decision_queue::{self as queue, AnsweredBy, Waiter};
+        let _lock = env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        register_pm(&repo, "pm-a");
+        let mut question = product("Release day");
+        question.as_object_mut().unwrap().remove("issue");
+        question["option_effects"] = json!(["Nothing changes.", "One file fewer."]);
+
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let error = invoke(&repo, "decision.register", question.clone()).unwrap_err();
+        assert!(error.contains("issue"), "{error}");
+        drop(agent);
+
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let first = invoke(&repo, "decision.register", question.clone()).unwrap();
+        let again = invoke(&repo, "decision.register", question).unwrap();
+        assert_eq!(
+            (&first["created"], &again["created"]),
+            (&json!(true), &json!(false))
+        );
+        drop(pm);
+        let waiting = queue::snapshot(&repo).unwrap();
+        assert_eq!(waiting.waiting_count, 1);
+        assert_eq!(waiting.items[0].options, ["Keep JSON", "Move to SQLite"]);
+        assert_eq!(waiting.items[0].waiters, [Waiter::Pm]);
+
+        // Another PM took over before the user answered.
+        register_pm(&repo, "pm-b");
+        let id = first["decision"]["id"].as_str().unwrap();
+        queue::answer(&repo, id, "Keep JSON", AnsweredBy::User).unwrap();
+        let deliveries = queue::pending_deliveries(&repo).unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].waiter, Waiter::Pm);
+        assert!(deliveries[0].message.contains("Keep JSON"));
+        let kept = queue::list(&repo, None, true).unwrap();
+        assert_eq!(kept[0].answer.as_ref().unwrap().text, "Keep JSON");
+    }
+
     /// Item 158: the PM closes what it can answer and bundles duplicates; a
     /// waiting agent can attach but cannot settle a decision itself.
     #[test]
@@ -239,7 +383,7 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         register_pm(&repo, "pm-a");
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let kept = invoke(&repo, "decision.register", product("storage")).unwrap();
         let bundled = invoke(&repo, "decision.register", product("persistence")).unwrap();
         let (kept, bundled) = (
@@ -253,13 +397,17 @@ mod tests {
             ),
             ("decision.merge", json!({"into": kept, "ids": [bundled]})),
             ("decision.defer", json!({"id": kept})),
+            (
+                "decision.withdraw",
+                json!({"id": kept, "gone": "issue_closed", "subject": "#7742", "reason": "Done"}),
+            ),
         ] {
             let error = invoke(&repo, operation, params).unwrap_err();
             assert!(error.contains("requires the registered PM"), "{error}");
         }
         drop(agent);
 
-        let pm = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
         let deferred = invoke(&repo, "decision.defer", json!({"id": bundled})).unwrap();
         assert_eq!(deferred["waiting_count"], 2, "deferring is not a decision");
         let merged = invoke(
@@ -269,18 +417,93 @@ mod tests {
         )
         .unwrap();
         assert_eq!(merged["decision"]["id"], kept.as_str());
-        let answered = invoke(
+        // What the product should be is the user's to say.
+        let refused = invoke(
             &repo,
             "decision.answer",
             json!({"id": kept, "answer": "Keep JSON"}),
+        )
+        .unwrap_err();
+        assert!(refused.contains("only a person answers it"), "{refused}");
+        let open = invoke(&repo, "decision.list", json!({"issue": 7742})).unwrap();
+        assert_eq!(open["waiting_count"], 1, "{open}");
+        gwt_core::decision_queue::answer(
+            &repo,
+            &kept,
+            "Keep JSON",
+            gwt_core::decision_queue::AnsweredBy::User,
+        )
+        .unwrap();
+        drop(pm);
+
+        // How it is built stays the PM's.
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-b");
+        let mut technical = product("index format");
+        technical["kind"] = json!("technical");
+        let technical = invoke(&repo, "decision.register", technical).unwrap()["decision"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        drop(agent);
+        let pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let answered = invoke(
+            &repo,
+            "decision.answer",
+            json!({"id": technical, "answer": "B-tree"}),
         )
         .unwrap();
         assert_eq!(answered["decision"]["status"], "answered");
         assert_eq!(answered["decision"]["answer"]["by"], "pm");
         drop(pm);
 
+        // Where the answer is written: the waiting agent says it, another one
+        // cannot, and the list names what is left.
+        let listed = || invoke(&repo, "decision.list", json!({})).unwrap()["not_recorded"].clone();
+        assert_eq!(listed()[0]["id"], kept.as_str());
+        for (session, params, refusal) in [
+            (
+                "agent-b",
+                json!({"id": kept, "place": "#7742"}),
+                "waited for it",
+            ),
+            ("agent-a", json!({"id": kept}), "either place"),
+            (
+                "agent-a",
+                json!({"id": kept, "place": "#7742", "unneeded": "Known"}),
+                "either place",
+            ),
+        ] {
+            let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+            let error = invoke(&repo, "decision.record", params).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        // It waited on the card that was bundled into this one.
+        let recorded = invoke(
+            &repo,
+            "decision.record",
+            json!({"id": bundled, "place": "#7742 and the decision-queue spec"}),
+        )
+        .unwrap();
+        assert_eq!(recorded["decision"]["id"], kept.as_str());
+        assert_eq!(listed(), json!([]));
+        drop(agent);
+        // At its limit it went on with another account, as another session.
+        let mut next = gwt_agent::Session::new(&repo, "work", gwt_agent::AgentId::ClaudeCode);
+        next.restore_source_session_id = Some("agent-a".into());
+        next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &next.id);
+        let place = json!({"id": kept, "place": "#7742"});
+        invoke(&repo, "decision.record", place.clone()).unwrap();
+        // gwt started again, and opened that session under its own id.
+        next.carried_on_from = next.carries_on();
+        next.restore_source_session_id = Some(next.id.clone());
+        next.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        invoke(&repo, "decision.record", place).unwrap();
+        drop(agent);
+
         // A session that asks later reads the recorded answer.
-        let _late = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
+        let _late = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");
         let attached = invoke(&repo, "decision.attach", json!({"id": bundled})).unwrap();
         assert_eq!(attached["decision"]["answer"]["text"], "Keep JSON");
         let all = invoke(
@@ -290,7 +513,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(all["waiting_count"], 0);
-        assert_eq!(all["decisions"].as_array().unwrap().len(), 2);
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-a");
+        let open = invoke(&repo, "decision.register", product("format")).unwrap();
+        // What it asked about is over: the list says so, and the card waits on.
+        let entry =
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo).join("7742");
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("meta.json"), r#"{"state":"closed"}"#).unwrap();
+        let marked = invoke(&repo, "decision.list", json!({})).unwrap();
+        assert_eq!(marked["waiting_count"], 1);
+        assert_eq!(
+            marked["decisions"][0]["premise_gone"],
+            "Issue #7742 is closed"
+        );
+        let withdraw = |gone: &str| {
+            invoke(
+                &repo,
+                "decision.withdraw",
+                json!({"id": open["decision"]["id"], "gone": gone, "subject": "#7742", "reason": "Closed"}),
+            )
+        };
+        for not_a_premise in ["unimportant", "report_closed"] {
+            let error = withdraw(not_a_premise).unwrap_err();
+            assert!(error.contains("params.gone must be"), "{error}");
+        }
+        let withdrawn = withdraw("issue_closed").unwrap();
+        assert_eq!(withdrawn["waiting_count"], 0);
+        assert_eq!(withdrawn["decision"]["status"], "withdrawn");
+        assert_eq!(all["decisions"].as_array().unwrap().len(), 3);
         assert!(invoke(&repo, "decision.attach", json!({})).is_err());
         assert!(invoke(
             &repo,
@@ -309,13 +559,13 @@ mod tests {
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let agent = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let id = invoke(&repo, "decision.register", product("storage")).unwrap()["decision"]["id"]
             .as_str()
             .unwrap()
             .to_owned();
         drop(agent);
-        let _user = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _user = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         // Without a session there is nobody to resume, so nothing is registered.
         assert!(invoke(&repo, "decision.register", product("other")).is_err());
         let answered = invoke(

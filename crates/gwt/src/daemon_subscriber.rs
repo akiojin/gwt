@@ -52,6 +52,8 @@ enum SubscriptionKind {
 pub struct DaemonSubscriber {
     stop_flag: Arc<AtomicBool>,
     quit_requested: Arc<AtomicBool>,
+    /// The Quit also ends an owner that cannot hear it yet.
+    leaves_quit_note: Arc<AtomicBool>,
     shutdown: Arc<Notify>,
     join_handle: Option<thread::JoinHandle<()>>,
 }
@@ -126,9 +128,13 @@ impl DaemonSubscriber {
         let shutdown_inner = Arc::clone(&shutdown);
         let callback = Arc::new(on_event);
         let resolver: Arc<EndpointResolver> = Arc::new(resolver);
+        // A caller that pins environment values for its own thread (SPEC
+        // #4072) keeps them for the endpoint resolver it hands over.
+        let env_overrides = gwt_core::env::overrides();
         let join_handle = thread::Builder::new()
             .name("gwt-daemon-subscriber".to_string())
             .spawn(move || {
+                let _env_overrides = env_overrides.install();
                 run_loop(
                     resolver,
                     channels,
@@ -142,6 +148,7 @@ impl DaemonSubscriber {
         Self {
             stop_flag,
             quit_requested: Arc::new(AtomicBool::new(false)),
+            leaves_quit_note: Arc::default(),
             shutdown,
             join_handle: Some(join_handle),
         }
@@ -160,6 +167,12 @@ impl DaemonSubscriber {
     pub fn request_quit(&self) {
         self.quit_requested.store(true, Ordering::SeqCst);
         self.signal_stop();
+    }
+
+    /// Tell the coming Quit to an owner that is still starting, too. Not for an
+    /// update: its next GWT goes on with that owner's agents.
+    pub fn leave_quit_note(&self) {
+        self.leaves_quit_note.store(true, Ordering::SeqCst);
     }
 
     fn signal_stop(&self) {
@@ -374,8 +387,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let home = TempDir::new().expect("fixture home");
-        let _home = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         // Stop detached tasks and finish blocking scans before restoring HOME,
         // including when the fixture unwinds. A tokio::test body ends too early.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -521,25 +533,19 @@ mod tests {
             let resolver_endpoint = endpoint.clone();
             let subscriber = DaemonSubscriber::spawn_materializer_with_resolver(
                 move || Ok(resolver_endpoint.clone()),
-                vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+                vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
                 |_channel, _payload| {},
             );
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while !observed_hub.issue_monitor_materializer_connected() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("materializer subscriber acquires presence lease");
+            // The subscriber acquires the presence lease once its session is live.
+            while !observed_hub.scheduler_materializer_connected() {
+                tokio::task::yield_now().await;
+            }
 
             subscriber.stop();
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while observed_hub.issue_monitor_materializer_connected() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("stopped subscriber releases presence lease");
+            // A stopped subscriber releases the presence lease with its connection.
+            while observed_hub.scheduler_materializer_connected() {
+                tokio::task::yield_now().await;
+            }
 
             server_handle.shutdown().await;
         });
@@ -566,7 +572,7 @@ mod tests {
                 .expect("observer connects");
             client
                 .send_frame(&gwt_core::daemon::ClientFrame::Subscribe {
-                    channels: vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+                    channels: vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
                     gui_window: true,
                 })
                 .await
@@ -576,7 +582,7 @@ mod tests {
                 DaemonFrame::Ack
             );
             assert!(observed_hub.gui_window_open());
-            assert!(!observed_hub.issue_monitor_materializer_connected());
+            assert!(!observed_hub.scheduler_materializer_connected());
 
             drop(client);
             // test-hygiene: allow-wall-clock-deadline The window lease drops on the connection task; this only bounds a stuck fixture.
@@ -651,7 +657,7 @@ mod tests {
                     serde_json::from_str::<ClientFrame>(line.trim_end())
                         .expect("decode subscribe frame"),
                     ClientFrame::SubscribeMaterializer { channels }
-                        if channels == [crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL]
+                        if channels == [crate::runtime_daemon_events::SCHEDULER_CHANNEL]
                 ));
                 let mut ack = serde_json::to_vec(&DaemonFrame::Ack).expect("encode ack");
                 ack.push(b'\n');
@@ -665,16 +671,13 @@ mod tests {
         let resolver_endpoint = endpoint.clone();
         let subscriber = DaemonSubscriber::spawn_materializer_with_resolver(
             move || Ok(resolver_endpoint.clone()),
-            vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+            vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
             |_channel, _payload| {},
         );
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while accepted_sessions.load(Ordering::SeqCst) < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("materializer reconnects and reasserts its typed role");
+        // The materializer reconnects and reasserts its typed role on the second session.
+        while accepted_sessions.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
 
         subscriber.stop();
         server.await.expect("fake daemon sessions");
@@ -726,14 +729,11 @@ mod tests {
             // while the resolver still has two deterministic failures left. This
             // guarantees the socket is live before the fourth (successful)
             // resolve without depending on OS-thread scheduling or a fixed sleep.
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while *calls.lock().unwrap() < 1 {
-                    // test-hygiene: allow-short-duration Polling interval inside bounded loops; the observed condition decides.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("resolver records the initial pre-daemon failure");
+            // The resolver records the initial pre-daemon failure.
+            while *calls.lock().unwrap() < 1 {
+                // test-hygiene: allow-short-duration Polling interval; the observed condition decides.
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             let server_endpoint = endpoint.clone();
             let server_socket = socket_path.clone();
             let server_endpoint_path = endpoint_path.clone();
@@ -947,6 +947,42 @@ mod project_owner_tests {
         exercise_explicit_quit(QuitCheckpoint::BeforeConnection);
     }
 
+    /// seat-host FR-025: GWT ends right after it told that it quits, which
+    /// closes the socket. The owner must have read it by then.
+    #[tokio::test]
+    async fn quitting_waits_until_the_owner_has_read_it() {
+        use futures_util::StreamExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let (told, reason) = std::sync::mpsc::channel();
+        let owner = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            // It is busy with something else first.
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            while let Some(Ok(message)) = socket.next().await {
+                if let tokio_tungstenite::tungstenite::Message::Close(frame) = message {
+                    let _ = told.send(frame.unwrap().reason.to_string());
+                    return;
+                }
+            }
+        });
+        let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let events = socket.map(|message| {
+            message
+                .map(|_| crate::project_runtime::events::OwnerEvent::Invalidated)
+                .map_err(|error| error.to_string())
+        });
+        close_project_owner_for_quit(events).await.unwrap();
+        assert_eq!(
+            reason.try_recv().ok().as_deref(),
+            Some(crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON)
+        );
+        owner.await.unwrap();
+    }
+
     #[test]
     fn explicit_quit_is_not_blocked_by_initial_discovery() {
         exercise_explicit_quit(QuitCheckpoint::BlockedDiscovery);
@@ -955,6 +991,34 @@ mod project_owner_tests {
     #[test]
     fn explicit_quit_retries_an_endpoint_published_during_delivery() {
         exercise_explicit_quit(QuitCheckpoint::PendingEndpoint);
+    }
+
+    /// runtime-daemon AC-084: an owner that is still starting hears no Quit.
+    #[test]
+    fn a_quit_that_reaches_no_owner_leaves_a_note_unless_it_is_an_update() {
+        for noted in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let key = "0123456789abcdef";
+            let (asked, answered) = std::sync::mpsc::channel();
+            let subscriber = DaemonSubscriber::spawn_project_owner_with_resolver(
+                key.to_string(),
+                move || {
+                    let _ = asked.send(());
+                    Err("the daemon is still starting".to_string())
+                },
+                |_, _, _| {},
+                |_, _, _| {},
+            );
+            gwt_core::test_support::recv_event(&answered, "owner discovery");
+            if noted {
+                subscriber.leave_quit_note();
+            }
+            subscriber.request_quit();
+            subscriber.stop();
+            let note = crate::project_runtime::quit_note::QuitNote::of(key);
+            assert_eq!(note.is_for_this_process(), noted);
+        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -988,10 +1052,10 @@ mod project_owner_tests {
             },
         )
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[100], "operator", "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(home.path()),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(home.path()),
             &monitor.prefs(),
         )
         .unwrap();
@@ -1213,7 +1277,34 @@ type OwnerHealthCallback = dyn Fn(u64, Option<ProjectOwnerIdentity>, crate::prot
 type OwnerEventCallback =
     dyn Fn(u64, ProjectOwnerIdentity, crate::project_runtime::events::OwnerEvent) + Send + Sync;
 static NEXT_OWNER_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+/// How often an owner that says nothing is asked whether it still answers. A
+/// lost one ends the event connection at once; this finds one that hangs. Every
+/// open project is asked, so on a computer at rest the question itself was a
+/// good part of the load.
+const OWNER_HEALTH_INTERVAL: Duration = Duration::from_secs(6);
+/// The longest time without the question, however much an owner says: it also
+/// makes the owner try a failed setup of the shared registry again.
+const OWNER_HEALTH_MAX_INTERVAL: Duration = Duration::from_secs(30);
+
+/// When one owner is asked next. Its events come from the loop that answers, so
+/// each of them starts the wait anew, up to the longest one.
+struct OwnerHealthSchedule {
+    answered: tokio::time::Instant,
+    heard: tokio::time::Instant,
+}
+
+impl OwnerHealthSchedule {
+    fn answered(now: tokio::time::Instant) -> Self {
+        Self {
+            answered: now,
+            heard: now,
+        }
+    }
+
+    fn due(&self) -> tokio::time::Instant {
+        (self.heard + OWNER_HEALTH_INTERVAL).min(self.answered + OWNER_HEALTH_MAX_INTERVAL)
+    }
+}
 pub(crate) const OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const GUI_QUIT_DELIVERY_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new("GUI_QUIT_DELIVERY", Duration::from_secs(1));
@@ -1317,6 +1408,22 @@ pub fn restart_wedged_owner(
     crate::owner_recovery::terminate(&captured.target, diagnostics)
 }
 
+/// What the page of a project is told whose record gwt refuses. Nothing of it
+/// runs until a person says which side of the record is right.
+fn refused_record_health(project_key: &str) -> Option<crate::protocol::ProjectOwnerHealthView> {
+    let record_repair = crate::agent_registry::record_repair(project_key)
+        .inspect_err(|error| tracing::warn!(%error, project_key, "could not look for a repair of the project's record"))
+        .ok()
+        .flatten()?;
+    Some(crate::protocol::ProjectOwnerHealthView {
+        recovery_id: None,
+        record_repair: Some(record_repair),
+        project_key: project_key.to_string(),
+        state: crate::protocol::ProjectOwnerHealthState::Degraded,
+        detail: Some("Something other than gwt changed gwt's record of this project, so nothing starts in it. Open the project to put it right.".into()),
+    })
+}
+
 impl DaemonSubscriber {
     /// Observe one project's private execution owner without acquiring a Monitor role.
     pub fn spawn_project_owner_with_resolver<R, H, E>(
@@ -1341,6 +1448,9 @@ impl DaemonSubscriber {
         let shutdown = Arc::new(Notify::new());
         let stop = stop_flag.clone();
         let quit = quit_requested.clone();
+        let leaves_quit_note = Arc::new(AtomicBool::new(false));
+        let leaves_note = leaves_quit_note.clone();
+        let quit_note = crate::project_runtime::quit_note::QuitNote::of(&project_key);
         let stop_notify = shutdown.clone();
         let on_health: Arc<OwnerHealthCallback> = Arc::new(on_health);
         let on_event: Arc<OwnerEventCallback> = Arc::new(on_event);
@@ -1349,7 +1459,7 @@ impl DaemonSubscriber {
         let quit_delivery_timeout = GUI_QUIT_DELIVERY_BUDGET.resolve();
         let join_handle = thread::Builder::new().name("gwt-project-owner-subscriber".into()).spawn(move || {
             use crate::protocol::{ProjectOwnerHealthState as State, ProjectOwnerHealthView};
-            let publish = |id, identity, state, detail| on_health(id, identity, ProjectOwnerHealthView { recovery_id: if state == State::Wedged { wedged_owners().lock().ok().and_then(|owners| owners.get(&project_key).map(|owner| owner.recovery_id.clone())) } else { None }, project_key: project_key.clone(), state, detail });
+            let publish = |id, identity, state, detail| on_health(id, identity, ProjectOwnerHealthView { record_repair: None, recovery_id: if state == State::Wedged { wedged_owners().lock().ok().and_then(|owners| owners.get(&project_key).map(|owner| owner.recovery_id.clone())) } else { None }, project_key: project_key.clone(), state, detail });
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
                 Err(error) => { publish(0, None, State::Degraded, Some(error.to_string())); return; }
@@ -1387,20 +1497,36 @@ impl DaemonSubscriber {
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
                         wedge.observe(None, false);
                         publish(connection_id, Some(identity.clone()), State::Healthy, None);
-                        let mut interval = tokio::time::interval(OWNER_HEALTH_INTERVAL);
-                        interval.tick().await;
+                        let mut schedule = OwnerHealthSchedule::answered(tokio::time::Instant::now());
+                        let alarm = tokio::time::sleep_until(schedule.due());
+                        tokio::pin!(alarm);
                         loop {
                             use futures_util::StreamExt;
                             tokio::select! {
                                 event = stream.as_mut().expect("connected owner socket").next() => match event {
-                                    Some(Ok(event)) => on_event(connection_id, identity.clone(), event),
+                                    Some(Ok(event)) => {
+                                        if matches!(
+                                            event,
+                                            crate::project_runtime::events::OwnerEvent::Output { .. }
+                                                | crate::project_runtime::events::OwnerEvent::Hook { .. }
+                                        ) {
+                                            schedule.heard = tokio::time::Instant::now();
+                                        }
+                                        on_event(connection_id, identity.clone(), event);
+                                    }
                                     Some(Err(error)) => return Err(error),
                                     None => return Err("Project event connection ended".into()),
                                 },
-                                _ = interval.tick() => {
+                                () = alarm.as_mut() => {
+                                    if tokio::time::Instant::now() < schedule.due() {
+                                        alarm.as_mut().reset(schedule.due());
+                                        continue;
+                                    }
                                     let current = inspect_project_owner(&client, &endpoint).await?;
                                     wedge.observe(None, false);
                                     if current != identity { return Err("Project execution owner identity changed".into()); }
+                                    schedule = OwnerHealthSchedule::answered(tokio::time::Instant::now());
+                                    alarm.as_mut().reset(schedule.due());
                                 }
                             }
                         }
@@ -1447,7 +1573,10 @@ impl DaemonSubscriber {
                         publish(connection_id, None, State::Wedged, Some("Owner Health timed out three consecutive times. Diagnostics are being saved. Restart requires confirmation and stops this daemon's agents.".into()));
                     } else {
                         wedged_owners().lock().unwrap_or_else(|e| e.into_inner()).remove(&project_key);
-                        publish(connection_id, None, State::Degraded, Some(error));
+                        let health = refused_record_health(&project_key).unwrap_or_else(|| ProjectOwnerHealthView {
+                            record_repair: None, recovery_id: None, project_key: project_key.clone(), state: State::Degraded, detail: Some(error),
+                        });
+                        on_health(connection_id, None, health);
                     }
                 }
                 runtime.block_on(async {
@@ -1460,6 +1589,13 @@ impl DaemonSubscriber {
                 backoff = (backoff * 2).min(RETRY_BACKOFF_MAX);
             }
             if quit.load(Ordering::SeqCst) && !quit_delivered {
+                // An owner that is still starting hears nothing within this
+                // budget. It finds the note as soon as it looks (FR-059).
+                if leaves_note.load(Ordering::SeqCst) {
+                    if let Err(error) = quit_note.leave() {
+                        tracing::warn!(%error, "the owner that is starting is not told that GWT quit");
+                    }
+                }
                 // Quit may win before the subscriber attaches. Resolve only an
                 // existing owner; never ensure, spawn, scan, or kill a daemon.
                 // A pending ensure may publish during this same bounded budget.
@@ -1491,18 +1627,62 @@ impl DaemonSubscriber {
         Self {
             stop_flag,
             quit_requested,
+            leaves_quit_note,
             shutdown,
             join_handle: Some(join_handle),
         }
     }
 }
 
-pub(crate) async fn close_project_owner_for_quit<S>(mut stream: S) -> Result<(), String>
-where
-    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
-    S::Error: std::fmt::Display,
+/// One GUI's event connection to a project's owner, which it also closes.
+pub(crate) trait GuiEventSocket:
+    futures_util::Stream<Item = Result<crate::project_runtime::events::OwnerEvent, String>>
+    + futures_util::Sink<
+        tokio_tungstenite::tungstenite::Message,
+        Error = tokio_tungstenite::tungstenite::Error,
+    >
 {
-    use futures_util::SinkExt;
+}
+impl<S> GuiEventSocket for S where
+    S: futures_util::Stream<Item = Result<crate::project_runtime::events::OwnerEvent, String>>
+        + futures_util::Sink<
+            tokio_tungstenite::tungstenite::Message,
+            Error = tokio_tungstenite::tungstenite::Error,
+        >
+{
+}
+
+pub(crate) async fn close_project_owner_for_quit<S>(stream: S) -> Result<(), String>
+where
+    S: GuiEventSocket + Unpin,
+{
+    close_project_owner(
+        stream,
+        crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON,
+    )
+    .await
+}
+
+/// Leave an owner for an updated GWT. Its hosted seats go on running.
+pub(crate) async fn close_project_owner_for_update<S>(stream: S) -> Result<(), String>
+where
+    S: GuiEventSocket + Unpin,
+{
+    close_project_owner(
+        stream,
+        crate::project_runtime::presence::GUI_UPDATE_CLOSE_REASON,
+    )
+    .await
+}
+
+/// Tell the owner why this GUI leaves, and stay until the owner has read it.
+/// A socket that closes with unread output resets the connection, which can
+/// discard the reason: the owner would then keep its agents for a lost GUI.
+async fn close_project_owner<S>(mut stream: S, reason: &'static str) -> Result<(), String>
+where
+    S: GuiEventSocket + Unpin,
+{
+    use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{
         protocol::{frame::coding::CloseCode, CloseFrame},
         Message,
@@ -1510,10 +1690,12 @@ where
     stream
         .send(Message::Close(Some(CloseFrame {
             code: CloseCode::Normal,
-            reason: crate::project_runtime::presence::GUI_QUIT_CLOSE_REASON.into(),
+            reason: reason.into(),
         })))
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    while stream.next().await.is_some() {}
+    Ok(())
 }
 
 pub(crate) async fn inspect_project_owner(
@@ -1529,13 +1711,23 @@ pub(crate) async fn inspect_project_owner_within(
     endpoint: &DaemonEndpoint,
     deadline: Duration,
 ) -> Result<ProjectOwnerIdentity, String> {
-    let value = tokio::time::timeout(
+    validate_project_owner_health(
+        read_project_owner_health_within(client, deadline).await?,
+        endpoint,
+    )
+}
+
+/// The owner's raw health reply, read within the caller's deadline.
+pub(crate) async fn read_project_owner_health_within(
+    client: &crate::project_runtime::client::ProjectRuntimeClient,
+    deadline: Duration,
+) -> Result<serde_json::Value, String> {
+    tokio::time::timeout(
         deadline,
         client.command(crate::project_runtime::events::OwnerCommand::Health),
     )
     .await
-    .map_err(|_| HEALTH_TIMEOUT.to_string())??;
-    validate_project_owner_health(value, endpoint)
+    .map_err(|_| HEALTH_TIMEOUT.to_string())?
 }
 
 pub(crate) fn validate_project_owner_health(
@@ -1620,6 +1812,24 @@ mod wedge_tests {
                 .is_none(),
             "stale action cannot even begin diagnostics"
         );
+    }
+
+    /// An owner that hangs is asked as long after its last word as after an
+    /// answer, and one that never falls silent is asked all the same.
+    #[test]
+    fn an_owner_is_asked_after_its_last_word_and_at_least_every_thirty_seconds() {
+        let start = tokio::time::Instant::now();
+        let second = Duration::from_secs(1);
+        let mut schedule = OwnerHealthSchedule::answered(start);
+        assert_eq!(schedule.due(), start + second * 6);
+        schedule.heard = start + second;
+        assert_eq!(schedule.due(), start + second * 7);
+        for heard in 2..60 {
+            schedule.heard = start + second * heard;
+            assert!(schedule.due() <= start + second * 30);
+        }
+        let schedule = OwnerHealthSchedule::answered(start + second * 31);
+        assert_eq!(schedule.due(), start + second * 37);
     }
 
     #[test]

@@ -2,8 +2,8 @@
 id: lessons-semantic-search
 title: Lessons セマンティック検索 — Repo-scoped scope · pinpoint watcher allowlist · skill parity
 area: search
-version: 1
-revision: 1
+version: 3
+revision: 2
 status: current
 depends_on:
   - semantic-search-infrastructure
@@ -50,6 +50,7 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - v1：既存 lesson の embedding 品質改善（chunk size tuning や cross-encoder rerank の導入）。
 - Memory 正本化 Amendment：Automatic memory entry generation。Stop-block enforcement for memory update decisions。A GUI memory browser。Retrofitting all migrated lesson bodies into the typed memory format in this phase。
 - memory writer Amendment：Automatic memory entry generation from conversation content。Editing or rewriting existing memory entries。GUI memory editor/browser。
+- （2026-12-26 に一部置き換え：v1 と 2 つの Amendment が対象外とした、画面での一覧と、今ある記録の直しは、FR-036〜FR-042 で対象に入れた。担当が今ある記録を書き換える操作は、引き続き対象外とする）
 
 ## 用語
 
@@ -111,45 +112,61 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - **FR-016**: `AGENTS.md` の Self-Improvement Loop（L146-147 直後）に、`gwt-search --lessons` または `/gwt:gwt-lessons-search` で同種作業前に過去 lessons を引く運用を 1 文追加すること。
 - **FR-017**: `tasks/lessons.md` への書き込みインタフェースは変更しないこと。`gwtd lesson add` 等の書き込み helper は導入しないこと。※ memory writer Amendment（FR-027）で置き換え済み。
 - **FR-018**: runner 側で `tasks/lessons.md` が存在しない / 空ファイルの場合、`indexed=0` を返し ok を維持すること。malformed section（date prefix 無しの末尾 5 件など）は既存 `_chunk_spec_content` の `(intro)` fallback でハンドルし、エラーを発生させないこと。
-- **FR-019**: `tasks/memory.md` を gwt-managed worktree の永続記憶の canonical source とする。既存 `tasks/lessons.md` の内容は `tasks/memory.md` へ移し、`tasks/lessons.md` は migration stub として `tasks/memory.md` を参照する。（Memory 正本化 Amendment）
+- **FR-019**: `tasks/memory.md` を gwt-managed worktree の永続記憶の canonical source とする。既存 `tasks/lessons.md` の内容は `tasks/memory.md` へ移し、`tasks/lessons.md` は migration stub として `tasks/memory.md` を参照する。（Memory 正本化 Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
 - **FR-020**: Memory entry は H2 section 単位で index し、新規記録の推奨形式は `Type` / `Context` / `Learning` / `Future Action` を含む typed memory とする。既存 lessons から移行した section は互換のため既存本文を保持してよい。（Memory 正本化 Amendment）
-- **FR-021**: Runner は `tasks/memory.md` を優先して index し、存在しない場合のみ legacy `tasks/lessons.md` を fallback source として読む。両方ある場合、`tasks/lessons.md` stub は重複 index しない。（Memory 正本化 Amendment）
+- **FR-021**: Runner は `tasks/memory.md` を優先して index し、存在しない場合のみ legacy `tasks/lessons.md` を fallback source として読む。両方ある場合、`tasks/lessons.md` stub は重複 index しない。（Memory 正本化 Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
 - **FR-022**: Public search surface として `memory` を追加する。`search-memory` / `index-memory` / `--memory` / `gwt-memory-search` を canonical とし、既存 `search-lessons` / `index-lessons` / `--lessons` / `gwt-lessons-search` は互換 alias として維持する。（Memory 正本化 Amendment）
-- **FR-023**: Repo-scoped memory index path は `~/.gwt/index/<repo-hash>/memory/` とする。legacy lessons action は同じ memory index を読む。（Memory 正本化 Amendment）
-- **FR-024**: Watcher は `tasks/memory.md` と legacy `tasks/lessons.md` のみを `tasks/` skip から allowlist する。`tasks/todo.md` / `tasks/spec-*/` は引き続き skip する。（Memory 正本化 Amendment）
+- **FR-023**: Repo-scoped memory index path は `~/.gwt/index/<repo-hash>/memory/` とする。legacy lessons action は同じ memory index を読む。（Memory 正本化 Amendment）（2026-12-25 補足：索引の置き場についての本行は有効。索引の元になるファイルは FR-033 の場所である）
+- **FR-024**: Watcher は `tasks/memory.md` と legacy `tasks/lessons.md` のみを `tasks/` skip から allowlist する。`tasks/todo.md` / `tasks/spec-*/` は引き続き skip する。（Memory 正本化 Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
 - **FR-025**: Managed hook は reminder-only で memory 更新判断を促す。UserPromptSubmit では agent-facing context、Stop では user-facing system message に memory reminder を含める。自動追記と Stop-block は導入しない。writer helper については FR-027 以降で扱う。（Memory 正本化 Amendment）
-- **FR-026**: AGENTS.md と managed skills は `tasks/memory.md` を canonical として案内し、legacy lessons 名は互換導線として明記する。（Memory 正本化 Amendment）
-- **FR-027**: Add `gwtd memory add` as the canonical CLI writer for reusable project memory. It appends one H2 entry to `<repo>/tasks/memory.md` using the typed memory shape `Type`, `Context`, `Learning`, and `Future Action`.（memory writer Amendment）
-- **FR-028**: Add `gwtd lessons add` as a legacy alias that writes the same canonical `tasks/memory.md` entry. It must not append new content to the migration stub when `tasks/memory.md` exists.（memory writer Amendment）
+- **FR-026**: AGENTS.md と managed skills は `tasks/memory.md` を canonical として案内し、legacy lessons 名は互換導線として明記する。（Memory 正本化 Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
+- **FR-027**: Add `gwtd memory add` as the canonical CLI writer for reusable project memory. It appends one H2 entry to `<repo>/tasks/memory.md` using the typed memory shape `Type`, `Context`, `Learning`, and `Future Action`.（memory writer Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
+- **FR-028**: Add `gwtd lessons add` as a legacy alias that writes the same canonical `tasks/memory.md` entry. It must not append new content to the migration stub when `tasks/memory.md` exists.（memory writer Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
 - **FR-029**: `gwtd memory add` accepts `--title`, `--context`, `--learning`, and `--future-action` as required flags, `--type` as an optional memory type defaulting to `lesson`, and `--date YYYY-MM-DD` as an optional deterministic date override. Without `--date`, it uses the local current date.（memory writer Amendment）
-- **FR-030**: If `tasks/memory.md` does not exist, the command creates `tasks/` and initializes `tasks/memory.md` with the canonical header before appending the first entry.（memory writer Amendment）
+- **FR-030**: If `tasks/memory.md` does not exist, the command creates `tasks/` and initializes `tasks/memory.md` with the canonical header before appending the first entry.（memory writer Amendment）（置き換え、2026-12-25 に明記：覚えたことの正本は、リポジトリの中の `tasks/memory.md` ではなく、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に移った。ブランチによらず、そのリポジトリのすべての worktree で共有する。後継は FR-033〜FR-035。削除せず明記して残す）
 - **FR-031**: Empty required values are rejected before writing, and the command exits non-zero with a usage/invalid-value error.（memory writer Amendment）
 - **FR-032**: Hook reminders and managed skills prefer the writer command (`gwtd memory add ...`) over direct markdown editing, while still allowing manual edits for unusual cases.（memory writer Amendment）
 
+### 覚えたことの置き場（2026-12-25 追加）
+
+- **FR-033**: 覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` とする。worktree の中には書かず、Git で追跡しない。同じリポジトリのすべての worktree が同じファイルを使う。（現行の実装の動作。`crates/gwt-core/src/paths.rs`）
+- **FR-034**: 読むときは FR-033 のファイルを使い、無い場合に限って、旧い置き場の `<repo>/.gwt/work/memory.md` を読む。書くときは、常に FR-033 のファイルへ書く。（同上）
+- **FR-035**: チームで共有する決まりや結論の正本は、このファイルではなく、GitHub の Issue とリポジトリの仕様ファイルとする。（同上。「覚えたこと」を残すことは、オーナー発言 2026-12-24「覚えたことはあっても良いかも。」による）
+
+### 画面で見て、直して、忘れさせる（2026-12-26 追加）
+
+- **FR-036**: プロジェクトの設定に「Project memory」を置き、覚えたことを新しい順に出す。1 件ごとに、題、分かったこと、残したタスクの番号と日付を出し、起きた時の様子と次にすることは「More」で開く。決まった欄を持たない古い記録は、本文をそのまま出す。初めは 20 件を出し、続きは押した時に読む。
+- **FR-037**: 一覧は、プロジェクトの設定を開いた時、つなぎ直した時、人が操作した時だけ読む。定期には読まない。21 件以上ある時は、書いた言葉をすべて含むものに絞れる。絞り込みと件数は、出していない分も含めて全件から求める。
+- **FR-038**: 人は、題と各欄の言葉を直せる。変えた言葉のほかは、ファイルの中身を変えない。題が空になる直し、本文がすべて空になる直し、1 件が 2 件に分かれる直しは断り、書いた言葉を残して理由を出す。
+- **FR-039**: 人が「Forget」を押した 1 件だけを、ファイルから外す。gwt と担当は、記録を自分から外さない。外した所には、その画面を開いている間「Undo」を残し、押すと元の場所へ元のまま戻す。
+- **FR-040**: `memory.add` は、書いた担当のタスクが分かる時、`Task: #番号` の行を足す。分からない時は足さない。前からある記録には足さない。
+- **FR-041**: 直しと忘れるは、FR-033 のロックを持ったまま、読んでから書き終える。押した後に担当がその記録を変えていた時は、何も変えずに断り、今の一覧を出す。読めないファイルには書かない。リポジトリの中の旧い置き場のファイルは変えない。
+- **FR-042**: 検索の画面で、記憶の結果を開くと、プロジェクトの設定の「Project memory」で、その題の記録を出す。人が PM に伝えた決まりは、記憶とは別のものなので、ここでは開かない。
+
 ## 受け入れ基準
 
-- **AC-001**: v1 シナリオ 1（default search に lessons が混ざる）の期待結果を満たす。
-- **AC-002**: v1 シナリオ 2（--lessons で絞り込み）の期待結果を満たす。
-- **AC-003**: v1 シナリオ 3（専用 skill / command）の期待結果を満たす。
-- **AC-004**: v1 シナリオ 4（pinpoint watcher で live update）の期待結果を満たす。
-- **AC-005**: v1 シナリオ 5（repo-scoped rebuild）の期待結果を満たす。
-- **AC-006**: v1 シナリオ 6（auto-build on first search）の期待結果を満たす。
+- **AC-001**: v1 シナリオ 1（default search に lessons が混ざる）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：結果の配列の名前は `lessonResults` でなく `memoryResults` である。既定の検索に、覚えたことが混ざることは有効。FR-022）
+- **AC-002**: v1 シナリオ 2（--lessons で絞り込み）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：絞り込みの正式な名前は `--lessons` でなく `memory` で、結果の配列は `memoryResults` である。その範囲の結果だけが返ることは有効。FR-022）
+- **AC-003**: v1 シナリオ 3（専用 skill / command）の期待結果を満たす。（廃止、2026-12-27 に明記：覚えたことだけを探す専用のスキルと命令は無い。検索のスキルは `gwt-search` 1 つで、範囲に `memory` を選ぶ。FR-022、#4741）
+- **AC-004**: v1 シナリオ 4（pinpoint watcher で live update）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：見張るファイルは `tasks/lessons.md` ではない。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。書いた後に自動で索引に入ることと、`tasks/todo.md` などを拾わないことは有効。FR-024・FR-033）
+- **AC-005**: v1 シナリオ 5（repo-scoped rebuild）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：範囲の名前と置き場の名前は `lessons` でなく `memory` である。リポジトリごとに 1 つの索引を持ち、作り直しと状態の表示ができることは有効。FR-022・FR-023）
+- **AC-006**: v1 シナリオ 6（auto-build on first search）の期待結果を満たす。（一部置き換え、2026-12-27 に明記：範囲の名前は `lessons` でなく `memory` である。索引が無い時は、作り直しを裏に頼んで最大 30 秒待つ。初めての検索でも索引が作られることは有効。FR-022、specs/search/semantic-search-infrastructure.md FR-388・FR-445）
 - **AC-007**: v1 シナリオ 7（隣接 skill 文言整合性）の期待結果を満たす。
-- **AC-008**: v1 シナリオ 8（書き込み経路不変）の期待結果を満たす。※ FR-027 の導入後は memory writer Amendment のシナリオ群が現行の書き込み経路を定める。
+- **AC-008**: v1 シナリオ 8（書き込み経路不変）の期待結果を満たす。※ FR-027 の導入後は memory writer Amendment のシナリオ群が現行の書き込み経路を定める。（廃止、2026-12-27 に明記：書き込みは、手での編集ではなく `memory.add` を優先する。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。FR-027・FR-032・FR-033）
 - **AC-009**: `cargo test -p gwt-core --all-features -- index::paths` で `Scope::Lessons` の path 解決と `requires_worktree()` のテストが GREEN（原典 成功基準）。
-- **AC-010**: `cargo test -p gwt-core --all-features -- index::watcher` で `tasks/lessons.md` が許可され `tasks/todo.md` / `tasks/spec-*/` が引き続き skip されることを assert するテストが GREEN（原典 成功基準）。
-- **AC-011**: `cargo test -p gwt --all-features` で `IndexScope::Lessons` の parse / rebuild action / render が新スコープを含むテストが GREEN（原典 成功基準）。
+- **AC-010**: `cargo test -p gwt-core --all-features -- index::watcher` で `tasks/lessons.md` が許可され `tasks/todo.md` / `tasks/spec-*/` が引き続き skip されることを assert するテストが GREEN（原典 成功基準）。（一部置き換え、2026-12-27 に明記：`tasks/lessons.md` を例外として通す部分は廃止。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。`tasks/todo.md` と `tasks/spec-*/` を拾わないことは有効。FR-024・FR-033）
+- **AC-011**: `cargo test -p gwt --all-features` で `IndexScope::Lessons` の parse / rebuild action / render が新スコープを含むテストが GREEN（原典 成功基準）。（一部置き換え、2026-12-27 に明記：範囲の名前は `Lessons` でなく `Memory`（`memory`）である。読み取り、作り直し、表示を試験で固定することは有効。FR-022）
 - **AC-012**: `python -m pytest crates/gwt-core/runtime/tests/test_repo_layout.py crates/gwt-core/runtime/tests/test_auto_build_fallback.py` が lessons cases 追加後も GREEN（原典 成功基準）。
 - **AC-013**: `cargo clippy --all-targets --all-features -- -D warnings` および `cargo fmt -- --check` が成功（原典 成功基準）。
-- **AC-014**: `gwtd index rebuild --scope lessons` 実行後、`gwtd index status` で `lessons: healthy=true document_count>=200 repair_required=false` が表示される（原典 成功基準）。
+- **AC-014**: `gwtd index rebuild --scope lessons` 実行後、`gwtd index status` で `lessons: healthy=true document_count>=200 repair_required=false` が表示される（原典 成功基準）。（一部置き換え、2026-12-27 に明記：範囲の名前は `lessons` でなく `memory` である。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。件数は、そのファイルの中身による。作り直した後に状態が healthy になることは有効。FR-022・FR-033）
 - **AC-015**: `gwt-search --lessons "spec section マーカー"` で 2026-05-20 の lesson（`gwtd issue spec create -f` 罠）が `lessonResults` の上位 5 件以内に出る（原典 成功基準）。
-- **AC-016**: `gwt-search "section マーカー"` 無印実行で `specResults` / `issueResults` / `results` / `lessonResults` の 4 配列がすべて含まれる JSON が返る（原典 成功基準）。
+- **AC-016**: `gwt-search "section マーカー"` 無印実行で `specResults` / `issueResults` / `results` / `lessonResults` の 4 配列がすべて含まれる JSON が返る（原典 成功基準）。（一部置き換え、2026-12-27 に明記：結果の配列の名前は `lessonResults` でなく `memoryResults` である。範囲を選ばない検索で、覚えたことの配列も返ることは有効。FR-022）
 - **AC-017**: `grep -rn "TUI" .claude/skills/gwt-{search,lessons-search,issue-search,project-search,spec-search}/SKILL.md` が exit 1 / マッチ 0 件で返る（"TUI" 表記が 5 skill から消えている）（原典 成功基準）。
-- **AC-018**: gwt GUI app を起動した状態で `tasks/lessons.md` に新 section を append → 数秒以内に新 section が `gwt-search --lessons` の結果先頭付近に表れる（live watcher 検証）（原典 成功基準）。
+- **AC-018**: gwt GUI app を起動した状態で `tasks/lessons.md` に新 section を append → 数秒以内に新 section が `gwt-search --lessons` の結果先頭付近に表れる（live watcher 検証）（原典 成功基準）。（一部置き換え、2026-12-27 に明記：見張るファイルと絞り込みの名前は変わった。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。絞り込みは `memory` である。書いた後に自動で検索に出ることは有効。FR-022・FR-033）
 - **AC-019**: 5661 行 / 234 sections の cold start full rebuild 時間が `index-specs` と同程度（具体的には ≤ 60 秒、参考: 既存 spec index の典型実測）（原典 成功基準）。
-- **AC-020**: Memory 正本化 Amendment シナリオ 1（`tasks/memory.md` が index され `memoryResults` が返る）を満たす。
-- **AC-021**: Memory 正本化 Amendment シナリオ 2（legacy lessons への fallback）を満たす。
-- **AC-022**: Memory 正本化 Amendment シナリオ 3（stub の重複 index なし）を満たす。
+- **AC-020**: Memory 正本化 Amendment シナリオ 1（`tasks/memory.md` が index され `memoryResults` が返る）を満たす。（一部置き換え、2026-12-27 に明記：索引の元は `tasks/memory.md` ではない。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。`memoryResults` が返ることは有効。FR-033・FR-034）
+- **AC-021**: Memory 正本化 Amendment シナリオ 2（legacy lessons への fallback）を満たす。（廃止、2026-12-27 に明記：検索は `tasks/lessons.md` を読まない。端末の正本が無い時に限って、旧い置き場の `<repo>/.gwt/work/memory.md` を読む。FR-034）
+- **AC-022**: Memory 正本化 Amendment シナリオ 3（stub の重複 index なし）を満たす。（廃止、2026-12-27 に明記：リポジトリの中の 2 つのファイルを読み分けることは無くなった。覚えたことの正本は、端末の `~/.gwt/projects/<repo-hash>/work-notes/memory.md` である。検索は 1 つのファイルだけを読むので、重なりは起きない。FR-021・FR-033・FR-034）
 - **AC-023**: Memory 正本化 Amendment シナリオ 4（`--lessons` / `gwt-lessons-search` の alias 継続動作）を満たす。
 - **AC-024**: Memory 正本化 Amendment シナリオ 5（UserPromptSubmit reminder の条件付き書き込み案内）を満たす。
 - **AC-025**: Memory 正本化 Amendment シナリオ 6（Stop は non-blocking reminder のみで `StopBlock` を返さない）を満たす。
@@ -157,6 +174,12 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 - **AC-027**: memory writer Amendment シナリオ 2（`gwtd lessons add` が `tasks/memory.md` を作成し legacy へ append しない）を満たす。
 - **AC-028**: memory writer Amendment シナリオ 3（必須 field の空・欠落でファイル無変更 + parse/validation error）を満たす。
 - **AC-029**: memory writer Amendment シナリオ 4（hook reminder が `gwtd memory add` を優先経路として名指しする）を満たす。
+- **AC-030**: 決まった欄を持つ記録と、古い自由な形の記録が、同じ一覧に新しい順で並ぶ。タスクの番号を押すと、そのタスクが開く。（検証方法：`cargo test -p gwt-core project_memory`、frontend のテスト）
+- **AC-031**: 1 つの欄だけを直すと、ほかの行はバイト単位で変わらない。空の題、空の本文、`## ` で始まる行を含む直しは断られ、書いた言葉が画面に残る。（検証方法：同上）
+- **AC-032**: 忘れさせた記録だけがファイルから消え、「Undo」で元のファイルと同じ中身に戻る。同じ中身の記録が 2 件ある時は、1 件だけが消える。（検証方法：同上）
+- **AC-033**: 開いた後に変わった記録を直す、忘れさせると、何も変わらず、理由と今の一覧が出る。読めないファイルは、そのまま残る。（検証方法：`cargo test -p gwt project_memory`）
+- **AC-034**: 21 件以上ある時に、絞り込みと続きの読み込みが、全件に対して働く。（検証方法：frontend のテストとブラウザのテスト）
+- **AC-035**: 1440px と 390px の幅で、明暗とも、一覧、直す、忘れる、元に戻すがキーボードだけでもでき、横にあふれない。（検証方法：ブラウザのテスト）
 
 ## 非機能要件
 
@@ -170,4 +193,7 @@ AGENTS.md は再発防止策を `tasks/lessons.md` に「事象 / 原因 / 再�
 
 ## 変更履歴
 
+- v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 15 件に、置き換えの印を付けた（AC-001、AC-002、AC-003、AC-004、AC-005、AC-006、AC-008、AC-010、AC-011、AC-014、AC-016、AC-018、AC-020、AC-021、AC-022）。元の文面は変えていない。
+- v3 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。覚えたことを、人が画面で見て、直して、忘れさせられるようにした（FR-036〜FR-042、AC-030〜AC-035）。対象外としていた画面の一覧と直しを、対象に入れた。
 - v1（2026-12-04、#8148）：Issue #2805 から転記。シナリオ群と成功基準へ AC 番号を付番した。v1 の書き込み helper 禁止（FR-017）が同日の Amendment で置き換えられた経緯と、正本の lessons.md → memory.md 移行を差異注記に記録した。
+- v2 r1（2026-12-25、#8149）：意味変更。覚えたことの置き場を、現行の実装に合わせて `~/.gwt/projects/<repo-hash>/work-notes/memory.md` に改めた（FR-033〜FR-035 を追加し、FR-019・FR-021・FR-024・FR-026〜FR-028・FR-030 に置き換えを明記）。

@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gwt::daemon_supervisor::{
@@ -76,18 +76,6 @@ fn seed_live_endpoint(gwt_home: &Path, project_root: &Path, pid: u32) -> Runtime
     endpoint.project_transport_url = Some("http://127.0.0.1:1".into());
     persist_endpoint(&scope.endpoint_path(gwt_home), &endpoint).expect("persist endpoint");
     scope
-}
-
-fn wait_until(deadline: Duration, mut predicate: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < deadline {
-        if predicate() {
-            return true;
-        }
-        // test-hygiene: allow-short-duration Polling interval inside a deadline loop; the observed condition or the deadline decides.
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    predicate()
 }
 
 struct Fixture {
@@ -201,10 +189,10 @@ fn ensure_running_reuses_the_project_authority_before_its_local_endpoint() {
         .join("projects")
         .join(&caller_scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    let (_, _lease) = gwt::establish_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    let (_, _lease) = gwt::establish_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
         always_alive,
     )
     .unwrap();
@@ -238,13 +226,13 @@ fn free_v2_authority_lease_recovers_without_retiring_a_reused_pid() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
-    let fence_path = gwt::issue_monitor_authority_fence_path(&prefs_path);
+    let fence_path = gwt::scheduler_authority_fence_path(&prefs_path);
     let original_fence = std::fs::read(&fence_path).unwrap();
     let original_prefs = std::fs::read(&prefs_path).unwrap();
 
@@ -292,18 +280,18 @@ fn held_lease_with_stale_descriptor_cannot_retire_an_unverified_pid() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    let (_, _new_owner_lease) = gwt::establish_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    let (_, _new_owner_lease) = gwt::establish_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
         always_alive,
     )
     .unwrap();
     // A new starter holds the lease, while the old process's fence and
     // descriptor still name a PID now reused by an unrelated process.
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -445,10 +433,10 @@ fn a_contended_prefs_lock_bounds_the_supervisor_authority_probe() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
     let lock = std::fs::OpenOptions::new()
@@ -480,7 +468,8 @@ fn a_contended_prefs_lock_bounds_the_supervisor_authority_probe() {
     });
     // Safety ceiling only: the lock stays held until a bounded result arrives.
     // Always release it before joining, including the expected RED path.
-    let result = receive.recv_timeout(Duration::from_secs(5));
+    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
+    let result = receive.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
     fs2::FileExt::unlock(&lock).unwrap();
     thread.join().unwrap();
     supervisor.shutdown();
@@ -590,12 +579,10 @@ fn ensure_running_replaces_a_daemon_that_exited() {
         .expect("first ensure");
     assert!(matches!(first, DaemonEnsureOutcome::Spawned { .. }));
 
-    assert!(
-        wait_until(Duration::from_secs(5), || {
-            !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
-        }),
-        "the supervisor must reap its exited child instead of leaving a zombie"
-    );
+    // The supervisor must reap its exited child instead of leaving a zombie.
+    gwt_core::test_support::wait_until("the supervisor reaped its exited child", || {
+        !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
+    });
 
     let second = supervisor
         .ensure_running_with(&fixture.project_root, inputs())
@@ -605,6 +592,41 @@ fn ensure_running_replaces_a_daemon_that_exited() {
         "an exited daemon must be replaced, got {second:?}"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    supervisor.shutdown();
+    supervisor.cleanup_test_children();
+}
+
+/// A daemon that nobody can attach to ends right after it started. Starting
+/// the next one at every pass never helped and never stopped.
+#[test]
+fn a_daemon_that_keeps_ending_early_is_not_started_at_every_pass() {
+    let fixture = fixture();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let supervisor = counting_supervisor(Arc::clone(&calls), spawn_immediately_exiting_child);
+    let ensure = || {
+        let outcome = supervisor
+            .ensure_running_with(
+                &fixture.project_root,
+                DaemonEnsureInputs {
+                    gwt_home: fixture.gwt_home.clone(),
+                    is_process_alive: &always_alive,
+                    expected_daemon_version: env!("CARGO_PKG_VERSION"),
+                    retire_stale_daemon: &|_, _| {},
+                },
+            )
+            .expect("ensure");
+        gwt_core::test_support::wait_until("the supervisor reaped its exited child", || {
+            !supervisor.has_live_child_for(&fixture.project_root, &fixture.gwt_home)
+        });
+        outcome
+    };
+    for _ in 0..3 {
+        assert!(matches!(ensure(), DaemonEnsureOutcome::Spawned { .. }));
+    }
+    for _ in 0..3 {
+        assert!(matches!(ensure(), DaemonEnsureOutcome::Paused { .. }));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     supervisor.shutdown();
     supervisor.cleanup_test_children();
 }

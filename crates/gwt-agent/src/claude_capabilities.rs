@@ -75,6 +75,23 @@ pub fn supports_ultracode(version_raw: &str, workflows_enabled: bool) -> bool {
             .is_some_and(|version| version >= ultracode_min_version())
 }
 
+/// Whether this Claude Code (raw `--version` string) has the hook `event` for a
+/// turn that ends without `Stop`. An unparseable version yields `false`: before
+/// 2.1.101 one unknown event makes Claude Code ignore the settings it stands in.
+pub(crate) fn reports_stop(version_raw: &str, event: &str) -> bool {
+    let since = match event {
+        "StopFailure" => semver::Version::new(2, 1, 78),
+        "Interrupt" => semver::Version::new(2, 1, 335),
+        _ => return false,
+    };
+    parse_claude_semver(version_raw).is_some_and(|version| version >= since)
+}
+
+/// Whether gwt has this Claude Code report each turn that an API error ended.
+pub fn claude_reports_failed_turns(version_raw: &str) -> bool {
+    reports_stop(version_raw, "StopFailure")
+}
+
 /// Path to the user's global Claude Code settings (`~/.claude/settings.json`).
 ///
 /// Resolves the home directory from `HOME` / `USERPROFILE` (matching

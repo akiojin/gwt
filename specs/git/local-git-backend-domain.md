@@ -2,7 +2,7 @@
 id: local-git-backend-domain
 title: Local Git Backend Domain（Ref / Worktree・Inventory・Cleanup）
 area: git
-version: 1
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -72,6 +72,7 @@ supersedes_issues:
 
 - same-name local/remote ref がある場合、`All` projection は 1 つの canonical inventory entry で `hasLocal`／`hasRemote` を区別する
 - upstream が gone の local branch は inventory と worktree instance の両方で `isGone` を保持するが、即 cleanup 候補とは同一視しない
+- gwt が作り、まだ一度も GitHub に送っていない branch は、gone ではない。Git はどちらも `[gone]` と答えるので、作った時に付けた印で見分ける（FR-013）
 - local branch に worktree が複数あるなど 1 ref → multiple instances の状態を検出した場合、domain は ambiguity を明示し、暗黙に 1 つを選ばない
 - remote-only ref は inventory に存在しても worktree instance projection へ昇格してはならない
 - display name、issue linkage、tool usage が欠けても branch name fallback で projection を維持しなければならない
@@ -92,36 +93,38 @@ supersedes_issues:
 - **FR-010**: GitHub API を必要としない local Git backend responsibilities は本 spec で定義されなければならない
 - **FR-011**: domain は inventory snapshot、worktree projection、action resolution、detail hydration、cache invalidation の reusable backend interface を定義しなければならない
 - **FR-012**: #1654、#1647、#1649、#1714、#1643 は adjacent owner または consumer として本 domain を参照し、local Git behavior を再定義してはならない
+- **FR-013**: gwt が作った branch には、作った時に「まだ GitHub に無い」と印を付ける。GitHub にあると分かった時（gwt が送った、`origin` の追跡する ref がある）に、印を消す。消された branch の ref を片付ける fetch の前にも確かめる。印のある branch は、追跡先が無くても gone と判定せず、片付けの候補にしない。送ったことを見ていない時は、残す方へ倒す。統合先に入っているかの判定は変えない
 
 ## 受け入れ基準
 
-- **AC-001**: local refs と remote refs が存在する状態で inventory mode を `Local` にすると、local refs だけが表示される（原典 US1 シナリオ 1）
-- **AC-002**: inventory mode を `Remote` にすると、remote-only refs を含む remote projection が表示される（原典 US1 シナリオ 2）
-- **AC-003**: 同じ canonical branch 名の local/remote ref がある状態で inventory mode を `All` にすると、identity を壊さない統合 projection として表示できる（原典 US1 シナリオ 3）
+- **AC-001**: local refs と remote refs が存在する状態で inventory mode を `Local` にすると、local refs だけが表示される（原典 US1 シナリオ 1）（読み替え、2026-12-26 に明記：`Local`／`Remote`／`All` の切り替えは画面に無い。手元のブランチの一覧と、GitHub にだけあるブランチの一覧（On GitHub only）を分けて出す。後継は specs/gui/repository-browser-window.md。削除せず明記して残す）
+- **AC-002**: Given local refs と remote refs が存在する、When inventory mode を `Remote` にする、Then remote-only refs を含む remote projection が表示される（原典 US1 シナリオ 2）（読み替え、2026-12-26 に明記：`Local`／`Remote`／`All` の切り替えは画面に無い。手元のブランチの一覧と、GitHub にだけあるブランチの一覧（On GitHub only）を分けて出す。後継は specs/gui/repository-browser-window.md。削除せず明記して残す）
+- **AC-003**: 同じ canonical branch 名の local/remote ref がある状態で inventory mode を `All` にすると、identity を壊さない統合 projection として表示できる（原典 US1 シナリオ 3）（読み替え、2026-12-26 に明記：`Local`／`Remote`／`All` の切り替えは画面に無い。手元のブランチの一覧と、GitHub にだけあるブランチの一覧（On GitHub only）を分けて出す。後継は specs/gui/repository-browser-window.md。削除せず明記して残す）
 - **AC-004**: remote-only ref を選択して open action を行うと、worktree create flow が提案される（原典 US2 シナリオ 1）
 - **AC-005**: local branch に既存 worktree instance がある状態で open action を行うと、既存 worktree instance が返される（原典 US2 シナリオ 2）
 - **AC-006**: local branch はあるが realized worktree がない状態で open action を行うと、worktree create flow が提案される（原典 US2 シナリオ 3）
-- **AC-007**: worktree instance がある状態で display name を解決すると、「手動 display_name → issue linkage → AI summary → branch name」の順で決まる（原典 US3 シナリオ 1）
+- **AC-007**: worktree instance がある状態で display name を解決すると、「手動 display_name → issue linkage → AI summary → branch name」の順で決まる（原典 US3 シナリオ 1）（一部置き換え、2026-12-26 に明記：呼び名に AI の要約は使わない。削除せず明記して残す）
 - **AC-008**: cleanup を検討する際、safety は protected／current／agent-running／change／unpushed／pr-state を含めて判定できる（原典 US3 シナリオ 2）
 - **AC-009**: issue linkage または tool usage が更新されたとき、shell は worktree projection の再構築におけるこの domain 更新だけを見ればよい（原典 US3 シナリオ 3）
-- **AC-010**: worktree から agent/terminal が起動される際、session metadata は参照先 worktree instance を安定して特定できる（原典 US4 シナリオ 1）
-- **AC-011**: branch display name が変わっても、session relation は branch label ではなく worktree identity を使うため親 relation は壊れない（原典 US4 シナリオ 2）
-- **AC-012**: Branch Browser が ref inventory を必要とするとき、shell ローカル merge ロジックではなく本仕様の projection を使う（原典 US5 シナリオ 1）
-- **AC-013**: project open または manual refresh が repo state invalidation を起こすとき、invalidation reason と refresh boundary は本仕様で定義される（原典 US5 シナリオ 2）
-- **AC-014**: PR/GitHub 機能が local branch/worktree context を必要とするとき、adjacent spec は本仕様の振る舞いを消費し、再定義しない（原典 US5 シナリオ 3）
-- **AC-015**: Branch Browser が本仕様の domain projection だけで `Local / Remote / All` を表示できる（原典 SC-001）
+- **AC-010**: Given worktree から agent/terminal が起動される、When session metadata を記録する、Then 参照先 worktree instance を安定して特定できる（原典 US4 シナリオ 1）
+- **AC-011**: Given branch display name が変わる、When session relation を再評価する、Then branch label ではなく worktree identity を使うため親 relation は壊れない（原典 US4 シナリオ 2）
+- **AC-012**: Given Branch Browser が ref inventory を必要とする、When backend projection を参照する、Then shell ローカル merge ロジックではなく `#1644` の projection を使う（原典 US5 シナリオ 1）
+- **AC-013**: Given project open または manual refresh が repo state invalidation を起こす、When backend refresh policy を決める、Then invalidation reason と refresh boundary は `#1644` で定義される（原典 US5 シナリオ 2）
+- **AC-014**: Given PR/GitHub 機能が local branch/worktree context を必要とする、When local Git state を参照する、Then adjacent spec は `#1644` の振る舞いを消費し、再定義しない（原典 US5 シナリオ 3）
+- **AC-015**: Branch Browser が本仕様の domain projection だけで `Local / Remote / All` を表示できる（原典 SC-001）（読み替え、2026-12-26 に明記：`Local`／`Remote`／`All` の切り替えは画面に無い。手元のブランチの一覧と、GitHub にだけあるブランチの一覧（On GitHub only）を分けて出す。後継は specs/gui/repository-browser-window.md。削除せず明記して残す）
 - **AC-016**: remote-only ref と realized worktree instance を混同しない（原典 SC-002）
 - **AC-017**: worktree create/focus の判断ルールがテストで固定される（原典 SC-003）
 - **AC-018**: display name／safety／cleanup／linkage の正本が shell 側へ漏れない（原典 SC-004）
 - **AC-019**: 代表的な backend change の owner が一意に分類できる（branch inventory/perf/cache/invalidate = 本仕様、project open orchestration = #1647、issue cache sync = #1714、GitHub search/version history = #1643、PR lifecycle = #1649）（原典 SC-005）
 - **AC-020**: 本仕様が GitHub-free local Git backend behavior の canonical owner として定義されている（原典 acceptance checklist）
 - **AC-021**: adjacent specs が local Git backend concerns を本仕様へ委譲している（原典 acceptance checklist）
-- **AC-022**: `Local / Remote / All` が ref inventory behavior として定義されている（原典 acceptance checklist）
+- **AC-022**: `Local / Remote / All` が ref inventory behavior として定義されている（原典 acceptance checklist）（読み替え、2026-12-26 に明記：`Local`／`Remote`／`All` の切り替えは画面に無い。手元のブランチの一覧と、GitHub にだけあるブランチの一覧（On GitHub only）を分けて出す。後継は specs/gui/repository-browser-window.md。削除せず明記して残す）
 - **AC-023**: remote-only refs が worktree instances として扱われない（原典 acceptance checklist）
 - **AC-024**: same-name local/remote refs が ambiguity なく canonical identity を保つ（原典 acceptance checklist）
 - **AC-025**: worktree create/focus resolution rules が明示されている（原典 acceptance checklist）
 - **AC-026**: worktree display name／linkage／safety が domain-owned のままである（原典 acceptance checklist）
 - **AC-027**: shell consumers が Sidebar 固有の前提なしに domain を使える（原典 acceptance checklist）
+- **AC-028**: Given gwt が作り、コミットのある branch をまだ送っていない、When 片付けの候補を調べる、Then gone にも候補にもならない。送った後に GitHub で消えると、だれが送った物でも gone になる（FR-013）
 
 ## 非機能要件
 
@@ -165,3 +168,6 @@ supersedes_issues:
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #1644 から転記。原典はコメント格納型（spec artifact 一式）。内容は原文どおりとし、ID の対応づけのみ行った。
+- v2 r1（2026-12-08、#8149）：原典（Issue #1644 のコメント 4083139439）と箇条単位で照合し、Given／When の句が落ちていた受け入れ基準 6 件（AC-002・AC-010〜AC-014）の文面を原典の Acceptance Scenario の全文へ差し替えた。追加 0 件。
+- v3 r1（2026-12-26、#8149）：意味変更。一覧の切り替えと呼び名の順に、今の形を明記した。文面は変えていない。
+- v4 r1（2026-12-28、#7670）：意味変更。まだ送っていない branch を、GitHub で消された branch と分けた（FR-013・AC-028）。gwt は作った時に追跡先の名前だけを決めるため、送れなかった branch の、ここにしか無いコミットが、終わった物として片付けに出ていた。

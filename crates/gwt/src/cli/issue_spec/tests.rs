@@ -92,6 +92,68 @@ fn seed_issue(env: &TestEnv, number: u64, title: &str, spec: &str, tasks: &str, 
         .unwrap();
 }
 
+/// What `issue.spec.section` gives an edit to pass back.
+fn shown_sha256(env: &mut TestEnv, number: u64, section: &str) -> String {
+    let mut data = None;
+    let command = IssueCommand::SpecReadSection {
+        number,
+        section: section.to_string(),
+    };
+    run_with_data(env, command, &mut String::new(), &mut data).expect("section");
+    data.expect("data")["sha256"]
+        .as_str()
+        .expect("sha256")
+        .to_string()
+}
+
+/// managed-hooks-v2 AS-0707j-57 / AS-0707j-59: of two edits made from the same
+/// text only the first is written, and one that names no text is not either.
+#[test]
+fn a_section_edit_never_replaces_text_its_writer_has_not_seen() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut env = TestEnv::new(temp.path().to_path_buf());
+    seed_issue(&env, 7, "SPEC: Demo", "- **FR-001**: one", "", &[]);
+    let edit = |body: &str, expected_sha256: Option<&str>| IssueCommand::SpecEditSectionBody {
+        number: 7,
+        section: "spec".to_string(),
+        body: body.to_string(),
+        expected_sha256: expected_sha256.map(str::to_string),
+    };
+    let seen = shown_sha256(&mut env, 7, "spec");
+    let refused = |env: &mut TestEnv, command| {
+        run(env, command, &mut String::new())
+            .unwrap_err()
+            .to_string()
+    };
+
+    let error = refused(&mut env, edit("from nowhere", None));
+    assert!(error.contains("already has text"), "{error}");
+    assert!(error.contains("issue.spec.section"), "{error}");
+    run(&mut env, edit("from A", Some(&seen)), &mut String::new()).expect("the first edit");
+    let error = refused(&mut env, edit("from B", Some(&seen)));
+    assert!(error.contains("changed since you read it"), "{error}");
+    let mut kept = String::new();
+    let read = IssueCommand::SpecReadSection {
+        number: 7,
+        section: "spec".to_string(),
+    };
+    run(&mut env, read, &mut kept).expect("read");
+    assert_eq!(kept, "from A\n");
+
+    // The reply to the first edit got lost: sending it again changes nothing.
+    run(&mut env, edit("from A", Some(&seen)), &mut String::new()).expect("a repeat");
+    // An empty section holds nothing to lose.
+    let first = IssueCommand::SpecEditSectionBody {
+        number: 7,
+        section: "tasks".to_string(),
+        body: "- [ ] T-001".to_string(),
+        expected_sha256: None,
+    };
+    run(&mut env, first, &mut String::new()).expect("a first text");
+    let current = shown_sha256(&mut env, 7, "spec");
+    run(&mut env, edit("from B", Some(&current)), &mut String::new()).expect("redone");
+}
+
 #[test]
 fn parse_and_render_structured_spec_include_all_sections() {
     let parsed = parse_structured_spec_json(
@@ -261,16 +323,14 @@ fn read_cli_input_uses_stdin_and_named_files() {
 fn parse_supports_list_create_pull_repair_and_edit_modes() {
     let args = [
         "list".to_string(),
-        "--phase".to_string(),
-        "review".to_string(),
         "--state".to_string(),
         "closed".to_string(),
     ];
     let refs = args.iter().collect::<Vec<_>>();
     assert!(matches!(
         parse(&refs),
-        Ok(IssueCommand::SpecList { phase, state })
-            if phase.as_deref() == Some("review") && state.as_deref() == Some("closed")
+        Ok(IssueCommand::SpecList { state })
+            if state.as_deref() == Some("closed")
     ));
 
     let args = [
@@ -279,7 +339,7 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
         "--title".to_string(),
         "SPEC: Launch".to_string(),
         "--label".to_string(),
-        "phase/review".to_string(),
+        "documentation".to_string(),
         "-f".to_string(),
         "spec.json".to_string(),
     ];
@@ -289,7 +349,7 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
         Ok(IssueCommand::SpecCreateJson { title, file, labels })
             if title == "SPEC: Launch"
                 && file.as_deref() == Some("spec.json")
-                && labels == vec!["phase/review".to_string()]
+                && labels == vec!["documentation".to_string()]
     ));
 
     let args = ["create".to_string(), "--help".to_string()];
@@ -312,7 +372,8 @@ fn parse_supports_list_create_pull_repair_and_edit_modes() {
             number,
             section,
             file,
-            replace
+            replace,
+            ..
         })
             if number == 1942
                 && section == "spec"
@@ -381,7 +442,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         "SPEC: Launch agents",
         "spec body",
         "tasks body",
-        &["gwt-spec", "phase/review"],
+        &[],
     );
 
     let mut out = String::new();
@@ -412,7 +473,6 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         run(
             &mut env,
             IssueCommand::SpecList {
-                phase: Some("review".to_string()),
                 state: Some("open".to_string()),
             },
             &mut out,
@@ -420,11 +480,28 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         .unwrap(),
         0
     );
-    assert!(out.starts_with("Issue #42 [OPEN] [phase/review] SPEC: Launch agents"));
+    assert!(out.starts_with("Issue #42 [OPEN] SPEC: Launch agents"));
+
+    for (state, answer) in [
+        (Some("closed"), "No closed SPEC Issues\n"),
+        (Some("open"), "No open SPEC Issues\n"),
+        (None, "No SPEC Issues\n"),
+    ] {
+        let mut none = TestEnv::new(temp.path().join("no-specs"));
+        out.clear();
+        let list = IssueCommand::SpecList {
+            state: state.map(str::to_string),
+        };
+        assert_eq!(run(&mut none, list, &mut out).unwrap(), 0);
+        assert_eq!(out, answer);
+    }
 
     env.files.insert(
         "legacy.md".to_string(),
-        issue_body("created spec", "created tasks"),
+        issue_body(
+            &complete_spec("SPEC: Created from markdown"),
+            "created tasks",
+        ),
     );
     out.clear();
     assert_eq!(
@@ -433,7 +510,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
             IssueCommand::SpecCreate {
                 title: "SPEC: Created from markdown".to_string(),
                 file: "legacy.md".to_string(),
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
             },
             &mut out,
         )
@@ -444,6 +521,8 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
 
     env.stdin = serde_json::json!({
         "background": "Created from json",
+        "user_stories": [{"title": "Launch", "statement": "As a user, I launch an agent."}],
+        "functional_requirements": ["Launch from the CLI"],
         "success_criteria": ["Agents launch from CLI"]
     })
     .to_string();
@@ -454,7 +533,7 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
             IssueCommand::SpecCreateJson {
                 title: "SPEC: Created from json".to_string(),
                 file: None,
-                labels: vec!["gwt-spec".to_string()],
+                labels: vec!["design".to_string()],
             },
             &mut out,
         )
@@ -483,7 +562,18 @@ fn run_supports_read_create_pull_repair_and_rename_workflows() {
         .unwrap(),
         0
     );
-    assert_eq!(out, "pulled all gwt-spec issues\n");
+    assert_eq!(out, "pulled all SPEC issues\n");
+
+    out.clear();
+    env.client
+        .fail_next_fetch(gwt_github::ApiError::Network("reset".into()));
+    let pull_all = IssueCommand::SpecPull {
+        all: true,
+        numbers: Vec::new(),
+    };
+    assert_eq!(run(&mut env, pull_all, &mut out).unwrap(), 1);
+    assert!(out.contains("these failed:\n#"), "{out}");
+    assert!(out.contains("network error: reset"), "{out}");
 
     out.clear();
     assert_eq!(
@@ -593,7 +683,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         "SPEC: Launch agents",
         "# Launch agents\n\n## Background\n\nOld background.",
         "old tasks",
-        &["gwt-spec", "phase/review"],
+        &[],
     );
 
     env.files
@@ -606,6 +696,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 number: 7,
                 section: "tasks".to_string(),
                 file: "tasks.md".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("old tasks")),
             },
             &mut out,
         )
@@ -628,6 +719,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 section: "spec".to_string(),
                 file: None,
                 replace: false,
+                expected_sha256: None,
             },
             &mut out,
         )
@@ -648,6 +740,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         .to_string(),
     );
     out.clear();
+    let shown = shown_sha256(&mut env, 7, "spec");
     assert_eq!(
         run(
             &mut env,
@@ -656,6 +749,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
                 section: "spec".to_string(),
                 file: Some("replace.json".to_string()),
                 replace: true,
+                expected_sha256: Some(shown),
             },
             &mut out,
         )
@@ -679,6 +773,7 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
             section: "tasks".to_string(),
             file: None,
             replace: false,
+            expected_sha256: None,
         },
         &mut out,
     )
@@ -688,49 +783,76 @@ fn run_edit_commands_cover_plain_and_structured_json_paths() {
         .contains("structured JSON edit only supports section 'spec'"));
 }
 
-// Issue #3873 AC-2: the SPEC write paths apply the same acceptance-block
-// guard as `issue.create` whenever the Issue carries the auto-merge label.
 #[test]
-fn spec_create_with_auto_merge_refuses_body_without_acceptance_block() {
+fn issue_8630_spec_creation_ignores_legacy_label() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
-    let mut out = String::new();
-    let err = run(
-        &mut env,
-        IssueCommand::SpecCreateBody {
-            title: "SPEC: Demo".to_string(),
-            body: "# SPEC: Demo\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
-            labels: vec!["auto-merge".to_string()],
-        },
-        &mut out,
-    )
-    .expect_err("auto-merge SPEC without a readable AC block must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    assert!(
-        !env.client
-            .call_log()
-            .iter()
-            .any(|c| c.contains("create_issue")),
-        "no Issue may be created: {:?}",
-        env.client.call_log()
-    );
-
-    out.clear();
     let code = run(
         &mut env,
         IssueCommand::SpecCreateBody {
             title: "SPEC: Demo".to_string(),
-            body: "# SPEC: Demo\n\n## 受け入れ基準\n\n- [ ] AC-1: readable\n".to_string(),
+            body: complete_spec("SPEC: Demo"),
             labels: vec!["auto-merge".to_string()],
+            theme_check: None,
         },
-        &mut out,
+        &mut String::new(),
     )
-    .expect("readable AC block is accepted");
+    .expect("a complete SPEC is accepted");
     assert_eq!(code, 0);
 }
 
+/// spec-registration-skill AC-002 / AC-003: an incomplete SPEC makes no Issue,
+/// and the refusal names everything that is missing.
 #[test]
-fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
+fn an_incomplete_spec_creates_no_issue() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut env = TestEnv::new(temp.path().to_path_buf());
+    let title = "SPEC: Demo";
+    let gap =
+        complete_spec(title).replace("- **FR-001**: first", "- **FR-001**: a\n- **FR-003**: b");
+    let open = complete_spec(title).replace("Why.", "[NEEDS CLARIFICATION]");
+    for (title, body, missing) in [
+        (title, String::new(), "## 背景"),
+        (
+            title,
+            complete_spec(title).replace("## 受け入れ基準", "## Notes"),
+            "## 受け入れ基準",
+        ),
+        (title, complete_spec("SPEC: Other"), "h1"),
+        (title, gap, "## 機能要件"),
+        (title, open, "body"),
+        ("Demo", complete_spec("Demo"), "title"),
+    ] {
+        let command = IssueCommand::SpecCreateBody {
+            title: title.to_string(),
+            body,
+            labels: Vec::new(),
+            theme_check: None,
+        };
+        let refusal = run(&mut env, command, &mut String::new())
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(&format!("\n- {missing}:")), "{refusal}");
+    }
+    let structured = IssueCommand::SpecCreateJsonBody {
+        title: title.to_string(),
+        body: r#"{"background": "Why."}"#.to_string(),
+        labels: Vec::new(),
+        theme_check: None,
+    };
+    let refusal = run(&mut env, structured, &mut String::new())
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("## 成功基準"), "{refusal}");
+    assert!(!env
+        .client
+        .call_log()
+        .iter()
+        .any(|call| call.starts_with("create_issue")));
+}
+
+#[test]
+fn issue_8630_spec_edit_is_independent_of_launch_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
     seed_issue(
@@ -739,32 +861,23 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
         "SPEC: Guarded",
         "# SPEC: Guarded\n\n## 受け入れ基準\n\n- [ ] AC-1: present\n",
         "tasks",
-        &["gwt-spec", "auto-merge"],
+        &["design", "auto-merge"],
     );
 
     let mut out = String::new();
-    let err = run(
+    let shown = shown_sha256(&mut env, 9, "spec");
+    let code = run(
         &mut env,
         IssueCommand::SpecEditSectionBody {
             number: 9,
             section: "spec".to_string(),
             body: "# SPEC: Guarded\n\n## 成功基準\n\n- [ ] AC-1: misplaced\n".to_string(),
+            expected_sha256: Some(shown),
         },
         &mut out,
     )
-    .expect_err("dropping the AC block from an auto-merge SPEC must be refused");
-    assert!(err.to_string().contains("受け入れ基準"), "err = {err}");
-    let body = Cache::new(env.cache_root())
-        .load_entry(IssueNumber(9))
-        .unwrap()
-        .snapshot
-        .body;
-    assert!(
-        body.contains("- [ ] AC-1: present"),
-        "body must be untouched: {body}"
-    );
-
-    // Non-spec sections and non-auto-merge issues are untouched by the guard.
+    .unwrap();
+    assert_eq!(code, 0);
     out.clear();
     assert_eq!(
         run(
@@ -773,20 +886,14 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
                 number: 9,
                 section: "tasks".to_string(),
                 body: "- [ ] T-001: anything".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("tasks")),
             },
             &mut out,
         )
         .unwrap(),
         0
     );
-    seed_issue(
-        &env,
-        10,
-        "SPEC: Manual",
-        "spec body",
-        "tasks",
-        &["gwt-spec"],
-    );
+    seed_issue(&env, 10, "SPEC: Manual", "spec body", "tasks", &["design"]);
     out.clear();
     assert_eq!(
         run(
@@ -795,6 +902,7 @@ fn spec_edit_of_spec_section_on_auto_merge_issue_requires_acceptance_block() {
                 number: 10,
                 section: "spec".to_string(),
                 body: "free text".to_string(),
+                expected_sha256: Some(gwt_github::section_sha256("spec body")),
             },
             &mut out,
         )
@@ -865,7 +973,7 @@ fn seed_closed_spec(env: &TestEnv, number: u64, title: &str, tasks: &str) {
         number: IssueNumber(number),
         title: title.to_string(),
         body: issue_body("spec body", tasks),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Closed,
         updated_at: UpdatedAt::new(format!("seed-{number}")),
         comments: Vec::new(),
@@ -895,8 +1003,7 @@ struct LintFixture {
     _cache: tempfile::TempDir,
     _repo: tempfile::TempDir,
     _home: tempfile::TempDir,
-    _home_var: gwt_core::test_support::ScopedEnvVar,
-    _userprofile_var: gwt_core::test_support::ScopedEnvVar,
+    _home_var: gwt_core::test_support::ScopedGwtHome,
     _lock: gwt_core::test_support::EnvLockGuard,
 }
 
@@ -908,22 +1015,14 @@ fn lint_fixture(number: u64, spec: &str, tasks: &str) -> LintFixture {
     gwt_config::home::assert_test_path(&home_root);
     std::fs::create_dir_all(&home_root).expect("test home root");
     let home = tempfile::tempdir_in(home_root).expect("home");
-    let home_var = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-    let userprofile_var = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+    let home_var = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let cache = tempfile::tempdir().expect("cache");
     let repo = tempfile::tempdir().expect("repo");
     crate::cli::trusted_store::init_git_repo_with_origin(repo.path());
 
     let mut env = TestEnv::new(cache.path().to_path_buf());
     env.repo_path = repo.path().to_path_buf();
-    seed_issue(
-        &env,
-        number,
-        "SPEC: lint fixture",
-        spec,
-        tasks,
-        &["gwt-spec"],
-    );
+    seed_issue(&env, number, "SPEC: lint fixture", spec, tasks, &["design"]);
 
     LintFixture {
         env,
@@ -931,7 +1030,6 @@ fn lint_fixture(number: u64, spec: &str, tasks: &str) -> LintFixture {
         _repo: repo,
         _home: home,
         _home_var: home_var,
-        _userprofile_var: userprofile_var,
         _lock: lock,
     }
 }
@@ -961,7 +1059,7 @@ fn spec_lint_reports_missing_references_and_orphan_parts() {
     snapshot.comments = vec![CommentSnapshot {
         id: CommentId(333),
         body: "<!-- artifact:tasks BEGIN part=1/2 -->\nrecovered task\n<!-- artifact:tasks END part=1/2 -->".into(),
-        updated_at: UpdatedAt::new("orphan"),
+        updated_at: UpdatedAt::new("orphan"), origin: None,
     }];
     fixture.env.client.seed(snapshot);
 
@@ -1111,6 +1209,7 @@ fn spec_inspection_complete_blocks_when_the_artifact_moved_under_the_snapshot() 
             number: 4545,
             section: "spec".to_string(),
             body: "- **FR-001**: one, revised\n".to_string(),
+            expected_sha256: Some(gwt_github::section_sha256("- **FR-001**: one\n")),
         },
         &mut out,
     )
@@ -1134,7 +1233,7 @@ fn spec_inspection_complete_blocks_when_the_artifact_moved_under_the_snapshot() 
 fn spec_create_plain_body_is_stored_as_spec_section_with_receipt() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut env = TestEnv::new(temp.path().to_path_buf());
-    let body = "# SPEC: Plain\n\n## 背景\n\nplain body without markers\n";
+    let body = complete_spec("SPEC: Plain").replace("Why.", "plain body without markers");
     let mut out = String::new();
     let code = run(
         &mut env,
@@ -1142,6 +1241,7 @@ fn spec_create_plain_body_is_stored_as_spec_section_with_receipt() {
             title: "SPEC: Plain".to_string(),
             body: body.to_string(),
             labels: Vec::new(),
+            theme_check: None,
         },
         &mut out,
     )

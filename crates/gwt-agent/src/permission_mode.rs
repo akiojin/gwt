@@ -44,7 +44,8 @@ pub enum PermissionLaunchSource {
     /// A human pressed Start Work in the GUI.
     StartWork,
     /// A saved Issues launch profile.
-    IssueMonitorProfile,
+    #[serde(rename = "issue_monitor_profile")]
+    SchedulerProfile,
     /// The Launch Wizard's last-used settings for this agent.
     LaunchWizardLastSettings,
     /// A Resume / Continue launch, or an `execution.adopt` takeover.
@@ -52,7 +53,8 @@ pub enum PermissionLaunchSource {
     /// A `PhaseLaunchPacket` materialized for a phase hand-off.
     PhaseLaunchPacket,
     /// An Issues launch made with no window and nobody watching.
-    SilentIssueMonitor,
+    #[serde(rename = "silent_issue_monitor")]
+    SilentScheduler,
     /// A `$gwt-execute` prompt launch.
     GwtExecute,
     /// Any launch surface that has not been tagged yet.
@@ -65,11 +67,11 @@ impl PermissionLaunchSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StartWork => "start_work",
-            Self::IssueMonitorProfile => "issue_monitor_profile",
+            Self::SchedulerProfile => "issue_monitor_profile",
             Self::LaunchWizardLastSettings => "launch_wizard_last_settings",
             Self::ResumeOrAdopt => "resume_or_adopt",
             Self::PhaseLaunchPacket => "phase_launch_packet",
-            Self::SilentIssueMonitor => "silent_issue_monitor",
+            Self::SilentScheduler => "silent_issue_monitor",
             Self::GwtExecute => "gwt_execute",
             Self::Unspecified => "unspecified",
         }
@@ -174,6 +176,21 @@ impl ProviderSkipMapping {
     }
 }
 
+/// Provider keys of agents whose skip flag gwt withholds (Issues #9054, #9072).
+const MUSE_CODE_PROVIDER: &str = "muse";
+const QWEN_CODE_PROVIDER: &str = "qwen";
+const ZCODE_PROVIDER: &str = "zcode";
+
+/// Why gwt withholds a skip flag the provider does have.
+fn withheld_skip_reason(provider: &str) -> Option<&'static str> {
+    match provider {
+        MUSE_CODE_PROVIDER => Some("gwt does not skip Muse Code's permission prompts: its `--yolo` also turns off the sandbox, and gwt's safety hooks do not run in Muse Code"),
+        QWEN_CODE_PROVIDER => Some("gwt does not skip Qwen Code's permission prompts: its `--yolo` also approves the project's own hooks, and gwt's safety hooks do not run in Qwen Code. Alibaba Cloud's Coding Plan also forbids automated use"),
+        ZCODE_PROVIDER => Some("gwt does not skip ZCode's permission prompts: ZCode has no sandbox, and gwt's safety hooks do not run in ZCode"),
+        _ => None,
+    }
+}
+
 /// Stable provider key for a launch.
 #[must_use]
 pub fn provider_key(agent_id: &AgentId, custom_agent: Option<&CustomCodingAgent>) -> String {
@@ -189,6 +206,9 @@ pub fn provider_key(agent_id: &AgentId, custom_agent: Option<&CustomCodingAgent>
         AgentId::OpenClaw => "openclaw".to_string(),
         AgentId::Hermes => "hermes".to_string(),
         AgentId::Copilot => "copilot".to_string(),
+        AgentId::MuseCode => MUSE_CODE_PROVIDER.to_string(),
+        AgentId::QwenCode => QWEN_CODE_PROVIDER.to_string(),
+        AgentId::ZCode => ZCODE_PROVIDER.to_string(),
         AgentId::Custom(id) => format!("custom:{id}"),
     }
 }
@@ -234,6 +254,13 @@ pub fn provider_skip_mapping(
         // producing-work launch on it cannot be made prompt-free today, and
         // saying so is the whole point of this outcome.
         AgentId::OpenClaw => ProviderSkipMapping::unsupported(provider),
+        // Issue #9054: Muse Code has `--yolo`, but it also turns the sandbox
+        // off and trusts the workspace, and gwt's hooks do not run there to
+        // take their place. gwt withholds it until the hooks are verified. The
+        // same holds for Qwen Code's and ZCode's yolo modes.
+        AgentId::MuseCode | AgentId::QwenCode | AgentId::ZCode => {
+            ProviderSkipMapping::unsupported(provider)
+        }
         AgentId::Custom(_) => ProviderSkipMapping::unsupported(provider),
     }
 }
@@ -424,9 +451,14 @@ fn decide_with_mapping(
     } else if !mapping.supported {
         (
             PermissionModeOutcome::UnsupportedProvider,
-            format!(
-                "provider `{}` exposes no skip-permissions flag or config overlay",
-                mapping.provider
+            withheld_skip_reason(&mapping.provider).map_or_else(
+                || {
+                    format!(
+                        "provider `{}` exposes no skip-permissions flag or config overlay",
+                        mapping.provider
+                    )
+                },
+                str::to_string,
             ),
             "Launch this owner on a provider that supports skip-permissions, or run it as a non-producing session.".to_string(),
         )
@@ -562,7 +594,7 @@ mod tests {
         PermissionModeInputs {
             agent_id,
             custom_agent: None,
-            source: PermissionLaunchSource::IssueMonitorProfile,
+            source: PermissionLaunchSource::SchedulerProfile,
             entrypoint: "$gwt-execute",
             launch_route: LaunchRoute::Autonomous,
             requested_skip_permissions: requested,
@@ -617,6 +649,20 @@ mod tests {
         assert!(openclaw.reason.contains("openclaw"), "{}", openclaw.reason);
         assert!(!openclaw.recovery_action.is_empty());
 
+        // These have a flag gwt withholds, and the reason says why.
+        for agent in [AgentId::MuseCode, AgentId::QwenCode, AgentId::ZCode] {
+            let withheld = decide(&producing(&agent, None));
+            assert_eq!(withheld.outcome, PermissionModeOutcome::UnsupportedProvider);
+            assert!(!withheld.effective_skip_permissions);
+            assert!(
+                withheld
+                    .reason
+                    .contains(&format!("hooks do not run in {agent}")),
+                "{}",
+                withheld.reason
+            );
+        }
+
         // A Custom Coding Agent's mapping is whatever it declares.
         let mapped = custom_agent("acme", &["--trust-me"]);
         let decision = decide(&PermissionModeInputs {
@@ -656,6 +702,9 @@ mod tests {
             AgentId::OpenClaw,
             AgentId::Hermes,
             AgentId::Copilot,
+            AgentId::MuseCode,
+            AgentId::QwenCode,
+            AgentId::ZCode,
         ];
         let dir = std::env::temp_dir().join("gwt-permission-mode-contract");
         for agent_id in builtins {
@@ -721,11 +770,11 @@ mod tests {
     fn producing_work_forces_skip_over_every_stored_interactive_preference() {
         let sources = [
             PermissionLaunchSource::StartWork,
-            PermissionLaunchSource::IssueMonitorProfile,
+            PermissionLaunchSource::SchedulerProfile,
             PermissionLaunchSource::LaunchWizardLastSettings,
             PermissionLaunchSource::ResumeOrAdopt,
             PermissionLaunchSource::PhaseLaunchPacket,
-            PermissionLaunchSource::SilentIssueMonitor,
+            PermissionLaunchSource::SilentScheduler,
             PermissionLaunchSource::GwtExecute,
         ];
         for source in sources {
@@ -866,11 +915,11 @@ mod tests {
     fn linked_owner_launch_forces_skip_through_launch_materialization() {
         let sources = [
             PermissionLaunchSource::StartWork,
-            PermissionLaunchSource::IssueMonitorProfile,
+            PermissionLaunchSource::SchedulerProfile,
             PermissionLaunchSource::LaunchWizardLastSettings,
             PermissionLaunchSource::ResumeOrAdopt,
             PermissionLaunchSource::PhaseLaunchPacket,
-            PermissionLaunchSource::SilentIssueMonitor,
+            PermissionLaunchSource::SilentScheduler,
             PermissionLaunchSource::GwtExecute,
         ];
         for source in sources {
@@ -935,7 +984,7 @@ mod tests {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
             .linked_issue_number(4543)
             .suppress_execution_control()
-            .permission_launch_source(PermissionLaunchSource::IssueMonitorProfile)
+            .permission_launch_source(PermissionLaunchSource::SchedulerProfile)
             .skip_permissions(false)
             .build();
         assert!(!config.skip_permissions);
@@ -951,7 +1000,7 @@ mod tests {
     fn unsupported_provider_launch_is_recorded_but_not_blocked() {
         let config = AgentLaunchBuilder::new(AgentId::OpenClaw)
             .linked_issue_number(4543)
-            .permission_launch_source(PermissionLaunchSource::SilentIssueMonitor)
+            .permission_launch_source(PermissionLaunchSource::SilentScheduler)
             .build();
         assert_eq!(
             config.permission_decision.outcome,

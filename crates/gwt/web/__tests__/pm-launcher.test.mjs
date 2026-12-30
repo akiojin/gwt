@@ -1,9 +1,8 @@
 /* SPEC-3431 FR-018〜FR-022 — Project Manager surfaces.
  *
- * The PM is the user's single conversational window, so the frontend owes it
- * three things the rest of the canvas does not get: a permanent launcher, a
- * one-click path that always lands on it, and chrome that tells it apart from
- * ordinary agent panes. These are structure/contract assertions over the real
+ * The header opens PM decisions and Agent roster exposes the terminal.
+ * The footer tracks PM status independently of the active surface.
+ * These are structure/contract assertions over the real
  * index.html + components.css, in the style of operator-chrome-structure.
  */
 
@@ -15,8 +14,9 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
+import { createFooterInfo } from "../footer-info.js";
 import { createUiStateStore } from "../ui-state-store.js";
-import { projectPm } from "../app-chrome.js";
+import { projectManagerState } from "../pm-settings-panel.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -27,33 +27,26 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("Issue #3823: PM titles use only their own typed operation activity", () => {
   const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
     appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  let roster = { project_key: "p1", revision: "1", members: [] };
-  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "projectPm", "rosterModel", `${definitions};
-    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", projectPm, { read: () => roster });
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager");
   const foreign = {
     is_pm: true, agent_name: "Maple", title: "Another agent failed",
     dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",
     dynamic_title_detail: "Other agent's blocked report", status: "error",
   };
-  assert.equal(title(foreign), "Project Manager · Maple — Starting");
+  assert.equal(title(foreign), "Project Manager — Starting");
   assert.equal(tooltip(foreign), title(foreign), "a tooltip must not reintroduce worker text");
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Maple — Reconciling");
-  assert.equal(title({ ...foreign, pm_activity: "driving_pr" }), "Project Manager · Maple — Driving PRs");
-  assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager · Maple — Registering issues");
-  assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager · Maple — Making a decision");
-  assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager · Maple — Waiting for work");
+  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
+  assert.equal(title({ ...foreign, pm_activity: "driving_pr" }), "Project Manager — Driving PRs");
+  assert.equal(title({ ...foreign, pm_activity: "registering_issue" }), "Project Manager — Registering issues");
+  assert.equal(title({ ...foreign, pm_activity: "deciding" }), "Project Manager — Making a decision");
+  assert.equal(title({ ...foreign, pm_activity: "waiting" }), "Project Manager — Waiting for work");
   // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
   // intervals says so instead of repeating its last operation.
-  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager · Maple — Not receiving wakes");
+  assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager — Not receiving wakes");
   assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
   assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
     title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");
-  // Issue #8012: the ledger's PM names the pane, and nothing names it before
-  // the ledger loads, so a reload never paints the window's catalog name.
-  roster = { ...roster, members: [{ member_id: "o", name: "Ozawa", pm_project_key: "p1" }] };
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager · Ozawa — Reconciling");
-  roster = { project_key: "p1", revision: null, members: [] };
-  assert.equal(title({ ...foreign, pm_activity: "reconciling" }), "Project Manager — Reconciling");
 });
 
 function doc() {
@@ -74,7 +67,7 @@ test("AC-11: PM framing publishes its target without releasing the layout", () =
     hasLayout: true,
   });
   frame("pm");
-  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, serial: 1 }]);
+  assert.deepEqual(calls, [{ windowId: "pm", notifyFocus: true, terminal: false, serial: 1 }]);
 });
 
 test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail target", () => {
@@ -82,51 +75,30 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
   const end = appJs.indexOf("      document.addEventListener", start);
   const document = doc();
   const windows = [{ id: "pm-settings", preset: "settings", surface_owner: "pm" }], sent = [], focused = [];
+  let read = true;
+  const state = { catalog: { appState: { active_tab_id: "tab" } } };
   const open = new Function("normalizeSurfacePreset", "document", "CustomEvent", "activeWorkspace",
-    "isSingletonSurfacePreset", "openExistingSurfaceWindow", "windowCatalogModel", "frontendUnits",
+    "isSingletonSurfacePreset", "openExistingSurfaceWindow", "windowCatalogModel", "frontendUnits", "projectIsRead", "catalogActiveWindows",
     `${appJs.slice(start, end)}; return focusOrSpawnPreset;`)(value => value, document,
     document.defaultView.CustomEvent, () => ({ windows }), () => true, data => focused.push(data.id),
-    { update: reducer => reducer({ catalog: { appState: { active_tab_id: "tab" } } }) },
-    { socketTransport: { send: message => sent.push(message) } });
+    { read: () => state, update: reducer => Object.assign(state, reducer(state)) },
+    { socketTransport: { send: message => sent.push(message) } }, () => read, () => windows);
   assert.equal(open("issue"), null);
   assert.deepEqual(sent, [{ kind: "create_window", preset: "issue" }]);
   windows.push({ id: "issue", preset: "issue" });
   assert.equal(open("issue"), "issue");
   assert.deepEqual(focused, ["issue"]);
+  // The address of the page may name a screen before the windows are known.
+  read = false;
+  assert.equal(open("issue"), null);
+  assert.equal(sent.length, 1, "no second window is asked for");
+  assert.deepEqual(state.pendingSurface, { preset: "issue", surfaceOwner: null, tabId: null });
 });
 
-test("FR-018: PM launcher は rail の Navigate グループ先頭にある", () => {
-  const document = doc();
-  const entry = document.getElementById("op-pm-entry");
-  assert.ok(entry, "rail に PM ランチャーが必要");
-  assert.ok(
-    entry.classList.contains("op-rail__item"),
-    "既存 rail の文法に乗ること",
-  );
-
-  const navigateGroup = entry.closest(".op-rail__group");
-  assert.equal(navigateGroup?.getAttribute("aria-label"), "Navigate");
-  const items = [...navigateGroup.querySelectorAll(".op-rail__item")];
-  assert.equal(items[0]?.id, "op-pm-entry", "PM が Navigate の先頭に来ること");
-});
-
-test("FR-018: PM launcher はアクセシブルな名前を持つ", () => {
-  const document = doc();
-  const entry = document.getElementById("op-pm-entry");
-  assert.equal(entry.getAttribute("aria-label"), "Project Manager");
-  // アイコンは装飾なので支援技術から隠す。
-  assert.equal(
-    entry.querySelector(".op-rail__icon")?.getAttribute("aria-hidden"),
-    "true",
-  );
-
-  assert.equal(document.getElementById("canvas-pm-launcher"), null);
-});
-
-test("PM navigation uses the permanent rail without a floating canvas launcher", () => {
-  assert.ok(doc().getElementById("op-pm-entry"));
-  assert.equal(doc().getElementById("canvas-pm-launcher"), null);
-  assert.doesNotMatch(componentsCss, /\.canvas-pm-launcher/);
+test("#8519: the header owns PM navigation without a duplicate launcher", () => {
+  assert.equal(doc().querySelector("#op-pm-entry, #canvas-pm-launcher"), null);
+  assert.doesNotMatch(componentsCss, /\.canvas-pm-launcher|\.op-rail__pm-dot/);
+  assert.match(appJs, /pm: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
 });
 
 test("FR-020: PM の role トークンは両テーマに定義され raw color を使わない", () => {
@@ -195,32 +167,18 @@ test("FR-020: PM ウィンドウは左アクセント帯と塗り badge で識�
   assert.match(componentsCss, /\.workspace-window\[data-pm="true"\][^{]*\{[^}]*border-left/);
 });
 
-test("FR-021: rail の PM 状態は running / stopped / absent を持つ", () => {
+test("FR-021: PM starts absent in the shared footer", () => {
   const document = doc();
-  assert.equal(
-    document.getElementById("op-pm-entry").dataset.pmState,
-    "absent",
-    "PM 未起動が初期状態",
-  );
-  for (const state of ["running", "stopped"]) {
-    assert.ok(
-      componentsCss.includes(`[data-pm-state="${state}"]`),
-      `${state} のスタイルが必要`,
-    );
-  }
-  // light テーマで surface 差だけに頼らないため、状態はドットで表す。
-  assert.match(
-    componentsCss,
-    /\[data-pm-state="running"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-role-pm\)/,
-  );
+  createFooterInfo({ document });
+  assert.equal(document.getElementById("app-foot-pm").dataset.pmState, "absent");
 });
 
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const document = doc();
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
-  const end = appJs.indexOf("      function openHomeDecisions()", start);
+  const end = appJs.indexOf("      // A task opens on its own screen", start);
   assert.ok(start >= 0 && end > start);
-  const { update, setPaused } = new Function("document", "createUiStateStore", "isWindowWithinViewport", `
+  const { update, setPaused, setStatus } = new Function("footerInfo", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
     let pmWindowId = null;
     const readPmWindowState = () => ({ windows: {} });
     const applyPmDecisions = () => {};
@@ -229,15 +187,17 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
     return {
       update: updatePmLauncher,
       setPaused: paused => pmLauncherModel.update(state => ({ ...state, paused })),
+      setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, projectStatus: projectManagerState(pmStatus) })),
     };
-  `)(document, createUiStateStore, () => true);
-  const entry = document.getElementById("op-pm-entry");
+  `)(createFooterInfo({ document }), createUiStateStore, () => true, projectManagerState);
+  const entry = document.getElementById("app-foot-pm");
 
   setPaused(true);
   update({ windows: [] });
   assert.equal(entry.dataset.pmState, "absent");
   assert.equal(entry.dataset.pmPaused, "true");
-  assert.match(entry.title, /autonomous loop paused/i);
+  assert.match(entry.title, /patrol paused/i);
+  assert.equal(entry.textContent, "PM: Not running", "the state is written, not only colored");
 
   update({ windows: [{ id: "pm", is_pm: true, status: "running" }] });
   assert.equal(entry.dataset.pmState, "running");
@@ -245,17 +205,20 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   setPaused(false);
   assert.equal(entry.dataset.pmState, "running");
   assert.equal(entry.dataset.pmPaused, "false");
-  assert.doesNotMatch(entry.title, /autonomous loop paused/i);
-  assert.match(
-    componentsCss,
-    /\[data-pm-paused="true"\]\s+\.op-rail__pm-dot\s*\{[^}]*background:\s*var\(--color-state-idle\)/,
-  );
-  assert.match(appJs, /case "pm_status":[\s\S]{0,420}pmLauncherModel\.update\(state => \(\{ \.\.\.state, paused: Boolean\(event\.paused\) \}\)\)/);
+  assert.doesNotMatch(entry.title, /patrol paused/i);
+  // Issue #8511: once pm_status arrives it decides running, like Agents does.
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false });
+  assert.equal(entry.dataset.pmState, "stopped", "a running pane with a stopped PM is not shown as running");
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false,
+    start_block: { reason: "r", required_operation: "o", restart_clears_it: false } });
+  assert.match(entry.title, /cannot start/);
+  setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: true });
+  assert.equal(entry.dataset.pmState, "running");
+  assert.match(appJs, /pmSettingsPanel\.subscribeProjectStatus[\s\S]{0,200}pmLauncherModel\.update/);
 });
 
-test("The PM rail opens Agents, which frames the exact PM terminal", () => {
-  assert.match(appJs, /getElementById\(id\)\?\.addEventListener\("click",[\s\S]*?openAgents\("ledger"\)/);
-  assert.match(appJs, /if \(pm\?\.is_pm && pm\.session_id === sessionId\) requestWindowFrame\(windowId\)/);
+test("The Project Manager settings frame its exact terminal", () => {
+  assert.match(appJs, /createPmSettingsPanel\(\{[\s\S]{0,900}onOpenTerminal: windowId => requestWindowFrame\(windowId\)/);
 });
 
 test("FR-019: 死んだ server-driven center 契約は残さない", () => {
@@ -276,5 +239,5 @@ test("FR-019: 死んだ server-driven center 契約は残さない", () => {
 
 test("PM fixed surface cannot close or restart its resident session (Issue #4777 AC13)", () => {
   assert.doesNotMatch(appJs, /requestCloseWindow|kind:\s*"close_window"/);
-  assert.match(appJs, /!isAgentWindow \|\| windowData\.is_pm \|\| windowData\.preset === "shell"/);
+  assert.match(appJs, /shouldShowRuntimeStatus\(windowData\) && !windowData\.is_pm && windowData\.preset !== "shell"/);
 });

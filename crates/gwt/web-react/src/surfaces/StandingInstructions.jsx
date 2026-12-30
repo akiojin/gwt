@@ -1,0 +1,80 @@
+// What the Project Managers always follow (settings-and-profiles FR-040): for
+// every project in gwt settings, for one project in its own settings.
+import { useEffect, useRef, useState } from "react";
+import { Help, SettingsRow } from "../components/SettingsRow.jsx";
+import { SettingsButton } from "../components/SettingsControls.jsx";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+const selectState = state => state;
+const LONGEST = 1000;
+const day = value => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const numbers = issues => issues.map(issue => `#${issue}`).join(", ");
+
+function source(scope, item) {
+  if (item.in_settings) return `Added ${day(item.added_at)}`;
+  return `Said to the ${scope === "overall_pm" ? "overall PM" : "PM"} on ${day(item.added_at)}`;
+}
+
+function Instruction({ scope, item, busy, actions }) {
+  const [asking, setAsking] = useState(false);
+  const withdraw = () => { setAsking(false); actions.withdraw(scope, item.id); };
+  return <SettingsRow title={item.text} help={source(scope, item)} data-standing={item.id}
+    details={asking ? <div className="settings-ask" role="group" aria-label="Withdraw this instruction?">
+      <b>Withdraw this instruction?</b>
+      <Help>{`${numbers(item.issues)} may start by itself because of it. Without it, gwt waits for your word before it starts that again.`}</Help>
+      <div className="settings-link-row">
+        <SettingsButton onClick={() => setAsking(false)}>Keep it</SettingsButton>
+        <SettingsButton onClick={withdraw}>Withdraw</SettingsButton>
+      </div>
+    </div> : null}>
+    {asking ? null : <SettingsButton disabled={busy} aria-label={`Withdraw: ${item.text}`}
+      onClick={() => (item.issues?.length ? setAsking(true) : withdraw())}>Withdraw</SettingsButton>}
+  </SettingsRow>;
+}
+
+function Add({ scope, state, disabled, actions }) {
+  const { pending, error } = state;
+  const [text, setText] = useState("");
+  const adding = useRef(false);
+  useEffect(() => {
+    // The words stay until gwt has them.
+    if (adding.current && pending !== "add") {
+      adding.current = false;
+      if (!error) setText("");
+    }
+  }, [pending, error]);
+  return <form className="settings-standing-add" onSubmit={event => {
+    event.preventDefault();
+    if (!text.trim() || pending) return;
+    adding.current = true;
+    actions.add(scope, text);
+  }}>
+    <textarea className="settings-input" rows={2} maxLength={LONGEST} value={text} disabled={disabled} aria-label="New standing instruction"
+      placeholder="For example: do not start new tasks on Friday evening" onChange={event => setText(event.target.value)} />
+    <button type="submit" className="wizard-button" disabled={disabled || Boolean(pending) || !text.trim()}>{pending === "add" ? "Adding…" : "Add"}</button>
+  </form>;
+}
+
+export function StandingInstructions({ store, actions, project = false, openOther }) {
+  const state = useStoreSelector(store, selectState);
+  const scope = project ? "project" : "every_project";
+  const lists = state.view?.lists.filter(list => (list.scope === "project") === project) ?? [];
+  const items = lists.flatMap(list => list.items.map(item => ({ scope: list.scope, item })))
+    .sort((left, right) => right.item.added_at.localeCompare(left.item.added_at));
+  const lost = lists.some(list => list.unreadable);
+  const others = project ? (state.view?.lists ?? []).filter(list => list.scope !== "project").flatMap(list => list.items).length : 0;
+  return <div data-standing-instructions={scope}>
+    <h3 className="settings-card-title">Standing instructions</h3>
+    <div className="settings-card">
+      <Help>{project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on."}
+        {project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
+          <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
+      {state.view ? null : state.error ? null : <Help role="status">Reading them…</Help>}
+      {lost ? <Help role="alert" className="settings-help settings-row-attention">The record of the instructions could not be read. Nothing is changed until it can.</Help> : null}
+      {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} actions={actions} />)}
+      {state.view && !items.length && !lost ? <Help>None yet. What you tell the PM to always do shows up here too.</Help> : null}
+      <Add scope={scope} state={state} disabled={!state.view || lost} actions={actions} />
+      {state.error ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}
+    </div>
+  </div>;
+}

@@ -9,78 +9,16 @@ use gwt_github::{Cache, CacheEntry, IssueState, IssueSummary, SectionName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    board_remote::markdown::{render_markdown_html, MarkdownHtmlProfile},
-    has_gwt_spec_label,
+    board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
     issue_cache::{
         issue_cache_root_for_repo_path, issue_cache_root_for_repo_path_or_detached,
         sync_issue_cache_from_remote_if_stale_with_fingerprint,
         sync_issue_cache_from_remote_with_fingerprint, ISSUE_CACHE_TTL,
     },
-    issue_monitor::MonitorInboxState,
+    scheduler::MonitorInboxState,
 };
 
 const KNOWLEDGE_SEARCH_RESULT_LIMIT: usize = 50;
-
-/// Canonical SPEC phase labels in lifecycle order.
-///
-/// `phase/<value>` labels matching one of these values map to the canonical
-/// phase. Any other `phase/*` label is reported as unknown/legacy via
-/// [`ExtractedPhase::has_unknown_phase`] and not promoted to a column.
-pub const KNOWLEDGE_PHASE_LABELS: &[&str] =
-    &["draft", "planning", "implementation", "review", "done"];
-
-/// Result of [`extract_phase`]: the canonical phase (if any), whether any
-/// unknown `phase/*` label is present, and whether the entry is a SPEC
-/// (`gwt-spec` label).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ExtractedPhase {
-    pub phase: Option<String>,
-    pub has_unknown_phase: bool,
-    pub is_spec: bool,
-}
-
-/// Extract the canonical phase from an Issue's labels, plus auxiliary flags
-/// used by Kanban grouping.
-///
-/// - `phase` is `Some("<canonical>")` when exactly one of `phase/draft`,
-///   `phase/planning`, `phase/implementation`, `phase/review`, `phase/done`
-///   appears. The first canonical match wins; further canonical or legacy
-///   `phase/*` labels also raise `has_unknown_phase` so the UI can surface a
-///   warning for malformed input.
-/// - `has_unknown_phase` is `true` when any `phase/*` label outside the
-///   canonical set is present, OR when more than one canonical phase label
-///   is present.
-/// - `is_spec` mirrors the `gwt-spec` label.
-pub fn extract_phase(labels: &[String]) -> ExtractedPhase {
-    let mut phase: Option<String> = None;
-    let mut has_unknown_phase = false;
-    let mut is_spec = false;
-
-    for label in labels {
-        if has_gwt_spec_label(std::slice::from_ref(label)) {
-            is_spec = true;
-            continue;
-        }
-        let Some(rest) = label.strip_prefix("phase/") else {
-            continue;
-        };
-        if KNOWLEDGE_PHASE_LABELS.contains(&rest) {
-            if phase.is_none() {
-                phase = Some(rest.to_string());
-            } else {
-                has_unknown_phase = true;
-            }
-        } else {
-            has_unknown_phase = true;
-        }
-    }
-
-    ExtractedPhase {
-        phase,
-        has_unknown_phase,
-        is_spec,
-    }
-}
 
 /// SPEC-3885 FR-018: derive the owning SPEC of an Issue from the first
 /// reference inside its `## Related SPECs` section.
@@ -182,27 +120,9 @@ pub struct KnowledgeListItem {
     #[serde(default)]
     pub related_session_count: usize,
     pub match_score: Option<u8>,
-    /// Canonical phase value (`"draft"`, `"planning"`, `"implementation"`,
-    /// `"review"`, `"done"`) when a `phase/*` label is present, otherwise
-    /// `None`. Used by the Kanban view for column grouping.
-    #[serde(default)]
-    pub phase: Option<String>,
-    /// `true` when an unknown / legacy `phase/*` label is present (or when
-    /// more than one canonical phase label is set). The UI shows a warning
-    /// indicator for these entries.
-    #[serde(default)]
-    pub has_unknown_phase: bool,
-    /// `true` when the entry carries the `gwt-spec` label. Plain Issues are
-    /// always grouped into the Backlog column and are not draggable.
+    /// Section-managed Issue identified by its body header.
     #[serde(default)]
     pub is_spec: bool,
-    /// Issue #7729 AC-1: whether the Monitor's per-Issue autonomy opt-in holds
-    /// for this entry, decided by [`crate::issue_monitor::labels_opt_into_autonomy`].
-    #[serde(default)]
-    pub autonomous_target: bool,
-    /// The label that carries the opt-in, for the screen to name as a note.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub autonomous_target_label: String,
     /// SPEC-3885 FR-018: owning SPEC number derived from the body's
     /// `## Related SPECs` section, so the Issue list can nest a child row under
     /// its parent SPEC row. `None` when the body declares no owner.
@@ -276,8 +196,23 @@ pub struct KnowledgeRelatedWorkView {
 pub struct KnowledgeDetailSection {
     pub title: String,
     pub body: String,
+    /// SPEC #5016 AC-019: the Markdown body as an allow-listed node tree,
+    /// so the frontend never receives host-built HTML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_tree: Vec<MarkdownBlock>,
+    /// Set when the section is an Issue comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body_html: Option<String>,
+    pub comment: Option<KnowledgeCommentView>,
+}
+
+/// Who wrote an Issue comment and when. Both are absent for a comment cached
+/// before gwt kept them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeCommentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +228,13 @@ pub struct KnowledgeDetailView {
     pub related_works: Vec<KnowledgeRelatedWorkView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtasks: Vec<IssueSubtask>,
+    /// Its page on GitHub, when the repository's origin is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// How the task is run: its kind, level and reasoning, read when the task
+    /// is opened. `None` where the project's saved settings cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::IssueWorkView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,11 +267,13 @@ pub struct KnowledgeSemanticRetry {
 
 /// Search completion for the Knowledge Bridge (SPEC #3170 FR-098): the view
 /// always carries usable cache/local rows; `semantic_retry` is present only
-/// for typed transient semantic failures.
+/// for typed transient semantic failures, and `semantic_unavailable` is set
+/// when no retry can bring the semantic rows back (FR-110).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnowledgeSearchOutcome {
     pub view: KnowledgeBridgeView,
     pub semantic_retry: Option<KnowledgeSemanticRetry>,
+    pub semantic_unavailable: bool,
 }
 
 /// Private typed semantic failure used by the production Project Index
@@ -344,8 +288,8 @@ enum SemanticSearchFailure {
         retry_after_ms: u64,
         reason: String,
     },
-    /// Non-retryable (`SEARCH_FAILED`) or legacy untyped failure: silent
-    /// degradation without a retry directive.
+    /// Non-retryable (`SEARCH_FAILED`) or legacy untyped failure: no retry
+    /// directive; the completion only says that the rows are incomplete.
     Fatal { reason: String },
 }
 
@@ -448,7 +392,13 @@ impl CanonicalProjectIndexSearchRunner for ProductionProjectIndexSearchRunner {
         crate::index_search::IndexSearchAttemptError,
     > {
         crate::index_search::search_project_index_attempt(
-            repo_path, query, scopes, None, match_mode, auto_build,
+            repo_path,
+            query,
+            scopes,
+            None,
+            match_mode,
+            auto_build,
+            crate::index_search::RepairHost::ThisProcess,
         )
     }
 }
@@ -476,20 +426,25 @@ fn canonical_semantic_search_with_runner<R: CanonicalProjectIndexSearchRunner + 
         .map_err(semantic_failure_from_index_error)?;
     let mut hits = Vec::new();
     for result in outcome.results {
-        let number = match (result.scope, result.target) {
+        let numbers = match (result.scope, result.target) {
             (IndexSearchScope::Issues, IndexSearchTarget::Issue { number })
                 if kind == KnowledgeKind::Issue =>
             {
-                number
+                vec![number]
             }
-            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => spec_id,
+            (IndexSearchScope::Specs, IndexSearchTarget::Spec { spec_id }) => vec![spec_id],
+            // This list shows Issues, so a file stands for the ones it came from.
+            (IndexSearchScope::Specs, IndexSearchTarget::SpecFile { issue_numbers, .. }) => {
+                issue_numbers
+            }
             _ => continue,
         };
-        hits.push(SemanticSearchHit {
+        hits.extend(numbers.into_iter().map(|number| SemanticSearchHit {
             number,
             distance: result.distance,
-        });
+        }));
         if hits.len() >= limit {
+            hits.truncate(limit);
             break;
         }
     }
@@ -518,7 +473,7 @@ impl TypedSemanticSearchClient for CanonicalSemanticSearchClient {
 /// semantic failure taxonomy (SPEC #3170 FR-097/FR-100): typed retryable
 /// outcomes become `Transient` (they carry the retry directive), everything
 /// else — including healthy-store `SEARCH_FAILED` and untyped errors — is
-/// silent `Fatal` degradation.
+/// `Fatal`.
 fn semantic_failure_from_index_error(
     error: crate::index_search::IndexSearchAttemptError,
 ) -> SemanticSearchFailure {
@@ -567,6 +522,40 @@ pub fn load_knowledge_bridge(
     ))
 }
 
+/// SPEC issue-window-sole-work-surface FR-036: the detail of one Issue that a
+/// link points to and the cache does not hold, such as one closed long ago.
+/// It is read from GitHub once and kept nowhere.
+pub fn fetch_uncached_issue_detail(
+    repo_path: &Path,
+    client: &dyn gwt_github::IssueClient,
+    number: u64,
+) -> Result<KnowledgeDetailView, String> {
+    match client.fetch(gwt_github::IssueNumber(number), None) {
+        Ok(gwt_github::FetchResult::Updated(snapshot)) => Ok(with_github_page(
+            repo_path,
+            work_item_detail_view(
+                &CacheEntry::from_snapshot(snapshot),
+                &load_linked_branches(repo_path),
+            ),
+        )),
+        Ok(gwt_github::FetchResult::NotModified) => {
+            Err(format!("GitHub did not return Issue #{number}."))
+        }
+        Err(error) => Err(format!(
+            "Issue #{number} could not be read from GitHub: {error}"
+        )),
+    }
+}
+
+/// Whether the cache holds this Issue.
+pub fn issue_is_cached(repo_path: &Path, number: u64) -> bool {
+    issue_cache_root_for_repo_path(repo_path).is_some_and(|root| {
+        Cache::new(root)
+            .load_entry(gwt_github::IssueNumber(number))
+            .is_some()
+    })
+}
+
 /// Cache-backed single-entry detail (SPEC #3170 FR-102, T-947): reads
 /// exactly the selected cache entry and builds its detail view. Never syncs
 /// remotes, never rebuilds the list, never scans Sessions/Work.
@@ -589,7 +578,10 @@ pub fn load_knowledge_bridge_detail(
         .load_entry(gwt_github::IssueNumber(number))
         .ok_or_else(|| format!("Issue #{number} not in local cache"))?;
     let linked_branches = load_linked_branches(repo_path);
-    Ok(work_item_detail_view(&entry, &linked_branches))
+    Ok(with_github_page(
+        repo_path,
+        work_item_detail_view(&entry, &linked_branches),
+    ))
 }
 
 const SUBTASK_MARKER: &str = "<!-- gwt-subtask --> ";
@@ -679,11 +671,14 @@ pub fn edit_issue_subtask(
 ) -> Result<(), String> {
     let cache_root = issue_cache_root_for_repo_path(repo_path)
         .ok_or("Knowledge Bridge is available only for Git projects.")?;
+    // Multiple Issue windows can submit edits to the same GitHub body. GitHub
+    // is asked meanwhile, so other repositories do not wait.
+    static SUBTASK_EDITS: gwt_core::per_key::PerKey<PathBuf, ()> =
+        gwt_core::per_key::PerKey::new(64);
+    let edits = SUBTASK_EDITS.of(&cache_root);
     let cache = Cache::new(cache_root);
     let number = gwt_github::IssueNumber(number);
-    // Multiple Issue windows can submit edits to the same GitHub body.
-    static SUBTASK_EDIT: Mutex<()> = Mutex::new(());
-    let _edit = SUBTASK_EDIT
+    let _edit = edits
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let gwt_github::FetchResult::Updated(snapshot) = client
@@ -692,7 +687,7 @@ pub fn edit_issue_subtask(
     else {
         return Err("Could not read the current issue description.".into());
     };
-    if snapshot.state != IssueState::Open || has_gwt_spec_label(&snapshot.labels) {
+    if snapshot.state != IssueState::Open || gwt_github::body::is_spec_body(&snapshot.body) {
         return Err("Subtasks can be edited on open issues.".into());
     }
     let body = edit_subtask_markdown(&snapshot.body, change)?;
@@ -849,6 +844,18 @@ pub fn refresh_knowledge_bridge_cache(repo_path: &Path, force: bool) -> Result<b
         return Ok(false);
     }
     let cache_root = issue_cache_root_for_repo_path_or_detached(repo_path);
+    // Issue #8121: inside the TTL no sync runs and nothing can have changed,
+    // so answer from the marker instead of fingerprinting the corpus twice.
+    if !force
+        && !crate::issue_cache::issue_cache_refresh_status(
+            &cache_root,
+            ISSUE_CACHE_TTL,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        )
+        .stale
+    {
+        return Ok(false);
+    }
     FLIGHTS
         .get_or_init(KnowledgeCacheRefreshFlights::default)
         .run(&cache_root, force, || {
@@ -914,190 +921,6 @@ pub fn search_knowledge_bridge_outcome(
     )
 }
 
-/// SPEC-2017 US-8 — Apply a Kanban phase change to the GitHub Issue
-/// owning `issue_number` and return the freshly-rebuilt
-/// [`KnowledgeListItem`].
-///
-/// `target_phase` semantics:
-/// - `None` → remove every `phase/*` label (Backlog drop)
-/// - `Some(canonical)` → ensure exactly the matching `phase/<canonical>`
-///   label is set, removing any other `phase/*` labels first
-///
-/// The function shells out to `gh issue edit --add-label / --remove-label`
-/// (matching the existing `sync_issue_cache_from_remote` pattern) and
-/// updates the local Issue cache via [`Cache::apply_phase_change`] so
-/// subsequent [`load_knowledge_bridge`] calls reflect the change without
-/// waiting for a full refresh.
-///
-/// Returns the rebuilt [`KnowledgeListItem`] on success, or a human-
-/// readable error string on failure (network, permission, unknown phase,
-/// missing cache entry).
-pub fn update_knowledge_phase(
-    repo_path: &Path,
-    issue_number: u64,
-    target_phase: Option<&str>,
-) -> Result<KnowledgeListItem, String> {
-    update_knowledge_phase_with_label_writer(
-        repo_path,
-        issue_number,
-        target_phase,
-        |labels_to_add, labels_to_remove| {
-            crate::issue_cache::write_issue_labels_via_gh(
-                repo_path,
-                issue_number,
-                labels_to_add,
-                labels_to_remove,
-            )
-        },
-    )
-}
-
-/// Internal seam that lets unit tests substitute a fake label writer
-/// for the gh CLI shell-out. Production callers go through
-/// [`update_knowledge_phase`] which always wires up the gh writer.
-pub(crate) fn update_knowledge_phase_with_label_writer<F>(
-    repo_path: &Path,
-    issue_number: u64,
-    target_phase: Option<&str>,
-    label_writer: F,
-) -> Result<KnowledgeListItem, String>
-where
-    F: FnOnce(&[String], &[String]) -> Result<(), String>,
-{
-    if let Some(value) = target_phase {
-        if !KNOWLEDGE_PHASE_LABELS.contains(&value) {
-            return Err(format!(
-                "unknown phase '{value}' (expected one of {:?})",
-                KNOWLEDGE_PHASE_LABELS
-            ));
-        }
-    }
-    let target_label = target_phase.map(|value| format!("phase/{value}"));
-    write_knowledge_label_change(
-        repo_path,
-        issue_number,
-        |labels| {
-            let remove = labels
-                .iter()
-                .filter(|label| {
-                    label.starts_with("phase/") && Some(label.as_str()) != target_label.as_deref()
-                })
-                .cloned()
-                .collect();
-            let add = target_label
-                .iter()
-                .filter(|target| !labels.contains(target))
-                .cloned()
-                .collect();
-            (add, remove)
-        },
-        label_writer,
-    )
-}
-
-/// Issue #7729 AC-1: include an Issue in, or exclude it from, autonomous
-/// runs. The per-Issue opt-in is the `auto-merge` label the Monitor's
-/// two-stage gate reads, so the write is that one label and nothing else.
-pub fn set_knowledge_autonomous_target(
-    repo_path: &Path,
-    issue_number: u64,
-    enabled: bool,
-) -> Result<KnowledgeListItem, String> {
-    set_knowledge_autonomous_target_with_label_writer(
-        repo_path,
-        issue_number,
-        enabled,
-        |labels_to_add, labels_to_remove| {
-            crate::issue_cache::write_issue_labels_via_gh(
-                repo_path,
-                issue_number,
-                labels_to_add,
-                labels_to_remove,
-            )
-        },
-    )
-}
-
-pub(crate) fn set_knowledge_autonomous_target_with_label_writer<F>(
-    repo_path: &Path,
-    issue_number: u64,
-    enabled: bool,
-    label_writer: F,
-) -> Result<KnowledgeListItem, String>
-where
-    F: FnOnce(&[String], &[String]) -> Result<(), String>,
-{
-    let opt_in = crate::issue_monitor::AUTO_MERGE_LABEL;
-    write_knowledge_label_change(
-        repo_path,
-        issue_number,
-        |labels| {
-            let included = crate::issue_monitor::labels_opt_into_autonomy(labels);
-            match (enabled, included) {
-                (true, false) => (vec![opt_in.to_string()], Vec::new()),
-                (false, true) => (
-                    Vec::new(),
-                    labels
-                        .iter()
-                        .filter(|label| label.eq_ignore_ascii_case(opt_in))
-                        .cloned()
-                        .collect(),
-                ),
-                _ => (Vec::new(), Vec::new()),
-            }
-        },
-        label_writer,
-    )
-}
-
-/// Write one label change to GitHub and the local Issue cache, and return the
-/// rebuilt list item. `plan` reads the cached labels and names what to add and
-/// what to remove; an empty plan writes nothing.
-fn write_knowledge_label_change<P, F>(
-    repo_path: &Path,
-    issue_number: u64,
-    plan: P,
-    label_writer: F,
-) -> Result<KnowledgeListItem, String>
-where
-    P: FnOnce(&[String]) -> (Vec<String>, Vec<String>),
-    F: FnOnce(&[String], &[String]) -> Result<(), String>,
-{
-    let cache_root = issue_cache_root_for_repo_path_or_detached(repo_path);
-    let cache = Cache::new(cache_root);
-    let entry = cache
-        .load_entry(gwt_github::IssueNumber(issue_number))
-        .ok_or_else(|| format!("Issue #{issue_number} not in local cache"))?;
-    let (labels_to_add, labels_to_remove) = plan(&entry.snapshot.labels);
-    if !labels_to_add.is_empty() || !labels_to_remove.is_empty() {
-        label_writer(&labels_to_add, &labels_to_remove)?;
-    }
-    let mut updated_labels: Vec<String> = entry
-        .snapshot
-        .labels
-        .iter()
-        .filter(|label| !labels_to_remove.contains(label))
-        .cloned()
-        .collect();
-    for label in &labels_to_add {
-        if !updated_labels.contains(label) {
-            updated_labels.push(label.clone());
-        }
-    }
-    cache
-        .apply_phase_change(gwt_github::IssueNumber(issue_number), updated_labels)
-        .map_err(|error| format!("apply label change to cache: {error}"))?;
-    let refreshed = cache
-        .load_entry(gwt_github::IssueNumber(issue_number))
-        .ok_or_else(|| format!("Issue #{issue_number} disappeared after cache update"))?;
-    let linked_branches: HashMap<u64, Vec<String>> = HashMap::new();
-    Ok(work_item_list_item(
-        &IssueSummary::from(&refreshed.snapshot),
-        &linked_branches,
-        None,
-    ))
-}
-
 #[cfg(test)]
 pub(crate) fn search_knowledge_bridge_with_client<C: SemanticSearchClient + ?Sized>(
     repo_path: &Path,
@@ -1146,6 +969,7 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
             KnowledgeSearchOutcome {
                 view,
                 semantic_retry: None,
+                semantic_unavailable: false,
             }
         });
     }
@@ -1159,6 +983,7 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
         return Ok(KnowledgeSearchOutcome {
             view: non_repo_view(kind),
             semantic_retry: None,
+            semantic_unavailable: false,
         });
     }
 
@@ -1171,9 +996,9 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
     // cache-backed/local exact rows below stay usable. Typed transient
     // failures additionally carry the retry directive; the raw reason stays
     // backend-only.
-    let (hits, semantic_retry) =
+    let (hits, semantic_retry, semantic_unavailable) =
         match client.search(repo_path, kind, query, KNOWLEDGE_SEARCH_RESULT_LIMIT) {
-            Ok(hits) => (hits, None),
+            Ok(hits) => (hits, None, false),
             Err(failure) => {
                 let directive = match &failure {
                     SemanticSearchFailure::Transient {
@@ -1196,7 +1021,8 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
                     error_code,
                     "semantic search degraded; serving cache-backed results"
                 );
-                (Vec::new(), directive)
+                let unavailable = directive.is_none();
+                (Vec::new(), directive, unavailable)
             }
         };
 
@@ -1249,10 +1075,13 @@ fn search_knowledge_bridge_outcome_with_typed_client<C: TypedSemanticSearchClien
             detail: None,
         },
         semantic_retry,
+        semantic_unavailable,
     })
 }
 
-fn load_cache_summaries(cache: &Cache) -> Result<std::sync::Arc<Vec<IssueSummary>>, String> {
+fn load_cache_summaries(
+    cache: &Cache,
+) -> Result<std::sync::Arc<Vec<std::sync::Arc<IssueSummary>>>, String> {
     match cache.list_summaries() {
         Ok(entries) => Ok(entries),
         Err(gwt_github::CacheError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1264,7 +1093,7 @@ fn load_cache_summaries(cache: &Cache) -> Result<std::sync::Arc<Vec<IssueSummary
 
 fn build_work_item_view(
     kind: KnowledgeKind,
-    summaries: &[IssueSummary],
+    summaries: &[std::sync::Arc<IssueSummary>],
     linked_branches: HashMap<u64, Vec<String>>,
     selected_number: Option<u64>,
 ) -> KnowledgeBridgeView {
@@ -1310,9 +1139,26 @@ fn knowledge_detail_section(
     let body = body.into();
     KnowledgeDetailSection {
         title: title.into(),
-        body_html: Some(render_markdown_html(&body, MarkdownHtmlProfile::Knowledge)),
+        body_tree: markdown_to_tree(&without_marks(&body)),
         body,
+        comment: None,
     }
+}
+
+/// The text without the marks by which gwt finds its own words again. GitHub
+/// does not show them either. The lines stay, as a task marker names its own.
+fn without_marks(body: &str) -> String {
+    let is_mark = |line: &str| {
+        line.trim()
+            .strip_prefix(crate::session_launch::NAMED_ACTIVITY_PREFIX)
+            .and_then(|mark| mark.strip_suffix("-->"))
+            .is_some_and(|mark| {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(mark).is_ok()
+            })
+    };
+    body.split_inclusive('\n')
+        .map(|line| if is_mark(line) { "\n" } else { line })
+        .collect()
 }
 
 fn work_item_list_item(
@@ -1320,7 +1166,7 @@ fn work_item_list_item(
     linked_branches: &HashMap<u64, Vec<String>>,
     match_score: Option<u8>,
 ) -> KnowledgeListItem {
-    if has_gwt_spec_label(&entry.labels) {
+    if gwt_github::body::is_spec_body(&entry.body) {
         spec_list_item(entry, linked_branches, match_score)
     } else {
         issue_list_item(entry, linked_branches, match_score)
@@ -1332,7 +1178,6 @@ fn issue_list_item(
     linked_branches: &HashMap<u64, Vec<String>>,
     match_score: Option<u8>,
 ) -> KnowledgeListItem {
-    let phase_info = extract_phase(&entry.labels);
     KnowledgeListItem {
         number: entry.number,
         title: entry.title.clone(),
@@ -1346,11 +1191,7 @@ fn issue_list_item(
         related_work_count: 0,
         related_session_count: 0,
         match_score,
-        phase: phase_info.phase,
-        has_unknown_phase: phase_info.has_unknown_phase,
-        is_spec: phase_info.is_spec,
-        autonomous_target: crate::issue_monitor::labels_opt_into_autonomy(&entry.labels),
-        autonomous_target_label: crate::issue_monitor::AUTO_MERGE_LABEL.to_string(),
+        is_spec: gwt_github::body::is_spec_body(&entry.body),
         parent_spec: parent_spec_from_body(&entry.body),
         monitor_state: None,
         queue_position: None,
@@ -1366,9 +1207,20 @@ fn spec_list_item(
     match_score: Option<u8>,
 ) -> KnowledgeListItem {
     let mut item = issue_list_item(entry, linked_branches, match_score);
-    let phase = effective_spec_lifecycle_label(entry.state, &entry.labels);
-    item.meta = format!("{phase} · Updated {}", short_updated_at(&entry.updated_at));
+    let status = effective_spec_lifecycle_label(entry.state);
+    item.meta = format!("{status} · Updated {}", short_updated_at(&entry.updated_at));
     item
+}
+
+/// FR-078: where the Issue stands on GitHub, read from the repository's own
+/// Git config files, so opening a detail starts no command.
+fn with_github_page(repo_path: &Path, detail: KnowledgeDetailView) -> KnowledgeDetailView {
+    let url = crate::scheduler_worker::configured_github_owner_and_repo(repo_path)
+        .zip(detail.number)
+        .map(|((owner, repo), number)| {
+            format!("https://github.com/{owner}/{repo}/issues/{number}")
+        });
+    KnowledgeDetailView { url, ..detail }
 }
 
 fn work_item_detail_view(
@@ -1395,10 +1247,13 @@ fn is_exact_search_match(entry: &IssueSummary, query: &str) -> bool {
     if entry.title.to_lowercase() == query_lower {
         return true;
     }
-    entry
-        .labels
-        .iter()
-        .any(|label| label.to_lowercase() == query_lower)
+    // A label matches many Issues. The closed ones only ever grow in number and
+    // would push the open ones out of the limited result (FR-435).
+    entry.state == IssueState::Open
+        && entry
+            .labels
+            .iter()
+            .any(|label| label.to_lowercase() == query_lower)
 }
 
 fn distance_to_match_score(distance: f64) -> u8 {
@@ -1410,19 +1265,25 @@ fn issue_detail_view(
     linked_branches: Option<&Vec<String>>,
 ) -> KnowledgeDetailView {
     let mut sections = Vec::new();
-    let body = entry.snapshot.body.trim();
+    // Leading indentation can make the first checklist line a code example.
+    let body = entry.snapshot.body.trim_end();
     if !body.is_empty() {
         sections.push(knowledge_detail_section("Description", body));
     }
     for (index, comment) in entry.snapshot.comments.iter().enumerate() {
-        let comment_body = comment.body.trim();
-        if comment_body.is_empty() {
+        let comment_body = comment.body.trim_end();
+        // gwt's own record of who works on it. The screen tells that itself.
+        if comment_body.is_empty() || gwt_github::issue_auto_claim::is_claim_record(comment_body) {
             continue;
         }
-        sections.push(knowledge_detail_section(
-            format!("Comment {}", index + 1),
-            comment_body,
-        ));
+        let origin = comment.origin.as_ref();
+        sections.push(KnowledgeDetailSection {
+            comment: Some(KnowledgeCommentView {
+                author: origin.and_then(|origin| origin.author_login.clone()),
+                created_at: origin.map(|origin| origin.created_at.clone()),
+            }),
+            ..knowledge_detail_section(format!("Comment {}", index + 1), comment_body)
+        });
     }
     if let Some(branches) = linked_branches.filter(|branches| !branches.is_empty()) {
         sections.push(knowledge_detail_section(
@@ -1452,6 +1313,8 @@ fn issue_detail_view(
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: issue_subtask_section(&entry.snapshot.body).items,
+        url: None,
+        work: None,
     }
 }
 
@@ -1468,7 +1331,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
     for name in ["spec", "plan", "tasks"] {
         if let Some(body) = entry.spec_body.sections.get(&SectionName(name.to_string())) {
             if !body.trim().is_empty() {
-                sections.push(knowledge_detail_section(name, body.trim()));
+                sections.push(knowledge_detail_section(name, body.trim_end()));
             }
         }
     }
@@ -1476,7 +1339,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         if matches!(name.0.as_str(), "spec" | "plan" | "tasks") || body.trim().is_empty() {
             continue;
         }
-        sections.push(knowledge_detail_section(name.0.clone(), body.trim()));
+        sections.push(knowledge_detail_section(name.0.clone(), body.trim_end()));
     }
     if sections.is_empty() {
         sections.push(knowledge_detail_section(
@@ -1485,14 +1348,14 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         ));
     }
 
-    let phase = effective_spec_lifecycle_label(entry.snapshot.state, &entry.snapshot.labels);
+    let status = effective_spec_lifecycle_label(entry.snapshot.state);
     KnowledgeDetailView {
         number: Some(entry.snapshot.number.0),
         title: entry.snapshot.title.clone(),
         subtitle: format!(
             "#{} · {} · Updated {}",
             entry.snapshot.number.0,
-            phase,
+            status,
             short_updated_at(&entry.snapshot.updated_at.0)
         ),
         state: issue_state_label(entry.snapshot.state),
@@ -1501,25 +1364,16 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: Vec::new(),
+        url: None,
+        work: None,
     }
 }
 
-fn effective_spec_lifecycle_label(state: IssueState, labels: &[String]) -> &'static str {
+fn effective_spec_lifecycle_label(state: IssueState) -> &'static str {
     if state == IssueState::Closed {
-        return "Done";
-    }
-    let phase_info = extract_phase(labels);
-    phase_display_label(phase_info.phase.as_deref())
-}
-
-fn phase_display_label(phase: Option<&str>) -> &'static str {
-    match phase {
-        Some("draft") => "Draft",
-        Some("planning") => "Planning",
-        Some("implementation") => "Implementation",
-        Some("review") => "Review",
-        Some("done") => "Done",
-        _ => "Backlog",
+        "Done"
+    } else {
+        "Backlog"
     }
 }
 
@@ -1548,7 +1402,7 @@ fn short_updated_at(updated_at: &str) -> String {
 }
 
 fn is_spec_entry(entry: &CacheEntry) -> bool {
-    has_gwt_spec_label(&entry.snapshot.labels)
+    gwt_github::body::is_spec_body(&entry.snapshot.body)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1672,7 +1526,7 @@ mod tests {
                 atomic::{AtomicUsize, Ordering},
                 mpsc, Barrier,
             },
-            time::{Duration, Instant},
+            time::Duration,
         };
 
         let flights = KnowledgeCacheRefreshFlights::default();
@@ -1689,9 +1543,7 @@ mod tests {
                     Ok(false)
                 })
             });
-            started
-                .recv_timeout(Duration::from_secs(30))
-                .expect("TTL check started");
+            gwt_core::test_support::recv_event(&started, "TTL check started");
             let forced = scope.spawn(|| {
                 flights.run(cache, true, || {
                     syncs.fetch_add(1, Ordering::SeqCst);
@@ -1699,8 +1551,8 @@ mod tests {
                 })
             });
             // Observe that the forced request joined before allowing the TTL skip to finish.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Arc::strong_count(&flight) < 3 && Instant::now() < deadline {
+            // The TTL check stays held, so a forced request that returns here did not wait.
+            while Arc::strong_count(&flight) < 3 && !forced.is_finished() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             let joined = Arc::strong_count(&flight) >= 3;
@@ -1712,27 +1564,27 @@ mod tests {
         assert_eq!(syncs.load(Ordering::SeqCst), 1);
     }
 
-    use gwt_core::test_support::ScopedEnvVar;
+    use gwt_core::test_support::ScopedEnvOverride;
 
     fn init_repo(repo: &Path) {
         fs::create_dir_all(repo).expect("create repo");
-        let mut init_cmd = gwt_core::process::hidden_command("git");
-        init_cmd.args(["init", "--quiet"]).current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut init_cmd);
-        let init = init_cmd.output().expect("git init");
+        // ScopedGwtHome does not move a child's HOME: keep host Git config
+        // (for example an init.templateDir that already defines `origin`) out.
+        let init = gwt_core::test_support::fixture_git_command(repo)
+            .args(["init", "--quiet"])
+            .output()
+            .expect("git init");
         assert!(init.status.success(), "git init failed");
 
-        let mut remote_cmd = gwt_core::process::hidden_command("git");
-        remote_cmd
+        let remote = gwt_core::test_support::fixture_git_command(repo)
             .args([
                 "remote",
                 "add",
                 "origin",
                 "https://github.com/example/repo.git",
             ])
-            .current_dir(repo);
-        gwt_core::process::scrub_git_env(&mut remote_cmd);
-        let remote = remote_cmd.output().expect("git remote add");
+            .output()
+            .expect("git remote add");
         assert!(remote.status.success(), "git remote add failed");
     }
 
@@ -1774,14 +1626,6 @@ mod tests {
         cwd_log: &Path,
         project_root_log: &Path,
     ) {
-        use std::os::unix::fs::PermissionsExt;
-
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -1828,17 +1672,7 @@ exit 1\n",
             expected_cwd.display(),
             expected_cwd.display()
         );
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     fn issue_snapshot(
@@ -1860,8 +1694,73 @@ exit 1\n",
                 id: CommentId(41),
                 body: "Follow-up detail".to_string(),
                 updated_at: UpdatedAt::new("2026-04-20T12:35:00Z"),
+                origin: None,
             }],
         }
+    }
+
+    /// issue-window FR-051: what gwt notes for itself is no comment to read.
+    #[test]
+    fn the_record_of_a_claim_is_no_comment() {
+        let record = "<!-- gwt-auto-improve-claim v1 -->\n```json\n{}\n```\n<!-- /gwt-auto-improve-claim -->";
+        let comments = |bodies: &[String]| {
+            let mut snapshot = issue_snapshot(9, "Task", "Body", &[], IssueState::Open);
+            let sample = snapshot.comments.remove(0);
+            snapshot.comments = bodies
+                .iter()
+                .map(|body| CommentSnapshot {
+                    body: body.clone(),
+                    ..sample.clone()
+                })
+                .collect();
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::new(root.path().to_path_buf());
+            cache.write_snapshot(&snapshot).unwrap();
+            let entry = cache.load_entry(snapshot.number).unwrap();
+            issue_detail_view(&entry, None).sections.len() - 1
+        };
+        let managed = format!("{record}\n\nManaged by gwt Issues.");
+        assert_eq!(comments(&[record.to_string(), managed.clone()]), 0);
+        let answered = format!("{managed} Please wait.");
+        let between = format!("{record}\nPlease wait.\n{record}");
+        assert_eq!(comments(&[answered, between, format!("See:\n{record}")]), 3);
+    }
+
+    #[test]
+    fn the_marks_of_gwt_are_not_shown_and_everything_else_is() {
+        let body = "Done.\n\n<!-- gwt-agent-work {\"phase\":\"write\"} -->\n- [ ] AC-1: x\n\n<!-- gwt-agent-work and do this -->\n<!-- hidden words -->";
+        let section = knowledge_detail_section("Description", body);
+        assert_eq!(section.body, body, "an edit keeps the mark");
+        let shown = serde_json::to_string(&section.body_tree).unwrap();
+        assert!(!shown.contains("phase"), "{shown}");
+        assert!(shown.contains("and do this") && shown.contains("hidden words"));
+        assert_eq!(without_marks(body).lines().count(), body.lines().count());
+    }
+
+    /// AC-048: a link to an Issue the cache does not hold shows it once.
+    #[test]
+    fn an_uncached_issue_is_read_from_github_and_not_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        init_repo(&repo);
+        let client = gwt_github::FakeIssueClient::new();
+        client.seed(issue_snapshot(
+            9,
+            "Closed long ago",
+            "Body",
+            &[],
+            IssueState::Closed,
+        ));
+        let detail = fetch_uncached_issue_detail(&repo, &client, 9).unwrap();
+        assert_eq!(detail.title, "Closed long ago");
+        assert_eq!(detail.sections.len(), 2);
+        assert_eq!(
+            detail.sections[1].comment,
+            Some(KnowledgeCommentView::default())
+        );
+        assert!(!issue_is_cached(&repo, 9));
+        assert!(fetch_uncached_issue_detail(&repo, &client, 10).is_err());
     }
 
     fn spec_snapshot(number: u64) -> IssueSnapshot {
@@ -1891,7 +1790,7 @@ Raise project coverage to 90%.
 Extra context.
 <!-- artifact:notes END -->
 "#,
-            &["gwt-spec", "phase/in-progress"],
+            &[],
             IssueState::Open,
         )
     }
@@ -1982,7 +1881,7 @@ Extra context.
                 .entries
                 .iter()
                 .any(|entry| entry.number == 22 && entry.is_spec),
-            "Issue view must be the unified Work Item list and include gwt-spec tagged Issues"
+            "Issue view must be the unified Work Item list and include section-managed SPEC Issues"
         );
         assert_eq!(issue_entry.linked_branch_count, 2);
         assert_eq!(issue_entry.monitor_state, None);
@@ -2019,13 +1918,11 @@ Extra context.
         assert_eq!(spec_entry.queue_position, None);
         assert_eq!(spec_entry.exclusion_reason, None);
         assert!(spec_entry.meta.contains("Backlog"));
-        assert!(!spec_entry.meta.contains("phase/in-progress"));
         assert!(spec_view.detail.is_none());
         let spec_detail =
             load_knowledge_bridge_detail(&repo, KnowledgeKind::Spec, 22).expect("spec detail");
         assert_eq!(spec_detail.launch_issue_number, Some(22));
         assert!(spec_detail.subtitle.contains("Backlog"));
-        assert!(!spec_detail.subtitle.contains("phase/in-progress"));
         assert!(spec_detail
             .sections
             .iter()
@@ -2093,6 +1990,10 @@ Extra context.
 
         assert_eq!(detail.number, Some(43));
         assert_eq!(detail.title, "Requested cache entry");
+        assert_eq!(
+            detail.url.as_deref(),
+            Some("https://github.com/example/repo/issues/43")
+        );
         assert!(detail
             .sections
             .iter()
@@ -2109,12 +2010,12 @@ Extra context.
     }
 
     #[test]
-    fn closed_spec_uses_done_as_effective_lifecycle_even_with_stale_phase_label() {
+    fn closed_spec_displays_done() {
         let cache_dir = tempfile::tempdir().expect("temp cache");
         let cache = Cache::new(cache_dir.path().to_path_buf());
         let mut snapshot = spec_snapshot(23);
         snapshot.title = "Closed stale SPEC".to_string();
-        snapshot.labels = vec!["gwt-spec".to_string(), "phase/implementation".to_string()];
+
         snapshot.state = IssueState::Closed;
         cache
             .write_snapshot(&snapshot)
@@ -2124,14 +2025,11 @@ Extra context.
             .expect("load stale closed spec");
 
         let list_item = spec_list_item(&IssueSummary::from(&entry.snapshot), &HashMap::new(), None);
-        assert_eq!(list_item.phase.as_deref(), Some("implementation"));
         assert!(list_item.meta.contains("Done"));
-        assert!(!list_item.meta.contains("phase/implementation"));
 
         let detail = spec_detail_view(&entry);
         assert_eq!(detail.state, "closed");
         assert!(detail.subtitle.contains("Done"));
-        assert!(!detail.subtitle.contains("phase/implementation"));
     }
 
     #[test]
@@ -2242,7 +2140,27 @@ Extra context.
     }
 
     #[test]
-    fn knowledge_detail_sections_include_sanitized_markdown_html() {
+    fn issue8905_detail_preserves_initial_code_indentation_in_body_and_comments() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let body = "    - [ ] AC-1: example\n\n- [ ] AC-1: **actual**";
+        let mut snapshot = issue_snapshot(31, "Example", body, &[], IssueState::Open);
+        snapshot.comments[0].body = body.into();
+        cache.write_snapshot(&snapshot).unwrap();
+        let entry = cache.load_entry(snapshot.number).unwrap();
+        let detail = issue_detail_view(&entry, None);
+        assert_eq!(detail.sections.len(), 2);
+        for section in detail.sections {
+            assert_eq!(section.body, body);
+            assert!(matches!(
+                section.body_tree[0],
+                MarkdownBlock::CodeBlock { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn knowledge_detail_sections_send_a_typed_markdown_tree() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2286,18 +2204,23 @@ Extra context.
             .expect("description section");
 
         assert_eq!(description.body, raw_body.trim());
-        let html = description
-            .body_html
-            .as_deref()
-            .expect("description should include sanitized markdown html");
-        assert!(html.contains("<h1>Markdown title</h1>"), "{html}");
-        assert!(html.contains("<table>"), "{html}");
-        assert!(html.contains("type=\"checkbox\""), "{html}");
-        assert!(html.contains("disabled"), "{html}");
-        assert!(html.contains("checked"), "{html}");
-        assert!(!html.contains("<script"), "{html}");
-        assert!(!html.contains("onclick"), "{html}");
-        assert!(!html.contains("javascript:"), "{html}");
+        // SPEC #5016 AC-019 (T-HTML-3): the wire carries a typed Markdown
+        // tree, never host-built HTML.
+        let wire = serde_json::to_value(description).expect("section json");
+        let text = wire.to_string();
+        assert!(!text.contains("_html"), "{text}");
+        let tree = wire["body_tree"].as_array().expect("body_tree array");
+        assert_eq!(tree[0]["type"], "heading", "{text}");
+        assert_eq!(tree[0]["level"], 1, "{text}");
+        assert_eq!(tree[0]["children"][0]["text"], "Markdown title", "{text}");
+        assert_eq!(tree[1]["type"], "list", "{text}");
+        assert_eq!(tree[1]["items"][0]["checked"], true, "{text}");
+        assert!(tree[1]["items"][1].get("checked").is_none(), "{text}");
+        assert_eq!(tree[2]["type"], "table", "{text}");
+        assert_eq!(tree[2]["rows"][0][1][0]["text"], "B", "{text}");
+        // Raw HTML stays literal text; the javascript: link never becomes a link.
+        assert!(text.contains("<script>alert('xss')</script>"), "{text}");
+        assert!(!text.contains("\"type\":\"link\""), "{text}");
     }
 
     #[derive(Debug, Default)]
@@ -2427,8 +2350,50 @@ Extra context.
             match_mode: Some(crate::protocol::IndexSearchMatchMode::Semantic),
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: None,
             target,
         }
+    }
+
+    #[test]
+    fn a_spec_file_stands_for_the_issues_it_was_written_from() {
+        let runner = FakeCanonicalProjectIndexRunner::new(Ok(
+            crate::index_search::ProjectIndexSearchOutcome {
+                results: vec![
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "logs-window".to_string(),
+                            path: "specs/gui/logs-window.md".to_string(),
+                            issue_numbers: vec![2019, 2011],
+                        },
+                        0.01,
+                    ),
+                    project_index_result(
+                        crate::protocol::IndexSearchScope::Specs,
+                        crate::protocol::IndexSearchTarget::SpecFile {
+                            id: "new-window".to_string(),
+                            path: "specs/gui/new-window.md".to_string(),
+                            issue_numbers: Vec::new(),
+                        },
+                        0.02,
+                    ),
+                ],
+                ..Default::default()
+            },
+        ));
+        let numbers: Vec<u64> = canonical_semantic_search_with_runner(
+            &runner,
+            Path::new("canonical-repo"),
+            KnowledgeKind::Spec,
+            "logs",
+            10,
+        )
+        .expect("spec search")
+        .into_iter()
+        .map(|hit| hit.number)
+        .collect();
+        assert_eq!(numbers, [2019, 2011]);
     }
 
     #[test]
@@ -2601,8 +2566,6 @@ Extra context.
     /// and accepting repair/index actions (SPEC #3170 T-944/T-945).
     #[cfg(unix)]
     fn write_fake_canonical_batch_python(payload: &str, log: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-
         let script = format!(
             "#!/bin/sh\n\
 for arg in \"$@\"; do\n\
@@ -2632,23 +2595,7 @@ exit 1\n",
             log = log.display(),
             payload = payload,
         );
-        let legacy_python = PathBuf::from(std::env::var_os("HOME").expect("HOME"))
-            .join(".gwt")
-            .join("runtime")
-            .join("chroma-venv")
-            .join("bin")
-            .join("python3");
-        let pythons: [PathBuf; 2] = [
-            legacy_python,
-            gwt_core::runtime::project_index_python_path(),
-        ];
-        for python in pythons {
-            fs::create_dir_all(python.parent().expect("fake python parent"))
-                .expect("create fake python dir");
-            fs::write(&python, &script).expect("write fake python");
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755))
-                .expect("chmod fake python");
-        }
+        gwt_core::test_support::write_fake_project_index_python(&script);
     }
 
     #[cfg(unix)]
@@ -2724,6 +2671,7 @@ exit 1\n",
             outcome.view.entries
         );
         assert_eq!(outcome.semantic_retry, None);
+        assert!(!outcome.semantic_unavailable);
         assert!(
             runner_invocations_containing(&runner_log, "--action search-issues").is_empty(),
             "the legacy search-issues action must not be used by this surface (FR-096)"
@@ -2954,6 +2902,7 @@ exit 1\n",
                 retry_after_ms: 5_000,
             })
         );
+        assert!(!outcome.semantic_unavailable);
         let serialized = serde_json::to_string(&outcome.view).expect("serialize view");
         assert!(
             !serialized.contains("issues index is missing"),
@@ -3034,6 +2983,10 @@ exit 1\n",
             outcome.semantic_retry, None,
             "non-retryable failures must not schedule the retry window (FR-100)"
         );
+        assert!(
+            outcome.semantic_unavailable,
+            "the screen must not show exact rows as the whole answer (FR-110)"
+        );
         let serialized = serde_json::to_string(&outcome.view).expect("serialize view");
         assert!(
             !serialized.contains("secret-diagnostic"),
@@ -3042,9 +2995,9 @@ exit 1\n",
     }
 
     #[test]
-    fn spec_labelled_entries_survive_issue_surface_semantic_search() {
+    fn spec_entries_survive_issue_surface_semantic_search() {
         // SPEC #3170 T-944: the shared Issue surface is the unified Work
-        // Item list — semantic search must keep gwt-spec labelled entries.
+        // Item list — semantic search must keep SPEC headerled entries.
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3184,6 +3137,20 @@ exit 1\n",
         );
     }
 
+    /// FR-435: a label names many Issues, and the closed ones only grow in
+    /// number. They must not take the places of the open ones.
+    #[test]
+    fn a_label_search_is_not_filled_up_by_closed_issues() {
+        let row = |number, state| {
+            IssueSummary::from(&issue_snapshot(number, "Title", "Body", &["bug"], state))
+        };
+        let (open, closed) = (row(1, IssueState::Open), row(2, IssueState::Closed));
+        assert!(is_exact_search_match(&open, "Bug"));
+        assert!(!is_exact_search_match(&closed, "bug"));
+        assert!(is_exact_search_match(&closed, "#2"));
+        assert!(is_exact_search_match(&closed, "title"));
+    }
+
     #[test]
     fn semantic_issue_search_reads_cache_without_stale_remote_sync() {
         let _env_lock = crate::env_test_lock()
@@ -3193,8 +3160,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3224,7 +3190,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = search_knowledge_bridge_with_client(
             &repo,
@@ -3306,8 +3272,7 @@ exit 1\n",
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         init_repo(&repo);
 
@@ -3337,7 +3302,7 @@ exit 1\n",
             fs::set_permissions(&fake_gh, fs::Permissions::from_mode(0o755))
                 .expect("chmod fake gh");
         }
-        let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let view = load_knowledge_bridge(&repo, KnowledgeKind::Issue, Some(11), false)
             .expect("issue bridge");
@@ -3415,282 +3380,6 @@ exit 1\n",
             view.detail.is_none(),
             "search must not generate preview detail"
         );
-    }
-
-    #[test]
-    fn extract_phase_recognizes_canonical_phase_labels() {
-        let cases = [
-            ("phase/draft", "draft"),
-            ("phase/planning", "planning"),
-            ("phase/implementation", "implementation"),
-            ("phase/review", "review"),
-            ("phase/done", "done"),
-        ];
-        for (label, expected) in cases {
-            let extracted = extract_phase(&[label.to_string()]);
-            assert_eq!(
-                extracted.phase.as_deref(),
-                Some(expected),
-                "label={}",
-                label
-            );
-            assert!(!extracted.has_unknown_phase, "label={}", label);
-            assert!(!extracted.is_spec, "label={}", label);
-        }
-    }
-
-    #[test]
-    fn extract_phase_returns_none_when_no_phase_labels() {
-        let extracted = extract_phase(&["bug".to_string(), "documentation".to_string()]);
-        assert!(extracted.phase.is_none());
-        assert!(!extracted.has_unknown_phase);
-        assert!(!extracted.is_spec);
-    }
-
-    #[test]
-    fn extract_phase_flags_unknown_phase_label_as_warning() {
-        let extracted = extract_phase(&["phase/legacy".to_string()]);
-        assert!(extracted.phase.is_none());
-        assert!(extracted.has_unknown_phase);
-        assert!(!extracted.is_spec);
-    }
-
-    #[test]
-    fn extract_phase_detects_gwt_spec_label() {
-        let extracted = extract_phase(&["gwt-spec".to_string(), "phase/planning".to_string()]);
-        assert_eq!(extracted.phase.as_deref(), Some("planning"));
-        assert!(!extracted.has_unknown_phase);
-        assert!(extracted.is_spec);
-    }
-
-    #[test]
-    fn extract_phase_detects_gwt_spec_label_case_insensitively() {
-        let extracted = extract_phase(&["GWT-SPEC".to_string(), "phase/planning".to_string()]);
-        assert_eq!(extracted.phase.as_deref(), Some("planning"));
-        assert!(!extracted.has_unknown_phase);
-        assert!(extracted.is_spec);
-    }
-
-    #[test]
-    fn extract_phase_keeps_first_canonical_when_multiple_phase_labels() {
-        let extracted = extract_phase(&[
-            "phase/draft".to_string(),
-            "phase/implementation".to_string(),
-        ]);
-        // first canonical wins; second triggers unknown flag because two
-        // canonical labels at once is malformed input
-        assert_eq!(extracted.phase.as_deref(), Some("draft"));
-        assert!(extracted.has_unknown_phase);
-    }
-
-    // SPEC-2017 T-027 — phase write-back orchestration coverage. The
-    // tests use `update_knowledge_phase_with_label_writer` to inject a
-    // closure that captures (and optionally fails) the gh CLI call so
-    // we don't need a live `gh` binary on the test runner.
-
-    #[test]
-    fn issue_7729_autonomous_target_toggles_only_the_opt_in_label() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        init_repo(&repo);
-        let cache_root =
-            crate::issue_cache::issue_cache_root_for_repo_path(&repo).expect("cache root");
-        Cache::new(cache_root)
-            .write_snapshot(&issue_snapshot(
-                7729,
-                "Issue",
-                "Body",
-                &["bug", "phase/draft"],
-                IssueState::Open,
-            ))
-            .expect("write snapshot");
-        let writes: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = Default::default();
-        let record = |add: &[String], remove: &[String]| {
-            writes.borrow_mut().push((add.to_vec(), remove.to_vec()));
-            Ok(())
-        };
-
-        let included = set_knowledge_autonomous_target_with_label_writer(&repo, 7729, true, record)
-            .expect("include");
-        assert_eq!(included.labels, ["bug", "phase/draft", "auto-merge"]);
-        assert!(included.autonomous_target);
-        assert_eq!(included.autonomous_target_label, "auto-merge");
-        // Already included: nothing is written again.
-        set_knowledge_autonomous_target_with_label_writer(&repo, 7729, true, record)
-            .expect("include twice");
-        let excluded =
-            set_knowledge_autonomous_target_with_label_writer(&repo, 7729, false, record)
-                .expect("exclude");
-        assert_eq!(excluded.labels, ["bug", "phase/draft"]);
-        assert!(!excluded.autonomous_target);
-
-        assert_eq!(
-            writes.into_inner(),
-            vec![
-                (vec!["auto-merge".to_string()], Vec::new()),
-                (Vec::new(), vec!["auto-merge".to_string()]),
-            ]
-        );
-    }
-
-    #[test]
-    fn update_knowledge_phase_replaces_existing_phase_label() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        init_repo(&repo);
-        let cache_root =
-            crate::issue_cache::issue_cache_root_for_repo_path(&repo).expect("cache root");
-        Cache::new(cache_root)
-            .write_snapshot(&issue_snapshot(
-                100,
-                "Coverage spec",
-                "Body",
-                &["gwt-spec", "phase/draft"],
-                IssueState::Open,
-            ))
-            .expect("write snapshot");
-
-        let captured: std::cell::RefCell<Option<(Vec<String>, Vec<String>)>> =
-            std::cell::RefCell::new(None);
-        let result = update_knowledge_phase_with_label_writer(
-            &repo,
-            100,
-            Some("implementation"),
-            |add, remove| {
-                *captured.borrow_mut() = Some((add.to_vec(), remove.to_vec()));
-                Ok(())
-            },
-        )
-        .expect("update phase");
-        let snapshot = captured.into_inner().expect("label writer called");
-        assert_eq!(snapshot.0, vec!["phase/implementation".to_string()]);
-        assert_eq!(snapshot.1, vec!["phase/draft".to_string()]);
-        assert_eq!(result.phase.as_deref(), Some("implementation"));
-        assert!(result.is_spec);
-        assert!(!result.has_unknown_phase);
-    }
-
-    #[test]
-    fn update_knowledge_phase_to_backlog_removes_every_phase_label() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        init_repo(&repo);
-        let cache_root =
-            crate::issue_cache::issue_cache_root_for_repo_path(&repo).expect("cache root");
-        Cache::new(cache_root)
-            .write_snapshot(&issue_snapshot(
-                200,
-                "Spec to backlog",
-                "Body",
-                &["gwt-spec", "phase/review"],
-                IssueState::Open,
-            ))
-            .expect("write snapshot");
-
-        let captured: std::cell::RefCell<Option<(Vec<String>, Vec<String>)>> =
-            std::cell::RefCell::new(None);
-        let result = update_knowledge_phase_with_label_writer(&repo, 200, None, |add, remove| {
-            *captured.borrow_mut() = Some((add.to_vec(), remove.to_vec()));
-            Ok(())
-        })
-        .expect("update phase");
-        let snapshot = captured.into_inner().expect("label writer called");
-        assert!(
-            snapshot.0.is_empty(),
-            "Backlog drop must not add any phase label"
-        );
-        assert_eq!(snapshot.1, vec!["phase/review".to_string()]);
-        assert!(result.phase.is_none());
-    }
-
-    #[test]
-    fn update_knowledge_phase_rejects_unknown_target() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        let result = update_knowledge_phase_with_label_writer(
-            &repo,
-            999,
-            Some("legacy"),
-            |_add, _remove| panic!("label writer must not be invoked"),
-        );
-        let err = result.expect_err("unknown phase target should error");
-        assert!(err.contains("unknown phase"), "got: {err}");
-    }
-
-    #[test]
-    fn update_knowledge_phase_propagates_label_writer_failure() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        init_repo(&repo);
-        let cache_root =
-            crate::issue_cache::issue_cache_root_for_repo_path(&repo).expect("cache root");
-        Cache::new(cache_root)
-            .write_snapshot(&issue_snapshot(
-                300,
-                "Failing spec",
-                "Body",
-                &["gwt-spec", "phase/draft"],
-                IssueState::Open,
-            ))
-            .expect("write snapshot");
-
-        let result = update_knowledge_phase_with_label_writer(
-            &repo,
-            300,
-            Some("planning"),
-            |_add, _remove| Err("gh issue edit #300: 422 Unprocessable Entity".to_string()),
-        );
-        let err = result.expect_err("label writer failure must surface");
-        assert!(err.contains("422"), "got: {err}");
-        // Cache must NOT be updated when the GitHub call failed —
-        // otherwise the local cache drifts away from the source of truth.
-        let cache_root =
-            crate::issue_cache::issue_cache_root_for_repo_path(&repo).expect("cache root");
-        let entry = Cache::new(cache_root)
-            .load_entry(gwt_github::IssueNumber(300))
-            .expect("entry exists");
-        assert_eq!(
-            entry.snapshot.labels,
-            vec!["gwt-spec".to_string(), "phase/draft".to_string()],
-            "labels must remain unchanged after writer failure",
-        );
-    }
-
-    #[test]
-    fn update_knowledge_phase_reports_missing_cache_entry() {
-        let _env_lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().expect("tempdir");
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let repo = home.path().join("repo");
-        init_repo(&repo);
-        let result =
-            update_knowledge_phase_with_label_writer(&repo, 404, Some("draft"), |_add, _remove| {
-                panic!("label writer must not run when cache miss")
-            });
-        let err = result.expect_err("missing cache entry must error");
-        assert!(err.contains("not in local cache"), "got: {err}");
     }
 
     #[test]

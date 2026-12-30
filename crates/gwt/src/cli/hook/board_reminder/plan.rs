@@ -141,6 +141,7 @@ pub(super) fn plan_event(output: &HookOutput) -> IntentBoundaryEvent {
             unreachable!("tool advisories are not Board intent-boundary plans")
         }
         HookOutput::PreToolUsePermission { .. }
+        | HookOutput::HermesContext(_)
         | HookOutput::Silent
         | HookOutput::StopBlock { .. } => {
             panic!("board reminder plans must emit intent-boundary output")

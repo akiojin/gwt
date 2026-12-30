@@ -5,6 +5,8 @@
 // browser-check instance and writes raw samples to GWT_PERF_INVENTORY_OUT.
 // The second suite is the CI regression gate for the routes already inside
 // their budget (T-016 / AC-4). See docs/perf/issue-3820/README.md.
+import { inventory } from "../launch-options.cjs";
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -13,8 +15,7 @@ import { startExactRelaunchFixture } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 const SAMPLES = Number(process.env.GWT_PERF_INVENTORY_SAMPLES ?? "10");
-test.use({ launchOptions: { args: ["--window-position=-32000,-32000", "--disable-backgrounding-occluded-windows",
-  "--disable-renderer-backgrounding", "--disable-background-timer-throttling"] } });
+test.use({ launchOptions: inventory });
 
 test.describe("SPEC #3820 route inventory", () => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
@@ -204,6 +205,9 @@ test.describe("SPEC #3820 route budget gate", () => {
       for (let index = 0; index < GATE_SAMPLES; index += 1) {
         await page.goto(liveGwtProjectUrl(fixture.url, index % 2 === 0 ? other.key : projectKey), { referer: page.url() });
         await page.waitForLoadState("load");
+        // The sample is taken when the page reports its first frame. Leaving
+        // earlier on a loaded host loses it.
+        await page.waitForFunction(() => (window as any).__gwtFirstFrameReported === true, undefined, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         switches.push(await page.evaluate(() => {
           const assets = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
@@ -267,10 +271,16 @@ test.describe("SPEC #3820 route budget gate", () => {
       expect(switches.filter(sample => !sample.socket_while_parsing), "switches that connected only after the document was parsed").toEqual([]);
       expect(switches.filter(sample => !sample.first_frame_reported || sample.terminals_before_first_frame > 1),
         "switches that opened more than the frontmost terminal before their first frame").toEqual([]);
+      const over = gated.filter(route => route.over_budget !== false);
+      // One late sample and a slower route both show only as a p95. The log
+      // outlives the attachment, so it names the samples behind it.
+      for (const { path, target, samples_ms } of over) {
+        const samples = samples_ms ?? (await routeSamples(fixture.home, target, new Date(0), 1)).samples_ms;
+        console.log(`${path} ${target} ${theme} over its budget, samples in ms: ${samples.map((value: number) => value.toFixed(1)).join(" ")}`);
+      }
       // One list, so a single run names every route that left its budget.
-      expect(gated.filter(route => route.over_budget !== false)
-        .map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
-      "routes over budget").toEqual([]);
+      expect(over.map(route => `${route.path} ${route.target} p95 ${route.p95}ms exceeds its ${route.budget}ms budget`),
+        "routes over budget").toEqual([]);
       expect(errors, "console and page errors").toEqual([]);
     } finally {
       await fixture.stop();
@@ -321,7 +331,7 @@ async function prepareProjectFixture(home: string, label: string) {
   }, { timeout: 30_000, message: "project store hash of the fixture repository" }).toMatch(/^[a-f0-9]{16}$/);
   const projectState = join(home, ".gwt", "projects", key, "project-state");
   await mkdir(projectState, { recursive: true });
-  await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
+  seedFixturePm(projectState);
   await writeFile(join(projectState, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
   return { root, key };
 }
@@ -382,7 +392,7 @@ async function scrollLatency(page: Page, id: string, samples: number) {
   }
   const sorted = [...values].sort((a, b) => a - b);
   const rank = (q: number) => sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
-  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1] };
+  return { count: values.length, p50: rank(0.5), p95: rank(0.95), max: sorted[sorted.length - 1], samples_ms: values };
 }
 
 async function createShell(page: Page): Promise<string> {

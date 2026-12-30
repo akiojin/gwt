@@ -40,6 +40,9 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     ) -> io::Result<gwt_github::client::http::DiagnosticDispatchAck> {
         self.inner.dispatch_diagnostic_workflow(git_ref, inputs)
     }
+    fn require_isolated_administration(&self) -> io::Result<()> {
+        self.inner.require_isolated_administration()
+    }
     fn pm_settings_snapshot(
         &mut self,
         operation: &str,
@@ -84,6 +87,10 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
 
     fn repo_path(&self) -> &std::path::Path {
         self.inner.repo_path()
+    }
+
+    fn client_repository(&self) -> Option<(String, String)> {
+        self.inner.client_repository()
     }
     fn deliver_feedback(
         &mut self,
@@ -175,12 +182,18 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     fn fetch_pr_head_sha(&mut self, number: u64) -> io::Result<Option<String>> {
         self.inner.fetch_pr_head_sha(number)
     }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        self.inner.fetch_pr_head(number)
+    }
     fn fetch_ci_delivery_snapshot(
         &mut self,
         base: &str,
         head: &str,
     ) -> io::Result<crate::cli::pr::ci_delivery::CiSnapshot> {
         self.inner.fetch_ci_delivery_snapshot(base, head)
+    }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        self.inner.merged_required_ci_passed(number, reviewed_sha)
     }
     fn fetch_completion_pr(
         &mut self,

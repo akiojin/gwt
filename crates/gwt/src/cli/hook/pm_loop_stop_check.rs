@@ -33,6 +33,29 @@ const PM_LOOP_MAX_CONSECUTIVE: u32 = 12;
 // not cause the same expensive failed refresh on every cycle (#5391).
 const PM_PROMPT_REFRESH_RETRY_SECS: i64 = 300;
 
+/// Why this prompt must not reach its agent: the PM withdrew the message after
+/// it was typed into the pane and before the agent took it up (#9152).
+pub fn cancelled_delivery(worktree: &Path, input: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(input).ok()?;
+    let (operation_id, _) = value
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(pm_registry::parse_protected_pm_delivery_prompt)?;
+    let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(worktree);
+    match pm_registry::messages::cancelled_pm_message(&receipt_path, &operation_id) {
+        Ok(cancelled) => cancelled.map(|cancelled| {
+            format!(
+                "The PM cancelled this message before it was delivered: {}. Nothing to do.",
+                cancelled.reason
+            )
+        }),
+        Err(error) => {
+            tracing::warn!(%error, operation_id, "PM message cancellation is unreadable");
+            None
+        }
+    }
+}
+
 /// Observe protected input for the exact target Session. Grok's prompt hook
 /// precedes user blocking hooks, so its receipt waits for an accepted-turn event.
 pub fn handle_delivery_acknowledgement(worktree: &Path, input: &str) {
@@ -153,7 +176,9 @@ fn refresh_at_safe_boundary(worktree: &Path) -> io::Result<Option<String>> {
     let previous_freshness = worktree
         .parent()
         .and_then(Path::parent)
-        .and_then(|project| pm_registry::load_pm_prefs(&project.join("project-state/pm.json")).ok())
+        .and_then(|project| {
+            pm_registry::load_pm_prefs(&project.join("project-state/agents.json")).ok()
+        })
         .and_then(|prefs| prefs.worktree_freshness);
     let refreshed = pm_registry::refresh_pm_worktree_at_safe_boundary(worktree);
     match refreshed {
@@ -413,7 +438,7 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
             return Some(context);
         }
         Some(
-            match pm_registry::load_pm_prefs(&project.join("project-state/pm.json")) {
+            match pm_registry::load_pm_prefs(&project.join("project-state/agents.json")) {
                 Ok(prefs) => match prefs.worktree_freshness {
                     Some(freshness) => format!(
                         "Resident PM worktree last recorded freshness: state={:?}, checked_at={}, \
@@ -495,7 +520,7 @@ fn handle_at(
         return HookOutput::Silent;
     };
     let prefs_path = project_state.join("issue-monitor.json");
-    let monitor_prefs = crate::load_issue_monitor_prefs(&prefs_path).ok();
+    let monitor_prefs = crate::load_scheduler_prefs(&prefs_path).ok();
     let monitor_enabled = monitor_prefs
         .as_ref()
         .map(|prefs| prefs.enabled)
@@ -512,15 +537,17 @@ fn handle_at(
     let (has_unconsumed_observations, snapshot_fingerprint) = monitor_prefs
         .as_ref()
         .map(|prefs| {
-            let monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             let status = monitor.agent_status();
             let unconsumed = !status.active_launches.is_empty()
                 || !status.needs_human.is_empty()
+                || !status.assignment_waits.is_empty()
                 || status.inbox.iter().any(|row| row.error_message.is_some());
-            (unconsumed, Some(pm_cycle_snapshot_fingerprint(&status)))
+            (
+                unconsumed,
+                Some(crate::pm_quiet::snapshot_fingerprint(&status)),
+            )
         })
         .unwrap_or((false, None));
     let mut state = pm_registry::load_pm_loop_state(&state_path).unwrap_or_default();
@@ -534,7 +561,7 @@ fn handle_at(
     if stop_hook_active && !state.pending_own_block {
         return HookOutput::Silent;
     }
-    let pm_prefs_path = project_state.join("pm.json");
+    let pm_prefs_path = project_state.join("agents.json");
     // End only this activation's own chain. Pause or a newer wake owns the
     // durable state and must not be overwritten by the old Stop snapshot.
     let end_own_chain = |observed: &PmLoopState| {
@@ -552,6 +579,13 @@ fn handle_at(
         });
     };
     if !monitor_enabled {
+        end_own_chain(&state);
+        return HookOutput::Silent;
+    }
+    // The owner's words from Home go before another round of supervision.
+    if crate::overall_pm::enabled()
+        && crate::overall_pm::delivery::owner_waits_for(&crate::overall_pm::project_key(worktree))
+    {
         end_own_chain(&state);
         return HookOutput::Silent;
     }
@@ -618,14 +652,19 @@ fn handle_at(
             return HookOutput::Silent;
         }
     };
+    // common-pm-per-terminal FR-026: gwt wakes the PM when something changed.
+    if crate::overall_pm::enabled() {
+        end_own_chain(&state);
+        return HookOutput::Silent;
+    }
     let refresh_context = refresh_context
         .map(|context| format!(" Worktree status: {context}."))
         .unwrap_or_default();
     let unchanged_clause = if snapshot_unchanged {
         " The monitor snapshot is unchanged since the previous cycle: do not spend live GitHub \
          reads on it (no `pr.list refresh:true`, no `issue.view refresh:true`); reuse the cached \
-         inventory, finish the Concern duties above, and end the cycle unless the stalled-item \
-         inventory names an action."
+         inventory, finish the Concern and request-task duties above, and end the cycle unless \
+         the stalled-item inventory or saved requests name an action."
     } else {
         ""
     };
@@ -643,7 +682,7 @@ fn handle_at(
          Triage every CI-RED, CONFLICTED, READY_TO_PROMOTE, or `escalation_due` open PR; \
          advance one or escalate with the reason. A READY_TO_PROMOTE \
          row is advanced by running `pr.ready` on it, with no user confirmation. \
-         Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
+         {first_order_clause}{assignment_clause} {request_task_clause} Run `concern.list`, execute the stored measurement for every `open` and `fix_landed` \
          Concern, and submit its structured result and owner progress with `concern.measure`. \
          Build a stalled-item inventory covering `needs_human`, decision waits, ownerless PRs, \
          red or escalation-due PRs, and quiet agents; advance at least one item with a concrete \
@@ -676,12 +715,22 @@ fn handle_at(
          include the question, your recommendation and rationale, and a copy-paste answer \
          example in full details. An unchanged wait or non-empty inventory alone creates no new Report. \
          {steering_clause} {clause} \
-         If the snapshot shows nothing actionable, stop again — the loop parks on its own \
+         If nothing is actionable after request-task reconciliation, stop again — the loop parks on its own \
          after repeated empty cycles (a cycle whose monitor snapshot changed — new launches, \
          escalations, or undigested failures — does not count as empty; an unchanged snapshot \
          counts as empty even while launches run).{unchanged_clause}{refresh_context}",
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
+        request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+        assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+        first_order_clause = if monitor_prefs
+            .as_ref()
+            .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
+        {
+            format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
+        } else {
+            String::new()
+        },
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
     ));
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
@@ -719,29 +768,6 @@ fn handle_at(
     }
 }
 
-/// SPEC #4093 FR-008 (Issue #3879): what a PM cycle can act on, reduced to a
-/// fingerprint. Two cycles with the same fingerprint saw the same launches,
-/// escalations, holds, queue, and inbox states, so the second learned nothing.
-fn pm_cycle_snapshot_fingerprint(status: &crate::IssueMonitorAgentStatus) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("queue={}", status.queue.len()));
-    lines.push(format!("active={:?}", status.active_launches));
-    lines.push(format!("needs_human={:?}", status.needs_human));
-    for hold in &status.provider_quota_holds {
-        lines.push(format!("hold={}@{}", hold.provider, hold.reset_at));
-    }
-    for row in &status.inbox {
-        lines.push(format!(
-            "inbox={}:{:?}:{}:{}",
-            row.issue_number,
-            row.state,
-            row.error_message.is_some(),
-            row.launched_window_id.as_deref().unwrap_or("")
-        ));
-    }
-    pm_registry::pm_delivery_prompt_sha256(&lines.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,12 +790,12 @@ mod tests {
             // Exercise the same deadline-aware worktree-list route as a
             // prompt and retain its measured spawn/wait stages in evidence.
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-                std::time::Instant::now() + std::time::Duration::from_secs(30),
+                gwt_core::test_support::hang_deadline(),
             );
             gwt_git::WorktreeManager::new(&repo).list().unwrap();
         }
         let project = worktree.parent().unwrap().parent().unwrap();
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         let prefs = serde_json::from_value(serde_json::json!({
             "worktree_freshness": {
                 "state": "fresh", "base_ref": "origin/develop",
@@ -1055,11 +1081,11 @@ mod tests {
             .expect("project dir")
             .join("project-state");
         std::fs::create_dir_all(&project_state).expect("project state");
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &project_state.join("issue-monitor.json"),
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("monitor prefs");
@@ -1111,7 +1137,7 @@ mod tests {
             .expect("gwt project dir")
             .join("project-state");
         crate::pm_registry::save_pm_prefs(
-            &project_state.join("pm.json"),
+            &project_state.join("agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: FIXTURE_PM_SESSION.to_string(),
@@ -1124,20 +1150,21 @@ mod tests {
                 settings: crate::pm_registry::PmSettings::default(),
                 worktree_freshness: None,
                 start_block: None,
+                new_conversations: Vec::new(),
                 title_activity: None,
             },
         )
         .expect("seed PM registration");
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             enabled: true,
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         };
         let prefs_path = worktree
             .parent()
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
         (env_lock, home, repo, worktree)
     }
 
@@ -1155,7 +1182,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("gwt project dir")
             .join("project-state");
-        crate::pm_registry::deregister_pm(&project_state.join("pm.json"), FIXTURE_PM_SESSION)
+        crate::pm_registry::deregister_pm(&project_state.join("agents.json"), FIXTURE_PM_SESSION)
             .expect("deregister");
 
         let output = handle_at(
@@ -1385,6 +1412,22 @@ mod tests {
         assert!(reason.contains("immediately reconcile a fresh `issue.monitor.status` snapshot"));
     }
 
+    /// common-pm-per-terminal FR-026: with the overall PM in use a finished
+    /// turn stays finished; gwt wakes the PM when something changed.
+    #[test]
+    fn with_the_overall_pm_a_finished_turn_starts_no_other() {
+        let (_env_lock, home, _repo, worktree) = pm_fixture();
+        let _guard = set_fixture_gwt_home(&home);
+        let stop = |now| handle_at(&worktree, now, false, Some(FIXTURE_PM_SESSION));
+        crate::overall_pm::set_enabled(true).unwrap();
+        assert_eq!(stop("2026-08-08T00:00:00Z"), HookOutput::Silent);
+        crate::overall_pm::set_enabled(false).unwrap();
+        assert!(matches!(
+            stop("2026-08-08T00:05:00Z"),
+            HookOutput::StopBlock { .. }
+        ));
+    }
+
     /// Issue #3632 AC-1/AC-6: the forced continuation is the highest-frequency
     /// injection there is — it lands on every Stop of the resident loop — so it
     /// carries the same reporting clause as the two wake prompts rather than its
@@ -1406,6 +1449,18 @@ mod tests {
         let HookOutput::StopBlock { reason } = output else {
             panic!("expected the loop to continue, got {output:?}");
         };
+        assert!(
+            reason.contains("pm.request_tasks.read"),
+            "a forced resident cycle must reconcile saved requests: {reason}"
+        );
+        assert!(
+            reason.contains("absent or unreadable is unresolved"),
+            "a missing task store must not be mistaken for completion: {reason}"
+        );
+        assert!(
+            reason.contains("nothing is actionable after request-task reconciliation"),
+            "the Monitor snapshot alone must not end the cycle: {reason}"
+        );
         assert!(
             reason.contains(pm_registry::PM_CYCLE_REPORTING_CLAUSE),
             "the forced continuation must carry the shared clause; got: {reason}"
@@ -1517,7 +1572,7 @@ mod tests {
         let project = gwt_core::paths::gwt_projects_dir().join("snapshot-only");
         let worktree = project.join("pm/worktree");
         std::fs::create_dir_all(&worktree).expect("PM directory");
-        let prefs_path = project.join("project-state/pm.json");
+        let prefs_path = project.join("project-state/agents.json");
         std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
         let prefs = pm_registry::PmPrefs {
             worktree_freshness: Some(pm_registry::PmWorktreeFreshness {
@@ -1538,7 +1593,7 @@ mod tests {
         let refresh_lock =
             std::fs::File::create(project.join("project-state/pm-refresh.lock")).unwrap();
         FileExt::lock_exclusive(&refresh_lock).unwrap();
-        let prefs_lock = std::fs::File::open(prefs_path.with_extension("lock")).unwrap();
+        let prefs_lock = std::fs::File::open(prefs_path.with_file_name("pm.lock")).unwrap();
         FileExt::lock_exclusive(&prefs_lock).unwrap();
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
@@ -1672,7 +1727,7 @@ mod tests {
             .and_then(Path::parent)
             .expect("project dir")
             .join("project-state");
-        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("pm.json"))
+        let freshness = crate::pm_registry::load_pm_prefs(&project_state.join("agents.json"))
             .expect("load PM prefs")
             .worktree_freshness
             .expect("managed asset failure freshness");
@@ -2327,7 +2382,7 @@ mod tests {
             .expect("loop state path")
             .parent()
             .expect("project state")
-            .join("pm.json");
+            .join("agents.json");
         pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
             prefs.settings.loop_interval_secs = 10;
         })
@@ -2357,9 +2412,9 @@ mod tests {
             .and_then(Path::parent)
             .expect("dir")
             .join("project-state/issue-monitor.json");
-        let mut prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+        let mut prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
         prefs.enabled = false;
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save");
         assert_eq!(
             handle_at(
                 &worktree,
@@ -2487,16 +2542,16 @@ mod tests {
         assert_eq!(state.last_continued_at, None);
     }
 
-    fn fixture_issue(number: u64) -> crate::IssueMonitorIssue {
-        crate::IssueMonitorIssue {
+    fn fixture_issue(number: u64) -> crate::SchedulerIssue {
+        crate::SchedulerIssue {
             author_login: None,
             number,
             title: format!("Issue {number}"),
             labels: vec!["auto-merge".to_string()],
-            state: crate::IssueMonitorIssueState::Open,
+            state: crate::SchedulerIssueState::Open,
             body: None,
             url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             updated_at: None,
         }
     }
@@ -2516,17 +2571,17 @@ mod tests {
             .join("issue-monitor.json");
 
         // A running launch is durable, unconsumed supervision work.
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
         );
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             &[fixture_issue(42)],
             "2026-08-10T00:00:00Z",
         );
         monitor.complete_active_launch(42, "tab-1::agent-1");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
 
         // Far past the cap: with a live launch and a snapshot that changes
         // every cycle (a new queued Issue), the loop must keep driving.
@@ -2535,16 +2590,16 @@ mod tests {
             let now = format!("2026-08-10T01:{minute:02}:00Z");
             // A new escalation arrives every cycle, so the snapshot the PM
             // looks at is never the one it saw last time.
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
             );
             monitor.escalate_to_needs_human(
                 100 + cycle,
                 crate::NeedsHumanKind::UserChoiceRequired,
                 "a decision only the user can make",
             );
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
             assert!(
                 matches!(
                     handle_at(&worktree, &now, false, Some(FIXTURE_PM_SESSION)),
@@ -2575,17 +2630,17 @@ mod tests {
             .parent()
             .expect("project state dir")
             .join("issue-monitor.json");
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).expect("prefs"),
         );
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             &[fixture_issue(42)],
             "2026-08-10T00:00:00Z",
         );
         monitor.complete_active_launch(42, "tab-1::agent-1");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
 
         let first = handle_at(
             &worktree,
@@ -2615,9 +2670,24 @@ mod tests {
                 let early_end = reason
                     .find("end the cycle unless")
                     .expect("fixture must exercise the unchanged-snapshot early-end clause");
+                let task_duty = reason
+                    .find("pm.request_tasks.read")
+                    .expect("an unchanged Monitor snapshot still requires task reconciliation");
                 assert!(
                     concern_duty < early_end,
                     "Concern duties must run before the unchanged-snapshot early end: {reason}"
+                );
+                assert!(
+                    task_duty < early_end,
+                    "task reconciliation must run before the unchanged-snapshot early end: {reason}"
+                );
+                assert!(
+                    reason.contains("finish the Concern and request-task duties above"),
+                    "unchanged Monitor state must not skip saved requests: {reason}"
+                );
+                assert!(
+                    reason[early_end..].contains("or saved requests name an action"),
+                    "saved requests can also prevent the unchanged-cycle early end: {reason}"
                 );
             }
             other => panic!("second identical cycle still continues once: {other:?}"),

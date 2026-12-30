@@ -6,6 +6,7 @@
  */
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, suppressInitialFrontendReady } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 
@@ -22,7 +23,7 @@ test.describe("Text-first UI live readability", () => {
     });
 
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
-    await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+    await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
     await page.evaluate(() => {

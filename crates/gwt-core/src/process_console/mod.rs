@@ -22,6 +22,7 @@
 //! duration / line counts) are persisted to the canonical file via the
 //! standard tracing pipeline.
 
+pub mod command;
 pub mod gh_guard;
 pub mod hub;
 pub mod kind;
@@ -31,12 +32,15 @@ pub mod runner_probe_guard;
 pub mod spawn;
 pub mod strip_ansi;
 
+pub use command::{next_spawn_id, RunningCommand};
 pub use gh_guard::{
     forbid_unsandboxed_gh_spawns_for_tests, unsandboxed_gh_denial, REAL_GH_BLOCKED_ERROR_CODE,
 };
-pub use hub::{global, set_global, ProcessConsoleHub, DEFAULT_RING_CAPACITY};
+pub use hub::{global, set_global, ProcessConsoleHub, ProcessConsoleNews, DEFAULT_RING_CAPACITY};
 pub use kind::{ParseProcessKindError, ProcessKind};
-pub use line::{ProcessLine, ProcessStream};
+pub use line::{
+    ProcessConsoleScope, ProcessConsoleScopeGuard, ProcessLine, ProcessLinePart, ProcessStream,
+};
 pub use redact::{redact_line, REDACTED};
 pub use runner_probe_guard::{
     forbid_real_package_runner_probes_for_tests, real_package_runner_probe_denial,

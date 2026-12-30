@@ -88,7 +88,7 @@ Examples:\n\
   {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"status\",\"body\":\"Current state: focused tests are RED.\\n\\nReason: CLI and hook output still collapse multiline Board bodies.\\n\\nNext: implement block rendering.\"}}\n\
   JSON\n\
   gwtd <<'JSON'\n\
-  {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"question\",\"mentions\":[\"user:akiojin\"],\"body\":\"Current state: two UX options remain.\\n\\nQuestion: should replies notify only the mentioned user or all viewers?\"}}\n\
+  {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"question\",\"mentions\":[\"user:<id>\"],\"body\":\"Current state: two UX options remain.\\n\\nQuestion: should replies notify only the mentioned user or all viewers?\"}}\n\
   JSON\n\
   gwtd <<'JSON'\n\
   {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"claim\",\"mentions\":[\"branch:feature/foo\"],\"body\":\"Current state: I am taking the migration slice.\\n\\nBoundary: other agents should avoid files under crates/gwt-core/src/migration.rs.\"}}\n\

@@ -50,6 +50,9 @@
           };
           var hold = function (name, url, projectKey) {
             var socket = new WebSocket(url);
+            // Issue #8121: the Project connection asks for spliced projection
+            // frames, which arrive as binary; app.js rebuilds them in order.
+            if (projectKey) socket.binaryType = "arraybuffer";
             var early = { projectKey: projectKey, socket: socket, events: [] };
             socket.addEventListener("open", function () {
               socket.send('{"kind":"frontend_ready"}');
@@ -64,7 +67,7 @@
           };
           // The Hub connection is created first, as app.js creates them.
           hold("__gwtEarlyHubSocket", origin + "/ws", null);
-          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1], match[1]);
+          hold("__gwtEarlyProjectSocket", origin + "/ws?repo_hash=" + match[1] + "&projection_splice=2", match[1]);
           window.setTimeout(abandon, 30000);
         } catch (e) {
           /* app.js opens the connection itself */
@@ -78,6 +81,7 @@
     <link rel="stylesheet" href="/styles/typography.css" />
     <link rel="stylesheet" href="/styles/components.css" />
     <link rel="stylesheet" href="/styles/works-agents.css" />
+    <link rel="stylesheet" href="/styles/task-conversation.css" />
     <link rel="stylesheet" href="/assets/xterm/xterm.css" />
     <link rel="preload" as="style" href="/styles/app.css" />
     <link rel="stylesheet" href="/styles/app.css" />
@@ -85,335 +89,47 @@
   <body>
     <div id="app">
       <div class="project-shell">
-        <!-- Issue #7740 (SPEC #7007 F-1): the header every page shares. The
-             destinations are rendered into #app-head-nav from the one
-             definition in app-chrome.js; a page adds only its own actions
-             after it. Both live in one row that scrolls sideways instead of
-             wrapping. -->
         <header class="project-bar app-head" id="app-head">
           <span class="app-head__brand">gwt</span>
+          <div class="react-island" id="app-head-context"></div>
           <div class="app-head__row">
           <div class="react-island" id="app-head-nav"></div>
           <div class="project-actions">
-            <button class="arrange-button" id="split-view-button" type="button" aria-pressed="false" title="Show two surfaces side by side">Split view</button>
             <button class="arrange-button" id="close-project-button" type="button">Close Project</button>
             <!-- SPEC-2013 Phase 8: the standalone Open Project split-button was
                  retired. Open Folder / Clone from GitHub now live inside the
                  consolidated `Projects ▾` switcher (and Cmd+O opens a folder),
                  so the top bar carries a single project control. -->
-            <div
-              class="op-theme-toggle"
-              id="op-theme-toggle"
-              role="radiogroup"
-              aria-label="Theme: auto"
-            >
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="auto"
-                aria-checked="true"
-                tabindex="0"
-              >
-                <span class="op-theme-toggle__label">AUTO</span>
-                <span
-                  class="op-theme-toggle__indicator"
-                  id="op-theme-effective-indicator"
-                  aria-hidden="true"
-                >▯</span>
-              </button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="dark"
-                aria-checked="false"
-                tabindex="-1"
-              >DARK</button>
-              <button
-                class="op-theme-toggle__option"
-                type="button"
-                role="radio"
-                data-theme-value="light"
-                aria-checked="false"
-                tabindex="-1"
-              >LIGHT</button>
-            </div>
           </div>
           </div>
         </header>
-        <!-- SPEC-3038 US-1: the Command Rail is the always-visible 64px home
-             for navigation, window operations, and system actions. Operation
-             IDs (#tile-button etc.) and data-cmd attributes are preserved so
-             app.js / operator-shell.js wiring stays intact. Icons are Unicode
-             symbols; hover flyouts carry the label + real shortcut. -->
-        <aside class="op-rail" id="op-rail" aria-label="Command rail">
-          <div class="op-rail__group" role="group" aria-label="Navigate">
-            <!-- The PM status dot remains visible. Open the agent ledger
-                 to use the PM terminal or manage the project's PM. -->
-            <div class="pm-launcher-shell">
-              <button
-                class="op-rail__item op-rail__item--pm"
-                type="button"
-                id="op-pm-entry"
-                data-pm-state="absent"
-                data-surface="pm"
-                aria-pressed="false"
-                aria-label="Project Manager"
-                title="Project Manager"
-              >
-                <svg class="op-rail__icon op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v10H10l-6 4z"/><path d="M8 9h8"/><path d="M8 12h5"/></svg>
-                <span class="op-rail__surface-label" aria-hidden="true">PM</span>
-                <span class="op-rail__pm-dot" aria-hidden="true"></span>
-              </button>
-              <button
-                class="pm-launcher-gear"
-                type="button"
-                id="op-pm-settings-button"
-                aria-label="Project Manager settings"
-                title="Project Manager settings"
-              >
-                <span aria-hidden="true">⚙</span>
-              </button>
-            </div>
+        <!-- The same navigation on every page: home, the projects, their tasks
+             and this computer. On a phone it is a sheet that a tab opens. -->
+        <aside class="workspace-tools" id="workspace-tools" aria-label="gwt">
+          <div class="app-side__head" id="app-side-head"></div>
+          <nav class="app-side__main" id="app-side-main" aria-label="Projects and tasks"></nav>
+          <div class="app-tools" role="group" aria-label="This computer">
+            <span class="side-heading">This computer</span>
+            <div class="app-side__machine" id="app-side-machine"></div>
           </div>
-          <div class="op-rail__divider" aria-hidden="true"></div>
-          <!-- Issue #4777 T-1: the rail picks a fixed workspace surface. Every
-               window preset folds into Issues / Agents / Board / Settings
-               (surface-rail.js), and the entry for the focused window's
-               surface is pressed. Issue #7880 (design item 137): Works has
-               no rail entry; a terminal opens from the Issue detail or the
-               Agents screen. The PM sits above them, cut off by the
-               rule, because it is the user's own window and not one of the
-               agents. SPEC-3885: Issues keeps the ⌘G entry id. -->
-          <div class="op-rail__group op-rail__group--surfaces" role="group" aria-label="Surfaces">
-            <button class="op-rail__item op-rail__surface" type="button" data-surface="themes" aria-pressed="false" title="Themes: groups of issues and how far each has come">
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 12v6"/></svg>
-              <span class="op-rail__surface-label">Themes</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="issues"
-              aria-pressed="false"
-              title="Issues (⌘G): pick Issues, queue them, and follow the agents working on them"
-              id="op-workspace-overview-entry"
-              aria-keyshortcuts="Meta+G"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h5v16H3z"/><path d="M9.5 4h5v11h-5z"/><path d="M16 4h5v8h-5z"/></svg>
-              <span class="op-rail__surface-label">Issues</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="agents"
-              aria-pressed="false"
-              title="Agents: project members, capacity and assignment history"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h18v16H3z"/><path d="M7 9l3 3-3 3"/><path d="M12 15h5"/></svg>
-              <span class="op-rail__surface-label">Agents</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="board"
-              aria-pressed="false"
-              title="Board: reports, requests, and blockers posted between agents"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z"/></svg>
-              <span class="op-rail__surface-label">Board</span>
-            </button>
-            <button
-              class="op-rail__item op-rail__surface"
-              type="button"
-              data-surface="settings"
-              aria-pressed="false"
-              title="Settings: agents, concurrency limit, and theme"
-            >
-              <svg class="op-rail__surface-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8h16"/><path d="M4 16h16"/><path d="M14 6v4"/><path d="M9 14v4"/></svg>
-              <span class="op-rail__surface-label">Settings</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-logs" title="Logs: application events and process activity">
-              <span class="op-rail__surface-icon" aria-hidden="true">≡</span>
-              <span class="op-rail__surface-label">Logs</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-index" title="Index: search indexed project content">
-              <span class="op-rail__surface-icon" aria-hidden="true">⌕</span>
-              <span class="op-rail__surface-label">Index</span>
-            </button>
-            <button class="op-rail__item op-rail__surface" type="button" data-cmd="open-profile" aria-label="Environment variables" title="Manage environment variable sets">
-              <span class="op-rail__surface-icon" aria-hidden="true">◑</span>
-              <span class="op-rail__surface-label">Env vars</span>
-            </button>
+          <div class="app-side__pm">
+            <div class="app-side__machine" id="app-side-pm"></div>
+            <div class="react-island" id="theme-toggle-island"></div>
+            <div class="app-side__machine" id="app-side-bug"></div>
           </div>
         </aside>
-        <div class="surface-area">
-          <div class="split-surfaces" id="split-surfaces" hidden></div>
-          <div class="project-picker" id="project-picker">
-            <div class="project-picker-card">
-              <h2 class="project-picker-title">Open a project</h2>
-              <p class="project-picker-copy">
-                Restore previous work or choose a new folder.
-              </p>
-              <div class="project-picker-error" id="project-picker-error" role="alert" hidden></div>
-              <button class="wizard-button primary" id="picker-open-project">
-                Open Folder…
-              </button>
-              <button class="wizard-button" id="picker-clone-project">
-                Clone from GitHub…
-              </button>
-              <div class="picker-section-label">Recent</div>
-              <div class="project-recent-list" id="recent-project-list"></div>
-            </div>
-          </div>
-          <div class="project-onboarding" id="project-onboarding">
-            <div class="project-onboarding-card">
-              <h2 class="project-onboarding-title" id="project-onboarding-title">
-                Project setup required
-              </h2>
-              <p class="project-onboarding-copy" id="project-onboarding-copy"></p>
-              <button class="wizard-button primary" id="onboarding-open-project">
-                Open Another Project...
-              </button>
-            </div>
-          </div>
-        </div>
-        <footer
-          class="op-status-strip"
-          id="op-status-strip"
-          role="status"
-          aria-live="polite"
-          aria-label="Operator status strip"
-        >
-          <div class="op-status-strip__cell">
-            <span class="op-status-strip__live-dot" aria-hidden="true"></span>
-            <span class="op-status-strip__label" data-role="connection-label">Connected</span>
-          </div>
-          <div class="op-status-strip__cell project-owner-health" data-project-owner-health hidden>
-            <span class="op-status-strip__label">Project</span>
-            <span class="op-status-strip__value" data-project-owner-health-value>Connecting</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--running">
-            <span class="op-status-strip__label">Running</span>
-            <span class="op-status-strip__value" id="op-strip-running" aria-label="Running agents">0</span>
-            <!-- Issue #3884 AC-3: how many of the running agents live as inline
-                 terminals in the Issue window instead of on the canvas. -->
-            <span
-              class="op-status-strip__sub"
-              id="op-strip-running-inline"
-              aria-label="Running agents shown as inline terminals in the Issue window"
-              hidden
-            >0 in Issues</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--idle">
-            <span class="op-status-strip__label">Idle</span>
-            <span class="op-status-strip__value" id="op-strip-idle" aria-label="Idle agents">0</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--waiting">
-            <span class="op-status-strip__label">Blocked</span>
-            <span class="op-status-strip__value" id="op-strip-waiting" aria-label="Agents that need you, including stopped and errored agents">0</span>
-          </div>
-          <div class="op-status-strip__cell op-status-strip__cell--error">
-            <span class="op-status-strip__label">Errors</span>
-            <span class="op-status-strip__value" id="op-strip-error" aria-label="Agents with runtime errors">0</span>
-          </div>
-          <div class="op-status-strip__cell">
-            <span class="op-status-strip__label">Work</span>
-            <span class="op-status-strip__value" id="op-strip-branches" aria-label="Work">—</span>
-          </div>
-          <button
-            type="button"
-            class="op-status-strip__cell op-status-strip__cell--issue-monitor"
-            id="op-strip-issue-monitor"
-            data-state="disabled"
-            aria-label="Open Issues: Off"
-            title="Open Issues | Auto-run: Off"
-          >
-            <span class="op-status-strip__label">Auto-run</span>
-            <span
-              class="op-status-strip__value"
-              id="op-strip-issue-monitor-value"
-              aria-label="Auto-run status"
-            >Off</span>
-            <span class="op-status-strip__sub" id="op-strip-needs-human" hidden></span>
-          </button>
-          <div
-            class="op-status-strip__cell op-status-strip__cell--runtime-health"
-            id="op-strip-runtime-health"
-            tabindex="0"
-            data-state="warming"
-            aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-            title="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-          >
-            <span class="op-status-strip__label">Load</span>
-            <span
-              class="op-status-strip__value"
-              id="op-strip-runtime-health-value"
-              aria-label="Runtime performance warming. Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%."
-            >Warming -- --</span>
-          </div>
-          <div class="op-status-strip__cell" aria-hidden="true">
-            <span class="op-status-strip__value" id="op-strip-clock">--:--:--</span>
-          </div>
-        </footer>
-        <!-- Issue #7740: the shared footer carries the version (with its
-             update check) and the PM name only (design item 155). -->
+        <div class="project-screens-host" id="project-screens"></div>
+        <nav class="app-tabs" id="app-side-tabs" aria-label="App"></nav>
+        <main class="surface-area" tabindex="-1">
+          <div class="split-surfaces" id="split-surfaces"></div>
+          <div id="project-entry"></div>
+        </main>
         <footer class="app-foot" id="app-foot">
-          <span class="app-version" id="app-version" role="button" tabindex="0" hidden></span>
-          <span class="update-check" id="update-check">
-            <button class="arrange-button" id="update-check-button" type="button" title="Check for updates now">Check</button>
-            <span class="update-check-status" id="update-check-status" role="status" aria-live="polite"></span>
-          </span>
-          <span class="react-island" id="app-foot-pm"></span>
+        <div class="react-island" id="app-foot-strip"></div>
+        <div class="app-foot__info" id="app-foot-info"></div>
         </footer>
       </div>
-      <div
-        class="op-briefing"
-        id="op-briefing"
-        role="status"
-        aria-live="polite"
-        aria-label="Operator boot sequence"
-        aria-hidden="true"
-      >
-        <p class="op-briefing__title">Starting gwt…</p>
-      </div>
-      <div class="op-hotkey-overlay" id="op-hotkey-overlay" aria-hidden="true">
-        <div
-          class="op-hotkey-card"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Hotkey reference"
-          tabindex="-1"
-        >
-          <h2 class="op-hotkey-card__title">Operator Hotkeys</h2>
-          <div class="op-hotkey-card__group">
-            <h3 class="op-hotkey-card__group-title">Navigation</h3>
-            <div class="op-hotkey-card__row">
-              <span>Board surface</span>
-              <kbd class="op-kbd">⌘ B</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Issue surface</span>
-              <kbd class="op-kbd">⌘ G</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Logs surface</span>
-              <kbd class="op-kbd">⌘ L</kbd>
-            </div>
-          </div>
-          <div class="op-hotkey-card__group">
-            <h3 class="op-hotkey-card__group-title">Help</h3>
-            <div class="op-hotkey-card__row">
-              <span>This card</span>
-              <kbd class="op-kbd">⌘ ?</kbd>
-            </div>
-            <div class="op-hotkey-card__row">
-              <span>Close overlay</span>
-              <kbd class="op-kbd">Esc</kbd>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div class="react-island" id="op-hotkeys"></div>
       <div class="modal-backdrop" id="wizard-modal" aria-hidden="true">
         <div
           class="modal-shell is-wizard"
@@ -421,45 +137,15 @@
           aria-modal="true"
           aria-labelledby="wizard-title"
           tabindex="-1"
-        >
-          <div class="modal-header wizard-header">
-            <div>
-              <h2 class="wizard-title" id="wizard-title">Launch Agent</h2>
-              <div class="wizard-meta" id="wizard-meta"></div>
-            </div>
-          </div>
-          <div class="wizard-error" id="wizard-error" role="alert" hidden></div>
-          <div class="wizard-summary" id="wizard-summary"></div>
-          <div class="modal-body" id="wizard-body"></div>
-          <div class="modal-footer wizard-footer">
-            <div class="wizard-actions">
-              <button class="wizard-button" id="wizard-back-button" hidden>Back</button>
-              <button class="wizard-button" id="wizard-cancel-button">Cancel</button>
-              <button class="wizard-button primary" id="wizard-submit-button">Launch</button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div class="modal-backdrop" id="clone-project-modal" aria-hidden="true">
-        <div
-          class="modal-shell"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="clone-project-modal-title"
-          tabindex="-1"
-        >
-          <h2 id="clone-project-modal-title">Clone Project</h2>
-          <button type="button" data-clone-mode="url" hidden>URL</button>
-          <button type="button" data-clone-mode="search" hidden>Search</button>
-        </div>
+        ></div>
       </div>
       <div
-        class="modal-backdrop is-drawer"
+        class="modal-backdrop"
         id="branch-cleanup-modal"
         aria-hidden="true"
       >
         <div
-          class="modal-shell is-drawer-shell"
+          class="modal-shell is-sheet"
           role="dialog"
           aria-modal="true"
           aria-label="Branch cleanup"
@@ -468,93 +154,26 @@
       </div>
       <!-- SPEC-1934 US-6: confirmation modal shown when a Normal Git layout
            is detected at startup. Renderer lives in /migration-modal.js. -->
-      <!-- SPEC-2356 US-4 AS-5: branch-cleanup / migration modals adopt the
-           Drawer (slide-over) presentation while keeping the legacy
-           `.modal-backdrop` / `.modal-shell` classes so existing renderers
-           and smoke tests stay unchanged. The `is-drawer` opt-in class flips
-           layout in components.css. -->
       <div
-        class="modal-backdrop is-drawer"
+        class="modal-backdrop"
         id="migration-modal"
         aria-hidden="true"
       >
         <div
-          class="modal-shell is-drawer-shell"
+          class="modal-shell is-sheet"
           role="dialog"
           aria-modal="true"
-          aria-label="Worktree migration"
+          aria-label="Layout of the folder"
           tabindex="-1"
         ></div>
       </div>
-
-      <!-- SPEC-2359 US-42 — Workspace Resume Picker. Surfaces the list of
-           previously-assigned agents for the current Workspace so the
-           user can pick which to restart in-place. Renderer lives in
-           /workspace-resume-picker-modal.js. -->
-      <div
-        class="modal-backdrop"
-        id="workspace-resume-picker-modal"
-        aria-hidden="true"
-      >
-        <div
-          class="modal-shell workspace-resume-picker-shell"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Work Resume Picker"
-          tabindex="-1"
-        ></div>
-      </div>
-
-      <!-- SPEC-2017 US-9: Knowledge Bridge Drawer. Re-uses the
-           SPEC-2356 .op-drawer / .op-drawer-backdrop pattern (slide-
-           over + backdrop + reduced-motion fallback). Body content
-           (KnowledgeDetailView) is rendered dynamically by app.js
-           when a Kanban card is clicked. -->
-      <div
-        class="op-drawer-backdrop"
-        id="kanban-drawer-backdrop"
-        data-open="false"
-        hidden
-      ></div>
-      <aside
-        class="op-drawer kanban-drawer"
-        id="kanban-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="kanban-drawer-title"
-        data-open="false"
-        hidden
-        tabindex="-1"
-      >
-        <header class="op-drawer__header">
-          <h2
-            class="op-drawer__title"
-            id="kanban-drawer-title"
-          >Detail</h2>
-          <button
-            type="button"
-            class="op-drawer__close"
-            id="kanban-drawer-close"
-            aria-label="Close detail drawer"
-          >×</button>
-        </header>
-        <div class="op-drawer__body" id="kanban-drawer-body"></div>
-        <footer class="op-drawer__footer" id="kanban-drawer-footer"></footer>
-      </aside>
     </div>
 
     <!-- SPEC-2041 Phase 23 / Issue #3291: one roleless layout root owns the
          bottom-right corner. Transient alerts and the persistent update CTA
          mount as sibling lanes so neither fixed surface can cover the other. -->
     <div id="operator-notice-stack" class="operator-notice-stack">
-      <section class="update-check-detail" id="update-check-detail" aria-label="Update check details" hidden>
-        <p id="update-check-reason" hidden></p>
-        <p class="update-check-failure" id="update-check-failure" hidden></p>
-        <div class="update-check-actions">
-          <button class="arrange-button" id="update-check-retry" type="button" hidden>Retry update</button>
-          <a id="update-check-install" target="_blank" rel="noopener noreferrer" hidden>Manual install</a>
-        </div>
-      </section>
+      <section class="update-check-detail" id="update-check-detail" aria-label="Update check details" hidden></section>
     </div>
 
     <!-- Issue #4538: route bootstrap. `/` loads the Hub, `/p/<repo-hash>`

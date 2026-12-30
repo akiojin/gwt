@@ -12,7 +12,7 @@ gwtd has no merge operation. The merge itself is performed by the
 repository's merge automation (GitHub auto-merge, or a workflow that merges
 non-Draft PRs once checks pass) or by a human. JSON
 operation `pr.ready` hands an inherited Draft PR to that automation.
-Draft PRs are prohibited; creation and demotion are unavailable.
+Do not enable or disable auto-merge, and do not convert a PR to Draft.
 
 ### Entry: autonomous execution or explicit manual request
 
@@ -51,8 +51,7 @@ operation `pr.update_branch` for a BEHIND PR; when the PM owns synchronization,
 hand it off on the Board instead of updating the branch concurrently.
 
 Do not require an unavailable merge operation or a Draft/Ready cycle for each
-push. Draft creation and demotion are unavailable; repair any failed gate
-before the next code-changing push.
+push. Repair any failed gate before the next code-changing push.
 
 ### Drive-to-merge loop
 
@@ -62,11 +61,11 @@ before the next code-changing push.
 2. Inspect with Fix `--mode all` and resolve **every** BLOCKING item through
    the existing Fix Implementation / Comment Response flow. Re-run the Hard
    PR Gate before each code-changing push.
-3. Confirm the PR has merge automation (GitHub auto-merge enabled on it, or a
-   repository workflow that merges non-Draft PRs). Without it the merge needs
-   a human: report the clear, gated PR and stop, because gwtd cannot merge it.
-4. Hand over **only a verified snapshot**: if an inherited PR is Draft, use
-   JSON operation `pr.ready` after the gate passes. Preserve enabled auto-merge.
+3. Check for auto-merge or a merge workflow. Report missing automation; do not
+   enable it yourself.
+4. Hand over **only a verified snapshot**. For an inherited Draft, check for
+   a hold first. Wait for explicit release of any hold, then recheck the
+   gate before calling `pr.ready`. Preserve enabled auto-merge.
 5. Poll `pr.view` ~30s. Resolve any **new** blocker (BEHIND, new failing check,
    new thread/CHANGES_REQUESTED) through Fix while preserving auto-merge.
    Re-run only **infrastructure-transient** CI failures with
@@ -85,11 +84,11 @@ because the same checks are still running.
 
 At the bounded polling limit, post `board.post` with `params.kind:"status"`
 or `params.kind:"handoff"`, the PR number, pending check names, and a resume
-instruction. Declare `issue.monitor.wait` with the explicit owner Issue number
+instruction. Declare `scheduler.wait` with the explicit owner Issue number
 in `params.number`, a `reason`, and a `resume_condition` naming the pending CI.
 This ends the polling batch, not the execution: keep it Active, preserve
 auto-merge, and resume the bounded check path when CI progresses. Clear the
-declaration with `issue.monitor.wait` and `params.clear:true` when resuming.
+declaration with `scheduler.wait` and `params.clear:true` when resuming.
 Without a Monitor owner, use the status/handoff without inventing an Issue.
 Do not emit `params.kind:"blocked"` or NeedsHuman, call `execution.blocked`,
 or claim Delivered for a pending-only wait. Ready PR, required CI, and

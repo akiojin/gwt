@@ -6,21 +6,44 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{segments::split_command_segments, HookError, HookEvent, HookOutput};
+use super::{
+    block_cd_command::{extract_cd_target, ShellDirectory},
+    executed_commands::{command_name, executed_commands, Word},
+    HookError, HookEvent, HookOutput,
+};
 
 const FILE_OPS: &[&str] = &["mkdir", "rmdir", "rm", "touch", "cp", "mv"];
 
 pub fn evaluate_bash_command(command: &str, worktree_root: &Path) -> Option<HookOutput> {
+    evaluate_bash_command_in(command, worktree_root, None)
+}
+
+/// `workdir` is the directory the tool call selected for the command, when it
+/// is not the hook's own.
+pub(super) fn evaluate_bash_command_in(
+    command: &str,
+    worktree_root: &Path,
+    workdir: Option<&Path>,
+) -> Option<HookOutput> {
     let temporary_roots = temporary_roots();
-    for segment in split_command_segments(command) {
-        if segment_starts_with_file_op(&segment).is_none() {
+    let mut directory = ShellDirectory::starting_at(workdir);
+    for words in executed_commands(command) {
+        if let Some(target) = extract_cd_target(&words) {
+            directory.enter(&target, worktree_root);
             continue;
         }
-        for file_path in extract_file_paths(&segment) {
+        let Some(operation) = file_op(&words) else {
+            continue;
+        };
+        for file_path in extract_file_paths(operation, &words[1..]) {
             if file_path.is_empty() {
                 continue;
             }
-            if !is_allowed_path(&file_path, worktree_root, &temporary_roots) {
+            if !directory
+                .bases()
+                .iter()
+                .all(|base| is_allowed_path(&file_path, base, worktree_root, &temporary_roots))
+            {
                 return Some(HookOutput::pre_tool_use_permission(
                     "\u{1F6AB} File operations outside worktree or temporary artifacts are not allowed",
                     format!(
@@ -51,7 +74,10 @@ pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> Result<HookOutput, H
     let Some(command) = event.command() else {
         return Ok(HookOutput::Silent);
     };
-    Ok(evaluate_bash_command(command, worktree_root).unwrap_or(HookOutput::Silent))
+    Ok(
+        evaluate_bash_command_in(command, worktree_root, event.command_workdir().as_deref())
+            .unwrap_or(HookOutput::Silent),
+    )
 }
 
 pub fn handle() -> Result<HookOutput, HookError> {
@@ -62,25 +88,27 @@ pub fn handle() -> Result<HookOutput, HookError> {
     evaluate(&event, &root)
 }
 
-fn segment_starts_with_file_op(segment: &str) -> Option<&'static str> {
-    let first = segment.split_whitespace().next()?;
-    FILE_OPS.iter().copied().find(|&op| first == op)
+fn file_op(words: &[Word]) -> Option<&'static str> {
+    let name = command_name(&words.first()?.text);
+    FILE_OPS.iter().copied().find(|&op| name == op)
 }
 
 /// Preserve whole quoted operands, including spaces in artifact paths. Complex
 /// shell expressions remain unresolved and do not gain a temporary exception.
-fn extract_file_paths(segment: &str) -> Vec<String> {
-    static WORDS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let copy_or_move = matches!(segment_starts_with_file_op(segment), Some("cp" | "mv"));
-    WORDS
-        .get_or_init(|| regex::Regex::new(r#"(?:[^\s'"]+|'[^']*'|"[^"]*")+"#).unwrap())
-        .find_iter(segment)
-        .map(|m| m.as_str())
-        .skip(1)
-        .filter_map(|raw| {
+fn extract_file_paths(operation: &str, operands: &[Word]) -> Vec<String> {
+    let copy_or_move = matches!(operation, "cp" | "mv");
+    let mut options_ended = false;
+    operands
+        .iter()
+        .filter_map(|word| {
+            let raw = word.raw.as_str();
             let token = unquote(raw);
-            if !token.starts_with('-') {
+            if options_ended || !token.starts_with('-') {
                 return Some(raw.to_string());
+            }
+            if token == "--" {
+                options_ended = true;
+                return None;
             }
             // Attached destination options write files just like positional operands.
             if !copy_or_move {
@@ -113,7 +141,12 @@ fn unquote(target: &str) -> &str {
         .unwrap_or(target)
 }
 
-fn is_allowed_path(target: &str, worktree_root: &Path, temporary_roots: &[PathBuf]) -> bool {
+fn is_allowed_path(
+    target: &str,
+    base: &Path,
+    worktree_root: &Path,
+    temporary_roots: &[PathBuf],
+) -> bool {
     let single_quoted = target.starts_with('\'');
     let target = unquote(target);
     if target.is_empty() || target.starts_with('~') || target.contains(['\'', '"', '`']) {
@@ -137,13 +170,7 @@ fn is_allowed_path(target: &str, worktree_root: &Path, temporary_roots: &[PathBu
     if target_path.to_string_lossy().contains('$') {
         return false;
     }
-    let abs = if target_path.is_absolute() {
-        target_path
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(target_path)
-    };
+    let abs = base.join(target_path);
     let Some(abs) = resolve_path(&abs) else {
         return false;
     };
@@ -183,7 +210,7 @@ fn temporary_roots() -> Vec<PathBuf> {
 /// Resolve existing ancestors before appending missing names. Never normalize
 /// `..` before resolving a symlink, and fail closed on dangling links or I/O
 /// errors. Missing descendants are normal for mkdir/touch/cp destinations.
-fn resolve_path(path: &Path) -> Option<PathBuf> {
+pub(super) fn resolve_path(path: &Path) -> Option<PathBuf> {
     match dunce::canonicalize(path) {
         Ok(path) => Some(path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -132,6 +132,30 @@ test("Agent Kanban surface renders lanes, card terminals, and card controls", ()
   assert.equal(launchRequests[0].laneId, "active");
 });
 
+test("Kanban keeps terminal hosts on title updates and releases controls on disposal", () => {
+  const { body } = createFixture();
+  const windows = sampleWindows();
+  const mounts = [];
+  const surface = createAgentKanbanSurface({
+    activeWorkspace: () => ({ windows }),
+    createTerminalRuntime: (id, root) => mounts.push(root),
+  });
+  surface.mount(body, windows[0]);
+  const host = body.querySelector('[data-window-id="agent-1"] .terminal-root');
+  assert.ok(host);
+  windows[1].agent_name = "Lyra";
+  surface.mount(body, windows[0]);
+  assert.equal(body.querySelector('[data-window-id="agent-1"] .agent-kanban-card-title').textContent, "Lyra");
+  assert.equal(mounts.length, 3);
+  assert.equal(body.querySelector('[data-window-id="agent-1"] .terminal-root'), host);
+  windows[1].session_id = "replacement";
+  surface.mount(body, windows[0]);
+  assert.equal(mounts.length, 4);
+  assert.equal(mounts.at(-1), host);
+  surface.dispose(body);
+  assert.equal(body.childElementCount, 0);
+});
+
 test("Issue #4804 Agent Kanban focuses an existing Issue window until it closes", () => {
   const fixture = createFixture();
   const workspace = { windows: sampleWindows() };
@@ -148,8 +172,8 @@ test("Issue #4804 Agent Kanban focuses an existing Issue window until it closes"
   const action = id => fixture.body.querySelector(`[data-window-id="${id}"] [data-action="undock"]`);
   surface.mount(fixture.body, workspace.windows[0]);
   assert.equal(action("agent-1").textContent, "◎");
-  assert.equal(action("agent-1").title, "Focus existing Issue window");
-  assert.equal(action("agent-1").getAttribute("aria-label"), "Focus existing Issue window");
+  assert.equal(action("agent-1").title, "Focus its existing window");
+  assert.equal(action("agent-1").getAttribute("aria-label"), "Focus its existing window");
   action("agent-1").click();
   action("agent-1").click();
   assert.deepEqual(focused, ["agent-free", "agent-free"]);

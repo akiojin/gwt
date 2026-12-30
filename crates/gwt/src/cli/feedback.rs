@@ -7,7 +7,8 @@ use gwt_core::feedback::{
 };
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_github::client::{
-    CreateRepositoryIssue, RepositoryIssue, RepositoryIssueKind, ResolutionDeadline,
+    CreateRepositoryIssue, IssueState, RepositoryComment, RepositoryIssue, RepositoryIssueKind,
+    ResolutionDeadline,
 };
 use gwt_github::client::{OwnerMutationError, OwnerRepositoryClient, RepositoryIdentity};
 use std::{
@@ -18,6 +19,8 @@ use std::{
     process::Stdio,
     time::Duration,
 };
+
+pub mod user_report;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedbackCommand {
@@ -34,7 +37,7 @@ const WITHHELD_REFILE: &str = "Re-file it with Autonomous mode off to review the
 const WITHHELD_DISCARD: &str = "Discard it";
 
 fn feedback_target(id: &str) -> String {
-    format!("feedback:{id}")
+    format!("{}{id}", gwt_core::decision_queue::FEEDBACK_TARGET_PREFIX)
 }
 
 /// The complete masked preview — exactly what Send files — kept beside the
@@ -78,6 +81,32 @@ fn feedback_decision(root: &Path, id: &str, prompt: &str) -> gwt_core::Result<()
     .map(|_| ())
 }
 
+/// Whether the user's answer is a yes to sending: the Send option itself, or a
+/// typed answer that says nothing but yes. Anything longer, "Send nothing"
+/// included, keeps the report local.
+fn consents_to_send(answer: &str) -> bool {
+    let answer = answer.trim();
+    let typed = answer
+        .trim_end_matches(['.', '!', '。', '！'])
+        .trim_end()
+        .to_lowercase();
+    answer == FEEDBACK_SEND
+        || matches!(
+            typed.as_str(),
+            "send"
+                | "send it"
+                | "yes"
+                | "yes, send it"
+                | "送る"
+                | "送信"
+                | "送信する"
+                | "送って"
+                | "送ってください"
+                | "送ってよい"
+                | "はい"
+        )
+}
+
 /// Nothing leaves for akiojin/gwt until the user answers the feedback's
 /// Decide card (Issue #8083). `None`: the card is waiting and the report
 /// stays local. Any answer other than Send keeps it local.
@@ -95,8 +124,8 @@ fn decide_consent(root: &Path, id: &str, prompt: &str) -> Result<Option<bool>, S
                     .as_ref()
                     .is_some_and(|answer| answer.by == AnsweredBy::User) =>
         {
-            Ok(Some(item.answer.is_some_and(|answer| {
-                answer.text.trim().starts_with("Send")
+            Ok(Some(item.answer.as_ref().is_some_and(|answer| {
+                consents_to_send(item.picked_option().unwrap_or(&answer.text))
             })))
         }
         Some(item) if item.status == DecisionStatus::Open => Ok(None),
@@ -169,6 +198,16 @@ pub fn run<E: super::CliEnv>(
         };
         match store.read_entry(id).map_err(|_| safe_storage_error())? {
             StoredFeedback::Auto(_) => return run_auto_existing(env, &store, command, out),
+            // Its author approved one press at the GUI (SPEC bug-report-sheet
+            // FR-008); an agent can read the outcome but not send it again.
+            StoredFeedback::Manual(record)
+                if record.author == gwt_core::feedback::FeedbackAuthor::User
+                    && !matches!(command, FeedbackCommand::Status { .. }) =>
+            {
+                return Err(gwt_github::SpecOpsError::Operation(
+                    "a person wrote this report at the GUI; only they can send it, in Report a gwt bug > History".into(),
+                ));
+            }
             StoredFeedback::Manual(_) => {}
         }
     }
@@ -242,9 +281,9 @@ pub fn run<E: super::CliEnv>(
 }
 
 pub(super) fn auto_policy(root: &Path) -> Result<bool, AutoReason> {
-    crate::issue_monitor::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(root),
-    )
+    crate::scheduler::load_scheduler_prefs(&crate::scheduler::scheduler_prefs_path_for_repo_path(
+        root,
+    ))
     .map(|prefs| prefs.autonomous_mode)
     .map_err(|_| AutoReason::PolicyUnavailable)
 }
@@ -254,7 +293,7 @@ pub(super) fn safe_intake_required(root: &Path) -> bool {
 }
 
 fn safe_storage_error() -> gwt_github::SpecOpsError {
-    super::io_as_api_error(io::Error::other("feedback storage unavailable or invalid"))
+    gwt_github::SpecOpsError::Operation("feedback storage unavailable or invalid".into())
 }
 
 fn render_auto_result(
@@ -375,7 +414,7 @@ fn run_auto_existing<E: super::CliEnv>(
                     record.state,
                     FeedbackState::Failed | FeedbackState::Withheld
                 ) {
-                    return Err(super::io_as_api_error(io::Error::other("automatic feedback retry requires a failed or withheld receipt; uncertain delivery cannot be retried")));
+                    return Err(gwt_github::SpecOpsError::Operation("automatic feedback retry requires a failed or withheld receipt; uncertain delivery cannot be retried".into()));
                 }
                 record.state = FeedbackState::Queued;
                 record.error = None;
@@ -639,6 +678,10 @@ fn context(root: &Path) -> FeedbackContext {
                 )
             })
             .count();
+    context_with(root, active_agents)
+}
+
+fn context_with(root: &Path, active_agents: usize) -> FeedbackContext {
     FeedbackContext {
         project_root: root.to_path_buf(),
         project_hash: gwt_core::paths::project_scope_hash(root).to_string(),
@@ -850,20 +893,21 @@ fn send_auto_to_upstream_checked(
     }
     let title = snapshot.report().title();
     let body = snapshot.render_issue();
-    if let Some(issue) = issues.items().iter().find(|issue| {
-        issue.kind == RepositoryIssueKind::Plain
-            && issue.title == title
-            && issue.body.contains("\"safe_auto_v1\"")
-    }) {
+    let same_report = |state: IssueState| {
+        issues.items().iter().find(|issue| {
+            issue.state == state
+                && issue.kind == RepositoryIssueKind::Plain
+                && issue.title == title
+                && issue.body.contains("\"safe_auto_v1\"")
+        })
+    };
+    let has_marker = |issue: &RepositoryIssue| {
         before_read()?;
-        let comments = client
-            .list_comments(&repository, issue.number, deadline)
-            .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))?;
-        if !comments
-            .items()
-            .iter()
-            .any(|comment| comment.body.contains(&marker))
-        {
+        has_marker_comment(client, issue, &marker, deadline)
+            .map_err(|error| auto_send_error(OwnerMutationError::PreSubmit(error)))
+    };
+    if let Some(issue) = same_report(IssueState::Open) {
+        if !has_marker(issue)? {
             // Re-evaluate after auth, lock admission and remote reads, directly
             // before the mutation. A revoked Auto job never enters consent.
             before_mutation()?;
@@ -873,6 +917,13 @@ fn send_auto_to_upstream_checked(
         }
         Ok(issue.number.0)
     } else {
+        // A closed Issue takes no new report, but a retry must still find the
+        // comment it already posted there.
+        if let Some(issue) = same_report(IssueState::Closed) {
+            if has_marker(issue)? {
+                return Ok(issue.number.0);
+            }
+        }
         before_mutation()?;
         client
             .create_owner_issue(
@@ -887,6 +938,19 @@ fn send_auto_to_upstream_checked(
             .map(|issue| issue.number.0)
             .map_err(auto_send_error)
     }
+}
+
+fn has_marker_comment(
+    client: &impl OwnerRepositoryClient,
+    issue: &RepositoryIssue,
+    marker: &str,
+    deadline: &ResolutionDeadline,
+) -> Result<bool, gwt_github::client::ApiError> {
+    let comments = client.list_comments(&issue.repository, issue.number, deadline)?;
+    Ok(comments
+        .items()
+        .iter()
+        .any(|comment| comment.body.contains(marker)))
 }
 
 fn acquire_upstream_lock(
@@ -942,33 +1006,41 @@ pub(super) fn send_to_upstream_with_deadline(
     {
         return Ok(issue.number.0);
     }
-    let target = issues
-        .items()
-        .iter()
-        .filter(|issue| {
-            issue.kind == RepositoryIssueKind::Plain && same_kind(issue, record.input.kind)
-        })
-        .filter_map(|issue| {
-            let score = similarity(&issue.title, &record.input.title);
-            (score >= 0.8).then_some((issue, score))
-        })
-        .max_by(|(left, a), (right, b)| {
-            a.total_cmp(b)
-                .then_with(|| right.number.0.cmp(&left.number.0))
-        });
-    let body = record.render_issue();
-    if let Some((issue, _)) = target {
-        let comments = client
-            .list_comments(&repository, issue.number, deadline)
-            .map_err(OwnerMutationError::PreSubmit)?;
-        if !comments
+    let closest = |state: IssueState| {
+        issues
             .items()
             .iter()
-            .any(|comment| comment.body.contains(&marker))
-        {
+            .filter(|issue| {
+                issue.state == state
+                    && issue.kind == RepositoryIssueKind::Plain
+                    && same_kind(issue, record.input.kind)
+            })
+            .filter_map(|issue| {
+                let score = similarity(&issue.title, &record.input.title);
+                (score >= 0.8).then_some((issue, score))
+            })
+            .max_by(|(left, a), (right, b)| {
+                a.total_cmp(b)
+                    .then_with(|| right.number.0.cmp(&left.number.0))
+            })
+            .map(|(issue, _)| issue)
+    };
+    let has_marker = |issue: &RepositoryIssue| {
+        has_marker_comment(client, issue, &marker, deadline).map_err(OwnerMutationError::PreSubmit)
+    };
+    let body = record.render_issue();
+    if let Some(issue) = closest(IssueState::Open) {
+        if !has_marker(issue)? {
             client.create_owner_comment(&repository, issue.number, &body, deadline)?;
         }
         return Ok(issue.number.0);
+    }
+    // A closed Issue takes no new report, but a retry must still find the
+    // comment it already posted there.
+    if let Some(issue) = closest(IssueState::Closed) {
+        if has_marker(issue)? {
+            return Ok(issue.number.0);
+        }
     }
     client
         .create_owner_issue(
@@ -1993,9 +2065,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2258,9 +2330,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2331,9 +2403,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2398,8 +2470,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _flag = gwt_core::test_support::ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _mode = gwt_core::test_support::ScopedEnvVar::set("GWT_AUTONOMOUS_MODE", "true");
+        let _flag = gwt_core::test_support::ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _mode = gwt_core::test_support::ScopedEnvOverride::set("GWT_AUTONOMOUS_MODE", "true");
         let (dir, _, sample) = report("https://github.com/acme/private.git");
         std::fs::create_dir(dir.path().join(".gwt")).unwrap();
         std::fs::write(
@@ -2407,11 +2479,11 @@ mod tests {
             r#"{"autonomous_mode":true}"#,
         )
         .unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: false,
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Auto,
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Auto,
                 ..Default::default()
             },
         )
@@ -2432,9 +2504,9 @@ mod tests {
         );
         assert!(store.read(receipt["request_id"].as_str().unwrap()).is_ok());
         // Switching the preference never silently promotes that legacy raw job.
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2459,7 +2531,7 @@ mod tests {
             let case_home = tempfile::tempdir().unwrap();
             let _case_home = gwt_core::test_support::ScopedGwtHome::set(case_home.path());
             let (dir, _, sample) = report(origin);
-            let prefs = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
+            let prefs = crate::scheduler_prefs_path_for_repo_path(dir.path());
             std::fs::create_dir_all(&prefs).unwrap();
             assert_eq!(auto_policy(dir.path()), Err(AutoReason::PolicyUnavailable));
             let original = sample.input;
@@ -2528,12 +2600,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/acme/private.git");
-        let prefs = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        let auto = crate::IssueMonitorPrefs {
+        let prefs = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        let auto = crate::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&prefs, &auto).unwrap();
+        crate::save_scheduler_prefs(&prefs, &auto).unwrap();
         let mut env = super::super::TestEnv::new(dir.path().join("cache"));
         env.repo_path = dir.path().to_path_buf();
         let mut output = String::new();
@@ -2554,7 +2626,7 @@ mod tests {
             gwt_core::paths::gwt_project_dir_for_repo_path(dir.path()).join("feedback"),
         );
         let snapshot = store.read_auto(id).unwrap().snapshot;
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
         run(
             &mut env,
             FeedbackCommand::Process { id: id.into() },
@@ -2569,7 +2641,7 @@ mod tests {
         .unwrap();
         assert_eq!(store.read_auto(id).unwrap().state, FeedbackState::Withheld);
         assert_eq!(env.feedback_worker_ids.len(), 1);
-        crate::save_issue_monitor_prefs(&prefs, &auto).unwrap();
+        crate::save_scheduler_prefs(&prefs, &auto).unwrap();
         run(
             &mut env,
             FeedbackCommand::Retry { id: id.into() },
@@ -2628,9 +2700,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let (dir, _, sample) = report("https://github.com/akiojin/gwt.git");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(dir.path()),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(dir.path()),
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -2995,12 +3067,46 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap(), prompt);
     }
 
+    #[test]
+    fn only_a_plain_yes_sends_the_report() {
+        for yes in [
+            FEEDBACK_SEND,
+            " Send ",
+            "send it.",
+            "Yes",
+            "送ってください。",
+            "はい",
+        ] {
+            assert!(consents_to_send(yes), "{yes}");
+        }
+        for no in [
+            FEEDBACK_KEEP_LOCAL,
+            "Send nothing",
+            "Send later, after I check it",
+            "Sending is not OK",
+            "送らないで",
+            "",
+        ] {
+            assert!(!consents_to_send(no), "{no}");
+        }
+    }
+
     /// Issue #8083 AC-7: a foreign report waits in Decide and is sent only
     /// after the user answers Send; Keep local never sends.
     #[test]
     fn foreign_feedback_waits_in_decide_until_the_user_answers() {
         use gwt_core::decision_queue::{self, AnsweredBy, DecisionKind, Waiter};
-        for (answer, sends) in [(FEEDBACK_SEND, true), (FEEDBACK_KEEP_LOCAL, false)] {
+        // The screens send a pressed option with its number in front.
+        let pressed = [
+            format!("1. {FEEDBACK_SEND}"),
+            format!("2. {FEEDBACK_KEEP_LOCAL}"),
+        ];
+        for (answer, sends) in [
+            (FEEDBACK_SEND, true),
+            (FEEDBACK_KEEP_LOCAL, false),
+            (pressed[0].as_str(), true),
+            (pressed[1].as_str(), false),
+        ] {
             let home = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let (dir, store, record) = report("https://github.com/acme/app.git");
@@ -3051,7 +3157,7 @@ mod tests {
     }
 
     #[test]
-    fn similar_closed_legacy_issue_receives_a_comment_and_its_number_is_returned() {
+    fn similar_open_legacy_issue_receives_a_comment_and_its_number_is_returned() {
         let (dir, store, mut record) = report("https://github.com/akiojin/gwt.git");
         record.input.body = "PRIVATE_SETTING=duplicate-secret".into();
         let (record, fresh) = store
@@ -3065,7 +3171,7 @@ mod tests {
             title: "fix(launch): codex hook trust hash mismatch".into(),
             body: String::new(),
             labels: vec![],
-            state: IssueState::Closed,
+            state: IssueState::Open,
             kind: RepositoryIssueKind::Plain,
             updated_at: UpdatedAt("2026-10-01T00:00:00Z".into()),
         });
@@ -3154,6 +3260,96 @@ mod tests {
             .owner_mutation_call_log()
             .iter()
             .all(|call| call.operation == OwnerRepositoryOperation::CreateComment));
+    }
+
+    /// The Issue cache and the PM never see a closed Issue, so a report added
+    /// there would be lost.
+    #[test]
+    fn a_similar_closed_issue_takes_no_new_report_but_still_answers_a_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (_dir, _store, record) = report("https://github.com/akiojin/gwt.git");
+        let public = record.public_snapshot();
+        let upstream = RepositoryIdentity::gwt_upstream();
+        let deadline = ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(120));
+        let closed = |body: String| RepositoryIssue {
+            repository: upstream.clone(),
+            number: IssueNumber(4918),
+            title: record.input.title.clone(),
+            body,
+            labels: vec!["bug".into()],
+            state: IssueState::Closed,
+            kind: RepositoryIssueKind::Plain,
+            updated_at: UpdatedAt("2026-10-01T00:00:00Z".into()),
+        };
+
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(String::new()));
+        assert_ne!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(
+            client.owner_mutation_call_log()[0].operation,
+            OwnerRepositoryOperation::CreateIssue
+        );
+
+        // The first try landed as a comment before the Issue was closed.
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(String::new()));
+        client
+            .create_owner_comment(
+                &upstream,
+                IssueNumber(4918),
+                &public.render_issue(),
+                &deadline,
+            )
+            .unwrap();
+        assert_eq!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(client.owner_mutation_count(), 1);
+
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(closed(public.marker()));
+        assert_eq!(send_to_upstream(&client, &public).unwrap(), 4918);
+        assert_eq!(client.owner_mutation_count(), 0);
+    }
+
+    #[test]
+    fn an_automatic_report_does_not_join_a_closed_issue() {
+        let _guard = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let store = FeedbackStore::new(dir.path().join("feedback"));
+        let (record, _) = store
+            .submit_auto(
+                SafeAutoReport::current(KnownOperation::VerifyRun),
+                UtcTimestamp::now(),
+            )
+            .unwrap();
+        let client = FakeIssueClient::new();
+        client.seed_repository_issue(RepositoryIssue {
+            repository: RepositoryIdentity::gwt_upstream(),
+            number: IssueNumber(42),
+            title: record.snapshot.report().title(),
+            body: "\"safe_auto_v1\"".into(),
+            labels: vec![],
+            state: IssueState::Closed,
+            kind: RepositoryIssueKind::Plain,
+            updated_at: UpdatedAt(UtcTimestamp::now().to_rfc3339()),
+        });
+        let number = send_auto_to_upstream_checked(
+            &client,
+            &record.snapshot,
+            &ResolutionDeadline::new(Duration::from_secs(5), Duration::from_secs(30)),
+            &|| Ok(()),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_ne!(number, 42);
+        assert_eq!(
+            client.owner_mutation_call_log()[0].operation,
+            OwnerRepositoryOperation::CreateIssue
+        );
     }
 
     #[test]

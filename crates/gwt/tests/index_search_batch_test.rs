@@ -25,7 +25,7 @@ use std::{
 
 use gwt::index_search::{IndexSearchError, INDEX_NOT_READY_EXIT_CODE};
 use gwt::protocol::{IndexSearchMatchMode, IndexSearchScope, IndexSearchTarget};
-use gwt_core::test_support::ScopedEnvVar;
+use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
 fn env_lock() -> &'static gwt_core::test_support::EnvLock {
     gwt_core::test_support::env_lock()
@@ -33,12 +33,12 @@ fn env_lock() -> &'static gwt_core::test_support::EnvLock {
 
 struct SearchFixture {
     _tmp: tempfile::TempDir,
-    _home: ScopedEnvVar,
-    _userprofile: ScopedEnvVar,
-    _log_env: ScopedEnvVar,
-    _payload_env: ScopedEnvVar,
-    _release_env: ScopedEnvVar,
-    _descendant_env: ScopedEnvVar,
+    _home: ScopedGwtHome,
+    _log_env: ScopedEnvOverride,
+    _payload_env: ScopedEnvOverride,
+    _release_env: ScopedEnvOverride,
+    _descendant_env: ScopedEnvOverride,
+    _coordinator_env: ScopedEnvOverride,
     repo: std::path::PathBuf,
     runner_log: std::path::PathBuf,
     /// Creating this file unblocks a fixture whose fake runner parks on a
@@ -76,7 +76,7 @@ case \"$*\" in\n\
   *\"--action index-issues\"*)\n\
     while [ ! -f \"$GWT_FAKE_RUNNER_RELEASE\" ]; do\n\
       if grep -qs '\"priority\": *\"interactive-search\"' \
-\"$HOME\"/.gwt/runtime/index-coordinator/heavy.pending/*.json; then\n\
+\"$GWT_FAKE_RUNNER_COORDINATOR\"/heavy.pending/*.json; then\n\
         echo yielded >> \"$GWT_FAKE_RUNNER_LOG\"\n\
         printf '%s\\n' '{\"ok\": true, \"yielded\": true}'\n\
         exit 0\n\
@@ -160,10 +160,10 @@ esac\n";
 const FAKE_RUNNER_DEADLINE_TREE: &str = "#!/bin/sh\n\
 case \"$*\" in\n\
   *\"--action search-multi\"*)\n\
-    sleep 60 &\n\
+    sleep 1200 &\n\
     echo $! > \"$GWT_FAKE_RUNNER_DESCENDANT\"\n\
     echo \"$@\" >> \"$GWT_FAKE_RUNNER_LOG\"\n\
-    sleep 20\n\
+    sleep 1200\n\
     ;;\n\
   *)\n\
     echo \"$@\" >> \"$GWT_FAKE_RUNNER_LOG\"\n\
@@ -179,7 +179,7 @@ const FAKE_RUNNER_RECORDS_HEAVY_TICKET: &str = "#!/bin/sh\n\
 echo \"$@\" >> \"$GWT_FAKE_RUNNER_LOG\"\n\
 case \"$*\" in\n\
   *\"--action search-multi\"*)\n\
-    cat \"$HOME/.gwt/runtime/index-coordinator/heavy.ticket.json\" \
+    cat \"$GWT_FAKE_RUNNER_COORDINATOR/heavy.ticket.json\" \
 > \"$GWT_FAKE_RUNNER_TICKET\" 2>/dev/null || : ;;\n\
 esac\n\
 printf '%s\\n' \"$GWT_FAKE_RUNNER_PAYLOAD\"\n";
@@ -196,8 +196,7 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).expect("create home");
-    let home_env = ScopedEnvVar::set("HOME", &home);
-    let userprofile_env = ScopedEnvVar::set("USERPROFILE", &home);
+    let home_env = ScopedGwtHome::set(&home);
 
     let repo = tmp.path().join("repo");
     init_git_repo(&repo);
@@ -207,27 +206,28 @@ fn setup_search_fixture_with_script(payload: &str, script: &str) -> SearchFixtur
     let runner_log = tmp.path().join("runner-log.txt");
     let release = tmp.path().join("runner-release.marker");
     let descendant = tmp.path().join("runner-descendant.pid");
-    let log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
-    let payload_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
-    let release_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_RELEASE", &release);
-    let descendant_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_DESCENDANT", &descendant);
+    let log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+    let payload_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
+    let release_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_RELEASE", &release);
+    let descendant_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_DESCENDANT", &descendant);
+    // The fixture home is pinned for this thread only and a child process does
+    // not receive it, so the fake runner is told where the coordinator keeps
+    // its state instead of deriving that from its own HOME.
+    let coordinator_env = ScopedEnvOverride::set(
+        "GWT_FAKE_RUNNER_COORDINATOR",
+        gwt_core::index_coordinator::coordinator_root(),
+    );
 
-    let python = gwt_core::runtime::project_index_python_path();
-    fs::create_dir_all(python.parent().expect("python parent")).expect("create venv dir");
-    fs::write(&python, script).expect("write fake python");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    gwt_core::test_support::write_fake_project_index_python(script);
 
     SearchFixture {
         _tmp: tmp,
         _home: home_env,
-        _userprofile: userprofile_env,
         _log_env: log_env,
         _payload_env: payload_env,
         _release_env: release_env,
         _descendant_env: descendant_env,
+        _coordinator_env: coordinator_env,
         repo,
         runner_log,
         release,
@@ -262,22 +262,19 @@ const POLL: Duration = Duration::from_millis(10);
 /// Poll the runner log until at least `minimum` invocations of the rebuild
 /// action appear; the queued repair runs on a detached coordinator thread,
 /// so the log is the only observable completion signal.
-fn wait_for_rebuild_invocations(
-    log: &Path,
-    action_marker: &str,
-    minimum: usize,
-    deadline: Duration,
-) -> Vec<String> {
-    let started = Instant::now();
+fn wait_for_rebuild_invocations(log: &Path, action_marker: &str, minimum: usize) -> Vec<String> {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the logged invocations decide.
+    let deadline = Instant::now() + Duration::from_secs(100);
     loop {
         let invocations = rebuild_invocations(log, action_marker);
         if invocations.len() >= minimum {
             return invocations;
         }
         assert!(
-            started.elapsed() < deadline,
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
+            Instant::now() < deadline,
             "expected at least {minimum} queued coordinated repair invocation(s) \
-             of {action_marker} within {deadline:?} (FR-097 repair admission \
+             of {action_marker} (FR-097 repair admission \
              before typed not-ready), got {invocations:#?}"
         );
         std::thread::sleep(POLL);
@@ -347,7 +344,7 @@ fn search_multi_runs_under_an_interactive_heavy_lease() {
     let fixture =
         setup_search_fixture_with_script(r#"{"ok": true}"#, FAKE_RUNNER_RECORDS_HEAVY_TICKET);
     let ticket_path = fixture.repo.parent().expect("tmp root").join("ticket.json");
-    let _ticket_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_TICKET", &ticket_path);
+    let _ticket_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_TICKET", &ticket_path);
 
     gwt::search_project_index(
         &fixture.repo,
@@ -417,9 +414,10 @@ fn search_heavy_admission_respects_the_remaining_attempt_deadline() {
             Duration::from_secs(1),
         )
         .expect("hold the model slot");
-    let started = Instant::now();
+    // This thread holds the slot, so the search returns only at its deadline.
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        started + Duration::from_secs(2),
+        // test-hygiene: allow-wall-clock-deadline Real expiry, as above.
+        Instant::now() + Duration::from_secs(2),
     );
 
     let error = gwt::search_project_index(
@@ -432,7 +430,6 @@ fn search_heavy_admission_respects_the_remaining_attempt_deadline() {
     )
     .expect_err("a contended model slot must respect the attempt deadline");
 
-    assert!(started.elapsed() < Duration::from_secs(5));
     assert_safe_public_unavailable(&error);
     assert!(search_invocations(&fixture.runner_log).is_empty());
 }
@@ -566,7 +563,7 @@ fn missing_scope_returns_typed_not_ready_instead_of_silent_empty_success() {
         setup_search_fixture(r#"{"ok": true, "scopes": {"files": {"state": "missing"}}}"#);
     // Keep the repair wait short for the test; production default is 30s
     // (FR-388).
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "200");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "200");
 
     let error = gwt::search_project_index(
         &fixture.repo,
@@ -646,6 +643,7 @@ fn scope_under_rebuild_reports_the_rebuild_instead_of_holding_the_caller() {
         "retry information is mandatory: {not_ready:?}"
     );
     assert!(
+        // test-hygiene: allow-wall-clock-deadline The production join window is the subject: a few seconds, not the former thirty.
         elapsed < Duration::from_secs(15),
         "the caller was held for the whole repair wait instead of being told \
          the rebuild is in flight (waited {elapsed:?})"
@@ -659,7 +657,7 @@ fn typed_v2_not_ready_canonicalizes_file_pair_repair_and_retries_fallback() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fixture =
         setup_search_fixture_with_script(r#"{"ok": true}"#, FAKE_RUNNER_V2_NOT_READY_THEN_FALLBACK);
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3000");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3000");
 
     let outcome = gwt::search_project_index(
         &fixture.repo,
@@ -721,9 +719,9 @@ fn ambient_deadline_expiry_after_broken_scope_stays_typed_not_ready() {
     // every runner call cost far more than the three-fold slowdown that did
     // it, and the budget below is a hang guard for that prologue rather than a
     // calibrated one; the deadline is still what ends the repair wait.
-    let _slow_runner_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_STARTUP_DELAY", "0.3");
-    let _deadline_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
-    let _wait_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "30000");
+    let _slow_runner_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_STARTUP_DELAY", "0.3");
+    let _deadline_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "30000");
 
     let error = gwt::search_project_index(
         &fixture.repo,
@@ -786,7 +784,8 @@ fn non_blocking_missing_issue_scope_fails_promptly_and_queues_coordinated_repair
     let fixture =
         setup_search_fixture(r#"{"ok": true, "scopes": {"issues": {"state": "missing"}}}"#);
 
-    let started = Instant::now();
+    // Past the hang guard: joining the repair wait window would never return.
+    let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3600000");
     let error = gwt::search_project_index(
         &fixture.repo,
         "missing issues scope",
@@ -796,13 +795,7 @@ fn non_blocking_missing_issue_scope_fails_promptly_and_queues_coordinated_repair
         false,
     )
     .expect_err("a missing scope must fail typed, never silently succeed (FR-097)");
-    let elapsed = started.elapsed();
 
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "the non-blocking path must return promptly instead of joining the \
-         repair wait window, took {elapsed:?}"
-    );
     match error {
         IndexSearchError::NotReady(not_ready) => {
             assert!(
@@ -826,12 +819,7 @@ fn non_blocking_missing_issue_scope_fails_promptly_and_queues_coordinated_repair
 
     // T-IDX-416/417 (FR-097): the typed not-ready must be preceded by a
     // queued coordinated repair for the broken scope.
-    wait_for_rebuild_invocations(
-        &fixture.runner_log,
-        "--action index-issues",
-        1,
-        Duration::from_secs(15),
-    );
+    wait_for_rebuild_invocations(&fixture.runner_log, "--action index-issues", 1);
     // A single caller must admit exactly one repair job — never a fan-out.
     std::thread::sleep(Duration::from_millis(500));
     let repairs = rebuild_invocations(&fixture.runner_log, "--action index-issues");
@@ -881,12 +869,7 @@ fn non_blocking_corrupt_spec_scope_fails_promptly_and_queues_coordinated_repair(
         other => panic!("expected typed INDEX_NOT_READY, got {other:?}"),
     }
 
-    wait_for_rebuild_invocations(
-        &fixture.runner_log,
-        "--action index-issues",
-        1,
-        Duration::from_secs(15),
-    );
+    wait_for_rebuild_invocations(&fixture.runner_log, "--action index-issues", 1);
 }
 
 #[test]
@@ -900,7 +883,9 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
 
     let search = |caller| {
         let repo = fixture.repo.clone();
+        let env = gwt_core::env::overrides();
         std::thread::spawn(move || {
+            let _env = env.install();
             gwt::search_project_index(
                 &repo,
                 &format!("missing issues scope caller {caller}"),
@@ -916,12 +901,7 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
     // queries arrive. Starting all queries together can hide a fake runner
     // that never yields (Issues #4247 / #4281).
     let first = search(0).join();
-    wait_for_rebuild_invocations(
-        &fixture.runner_log,
-        "--action index-issues",
-        1,
-        Duration::from_secs(15),
-    );
+    wait_for_rebuild_invocations(&fixture.runner_log, "--action index-issues", 1);
     let late_callers: Vec<_> = (1..4).map(search).collect();
     let results: Vec<_> = std::iter::once(first)
         .chain(late_callers.into_iter().map(|caller| caller.join()))
@@ -936,7 +916,6 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
         .expect("isolated coordinator");
     let repo_hash = gwt::index_worker::detect_repo_hash(&fixture.repo).expect("repo hash");
     let key = gwt_core::index_coordinator::TargetKey::repo_shared(repo_hash.as_str(), "issues");
-    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let state: serde_json::Value = serde_json::from_slice(
             &fs::read(coordinator.target_state_path(&key)).expect("repair state"),
@@ -947,7 +926,6 @@ fn concurrent_non_blocking_searches_coalesce_into_one_repair_admission() {
             assert_eq!(state["status"], "completed", "repair must finish: {state}");
             break;
         }
-        assert!(Instant::now() < deadline, "repair did not finish: {state}");
         std::thread::sleep(POLL);
     }
 
@@ -995,7 +973,8 @@ fn operator_stop_state_fails_fast_without_queueing_repair() {
             r#"{{"ok": true, "scopes": {{"issues": {{"state": "corrupt", "reason": "{reason}"}}}}}}"#
         ));
 
-        let started = Instant::now();
+        // Past the hang guard: joining the repair wait window would never return.
+        let _wait_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "3600000");
         let error = gwt::search_project_index(
             &fixture.repo,
             "stopped issues scope",
@@ -1006,12 +985,6 @@ fn operator_stop_state_fails_fast_without_queueing_repair() {
         )
         .expect_err("a stopped scope must fail typed, never silently succeed");
 
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{reason}: an operator stop state must not wait out the repair \
-             window: {:?}",
-            started.elapsed()
-        );
         assert!(!error.retryable(), "{reason}: {error:?}");
         match &error {
             IndexSearchError::SearchFailed(failed) => {
@@ -1203,9 +1176,9 @@ fn runner_deadline_expiry_maps_to_search_unavailable_and_reaps_process_tree() {
     // Production default stays 30 seconds (FR-103); the test bounds it tight
     // but leaves the fake runner's cold start room to write the descendant
     // pid file first — 500ms lost that race about once in three under load.
-    let _deadline_env = ScopedEnvVar::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
+    let _deadline_env = ScopedEnvOverride::set("GWT_INDEX_SEARCH_RUNNER_DEADLINE_MS", "2000");
 
-    let started = Instant::now();
+    // The fake runner sleeps past the hang guard, so only the deadline returns.
     let error = gwt::search_project_index(
         &fixture.repo,
         "deadline expiry query",
@@ -1215,24 +1188,17 @@ fn runner_deadline_expiry_maps_to_search_unavailable_and_reaps_process_tree() {
         false,
     )
     .expect_err("a runner that outlives its deadline must surface as a public error");
-    let elapsed = started.elapsed();
 
-    assert!(
-        elapsed < Duration::from_secs(10),
-        "the interactive attempt must stop at the deadline instead of \
-         waiting for the runner (FR-103), took {elapsed:?}"
-    );
     assert_safe_public_unavailable(&error);
 
     // FR-103: the complete process tree — including the descendant the
     // runner backgrounded — must be terminated and reaped by the deadline.
-    let descendant = wait_for_pid_file(&fixture.descendant, Duration::from_secs(5));
-    wait_for_process_exit(descendant, Duration::from_secs(5));
+    let descendant = wait_for_pid_file(&fixture.descendant);
+    wait_for_process_exit(descendant);
 }
 
 /// Poll for the descendant pid file the deadline-tree fake runner writes.
-fn wait_for_pid_file(path: &Path, deadline: Duration) -> u32 {
-    let started = Instant::now();
+fn wait_for_pid_file(path: &Path) -> u32 {
     loop {
         if let Some(pid) = fs::read_to_string(path)
             .ok()
@@ -1240,18 +1206,12 @@ fn wait_for_pid_file(path: &Path, deadline: Duration) -> u32 {
         {
             return pid;
         }
-        assert!(
-            started.elapsed() < deadline,
-            "descendant pid file was not written at {}",
-            path.display()
-        );
         std::thread::sleep(POLL);
     }
 }
 
 /// Poll `kill -0` until the process is gone.
-fn wait_for_process_exit(pid: u32, deadline: Duration) {
-    let started = Instant::now();
+fn wait_for_process_exit(pid: u32) {
     loop {
         let alive = gwt_core::process::hidden_command("kill")
             .args(["-0", &pid.to_string()])
@@ -1261,10 +1221,6 @@ fn wait_for_process_exit(pid: u32, deadline: Duration) {
         if !alive {
             return;
         }
-        assert!(
-            started.elapsed() < deadline,
-            "process {pid} survived the deadline-driven tree termination"
-        );
         std::thread::sleep(POLL);
     }
 }

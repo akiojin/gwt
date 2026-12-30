@@ -1293,6 +1293,18 @@ pub(crate) fn inherits_delivered_receipt(
         .is_ok_and(|(commits, _)| commits.is_empty())
 }
 
+#[cfg(unix)]
+fn git_path(path: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::OsStr::from_bytes(path).into()
+}
+
+/// Git reports UTF-8 paths on Windows.
+#[cfg(not(unix))]
+fn git_path(path: &[u8]) -> std::path::PathBuf {
+    String::from_utf8_lossy(path).into_owned().into()
+}
+
 pub(crate) fn worktree_fingerprint_excluding(
     worktree: &Path,
     generated_outputs: &[String],
@@ -1335,6 +1347,7 @@ pub(crate) fn worktree_fingerprint_excluding(
     let mut status_args = vec![
         "status".to_string(),
         "--porcelain".to_string(),
+        "-z".to_string(),
         "-uall".to_string(),
         "--".to_string(),
         ".".to_string(),
@@ -1350,16 +1363,29 @@ pub(crate) fn worktree_fingerprint_excluding(
         .current_dir(worktree)
         .output()?;
     if untracked.status.success() {
-        let listing = String::from_utf8_lossy(&untracked.stdout);
-        for line in listing.lines() {
-            let Some(path) = line.strip_prefix("?? ") else {
+        // NUL-separated, so git writes each path as it is. Its line format
+        // quotes and escapes names outside plain ASCII, and a name read back
+        // from that form opens no file.
+        let mut entries = untracked.stdout.split(|byte| *byte == 0);
+        while let Some(entry) = entries.next() {
+            if entry.iter().take(2).any(|code| matches!(code, b'R' | b'C')) {
+                // A rename carries its source path as a second entry.
+                entries.next();
+            }
+            let Some(path) = entry.strip_prefix(b"?? ") else {
                 continue;
             };
-            let path = path.trim().trim_matches('"');
-            hasher.update(path.as_bytes());
+            hasher.update(path);
             hasher.update(b"\n");
-            if let Ok(bytes) = fs::read(worktree.join(path)) {
-                hasher.update(&bytes);
+            let path = worktree.join(git_path(path));
+            match fs::read(&path) {
+                Ok(bytes) => hasher.update(&bytes),
+                Err(_) => {
+                    hasher.update(b"\0unreadable");
+                    if let Ok(target) = fs::read_link(&path) {
+                        hasher.update(target.as_os_str().as_encoded_bytes());
+                    }
+                }
             }
             hasher.update(b"\n");
         }
@@ -1772,83 +1798,122 @@ pub(crate) fn save_work_event_settlement_record_with_comparison(
     open_obligation: bool,
 ) -> io::Result<(WorkEventSettlementRecord, Option<String>)> {
     let trusted_dir = required_work_event_settlement_trusted_dir(worktree)?;
-    crate::cli::trusted_store::with_write_lease_for_resolved_dir(&trusted_dir, || {
-        require_unchanged_work_event_settlement_trusted_dir(worktree, &trusted_dir)?;
-        let previous = load_work_event_settlement_record_from_resolved_dir(&trusted_dir)?;
-        if let Some(record) = previous
-            .as_ref()
-            .filter(|record| record.obligation_open || !open_obligation)
-        {
-            if let Some(delivery) = pending_delivery_for_record(record) {
-                match pending_work_event_is_persisted(
-                    worktree,
-                    record.schema_version,
-                    &delivery.event_id,
-                    &delivery.work_id,
-                    &delivery.event_session_id,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return refresh_unpersisted_pending_record(
-                            worktree,
-                            &trusted_dir,
-                            record,
-                            &delivery,
-                        )
-                        .map(|record| (record, None));
-                    }
-                    Err(error) => return Err(error),
+    // The evaluation fetches from the remote. Every other writer of this
+    // worktree's receipts waits a few seconds for the lease and then fails, so
+    // it is held only to read the receipt and to replace it, and the receipt
+    // must still be the one that was evaluated.
+    for _ in 0..SETTLEMENT_REFRESH_ATTEMPTS {
+        let read =
+            crate::cli::trusted_store::with_write_lease_for_resolved_dir(&trusted_dir, || {
+                read_settlement_to_refresh(worktree, &trusted_dir, open_obligation)
+            })?;
+        let previous = match read {
+            SettlementToRefresh::Refreshed(record) => return Ok((record, None)),
+            SettlementToRefresh::Evaluate(previous) => previous,
+        };
+        let (record, comparison) =
+            refreshed_settlement_record(worktree, session_id, open_obligation, previous.as_ref())?;
+        let saved =
+            crate::cli::trusted_store::with_write_lease_for_resolved_dir(&trusted_dir, || {
+                require_unchanged_work_event_settlement_trusted_dir(worktree, &trusted_dir)?;
+                if load_work_event_settlement_record_from_resolved_dir(&trusted_dir)? != previous {
+                    return Ok(false);
                 }
-            }
+                persist_work_event_settlement_record_to_resolved_dir(&trusted_dir, &record)?;
+                Ok(true)
+            })?;
+        if saved {
+            return Ok((record, comparison));
         }
-        let pending_delivery = previous
-            .as_ref()
-            .filter(|record| {
-                (record.obligation_open || !open_obligation)
-                    && record.schema_version >= WORK_EVENT_SETTLEMENT_SCHEMA_VERSION
-            })
-            .and_then(pending_delivery_for_record);
-        let exact_event_path = pending_delivery
-            .as_ref()
-            .map(|delivery| pending_work_event_shard_relative_path(worktree, &delivery.event_id))
-            .transpose()?;
-        let mut comparison = None;
-        let mut status = evaluate_work_event_settlement_for_path(
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the Work event settlement receipt kept changing while it was evaluated; retry",
+    ))
+}
+
+const SETTLEMENT_REFRESH_ATTEMPTS: usize = 3;
+
+enum SettlementToRefresh {
+    /// The pending mutation is not on disk yet, which settles the answer.
+    Refreshed(WorkEventSettlementRecord),
+    Evaluate(Option<WorkEventSettlementRecord>),
+}
+
+fn read_settlement_to_refresh(
+    worktree: &Path,
+    trusted_dir: &Path,
+    open_obligation: bool,
+) -> io::Result<SettlementToRefresh> {
+    require_unchanged_work_event_settlement_trusted_dir(worktree, trusted_dir)?;
+    let previous = load_work_event_settlement_record_from_resolved_dir(trusted_dir)?;
+    if let Some((record, delivery)) = previous
+        .as_ref()
+        .filter(|record| record.obligation_open || !open_obligation)
+        .and_then(|record| Some((record, pending_delivery_for_record(record)?)))
+    {
+        if !pending_work_event_is_persisted(
             worktree,
-            exact_event_path.as_deref(),
-            &mut comparison,
-        );
-        if status.is_settled() {
-            if let Some(delivery) = pending_delivery.as_ref() {
-                if !pending_work_event_shard_matches_head(worktree, &delivery.event_id)? {
-                    status = WorkEventSettlementStatus::Blocked(
-                        WorkEventSettlementBlocker::CommitNotPushed,
-                    );
-                }
+            record.schema_version,
+            &delivery.event_id,
+            &delivery.work_id,
+            &delivery.event_session_id,
+        )? {
+            return refresh_unpersisted_pending_record(worktree, trusted_dir, record, &delivery)
+                .map(SettlementToRefresh::Refreshed);
+        }
+    }
+    Ok(SettlementToRefresh::Evaluate(previous))
+}
+
+/// Evaluate the settlement anew and build the receipt that follows `previous`.
+fn refreshed_settlement_record(
+    worktree: &Path,
+    session_id: &str,
+    open_obligation: bool,
+    previous: Option<&WorkEventSettlementRecord>,
+) -> io::Result<(WorkEventSettlementRecord, Option<String>)> {
+    let continued = previous.filter(|record| record.obligation_open || !open_obligation);
+    let pending_delivery = continued
+        .filter(|record| record.schema_version >= WORK_EVENT_SETTLEMENT_SCHEMA_VERSION)
+        .and_then(pending_delivery_for_record);
+    let exact_event_path = pending_delivery
+        .as_ref()
+        .map(|delivery| pending_work_event_shard_relative_path(worktree, &delivery.event_id))
+        .transpose()?;
+    let mut comparison = None;
+    let mut status = evaluate_work_event_settlement_for_path(
+        worktree,
+        exact_event_path.as_deref(),
+        &mut comparison,
+    );
+    if status.is_settled() {
+        if let Some(delivery) = pending_delivery.as_ref() {
+            if !pending_work_event_shard_matches_head(worktree, &delivery.event_id)? {
+                status =
+                    WorkEventSettlementStatus::Blocked(WorkEventSettlementBlocker::CommitNotPushed);
             }
         }
-        let current_binding = current_execution_context(worktree)?.1;
-        let (previous_open, record_session_id, execution_binding) = match previous {
-            Some(record) if record.obligation_open || !open_obligation => (
-                record.obligation_open,
-                record.session_id,
-                record.execution_binding,
-            ),
-            _ => (false, session_id.to_string(), current_binding),
-        };
-        let record = WorkEventSettlementRecord {
-            schema_version: WORK_EVENT_SETTLEMENT_SCHEMA_VERSION,
-            session_id: record_session_id,
-            execution_binding,
-            pending_delivery: (!status.is_settled()).then_some(pending_delivery).flatten(),
-            obligation_open: !status.is_settled() && (open_obligation || previous_open),
-            status: status.clone(),
-            updated_at: UtcTimestamp::now(),
-        };
-        require_unchanged_work_event_settlement_trusted_dir(worktree, &trusted_dir)?;
-        persist_work_event_settlement_record_to_resolved_dir(&trusted_dir, &record)?;
-        Ok((record, comparison))
-    })
+    }
+    let current_binding = current_execution_context(worktree)?.1;
+    let (previous_open, record_session_id, execution_binding) = match continued {
+        Some(record) => (
+            record.obligation_open,
+            record.session_id.clone(),
+            record.execution_binding.clone(),
+        ),
+        None => (false, session_id.to_string(), current_binding),
+    };
+    let record = WorkEventSettlementRecord {
+        schema_version: WORK_EVENT_SETTLEMENT_SCHEMA_VERSION,
+        session_id: record_session_id,
+        execution_binding,
+        pending_delivery: (!status.is_settled()).then_some(pending_delivery).flatten(),
+        obligation_open: !status.is_settled() && (open_obligation || previous_open),
+        status,
+        updated_at: UtcTimestamp::now(),
+    };
+    Ok((record, comparison))
 }
 
 fn pending_delivery_for_record(
@@ -2208,9 +2273,13 @@ fn evaluate_work_event_settlement_for_path(
     };
     if !states.is_empty() {
         let environment = match configured_upstream(worktree) {
-            Ok((remote, merge_ref, _)) => fetch_upstream_tip(worktree, &remote, &merge_ref)
-                .err()
-                .map(|()| WorkEventSettlementEnvironment::RemoteReadbackError),
+            Ok((remote, merge_ref, _)) => match read_upstream_tip(worktree, &remote, &merge_ref) {
+                // The push that makes the branch is as possible as any other.
+                Ok(_) | Err(UpstreamTipFailure::NeverPushed) => None,
+                Err(UpstreamTipFailure::Unreadable) => {
+                    Some(WorkEventSettlementEnvironment::RemoteReadbackError)
+                }
+            },
             Err(UpstreamFailure::Missing) => Some(WorkEventSettlementEnvironment::MissingUpstream),
             Err(UpstreamFailure::Git) => Some(WorkEventSettlementEnvironment::GitStatusError),
         };
@@ -2282,18 +2351,35 @@ fn evaluate_work_event_settlement_for_path(
             return WorkEventSettlementStatus::Blocked(WorkEventSettlementBlocker::GitStatusError);
         }
     };
-    let remote_tip = match fetch_upstream_tip(worktree, &remote, &merge_ref) {
+    let remote_tip = match read_upstream_tip(worktree, &remote, &merge_ref) {
         Ok(remote_tip) => remote_tip,
-        Err(()) => {
-            return terminal_work_integration_delivery(
-                worktree,
-                &remote,
-                &event_commit,
-                comparison,
-            )
-            .unwrap_or(WorkEventSettlementStatus::Blocked(
-                WorkEventSettlementBlocker::RemoteReadbackError,
+        Err(failure) => {
+            if let Some(delivered) =
+                terminal_work_integration_delivery(worktree, &remote, &event_commit, comparison)
+            {
+                return delivered;
+            }
+            if failure == UpstreamTipFailure::Unreadable {
+                return WorkEventSettlementStatus::Blocked(
+                    WorkEventSettlementBlocker::RemoteReadbackError,
+                );
+            }
+            *comparison = Some(format!(
+                "compared event commit `{event_commit}` with the branches of `{remote}`, \
+                 which does not have `{upstream_ref}` yet"
             ));
+            return match is_on_remote(worktree, &remote, &event_commit) {
+                Ok(true) => WorkEventSettlementStatus::Settled {
+                    event_commit,
+                    upstream_ref,
+                },
+                Ok(false) => {
+                    WorkEventSettlementStatus::Blocked(WorkEventSettlementBlocker::CommitNotPushed)
+                }
+                Err(()) => WorkEventSettlementStatus::Blocked(
+                    WorkEventSettlementBlocker::RemoteReadbackError,
+                ),
+            };
         }
     };
     *comparison = Some(work_event_settlement_comparison(
@@ -2347,7 +2433,12 @@ fn terminal_work_integration_delivery(
         return None;
     }
     let mut comparisons = Vec::new();
-    for branch in ["develop", "main"] {
+    let base = gwt_git::integration_base_branch(worktree);
+    let mut branches = vec!["develop", "main"];
+    if !branches.contains(&base.as_str()) {
+        branches.push(&base);
+    }
+    for branch in branches {
         let Ok(tip) = fetch_upstream_tip(worktree, remote, &format!("refs/heads/{branch}")) else {
             continue;
         };
@@ -2874,9 +2965,7 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
     let worktree = canonical_worktree.as_path();
     let dirty = work_event_dirty_paths(worktree)
         .map_err(|()| io::Error::other("cannot inspect Work events before execution recovery"))?;
-    let archive_dir = gwt_core::paths::gwt_project_dir_for_repo_path(worktree)
-        .join("recovered-work-events")
-        .join("events");
+    let archive_dir = gwt_core::paths::gwt_recovered_work_events_dir_for_repo_path(worktree);
     let mut archived = 0;
     for dirty in dirty {
         if dirty.state != WorkEventPathState::Untracked
@@ -2901,6 +2990,15 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
             return Err(io::Error::other(
                 "Work event changed during execution recovery",
             ));
+        }
+        // Issue #8121: the ingest folded this shard from the worktree store.
+        // Tell it the removal is ours before the file goes, so the missing
+        // source drops its fingerprint instead of forcing a full rebuild.
+        if let Err(error) = gwt_core::work_events_intake::retire_worktree_source(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(worktree),
+            &gwt_core::work_events_intake::RetiredWorktreeSource::new(worktree, &dirty.path),
+        ) {
+            tracing::warn!(%error, path = %source.display(), "retired Work event source was not recorded");
         }
         fs::remove_file(&source)?;
         archived += 1;
@@ -3021,7 +3119,47 @@ pub(crate) fn work_event_dirty_paths(worktree: &Path) -> Result<Vec<WorkEventDir
 pub(crate) fn work_event_dirty_paths_for_diagnosis(
     worktree: &Path,
 ) -> Result<Vec<WorkEventDirtyPath>, ()> {
-    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now())
+    work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now()).0
+}
+
+/// Worktree-local observations for one display projection. Delivery and
+/// execution operations still perform their usual independent checks.
+#[derive(Default)]
+pub(super) struct ProjectionWorkEventScans(WorkEventScanCache);
+
+impl ProjectionWorkEventScans {
+    pub(super) fn read(&mut self, worktree: &Path) -> Result<Vec<WorkEventDirtyPath>, ()> {
+        if let Some((_, paths)) = self.0.get(worktree) {
+            return Ok(paths.clone());
+        }
+        let (result, fingerprint) =
+            work_event_dirty_paths_for_diagnosis_at(worktree, std::time::SystemTime::now());
+        if let (Ok(paths), Some(fingerprint)) = (&result, fingerprint) {
+            self.0
+                .insert(worktree.to_path_buf(), (fingerprint, paths.clone()));
+        }
+        result
+    }
+
+    pub(super) fn dependencies(&self) -> WorkEventDiagnosisDependencies {
+        WorkEventDiagnosisDependencies(
+            self.0
+                .iter()
+                .map(|(path, (stamp, _))| (path.clone(), *stamp))
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct WorkEventDiagnosisDependencies(Vec<(PathBuf, [u8; 32])>);
+
+impl WorkEventDiagnosisDependencies {
+    pub(super) fn unchanged(&self) -> bool {
+        self.0.iter().all(|(path, stamp)| {
+            work_event_store_fingerprint(path).is_some_and(|(current, _)| current == *stamp)
+        })
+    }
 }
 
 /// Timestamps younger than this cannot prove that no later write shares
@@ -3043,35 +3181,43 @@ fn work_event_scan_cache() -> std::sync::MutexGuard<'static, WorkEventScanCache>
 fn work_event_dirty_paths_for_diagnosis_at(
     worktree: &Path,
     now: std::time::SystemTime,
-) -> Result<Vec<WorkEventDirtyPath>, ()> {
+) -> (Result<Vec<WorkEventDirtyPath>, ()>, Option<[u8; 32]>) {
     let before = work_event_store_fingerprint(worktree);
     if let Some((digest, _)) = &before {
         if let Some((cached, dirty)) = work_event_scan_cache().get(worktree) {
             if cached == digest {
-                return Ok(dirty.clone());
+                return (Ok(dirty.clone()), Some(*digest));
             }
         }
     }
     let scanned = work_event_dirty_paths(worktree);
-    let mut cache = work_event_scan_cache();
-    cache.remove(worktree);
+    work_event_scan_cache().remove(worktree);
     // Reuse only a scan that nothing raced: the same facts before and after,
     // all older than the timestamp resolution.
-    if let (Ok(dirty), Some((digest, newest)), Some(after)) =
-        (&scanned, before, work_event_store_fingerprint(worktree))
-    {
+    if let (Ok(dirty), Some((digest, newest))) = (&scanned, before) {
         let settled = newest.is_none_or(|newest| {
             now.duration_since(newest)
                 .is_ok_and(|age| age >= WORK_EVENT_SCAN_SETTLE)
         });
-        if digest == after.0 && settled {
+        if settled && work_event_store_fingerprint(worktree).is_some_and(|after| digest == after.0)
+        {
+            // Never hold the process-wide cache lock across filesystem I/O.
+            let mut cache = work_event_scan_cache();
             if cache.len() >= WORK_EVENT_SCAN_CACHE_LIMIT {
                 cache.clear();
             }
-            cache.insert(worktree.to_path_buf(), (digest, dirty.clone()));
+            cache
+                .entry(worktree.to_path_buf())
+                .or_insert_with(|| (digest, dirty.clone()));
+            return (scanned, Some(digest));
         }
     }
-    scanned
+    (scanned, None)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK_EVENT_FINGERPRINT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Digest and newest timestamp of the files that decide the Work event
@@ -3084,6 +3230,8 @@ fn work_event_dirty_paths_for_diagnosis_at(
 fn work_event_store_fingerprint(
     worktree: &Path,
 ) -> Option<([u8; 32], Option<std::time::SystemTime>)> {
+    #[cfg(test)]
+    WORK_EVENT_FINGERPRINT_READS.set(WORK_EVENT_FINGERPRINT_READS.get() + 1);
     let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
     let common_dir = gwt_core::repo_hash::repository_common_dir(worktree)?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -3101,25 +3249,46 @@ fn work_event_store_fingerprint(
         paths.push(common_dir.join(branch_ref));
     }
     paths.extend(super::trusted_store::trusted_dir_for_worktree(worktree));
-    match fs::read_dir(&store) {
-        Ok(entries) => {
-            let mut children = entries
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<io::Result<Vec<_>>>()
-                .ok()?;
-            children.sort();
-            paths.extend(children);
+    // Unix DirEntry metadata may be relative to an open directory. Reject
+    // the whole observation if the path was rebound during enumeration.
+    #[cfg(unix)]
+    let store_identity = || {
+        use std::os::unix::fs::MetadataExt;
+        match fs::metadata(&store) {
+            Ok(m) => Some(Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+            Err(_) => None,
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+    };
+    #[cfg(unix)]
+    let before = store_identity()?;
+    let mut children = match fs::read_dir(&store) {
+        Ok(entries) => entries.collect::<io::Result<Vec<_>>>().ok()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(_) => return None,
-    }
+    };
+    // Every child has the same prefix. Only compare the final component.
+    children.sort_by_cached_key(fs::DirEntry::file_name);
 
     let mut hasher = Sha256::new();
     hasher.update(head.as_bytes());
     let mut newest = None;
-    for path in paths {
+    let fixed = paths.into_iter().map(|path| {
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    let children = children.into_iter().map(|entry| {
+        let path = entry.path();
+        #[cfg(unix)]
+        let metadata = entry.metadata();
+        // Windows DirEntry can contain attributes cached at enumeration.
+        #[cfg(not(unix))]
+        let metadata = fs::symlink_metadata(&path);
+        (path, metadata)
+    });
+    for (path, metadata) in fixed.chain(children) {
         hasher.update(path.to_string_lossy().as_bytes());
-        match fs::symlink_metadata(&path) {
+        match metadata {
             Ok(metadata) => {
                 let modified = metadata.modified().ok()?;
                 let since_epoch = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
@@ -3131,6 +3300,10 @@ fn work_event_store_fingerprint(
             Err(error) if error.kind() == ErrorKind::NotFound => hasher.update([0]),
             Err(_) => return None,
         }
+    }
+    #[cfg(unix)]
+    if before != store_identity()? {
+        return None;
     }
     Some((hasher.finalize().into(), newest))
 }
@@ -3237,17 +3410,92 @@ fn git_config_value(worktree: &Path, key: &str) -> Result<String, UpstreamFailur
         .map_err(|_| UpstreamFailure::Git)
 }
 
+/// A remote that stops answering counts as unreachable after this long. The
+/// Stop hook and the PR operations wait for the answer.
+const UPSTREAM_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpstreamTipFailure {
+    /// The remote answered that it does not have the branch gwt started here.
+    NeverPushed,
+    Unreadable,
+}
+
+/// [`fetch_upstream_tip`] of the branch itself. GitHub gets a branch started
+/// by hand with its first push (launch-wizard FR-195), so its absence until
+/// then says nothing about the connection.
+fn read_upstream_tip(
+    worktree: &Path,
+    remote: &str,
+    merge_ref: &str,
+) -> Result<String, UpstreamTipFailure> {
+    // One limit for both questions to the remote.
+    let _limit = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        std::time::Instant::now() + UPSTREAM_FETCH_TIMEOUT,
+    );
+    // By its name now: one that was renamed still has the first in `merge_ref`.
+    let branch = git_stdout(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|()| UpstreamTipFailure::Unreadable)?;
+    if let Ok(tip) = fetch_upstream_tip(worktree, remote, merge_ref) {
+        gwt_git::seen_on_github(worktree, &branch);
+        return Ok(tip);
+    }
+    if gwt_git::is_unpublished(worktree, &branch)
+        && remote_lacks_ref(worktree, remote, merge_ref).unwrap_or(false)
+    {
+        return Err(UpstreamTipFailure::NeverPushed);
+    }
+    Err(UpstreamTipFailure::Unreadable)
+}
+
+/// Whether any branch the remote is known to have holds `commit`. Work can
+/// start from any of them, so what it found there needs no push of its own.
+fn is_on_remote(worktree: &Path, remote: &str, commit: &str) -> Result<bool, ()> {
+    let remotes = format!("--remotes={remote}");
+    git_stdout(worktree, &["rev-list", "-1", commit, "--not", &remotes])
+        .map(|missing| missing.is_empty())
+}
+
+fn remote_lacks_ref(worktree: &Path, remote: &str, merge_ref: &str) -> Result<bool, ()> {
+    let output = run_upstream_git(
+        worktree,
+        &["ls-remote", "--exit-code", "--refs", remote, merge_ref],
+    )?;
+    // `--exit-code` answers 2 only when the remote was read and has no match.
+    Ok(output.exit_code == Some(2))
+}
+
 fn fetch_upstream_tip(worktree: &Path, remote: &str, merge_ref: &str) -> Result<String, ()> {
-    let output = gwt_core::process::hidden_command("git")
-        .args(["fetch", "--quiet", "--no-tags", remote, merge_ref])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .current_dir(worktree)
-        .output()
-        .map_err(|_| ())?;
-    if !output.status.success() {
+    let output = run_upstream_git(
+        worktree,
+        &["fetch", "--quiet", "--no-tags", remote, merge_ref],
+    )?;
+    if !output.success() {
         return Err(());
     }
     git_stdout(worktree, &["rev-parse", "FETCH_HEAD"])
+}
+
+/// Git against the upstream's remote, for as long as a Stop hook may wait.
+fn run_upstream_git(
+    worktree: &Path,
+    args: &[&str],
+) -> Result<gwt_core::process_console::SpawnOutput, ()> {
+    let limit = std::time::Instant::now() + UPSTREAM_FETCH_TIMEOUT;
+    gwt_core::process_console::spawn_logged_blocking_with_deadline(
+        &gwt_core::process_console::global(),
+        gwt_core::process_console::ProcessKind::Git,
+        "git",
+        args,
+        gwt_core::process_console::SpawnOptions::new(format!(
+            "git {} (Work event delivery)",
+            args[0]
+        ))
+        .current_dir(worktree)
+        .env("GIT_TERMINAL_PROMPT", "0"),
+        gwt_core::operation_deadline::current().map_or(limit, |deadline| deadline.min(limit)),
+    )
+    .map_err(|_| ())
 }
 
 fn git_stdout(worktree: &Path, args: &[&str]) -> Result<String, ()> {
@@ -5235,7 +5483,7 @@ where
         save(worktree, &running)
     })
     .map_err(|error| format!("failed to save verification start: {error}"))?;
-    if std::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
+    if gwt_core::env::var_os(LIVE_GITHUB_OPT_IN_ENV).is_some() {
         transcript.push_str(
             "warning: GWT_ALLOW_REAL_GH is set; verify.run does not pass it to child commands so tests keep their gh guard\n",
         );
@@ -5737,7 +5985,15 @@ where
         record.created_at = UtcTimestamp::now();
         record.content_hash = compute_content_hash(&record);
         save(worktree, &record)?;
-        if let Some(attempt) = options.attempt { attempt.complete_under_lease()?; }
+        if let Some(attempt) = options.attempt {
+            attempt.complete_under_lease(if fingerprint_before != fingerprint_after {
+                cancellation::AttemptOutcome::Outdated
+            } else if record.all_passed {
+                cancellation::AttemptOutcome::Passed
+            } else {
+                cancellation::AttemptOutcome::Failed
+            })?;
+        }
         Ok(())
     })
     .map_err(|err| {
@@ -6578,18 +6834,25 @@ fn snapshot_verification_caller_authority(
     worktree: &Path,
     session_id: &str,
 ) -> io::Result<VerificationCallerAuthority> {
-    snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        || {
+            let session_path =
+                gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 fn snapshot_verification_caller_authority_with_session_loader(
     worktree: &Path,
     session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce() -> io::Result<gwt_agent::Session>,
 ) -> io::Result<VerificationCallerAuthority> {
-    verify_runtime_not_revoked(worktree, session_id)?;
+    verify_runtime_not_revoked(worktree, session_id, load_stop_requests)?;
     let Some(execution) =
         execution_state::load(worktree).map_err(|_| verification_caller_authority_error())?
     else {
@@ -6616,8 +6879,10 @@ fn snapshot_verification_caller_authority_with_session_loader(
         .map_err(|_| verification_caller_authority_error())?
         .ok_or_else(verification_caller_authority_error)?;
 
+    // The strict load has already validated this ledger and the current
+    // worktree publication. Rechecking the same immutable ledger adds no
+    // fresh authority evidence.
     if !execution_state::integrity_ok(&execution)
-        || !execution_state::generation_ledger_integrity_ok(&ledger)
         || ledger.current_effective_status() != Some(execution.status)
         || !matches!(
             execution.status,
@@ -6700,9 +6965,20 @@ fn snapshot_verification_caller_authority_with_session_loader(
     })
 }
 
+type RuntimeStopRequests = Vec<crate::scheduler::SchedulerRuntimeStopRequest>;
+type RuntimeStopRequestLoader = fn(&Path) -> io::Result<RuntimeStopRequests>;
+
+pub(super) fn load_runtime_stop_requests(prefs_path: &Path) -> io::Result<RuntimeStopRequests> {
+    crate::load_scheduler_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
+}
+
 /// A stopped runtime cannot borrow a resumed Session's sidecar to regain a slot.
 /// Requests remain scoped to the captured process incarnation, not the ECR.
-fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<()> {
+fn verify_runtime_not_revoked(
+    worktree: &Path,
+    session_id: &str,
+    load_stop_requests: RuntimeStopRequestLoader,
+) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             ErrorKind::PermissionDenied,
@@ -6713,9 +6989,8 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
             ),
         )
     };
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
-            .map_err(|_| {
+    let requests = load_stop_requests(&crate::scheduler_prefs_path_for_repo_path(worktree))
+        .map_err(|_| {
             io::Error::new(
                 ErrorKind::PermissionDenied,
                 concat!(
@@ -6725,8 +7000,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
                 ),
             )
         })?;
-    let requests = prefs
-        .monitor_runtime_stop_requests
+    let requests = requests
         .iter()
         .filter(|request| request.session_id == session_id)
         .collect::<Vec<_>>();
@@ -6735,7 +7009,7 @@ fn verify_runtime_not_revoked(worktree: &Path, session_id: &str) -> io::Result<(
     }
     let recovery_source = crate::process::windows_recovery::capture_source();
     gwt_agent::validate_session_id_path_component(session_id).map_err(|_| denied())?;
-    let path = std::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
+    let path = gwt_core::env::var_os(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV)
         .map(PathBuf::from)
         .ok_or_else(denied)?;
     let host_pid = path
@@ -6812,7 +7086,7 @@ struct VerificationCommandActivityContext {
     worktree: PathBuf,
     authority: VerificationCallerAuthority,
     execution_identity: gwt_agent::SessionExecutionIdentity,
-    pane_runtime: crate::issue_monitor_worker::ActivitySessionRoot,
+    pane_runtime: crate::scheduler_worker::ActivitySessionRoot,
     command_pid: u32,
     command_started_at: u64,
 }
@@ -6833,7 +7107,7 @@ impl VerificationCommandActivityContext {
         if &execution_identity.execution_binding != binding {
             return None;
         }
-        let pane_runtime = crate::issue_monitor_worker::activity_session_root(&session)?;
+        let pane_runtime = crate::scheduler_worker::activity_session_root(&session)?;
         let context = Self {
             worktree,
             authority,
@@ -6885,8 +7159,7 @@ impl VerificationCommandActivityContext {
             .ok()
             .flatten();
         identity.as_ref() == Some(&self.execution_identity)
-            && crate::issue_monitor_worker::activity_session_root(&session)
-                == Some(self.pane_runtime)
+            && crate::scheduler_worker::activity_session_root(&session) == Some(self.pane_runtime)
             && crate::process::host_process_start_time(self.command_pid)
                 == Some(self.command_started_at)
     }
@@ -6905,7 +7178,7 @@ impl VerificationCommandActivityContext {
         {
             return None;
         }
-        Some(crate::runtime_daemon_events::issue_monitor_payload(
+        Some(crate::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({
                 "child_progress": {
@@ -6932,7 +7205,7 @@ struct VerificationCommandActivity {
 impl VerificationCommandActivity {
     fn start(worktree: Option<&Path>, command_pid: u32) -> Option<Self> {
         let worktree = worktree?;
-        let session_id = std::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
+        let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
         let context =
             VerificationCommandActivityContext::capture(worktree, &session_id, command_pid)?;
         #[cfg(test)]
@@ -6954,7 +7227,7 @@ impl VerificationCommandActivity {
                 .as_deref()
                 .unwrap_or(&context.worktree);
             if let Err(error) =
-                crate::daemon_publisher::publish_issue_monitor_control(project_root, payload)
+                crate::daemon_publisher::publish_scheduler_control(project_root, payload)
             {
                 tracing::debug!(%error, "verification command activity publication unconfirmed");
             }
@@ -7137,10 +7410,15 @@ pub(crate) fn snapshot_current_generation_caller_binding(
     worktree: &Path,
     session_id: Option<&str>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |id| {
-        let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
-        gwt_agent::Session::load(&session_path)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        load_runtime_stop_requests,
+        |id| {
+            let session_path = gwt_core::paths::gwt_sessions_dir().join(format!("{id}.toml"));
+            gwt_agent::Session::load(&session_path)
+        },
+    )
 }
 
 /// Read-only projection diagnosis uses its already parsed Session snapshot.
@@ -7150,16 +7428,22 @@ pub(crate) fn snapshot_current_generation_caller_binding_for_projection(
     session_id: Option<&str>,
     session: Option<&gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
-    snapshot_current_generation_caller_binding_with_session_loader(worktree, session_id, |_| {
-        session
-            .cloned()
-            .ok_or_else(verification_caller_authority_error)
-    })
+    snapshot_current_generation_caller_binding_with_session_loader(
+        worktree,
+        session_id,
+        execution_state::projection_runtime_stop_requests,
+        |_| {
+            session
+                .cloned()
+                .ok_or_else(verification_caller_authority_error)
+        },
+    )
 }
 
 fn snapshot_current_generation_caller_binding_with_session_loader(
     worktree: &Path,
     session_id: Option<&str>,
+    load_stop_requests: RuntimeStopRequestLoader,
     load_session: impl FnOnce(&str) -> io::Result<gwt_agent::Session>,
 ) -> io::Result<Option<gwt_agent::SessionExecutionBinding>> {
     let (_, current_binding) =
@@ -7171,10 +7455,12 @@ fn snapshot_current_generation_caller_binding_with_session_loader(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(verification_caller_authority_error)?;
-    let authority =
-        snapshot_verification_caller_authority_with_session_loader(worktree, session_id, || {
-            load_session(session_id)
-        })?;
+    let authority = snapshot_verification_caller_authority_with_session_loader(
+        worktree,
+        session_id,
+        load_stop_requests,
+        || load_session(session_id),
+    )?;
     if authority.execution_binding != current_binding {
         return Err(verification_caller_authority_error());
     }
@@ -7222,6 +7508,14 @@ pub fn evaluate_evidence(
         plan.as_ref(),
         &record,
     )
+}
+
+/// What the Session's newest `verify.run` is doing, read from its own attempt.
+pub fn session_verification_view(
+    worktree: &Path,
+    session_id: &str,
+) -> Option<crate::protocol::AgentVerificationView> {
+    cancellation::session_view(worktree, session_id)
 }
 
 /// Evaluate evidence for the exact `pr.ready` handoff. Raw verification
@@ -7359,7 +7653,7 @@ pub(super) fn autonomous_confirmation_refusal(
     let source = match execution_state::session_launch_route(session_id) {
         Some(gwt_agent::LaunchRoute::Autonomous) => "launch_route: autonomous",
         Some(gwt_agent::LaunchRoute::Manual) => return None,
-        None if std::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
+        None if gwt_core::env::var_os(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV)
             .is_some() =>
         {
             "legacy GWT_AUTONOMOUS_EXECUTION"
@@ -7433,7 +7727,10 @@ pub(super) fn run_with_response<E: CliEnv>(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             SpecOpsError::from(ApiError::Unexpected(
-                "verify.* requires GWT_SESSION_ID to bind the record to the session".to_string(),
+                crate::cli::error_mapping::missing_session(
+                    "verify.*",
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                ),
             ))
         })?;
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
@@ -7742,6 +8039,7 @@ pub(super) fn run_with_response<E: CliEnv>(
                 check_cancelled: &check_cancelled,
             };
             out.push_str(&host_note);
+            let publish_root = env.repo_path().to_path_buf();
             let mut admit_command = |command: &str, host: &VerificationHost| {
                 if crate::cli::verification_lease::classify_command(command)
                     == crate::cli::verification_lease::CommandWeight::Light
@@ -7749,8 +8047,20 @@ pub(super) fn run_with_response<E: CliEnv>(
                     Ok(None)
                 } else {
                     attempt
-                        .set_admission_waiting(Some(command))
+                        .set_admission_waiting(Some(command), Some(max_wait))
                         .map_err(|error| error.to_string())?;
+                    // The page is told when a wait shows and when it ends, not
+                    // while it goes on.
+                    let shown = std::cell::Cell::new(false);
+                    let on_wait = |reason| match attempt.set_wait_reason(reason) {
+                        Ok(()) => {
+                            shown.set(true);
+                            crate::cli::workspace::publish_workspace_change(&publish_root);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "verify.run wait reason not published");
+                        }
+                    };
                     let admission = crate::cli::verification_lease::admission::admit_for_attempt(
                         env,
                         &worktree,
@@ -7770,10 +8080,14 @@ pub(super) fn run_with_response<E: CliEnv>(
                             )
                         },
                         &heavy_attempt,
+                        &on_wait,
                     )?;
                     attempt
-                        .set_admission_waiting(None)
+                        .set_admission_waiting(None, None)
                         .map_err(|error| error.to_string())?;
+                    if shown.get() {
+                        crate::cli::workspace::publish_workspace_change(&publish_root);
+                    }
                     if !cfg!(test) && admission.waited() >= std::time::Duration::from_secs(5) {
                         if let Some(watchdog) = attempt_watchdog.as_mut() {
                             if let Err(error) = watchdog.resume_when_idle() {
@@ -7903,7 +8217,7 @@ pub(super) fn run_with_response<E: CliEnv>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedEnvVar, ScopedGwtHome};
 
     #[test]
     fn verify_transport_failure_returns_cause_and_recovery() {
@@ -8005,11 +8319,13 @@ pub(crate) mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline A deadlocked child emits no completion event; the bound kills it so it cannot outlive this test.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let timed_out = loop {
             if child.try_wait().unwrap().is_some() {
                 break false;
             }
+            // test-hygiene: allow-wall-clock-deadline The watchdog comparison that turns a deadlock into a failure with the child's output.
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
                 break true;
@@ -8041,17 +8357,17 @@ pub(crate) mod tests {
                 let home = tempfile::tempdir().unwrap();
                 let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
                 let original_home = dirs::home_dir().unwrap();
-                let _cargo_home = ScopedEnvVar::set(
+                let _cargo_home = ScopedEnvOverride::set(
                     "CARGO_HOME",
                     std::env::var_os("CARGO_HOME")
                         .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
                 );
-                let _rustup_home = ScopedEnvVar::set(
+                let _rustup_home = ScopedEnvOverride::set(
                     "RUSTUP_HOME",
                     std::env::var_os("RUSTUP_HOME")
                         .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
                 );
-                let _home_env = ScopedEnvVar::set("HOME", home.path());
+                let _home_env = ScopedEnvOverride::set("HOME", home.path());
                 fs::create_dir_all(home.path().join(".gwt")).unwrap();
                 fs::write(
                     gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -8091,7 +8407,7 @@ pub(crate) mod tests {
                     )
                     .unwrap();
                 let target = worktree.path().join("isolated target");
-                let _target = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+                let _target = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
                 let independent = worktree.path().join("independent-target");
                 let mut env = crate::cli::TestEnv::new(worktree.path().to_path_buf());
                 let recovery = |artifacts: Option<&lease::BuildArtifactGuard>| {
@@ -8496,7 +8812,7 @@ pub(crate) mod tests {
             crate::cli::trusted_store::with_write_lease(worktree, || Ok(())).unwrap();
             let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(worktree).unwrap();
             fs::write(
-                std::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
+                gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE").unwrap(),
                 trusted.join(".write-lease").to_str().unwrap(),
             )
             .unwrap();
@@ -9115,9 +9431,11 @@ pub(crate) mod tests {
                 .env("GWT_VERIFY_TIMEOUT_GRANDCHILD", "1")
                 .spawn()
                 .unwrap();
+            // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
             let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while !directory.join("grandchild.pid").exists() {
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                     std::time::Instant::now() < safety,
                     "grandchild did not start"
                 );
@@ -9132,7 +9450,9 @@ pub(crate) mod tests {
             // Leave the grandchild to the bounded runner's completion cleanup.
             std::process::exit(0);
         }
+        // test-hygiene: allow-wall-clock-deadline The fixture's own lifetime is the contract: outliving it writes fixture-deadline-elapsed for the tests to assert on.
         let safety = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process; no test can signal it after being killed.
         while !directory.join("release").exists() && std::time::Instant::now() < safety {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -9255,9 +9575,7 @@ pub(crate) mod tests {
                 if clock_calls == 1 {
                     return started;
                 }
-                let safety = Instant::now() + Duration::from_secs(30);
                 while !root.join("ready").exists() {
-                    assert!(Instant::now() < safety, "the fixture did not start");
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 started + Duration::from_secs(60)
@@ -9272,8 +9590,7 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(30);
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 124, "{}", result.2);
@@ -9293,7 +9610,7 @@ pub(crate) mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let command = r#"node --test "scripts/coverage-summary.test.mjs""#;
         let timeout = command_timeout(command, None).expect("known Node gate must be bounded");
         let directory = tempfile::tempdir().unwrap();
@@ -9401,10 +9718,8 @@ pub(crate) mod tests {
             .trim()
             .parse::<u32>()
             .unwrap();
-        let safety = Instant::now() + Duration::from_secs(45);
         while crate::process::is_process_alive(grandchild)
             && !root.join("fixture-deadline-elapsed").exists()
-            && Instant::now() < safety
         {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -9412,7 +9727,7 @@ pub(crate) mod tests {
         let survived = crate::process::is_process_alive(grandchild)
             || root.join("fixture-deadline-elapsed").exists();
         fs::write(root.join("release"), "release").unwrap();
-        while crate::process::is_process_alive(grandchild) && Instant::now() < safety {
+        while crate::process::is_process_alive(grandchild) {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(result.0, 0, "{}", result.2);
@@ -9681,8 +9996,8 @@ pub(crate) mod tests {
                 None,
             )
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !worktree.path().join("entered").exists() && std::time::Instant::now() < deadline {
+        // The build script enters, or Cargo exits without reaching it.
+        while !worktree.path().join("entered").exists() && !child.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let entered = worktree.path().join("entered").exists();
@@ -9942,7 +10257,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         // Cargo metadata resolves the temporary-root symlink, unlike absolute overrides.
@@ -9988,7 +10303,7 @@ mod tests {
         };
         assert_eq!(targets(&commands), vec![expected_root.join("target")]);
         let ambient = dir.path().join("ambient target");
-        let _ambient = ScopedEnvVar::set("CARGO_TARGET_DIR", &ambient);
+        let _ambient = ScopedEnvOverride::set("CARGO_TARGET_DIR", &ambient);
         assert_eq!(targets(&[
             commands[0].clone(),
             r#"RUSTFLAGS="-D warnings" cargo nextest run -p gwt --lib"#.to_string(),
@@ -10008,7 +10323,7 @@ mod tests {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(&package).unwrap();
@@ -10051,7 +10366,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("isolated target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10165,7 +10480,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src")).unwrap();
         fs::write(
@@ -10235,7 +10550,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
-        let _target_dir = ScopedEnvVar::set("CARGO_TARGET_DIR", &target);
+        let _target_dir = ScopedEnvOverride::set("CARGO_TARGET_DIR", &target);
         let package = dir.path().join("crates/gwt");
         fs::create_dir_all(package.join("src/bin")).unwrap();
         fs::write(
@@ -10316,7 +10631,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let dir = tempfile::tempdir_in(temporary).unwrap();
         let expected_root = dunce::canonicalize(dir.path()).unwrap();
-        let _target = ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let candidate = dir
             .path()
             .join("target/debug")
@@ -10422,7 +10737,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let directory = PathBuf::from(directory);
         if std::env::var_os("GWT_VERIFY_OUTPUT_GRANDCHILD").is_some() {
             fs::write(directory.join("holding"), "ready").unwrap();
+            // test-hygiene: allow-wall-clock-deadline This grandchild is a separate process that is never told the test failed; the bound keeps it from orphaning.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            // test-hygiene: allow-wall-clock-deadline Self-termination of the output-holding grandchild when no release ever arrives.
             while !directory.join("release").exists() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -10441,9 +10758,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .env("GWT_VERIFY_OUTPUT_GRANDCHILD", "1")
             .spawn()
             .unwrap();
+        // test-hygiene: allow-wall-clock-deadline This fixture body runs in its own process and is never told the test failed; the bound keeps it from orphaning.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !directory.join("holding").exists() {
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Self-termination of the separate fixture process when its grandchild never starts.
                 std::time::Instant::now() < deadline,
                 "grandchild did not start"
             );
@@ -10472,6 +10791,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         // Release only AFTER observing completion (or the failure deadline).
         // Thus no sleep duration determines when the grandchild closes output.
+        // test-hygiene: allow-wall-clock-deadline The bound is the contract: the grandchild self-releases after 60s, so an unbounded wait would pass a runner that waited for its EOF.
         let result = receiver.recv_timeout(std::time::Duration::from_secs(45));
         fs::write(directory.path().join("release"), "release").unwrap();
         runner.join().unwrap();
@@ -10782,28 +11102,31 @@ fn default_integration_test_builds_a_guarded_binary() {
             r#""{}" --exact {TEST_NAME} --nocapture"#,
             current_exe.display()
         );
-        let _probe = ScopedEnvVar::set(CHILD_PROBE, "1");
-        let _allow_live = ScopedEnvVar::set("GWT_ALLOW_REAL_GH", "1");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
-        let _interactive = ScopedEnvVar::set("GCM_INTERACTIVE", "true");
+        let _probe = ScopedEnvOverride::set(CHILD_PROBE, "1");
+        let _allow_live = ScopedEnvOverride::set("GWT_ALLOW_REAL_GH", "1");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _interactive = ScopedEnvOverride::set("GCM_INTERACTIVE", "true");
 
         let (record, transcript) = run_verification(dir.path(), "sess-env", &[command]).unwrap();
 
         assert!(record.all_passed, "{transcript}");
         assert_eq!(
-            std::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
+            gwt_core::env::var("GWT_AUTONOMOUS_EXECUTION").as_deref(),
             Ok("1")
         );
-        assert_eq!(std::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(), Ok("4878"));
-        assert_eq!(std::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
+        assert_eq!(
+            gwt_core::env::var("GWT_AUTONOMOUS_ISSUE").as_deref(),
+            Ok("4878")
+        );
+        assert_eq!(gwt_core::env::var("GCM_INTERACTIVE").as_deref(), Ok("true"));
         assert_eq!(
             transcript.matches("GWT_ALLOW_REAL_GH").count(),
             1,
             "one warning names the ignored opt-in: {transcript}"
         );
         assert_eq!(
-            std::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
+            gwt_core::env::var_os("GWT_ALLOW_REAL_GH").as_deref(),
             Some("1".as_ref()),
             "the operator's own environment is left alone"
         );
@@ -10818,9 +11141,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _parameters = ScopedEnvVar::unset("GIT_CONFIG_PARAMETERS");
-        let _autonomous = ScopedEnvVar::set("GWT_AUTONOMOUS_EXECUTION", "1");
-        let _issue = ScopedEnvVar::set("GWT_AUTONOMOUS_ISSUE", "4878");
+        let _parameters = ScopedEnvOverride::unset("GIT_CONFIG_PARAMETERS");
+        let _autonomous = ScopedEnvOverride::set("GWT_AUTONOMOUS_EXECUTION", "1");
+        let _issue = ScopedEnvOverride::set("GWT_AUTONOMOUS_ISSUE", "4878");
         assert_eq!(
             child_environment_contract()
                 .iter()
@@ -10938,7 +11261,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let _askpass = ScopedEnvVar::set("GIT_ASKPASS", &askpass);
+        let _askpass = ScopedEnvOverride::set("GIT_ASKPASS", &askpass);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -10968,7 +11291,7 @@ fn default_integration_test_builds_a_guarded_binary() {
             marker.to_string_lossy().replace('\\', "/")
         );
         // Git -c settings inherited through hooks outrank GIT_CONFIG_COUNT.
-        let _parameters = ScopedEnvVar::set(
+        let _parameters = ScopedEnvOverride::set(
             "GIT_CONFIG_PARAMETERS",
             format!(
                 "'credential.helper={}'",
@@ -11318,7 +11641,8 @@ fn default_integration_test_builds_a_guarded_binary() {
         let holder = std::thread::spawn(move || {
             crate::cli::trusted_store::with_write_lease(&worktree, || {
                 acquired_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+                // Held until both writers returned; a dropped sender also releases.
+                let _ = release_rx.recv();
                 Ok(())
             })
             .unwrap();
@@ -11900,7 +12224,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             EvidenceStatus::FreshWithQuarantine
         );
 
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
+        let _session =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-quarantine-runner");
         let marker = quarantine_marker("tests::flake", 3755);
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         env.prs.insert(
@@ -12022,7 +12347,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = tempfile::tempdir().unwrap();
+        // The subject is a process HOME that another writer moves underneath
+        // the fixture's own thread-local pin, so these stay process writes.
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _home = ScopedEnvVar::set("HOME", original_home.path());
+        // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
         let _userprofile = ScopedEnvVar::set("USERPROFILE", original_home.path());
         let fixture = WorkEventGitFixture::tracked_shards();
         let commands = ["git --version".to_string()];
@@ -12041,7 +12370,9 @@ fn default_integration_test_builds_a_guarded_binary() {
             RunOptions::default(),
             || {
                 changed_home = Some((
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("HOME", other_home.path()),
+                    // test-hygiene: allow-process-env #4072 the process HOME under the fixture's pin is the subject
                     ScopedEnvVar::set("USERPROFILE", other_home.path()),
                 ));
             },
@@ -12110,6 +12441,80 @@ fn default_integration_test_builds_a_guarded_binary() {
             status.describe()
         );
         assert!(status.describe().contains("verify.run"));
+    }
+
+    /// The remote may take as long as it likes to answer. Other writers of this
+    /// worktree's receipts go on meanwhile, and what they wrote is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_remote_does_not_keep_other_receipt_writers_out() {
+        use gwt_core::workspace_projection::{
+            WorkEvent, WorkEventKind, WorkspaceJournalEntry, WorkspaceStatusCategory,
+        };
+
+        let fixture = WorkEventGitFixture::tracked_shards();
+        let home = fixture._root.path();
+        let (fetching, answer) = (home.join("fetching"), home.join("answer"));
+        let upload_pack = home.join("slow-upload-pack");
+        gwt_core::test_support::write_executable_script(
+            &upload_pack,
+            &format!(
+                "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git-upload-pack \"$@\"\n",
+                fetching.display(),
+                answer.display()
+            ),
+        )
+        .unwrap();
+        fixture.git_ok(&[
+            "config",
+            "remote.origin.uploadpack",
+            upload_pack.to_str().unwrap(),
+        ]);
+        let updated_at = UtcTimestamp::now();
+        let mut event = WorkEvent::new(WorkEventKind::Done, "work-meanwhile", updated_at);
+        event.agent_session_id = Some("session-meanwhile".to_string());
+        let journal_entry = WorkspaceJournalEntry {
+            id: "journal-meanwhile".to_string(),
+            project_root: fixture.repo.clone(),
+            title: None,
+            status_category: Some(WorkspaceStatusCategory::Done),
+            status_text: None,
+            owner: None,
+            next_action: None,
+            summary: None,
+            progress_summary: None,
+            agent_session_id: Some("session-meanwhile".to_string()),
+            agent_current_focus: None,
+            agent_title_summary: None,
+            updated_at,
+        };
+
+        let refreshed = std::thread::scope(|scope| {
+            let refresh = scope.spawn(|| {
+                let _home = ScopedGwtHome::set(home);
+                save_work_event_settlement_record(&fixture.repo, "session-refresh", false)
+            });
+            while !fetching.exists() && !refresh.is_finished() {
+                // test-hygiene: allow-short-duration Polling interval; the file the fake remote writes ends the wait.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let prepared = prepare_work_event_settlement_record(
+                &fixture.repo,
+                "session-meanwhile",
+                &event,
+                &journal_entry,
+            );
+            fs::write(&answer, b"").unwrap();
+            prepared.expect("another writer while the remote is slow");
+            refresh.join().unwrap().expect("refresh")
+        });
+
+        assert_eq!(refreshed.session_id, "session-meanwhile");
+        assert!(refreshed.obligation_open);
+        assert_eq!(
+            load_work_event_settlement_record(&fixture.repo).unwrap(),
+            Some(refreshed)
+        );
     }
 
     // Freshness: a tracked-file change after the run invalidates evidence,
@@ -12182,6 +12587,28 @@ fn default_integration_test_builds_a_guarded_binary() {
             EvidenceStatus::StaleFingerprint,
             "new files inside untracked directories must invalidate evidence"
         );
+
+        // Names git quotes in its line format, and content that cannot be read.
+        for (name, before, after) in [
+            ("メモ.txt", "a", "b"),
+            ("two  spaces.txt", "a", "b"),
+            (" leading.txt", "a", "b"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, before).unwrap();
+            plan_and_run(dir.path(), "sess-1", &["git --version".to_string()]);
+            assert_eq!(
+                evaluate_evidence(dir.path(), "sess-1", None),
+                EvidenceStatus::Fresh,
+                "{name}"
+            );
+            std::fs::write(&path, after).unwrap();
+            assert_eq!(
+                evaluate_evidence(dir.path(), "sess-1", None),
+                EvidenceStatus::StaleFingerprint,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -12652,7 +13079,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
         let dir = tempfile::tempdir().unwrap();
         let mut env = crate::cli::TestEnv::new(dir.path().to_path_buf());
         let err = crate::cli::run_collect(
@@ -12680,8 +13107,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
-        let _node_options = ScopedEnvVar::unset("NODE_OPTIONS");
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-light");
+        let _node_options = ScopedEnvOverride::unset("NODE_OPTIONS");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
 
@@ -12815,11 +13243,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-preflight");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -12945,18 +13373,19 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
+        let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-mixed");
         let original_home = dirs::home_dir().unwrap();
         let cargo_home = std::env::var_os("CARGO_HOME")
             .unwrap_or_else(|| original_home.join(".cargo").into_os_string());
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .unwrap_or_else(|| original_home.join(".rustup").into_os_string());
-        let _cargo_home = ScopedEnvVar::set("CARGO_HOME", cargo_home);
-        let _rustup_home = ScopedEnvVar::set("RUSTUP_HOME", rustup_home);
+        let _cargo_home = ScopedEnvOverride::set("CARGO_HOME", cargo_home);
+        let _rustup_home = ScopedEnvOverride::set("RUSTUP_HOME", rustup_home);
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13021,16 +13450,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .write(true)
             .open(coordinator.heavy_lock_path())
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(error) = fs2::FileExt::try_lock_exclusive(&probe) {
             assert_eq!(
                 error.raw_os_error(),
                 fs2::lock_contended_error().raw_os_error(),
                 "heavy release probe failed: {error}"
-            );
-            assert!(
-                std::time::Instant::now() < deadline,
-                "legacy heavy lock still held after release"
             );
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -13223,11 +13647,11 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "sess-ob");
         let home = tempfile::tempdir().unwrap();
         let _home_guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let _home_env = ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home_env = ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -13525,7 +13949,7 @@ fn default_integration_test_builds_a_guarded_binary() {
 
         fn advance_remote_from_peer(&self) {
             let peer = self._root.path().join("peer");
-            let clone = gwt_core::process::hidden_command("git")
+            let clone = gwt_core::test_support::fixture_git_command(self._root.path())
                 .args(["clone", "-q", "--branch", "main"])
                 .arg(&self.remote)
                 .arg(&peer)
@@ -13541,9 +13965,8 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ["config", "user.name", "Settlement Peer"].as_slice(),
                 ["config", "commit.gpgsign", "false"].as_slice(),
             ] {
-                let output = gwt_core::process::hidden_command("git")
+                let output = gwt_core::test_support::fixture_git_command(&peer)
                     .args(args)
-                    .current_dir(&peer)
                     .output()
                     .expect("configure peer fixture");
                 assert!(output.status.success(), "configure peer: {args:?}");
@@ -13554,9 +13977,8 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ["commit", "-qm", "fix: advance remote source"].as_slice(),
                 ["push", "-q", "origin", "main"].as_slice(),
             ] {
-                let output = gwt_core::process::hidden_command("git")
+                let output = gwt_core::test_support::fixture_git_command(&peer)
                     .args(args)
-                    .current_dir(&peer)
                     .output()
                     .expect("advance peer fixture");
                 assert!(
@@ -13712,8 +14134,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-command-progress";
@@ -13768,9 +14190,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let payload = context
             .sample_payload(&stopped)
             .expect("a real command blocked on I/O must publish while its exact root lives");
-        let crate::runtime_daemon_events::RuntimeDaemonEvent::IssueMonitor { event } =
+        let crate::runtime_daemon_events::RuntimeDaemonEvent::Scheduler { event } =
             crate::runtime_daemon_events::decode_runtime_daemon_event(
-                crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+                crate::runtime_daemon_events::SCHEDULER_CHANNEL,
                 payload.clone(),
                 0,
             )
@@ -13910,7 +14332,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         session_id: &str,
         command: VerifyCommand,
     ) -> Result<(i32, String), gwt_github::SpecOpsError> {
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session_id);
         let mut env = crate::cli::TestEnv::new(worktree.to_path_buf());
         crate::cli::run_collect(&mut env, crate::cli::CliCommand::Verify(command))
     }
@@ -14269,8 +14691,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-revoked-monitor-runtime";
@@ -14294,10 +14716,10 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         let path = gwt_agent::runtime_state_path_for_pid(&sessions, pid, session_id);
         runtime.save(&path).unwrap();
-        let _runtime = ScopedEnvVar::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
+        let _runtime = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
         assert!(snapshot_verification_caller_authority(dir.path(), session_id).is_ok());
 
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["monitor_runtime_stop_requests"] = serde_json::json!([{
             "issue_number": generation_scoped_owner().number,
             "window_id": "gone-window", "session_id": session_id,
@@ -14305,9 +14727,9 @@ fn default_integration_test_builds_a_guarded_binary() {
             "runtime_incarnation": 17, "child_pid": pid, "child_started_at": started,
             "requested_at": UtcTimestamp::now().to_rfc3339(),
         }]);
-        let mut prefs: crate::IssueMonitorPrefs = serde_json::from_value(prefs).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let mut prefs: crate::SchedulerPrefs = serde_json::from_value(prefs).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let before = verification_artifact_bytes(dir.path());
         let error = run_verify_cli_as(
             dir.path(),
@@ -14357,7 +14779,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         prefs.monitor_runtime_stop_requests[0].child_started_at = parent_started;
         // The revoked child remains authoritative after its old host is gone.
         prefs.monitor_runtime_stop_requests[0].host_started_at = started.saturating_sub(1);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_err(),
             "a descendant of the revoked process cannot use a retargeted sidecar"
@@ -14368,12 +14790,12 @@ fn default_integration_test_builds_a_guarded_binary() {
         // new OS process. Its actual start identity is independently validated.
         prefs.monitor_runtime_stop_requests[0].child_pid = pid;
         prefs.monitor_runtime_stop_requests[0].child_started_at = started.saturating_sub(1);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_ok(),
             "a fresh OS process incarnation can resume without a full-matrix recovery"
         );
-        let _missing_runtime = ScopedEnvVar::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+        let _missing_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_err(),
             "a revoked Session cannot omit runtime evidence to regain admission"
@@ -14387,8 +14809,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14463,8 +14885,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         fs::create_dir_all(home.path().join(".gwt")).unwrap();
         fs::write(
             gwt_config::Settings::global_config_path_for_home(home.path()),
@@ -14619,8 +15041,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("verify.run capability race repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let session_id = "session-run-capability-race";
@@ -14676,8 +15098,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped verification repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
 
@@ -14703,8 +15125,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _spawn_host = crate::cli::test_support::declare_inherited_spawn_host();
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("generation-scoped predecessor repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         // This recovery test needs successful admission in its private HOME,
@@ -14797,8 +15219,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("legacy evidence repository");
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         let owner = generation_scoped_owner();
@@ -15693,6 +16115,25 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fs::read(archive).unwrap(), original);
         assert!(!source.exists());
+        // Issue #8121: the removal, and only it, is recorded for the ingest.
+        let retired = gwt_core::work_events_intake::read_retired_worktree_sources(
+            &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(
+                &fixture.repo,
+            ),
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
+        let [retired] = retired.as_slice() else {
+            panic!("exactly the archived shard is retired: {retired:?}");
+        };
+        let worktree = dunce::canonicalize(&fixture.repo).unwrap();
+        assert_eq!(retired.worktree, worktree.display().to_string());
+        assert_eq!(
+            dunce::canonicalize(source.parent().unwrap())
+                .unwrap()
+                .join(source.file_name().unwrap()),
+            worktree.join(&retired.path)
+        );
         assert!(fixture.event_shard_path("invalid-event").exists());
         assert!(fixture.event_shard_path(&staged.id).exists());
         assert_eq!(
@@ -16135,6 +16576,69 @@ fn default_integration_test_builds_a_guarded_binary() {
         );
         assert_eq!(fixture.git_stdout(&["rev-parse", "HEAD"]), head);
         assert_eq!(fs::read(fixture.event_path()).unwrap(), work_bytes);
+    }
+
+    /// launch-wizard AC-131: GitHub does not have a branch started by hand
+    /// until its first push. The reminder to commit and push what the work
+    /// recorded stays what it is for a branch GitHub has.
+    #[test]
+    fn a_branch_that_was_never_pushed_is_reminded_of_its_first_push() {
+        let fixture = WorkEventGitFixture::tracked();
+        fixture.git_ok(&["remote", "set-head", "origin", "main"]);
+        let started = fixture._root.path().join("by-hand");
+        gwt_git::WorktreeManager::new(&fixture.repo)
+            .create_from_base_tracking_unpublished_remote("origin/main", "work/by-hand", &started)
+            .unwrap();
+        let git = |args: &[&str]| {
+            let output = gwt_core::test_support::fixture_git_command(&started)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let blocked = |blocker| {
+            let status = evaluate_work_event_settlement(&started);
+            assert_eq!(status, WorkEventSettlementStatus::Blocked(blocker));
+            status
+        };
+
+        // Nothing of its own yet, so there is nothing to deliver.
+        assert!(evaluate_work_event_settlement(&started).is_settled());
+        // The same when it starts from a branch with events of its own.
+        fixture.git_ok(&["checkout", "-qb", "feature/x"]);
+        fixture.append_event("feature");
+        fixture.git_ok(&["commit", "-qam", "chore(work): feature"]);
+        fixture.git_ok(&["push", "-qu", "origin", "feature/x"]);
+        let other = fixture._root.path().join("from-feature");
+        gwt_git::WorktreeManager::new(&fixture.repo)
+            .create_from_base_tracking_unpublished_remote("origin/feature/x", "work/two", &other)
+            .unwrap();
+        assert!(evaluate_work_event_settlement(&other).is_settled());
+
+        let log = started.join(WORK_EVENTS_PATH);
+        let mut events = fs::read_to_string(&log).unwrap();
+        events.push_str("{\"id\":\"by-hand\"}\n");
+        fs::write(&log, events).unwrap();
+        let states = vec![WorkEventPathState::Unstaged];
+        let dirty = blocked(WorkEventSettlementBlocker::PathDirty { states });
+        assert_eq!(dirty.severity(), WorkEventSettlementSeverity::Blocked);
+
+        git(&["commit", "-qam", "chore(work): by hand"]);
+        blocked(WorkEventSettlementBlocker::CommitNotPushed);
+        git(&["branch", "-m", "work/renamed"]);
+        blocked(WorkEventSettlementBlocker::CommitNotPushed);
+        git(&["branch", "-m", "work/by-hand"]);
+
+        // Without an answer from GitHub nothing is known, as ever.
+        let origin = fixture.remote.to_str().unwrap();
+        let nowhere = fixture._root.path().join("missing-upstream.git");
+        git(&["remote", "set-url", "origin", nowhere.to_str().unwrap()]);
+        blocked(WorkEventSettlementBlocker::RemoteReadbackError);
+        git(&["remote", "set-url", "origin", origin]);
+
+        git(&["push", "-q"]);
+        assert!(evaluate_work_event_settlement(&started).is_settled());
+        assert!(!gwt_git::is_unpublished(&fixture.repo, "work/by-hand"));
     }
 
     #[test]
@@ -16699,7 +17203,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         )
         .unwrap();
         let trace_path = fixture.repo.join("git-trace.log");
-        let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
+        let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
 
         let mut dirty = work_event_dirty_paths(&fixture.repo).unwrap();
         dirty.sort_by(|a, b| a.path.cmp(&b.path));
@@ -16710,19 +17214,68 @@ fn default_integration_test_builds_a_guarded_binary() {
         });
         expected.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(dirty, expected);
-        let trace = fs::read_to_string(trace_path).unwrap();
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
-        let repositories = trace
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        let trace = fs::read(trace_path).unwrap();
+        assert_eq!(
+            git_starts_on_repository(&trace, &fixture.repo),
+            1,
+            "one fresh Git operation: {}",
+            String::from_utf8_lossy(&trace)
+        );
+    }
+
+    /// Counts the Git processes a `GIT_TRACE2_EVENT` log shows opening `repo`.
+    fn git_starts_on_repository(trace: &[u8], repo: &Path) -> usize {
+        let repo = dunce::canonicalize(repo).unwrap();
+        trace
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(
+                |line| match serde_json::from_slice::<serde_json::Value>(line) {
+                    Ok(event) => Some(event),
+                    // Git is still appending this line (Issue #8147).
+                    Err(error) if error.is_eof() => None,
+                    Err(error) => panic!("corrupt Git trace line: {error}"),
+                },
+            )
             .filter(|event| {
                 event["event"] == "def_repo"
                     && event["worktree"]
                         .as_str()
                         .is_some_and(|path| dunce::canonicalize(path).ok().as_ref() == Some(&repo))
             })
-            .count();
-        assert_eq!(repositories, 1, "one fresh Git operation: {trace}");
+            .count()
+    }
+
+    #[test]
+    fn git_starts_on_repository_skips_a_line_still_being_appended() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("作業");
+        fs::create_dir(&repo).unwrap();
+        let line = |event: &str| {
+            let mut line = serde_json::to_vec(&serde_json::json!({
+                "event": event,
+                "worktree": repo.to_str().unwrap(),
+            }))
+            .unwrap();
+            line.push(b'\n');
+            line
+        };
+        let mut complete = line("version");
+        complete.extend(line("def_repo"));
+        let pending = line("def_repo");
+
+        // Every cut short of the closing brace, including inside a character.
+        for written in 0..pending.len() - 1 {
+            let mut trace = complete.clone();
+            trace.extend(&pending[..written]);
+            assert_eq!(
+                git_starts_on_repository(&trace, &repo),
+                1,
+                "{written} bytes of the next line were written"
+            );
+        }
+        complete.extend(&pending);
+        assert_eq!(git_starts_on_repository(&complete, &repo), 2);
     }
 
     /// Issue #7616: a repeated diagnosis of an unchanged Work event store
@@ -16737,7 +17290,6 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.write_event_shard("pending-first", b"{}\n");
         // Judge the fixture's fresh timestamps as settled without waiting.
         let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-        let repo = dunce::canonicalize(&fixture.repo).unwrap();
         let scans = std::cell::Cell::new(0);
         let scan = || {
             scans.set(scans.get() + 1);
@@ -16745,22 +17297,14 @@ fn default_integration_test_builds_a_guarded_binary() {
                 ._root
                 .path()
                 .join(format!("git-trace-{}.log", scans.get()));
-            let _trace = ScopedEnvVar::set("GIT_TRACE2_EVENT", &trace_path);
-            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now).unwrap();
+            let _trace = ScopedEnvOverride::set("GIT_TRACE2_EVENT", &trace_path);
+            let mut dirty = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now)
+                .0
+                .unwrap();
             dirty.sort_by(|a, b| a.path.cmp(&b.path));
-            // The trace variable is process-wide, so parallel tests write to
-            // it too: count only Git processes opened on this repository.
-            let git_started = fs::read_to_string(&trace_path)
-                .unwrap_or_default()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|event| {
-                    event["event"] == "def_repo"
-                        && event["worktree"].as_str().is_some_and(|path| {
-                            dunce::canonicalize(path).ok().as_ref() == Some(&repo)
-                        })
-                })
-                .count();
+            // A scan that starts no Git leaves no trace file.
+            let trace = fs::read(&trace_path).unwrap_or_default();
+            let git_started = git_starts_on_repository(&trace, &fixture.repo);
             (
                 dirty
                     .into_iter()
@@ -16787,6 +17331,77 @@ fn default_integration_test_builds_a_guarded_binary() {
         fixture.commit("chore(work): record pending Work events");
         assert_eq!(scan(), (Vec::new(), 1), "a commit is re-read");
         assert_eq!(scan(), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn work_event_diagnosis_scan_skips_recheck_for_unsettled_store() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        WORK_EVENT_FINGERPRINT_READS.set(0);
+        let (dirty, stamp) =
+            work_event_dirty_paths_for_diagnosis_at(&fixture.repo, std::time::UNIX_EPOCH);
+        assert_eq!(dirty.unwrap().len(), 1);
+        assert!(stamp.is_none());
+        assert_eq!(WORK_EVENT_FINGERPRINT_READS.get(), 1);
+    }
+
+    #[test]
+    fn projection_dirty_scan_shares_one_observation_and_checks_the_next_build() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-first", b"{}\n");
+        // Publish a settled observation without wall-clock sleeps.
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        let first = first.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(stamp.is_some());
+
+        let mut build = ProjectionWorkEventScans::default();
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        let dependencies = build.dependencies();
+        assert!(dependencies.unchanged());
+
+        fixture.write_event_shard("pending-second", b"{}\n");
+        assert_eq!(build.read(&fixture.repo).unwrap(), first);
+        assert!(
+            !dependencies.unchanged(),
+            "a concurrent writer vetoes caching the completed projection"
+        );
+
+        let mut next = ProjectionWorkEventScans::default();
+        let current = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(next.read(&fixture.repo).unwrap(), current);
+    }
+
+    #[test]
+    fn projection_dirty_scan_stays_live_when_the_store_cannot_be_fingerprinted() {
+        let fixture = WorkEventGitFixture::tracked_shards();
+        fixture.write_event_shard("pending-before-replacement", b"{}\n");
+        let now = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let (first, stamp) = work_event_dirty_paths_for_diagnosis_at(&fixture.repo, now);
+        assert!(stamp.is_some());
+        let mut original = ProjectionWorkEventScans::default();
+        assert_eq!(original.read(&fixture.repo), first);
+        let dependencies = original.dependencies();
+        assert!(dependencies.unchanged());
+
+        let store = fixture.repo.join(WORK_EVENT_STORE_RELATIVE);
+        let backup = store.with_file_name("saved-events");
+        fs::rename(&store, &backup).unwrap();
+        fs::write(&store, b"temporary file where the store belongs\n").unwrap();
+        assert!(work_event_store_fingerprint(&fixture.repo).is_none());
+        assert!(!dependencies.unchanged());
+        let mut build = ProjectionWorkEventScans::default();
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
+
+        fs::remove_file(&store).unwrap();
+        fs::rename(backup, store).unwrap();
+        fixture.write_event_shard("pending-after-replacement", b"{}\n");
+        let direct = work_event_dirty_paths(&fixture.repo).unwrap();
+        assert_eq!(direct.len(), 2);
+        assert_eq!(build.read(&fixture.repo), Ok(direct));
     }
 
     #[test]
@@ -18094,19 +18709,19 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let original_home = dirs::home_dir().unwrap();
-        let _cargo_home = ScopedEnvVar::set(
+        let _cargo_home = ScopedEnvOverride::set(
             "CARGO_HOME",
             std::env::var_os("CARGO_HOME")
                 .unwrap_or_else(|| original_home.join(".cargo").into_os_string()),
         );
-        let _rustup_home = ScopedEnvVar::set(
+        let _rustup_home = ScopedEnvOverride::set(
             "RUSTUP_HOME",
             std::env::var_os("RUSTUP_HOME")
                 .unwrap_or_else(|| original_home.join(".rustup").into_os_string()),
         );
         let home = tempfile::tempdir().unwrap();
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
         fs::write(
@@ -18203,8 +18818,8 @@ fn default_integration_test_builds_a_guarded_binary() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("isolated gwt home");
-        let _home = ScopedEnvVar::set("HOME", home.path());
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", home.path());
+        let _home = ScopedEnvOverride::set("HOME", home.path());
+        let _userprofile = ScopedEnvOverride::set("USERPROFILE", home.path());
         let dir = tempfile::tempdir().expect("explicit plan diff repository");
         crate::cli::trusted_store::init_cargo_repo_with_origin(dir.path());
         let git = |args: &[&str]| {

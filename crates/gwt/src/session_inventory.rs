@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use gwt_agent::{Session, SessionLaunchOrigin, SessionRuntimeState};
 use serde::{Deserialize, Serialize};
@@ -16,10 +16,34 @@ struct CachedRuntime {
 
 static RUNTIME_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRuntime>>> = OnceLock::new();
 
+/// The sidecars one Host left, as last read. Sidecars are replaced by rename, so
+/// the time of the folder vouches for all of them (Issue #8121): most folders
+/// belong to a Host that ended and never change again.
+struct CachedNamespace {
+    modified: SystemTime,
+    read_at: Instant,
+    sidecars: Vec<(PathBuf, Arc<SessionRuntimeState>)>,
+}
+
+static NAMESPACE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<CachedNamespace>>>> = OnceLock::new();
+
+/// Every sidecar is looked at again this often, should one be written in place.
+const NAMESPACE_STANDS: Duration = Duration::from_secs(30);
+/// A folder that changed a moment ago can change again under the same time.
+const NAMESPACE_SETTLES_AFTER: Duration = Duration::from_secs(2);
+
+fn namespace_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Arc<CachedNamespace>>> {
+    NAMESPACE_CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 thread_local! {
     static RUNTIME_PATH_STAMP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PROJECT_CENSUS_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROCESS_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn cached_runtime_entry(
@@ -59,18 +83,21 @@ fn cached_runtime_with_stamp(
     path: &Path,
     stamp: impl FnOnce() -> std::io::Result<(SystemTime, u64)>,
 ) -> std::io::Result<Arc<SessionRuntimeState>> {
-    let mut cache = RUNTIME_CACHE
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Never held while the disk is waited for: every project looks here.
+    let cache = || {
+        RUNTIME_CACHE
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let (modified, size) = match stamp() {
         Ok(stamp) => stamp,
         Err(error) => {
-            cache.remove(path);
+            cache().remove(path);
             return Err(error);
         }
     };
-    if let Some(hit) = cache
+    if let Some(hit) = cache()
         .get(path)
         .filter(|hit| hit.modified == modified && hit.size == size)
     {
@@ -84,15 +111,15 @@ fn cached_runtime_with_stamp(
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Err(error.to_string()),
         Err(error) => {
             // Retry transient I/O failures even if the file stamp is unchanged.
-            cache.remove(path);
+            cache().remove(path);
             return Err(error);
         }
     };
-    cache.remove(path);
+    cache().remove(path);
     // A writer may atomically replace the sidecar during the read. Never memoize
     // that result against a stamp that no longer describes the file.
     if runtime_stamp(path).is_ok_and(|after| after == (modified, size)) {
-        cache.insert(
+        cache().insert(
             path.to_path_buf(),
             CachedRuntime {
                 modified,
@@ -160,35 +187,85 @@ pub struct MachineSessionInventory {
 
 pub fn observe_machine_sessions(sessions_dir: &Path) -> MachineSessionInventory {
     let mut inventory = SessionInventory::default();
-    let candidates = read_candidates_scope(None, sessions_dir, None, &mut inventory);
+    let mut snapshot = None;
+    let candidates = read_candidates_scope_with_snapshot(
+        None,
+        sessions_dir,
+        None,
+        &mut inventory,
+        &mut snapshot,
+    );
     let attribution = candidate_attribution(&candidates);
-    let resources = observe_live_candidates(candidates, &mut inventory, true, false);
+    let resources = observe_live_candidates(candidates, &mut inventory, true, false, snapshot);
     finish_machine_inventory(inventory, attribution, &resources)
 }
 
-/// Share the capacity sampler's process census. On Windows its caller scopes CPU refresh.
+/// Share the capacity sampler's process census. On Windows and macOS its
+/// caller scopes CPU refresh.
 pub(crate) fn observe_machine_sessions_with_system(
     sessions_dir: &Path,
     system: &mut sysinfo::System,
 ) -> MachineSessionInventory {
+    observe_machine_sessions_with_system_refresh(sessions_dir, system, refresh_machine_census)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn refresh_machine_census(system: &mut sysinfo::System) -> ProcessCensus {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    observe_machine_sessions_with_system_refresh(sessions_dir, system, |system| {
-        let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
-        // Linux advances process-time baselines even during metadata refresh;
-        // keep its existing single CPU pass instead of splitting the sample.
-        #[cfg(not(windows))]
-        let refresh_kind = refresh_kind.with_cpu();
+    let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    // Linux advances process-time baselines even during metadata refresh;
+    // keep its existing single CPU pass instead of splitting the sample.
+    #[cfg(not(windows))]
+    let refresh_kind = refresh_kind.with_cpu();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
+    ProcessCensus::of_system(system)
+}
+
+/// Issue #8121: refreshing every process makes `sysinfo` copy each one's
+/// argument and environment block again, although a listed process keeps
+/// its name and executable. Take the census from the kernel and have
+/// `sysinfo` read only what it does not hold yet: the processes that
+/// started or took over a pid, and the ones that exited.
+#[cfg(target_os = "macos")]
+fn refresh_machine_census(system: &mut sysinfo::System) -> ProcessCensus {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let refresh_kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    let census = ProcessCensus::take().unwrap_or_else(|_| ProcessCensus {
+        rows: std::collections::HashMap::new(),
+    });
+    if census.rows.is_empty() {
+        // The kernel listed nothing: keep what a full refresh would decide.
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
-    })
+        return ProcessCensus::of_system(system);
+    }
+    let stale = census
+        .rows
+        .iter()
+        .map(|(pid, row)| (sysinfo::Pid::from_u32(*pid), row.start_time))
+        .filter(|(pid, started)| {
+            system.process(*pid).map(sysinfo::Process::start_time) != Some(*started)
+        })
+        .map(|(pid, _)| pid)
+        .chain(
+            system
+                .processes()
+                .keys()
+                .filter(|pid| !census.rows.contains_key(&pid.as_u32()))
+                .copied(),
+        )
+        .collect::<Vec<_>>();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&stale), true, refresh_kind);
+    census
 }
 
 fn observe_machine_sessions_with_system_refresh(
     sessions_dir: &Path,
     system: &mut sysinfo::System,
-    mut refresh: impl FnMut(&mut sysinfo::System),
+    mut refresh: impl FnMut(&mut sysinfo::System) -> ProcessCensus,
 ) -> MachineSessionInventory {
     let mut inventory = SessionInventory::default();
     let mut process_evidence = None;
+    let mut census = None;
     let candidates = read_candidates_with_liveness(
         None,
         sessions_dir,
@@ -197,26 +274,22 @@ fn observe_machine_sessions_with_system_refresh(
         |host_pid, runtime| {
             // The first callback runs only after every sidecar was captured.
             // Reuse this snapshot for pruning, CPU and exact PTY observations.
-            let (observed, pids) = process_evidence.get_or_insert_with(|| {
-                refresh(system);
-                process_liveness_evidence(system)
-            });
+            let (observed, pids) = process_evidence
+                .get_or_insert_with(|| process_liveness_evidence(census.insert(refresh(system))));
             runtime_has_live_process(host_pid, runtime) || !*observed || pids.contains(&host_pid)
         },
     );
-    if process_evidence.is_none() {
-        // An empty Session inventory still needs the GUI CPU observation.
-        refresh(system);
-    }
+    // An empty Session inventory still needs the GUI CPU observation.
+    let census = census.unwrap_or_else(|| refresh(system));
     let attribution = candidate_attribution(&candidates);
-    let resources = capture_process_resources_with_system(&candidates, &inventory, true, system);
+    let resources = capture_process_resources_with_system(&candidates, &inventory, true, &census);
     observe_candidate_resources(candidates, &mut inventory, &resources, false);
     finish_machine_inventory(inventory, attribution, &resources)
 }
 
 fn finish_machine_inventory(
     mut inventory: SessionInventory,
-    attribution: BTreeMap<String, (PathBuf, Option<String>)>,
+    attribution: BTreeMap<String, SavedAttribution>,
     resources: &MachineProcessResources,
 ) -> MachineSessionInventory {
     inventory.uncertainties.retain(|uncertainty| {
@@ -251,7 +324,7 @@ fn finish_machine_inventory(
                 &runtime,
                 host_pid,
                 &resources.processes,
-                crate::process::is_process_group_alive,
+                crate::process::exited_child_group_is_alive,
                 direct_child,
             ))
     });
@@ -271,24 +344,32 @@ struct MachineProcessResources {
     tokens_are_epoch: bool,
 }
 
-fn candidate_attribution(
-    candidates: &[RuntimeCandidate],
-) -> BTreeMap<String, (PathBuf, Option<String>)> {
+/// What the saved Session says of where it belongs and what it does.
+#[derive(Clone)]
+struct SavedAttribution {
+    /// As the record names it. Most candidates are ended Sessions, so only
+    /// what the inventory keeps is looked up on the disk.
+    project_root: PathBuf,
+    repo_hash: Option<String>,
+    review: bool,
+}
+
+fn candidate_attribution(candidates: &[RuntimeCandidate]) -> BTreeMap<String, SavedAttribution> {
     candidates
         .iter()
         .map(|candidate| {
             (
                 candidate.session.id.clone(),
-                (
-                    normalized(
-                        candidate
-                            .session
-                            .project_state_root
-                            .as_deref()
-                            .unwrap_or(&candidate.session.worktree_path),
-                    ),
-                    candidate.session.repo_hash.clone(),
-                ),
+                SavedAttribution {
+                    project_root: candidate
+                        .session
+                        .project_state_root
+                        .as_ref()
+                        .unwrap_or(&candidate.session.worktree_path)
+                        .clone(),
+                    repo_hash: candidate.session.repo_hash.clone(),
+                    review: candidate.session.review_dispatch,
+                },
             )
         })
         .collect()
@@ -296,14 +377,19 @@ fn candidate_attribution(
 
 fn machine_inventory(
     mut inventory: SessionInventory,
-    attribution: BTreeMap<String, (PathBuf, Option<String>)>,
+    attribution: BTreeMap<String, SavedAttribution>,
     resources: &MachineProcessResources,
 ) -> MachineSessionInventory {
     let sessions = inventory
         .sessions
         .into_iter()
         .map(|session| {
-            let (project_root, repo_hash) = attribution[&session.session_id].clone();
+            let SavedAttribution {
+                project_root,
+                repo_hash,
+                review: saved_as_review,
+            } = attribution[&session.session_id].clone();
+            let project_root = normalized(&project_root);
             let scalars_match = session.child_started_at > 0
                 && resources.scalar_identities.get(&session.child_pid)
                     == Some(&session.child_started_at);
@@ -313,7 +399,11 @@ fn machine_inventory(
                 Some(&session.session_id),
             ) {
                 MachineSessionRole::Pm
-            } else if scalars_match && resources.reviews.contains(&session.child_pid) {
+            } else if saved_as_review
+                // The environment of a process cannot be read everywhere, and
+                // a Session of an earlier version may not say it.
+                || (scalars_match && resources.reviews.contains(&session.child_pid))
+            {
                 MachineSessionRole::Review
             } else {
                 MachineSessionRole::Implementation
@@ -449,6 +539,12 @@ impl ProjectSessionCensus {
     }
 }
 
+/// Process snapshots this thread has taken.
+#[cfg(test)]
+pub(crate) fn process_snapshots_for_test() -> usize {
+    PROCESS_SNAPSHOTS.with(std::cell::Cell::get)
+}
+
 /// Observe one Session before cross-Session process deduplication. Recovery
 /// callers hold its Session lease and must also check every uncertainty.
 /// A live host without recorded identity remains uncertain for recovery.
@@ -463,14 +559,83 @@ pub fn observe_session(session: &Session, sessions_dir: &Path) -> SessionInvento
     )
 }
 
+/// Observe each Session as `observe_session` does, against one process
+/// snapshot taken after every one of their sidecars has been read.
+pub(crate) fn observe_each_session(
+    sessions: &[&Session],
+    sessions_dir: &Path,
+) -> Vec<SessionInventory> {
+    let read = sessions
+        .iter()
+        .map(|session| {
+            let mut inventory = SessionInventory::default();
+            let candidates = read_candidates_scope_with_snapshot(
+                Some(
+                    session
+                        .project_state_root
+                        .as_deref()
+                        .unwrap_or(&session.worktree_path),
+                ),
+                sessions_dir,
+                Some(&session.id),
+                &mut inventory,
+                // A snapshot from before a later Session's sidecars answers
+                // only for this Session's liveness.
+                &mut None,
+            );
+            (inventory, candidates)
+        })
+        .collect::<Vec<_>>();
+    let mut snapshot = None;
+    read.into_iter()
+        .map(|(mut inventory, candidates)| {
+            if !inventory.check_deadline(Path::new("runtime")) {
+                return inventory;
+            }
+            let resources = if candidates.is_empty() && inventory.uncertainties.is_empty() {
+                MachineProcessResources::default()
+            } else {
+                match snapshot.get_or_insert_with(process_snapshot) {
+                    Ok(system) => capture_process_resources_with_system(
+                        &candidates,
+                        &inventory,
+                        false,
+                        system,
+                    ),
+                    Err(error) => MachineProcessResources {
+                        observation_error: Some(error.clone()),
+                        ..MachineProcessResources::default()
+                    },
+                }
+            };
+            observe_candidate_resources(candidates, &mut inventory, &resources, true);
+            inventory.check_deadline(Path::new("runtime"));
+            inventory
+        })
+        .collect()
+}
+
 fn observe_sessions_filtered(
     project_root: &Path,
     sessions_dir: &Path,
     session_id: Option<&str>,
 ) -> SessionInventory {
     let mut inventory = SessionInventory::default();
-    let candidates = read_candidates(project_root, sessions_dir, session_id, &mut inventory);
-    observe_live_candidates(candidates, &mut inventory, false, session_id.is_some());
+    let mut snapshot = None;
+    let candidates = read_candidates_scope_with_snapshot(
+        Some(project_root),
+        sessions_dir,
+        session_id,
+        &mut inventory,
+        &mut snapshot,
+    );
+    observe_live_candidates(
+        candidates,
+        &mut inventory,
+        false,
+        session_id.is_some(),
+        snapshot,
+    );
     inventory
 }
 
@@ -479,11 +644,14 @@ fn observe_live_candidates(
     inventory: &mut SessionInventory,
     measure_resources: bool,
     require_host_absence: bool,
+    snapshot: Option<ProcessSnapshot>,
 ) -> MachineProcessResources {
     if !inventory.check_deadline(Path::new("runtime")) {
         return MachineProcessResources::default();
     }
-    let resources = capture_process_resources(&candidates, inventory, measure_resources, None);
+    // The liveness snapshot was taken after every sidecar was read, which is
+    // all the resource capture asks of its own.
+    let resources = capture_process_resources(&candidates, inventory, measure_resources, snapshot);
     observe_candidate_resources(candidates, inventory, &resources, require_host_absence);
     inventory.check_deadline(Path::new("runtime"));
     resources
@@ -493,30 +661,30 @@ fn capture_process_resources(
     candidates: &[RuntimeCandidate],
     inventory: &SessionInventory,
     measure_resources: bool,
-    snapshot: Option<Result<sysinfo::System, sysinfo::Error>>,
+    snapshot: Option<ProcessSnapshot>,
 ) -> MachineProcessResources {
     if candidates.is_empty() && inventory.uncertainties.is_empty() {
         return MachineProcessResources::default();
     }
     // Read process state after the sidecars so a newly published child is not
     // compared with an OS snapshot taken before it was spawned.
-    let system = match snapshot.unwrap_or_else(process_snapshot) {
-        Ok(system) => system,
+    let census = match snapshot.unwrap_or_else(process_snapshot) {
+        Ok(census) => census,
         Err(error) => {
             return MachineProcessResources {
-                observation_error: Some(error.to_string()),
+                observation_error: Some(error),
                 ..MachineProcessResources::default()
             };
         }
     };
-    capture_process_resources_with_system(candidates, inventory, measure_resources, &system)
+    capture_process_resources_with_system(candidates, inventory, measure_resources, &census)
 }
 
 fn capture_process_resources_with_system(
     candidates: &[RuntimeCandidate],
     inventory: &SessionInventory,
     measure_resources: bool,
-    system: &sysinfo::System,
+    census: &ProcessCensus,
 ) -> MachineProcessResources {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     if candidates.is_empty() && inventory.uncertainties.is_empty() {
@@ -546,26 +714,15 @@ fn capture_process_resources_with_system(
         .map(|candidate| candidate.host_pid)
         .chain(orphan_hosts.iter().copied())
         .collect::<BTreeSet<_>>();
-    let legacy_children = system
-        .processes()
+    let legacy_children = census
+        .rows
         .iter()
-        .filter(|(_, process)| {
-            process
-                .parent()
-                .is_some_and(|pid| legacy_hosts.contains(&pid.as_u32()))
-        })
-        .map(|(pid, _)| *pid)
+        .filter(|(_, row)| row.parent.is_some_and(|pid| legacy_hosts.contains(&pid)))
+        .map(|(pid, _)| sysinfo::Pid::from_u32(*pid))
         .collect::<Vec<_>>();
     let legacy_identities = legacy_children
         .iter()
-        .filter_map(|pid| {
-            system.process(*pid).map(|process| {
-                (
-                    pid.as_u32(),
-                    crate::process::snapshot_process_start_identity(pid.as_u32(), process),
-                )
-            })
-        })
+        .filter_map(|pid| Some((pid.as_u32(), census.start_identity(pid.as_u32())?)))
         .collect::<BTreeMap<_, _>>();
     // Resource refreshes retain old values on access failure. Keep those probes
     // transient so an earlier positive RSS/environment never survives a tick.
@@ -582,13 +739,13 @@ fn capture_process_resources_with_system(
                 .with_cwd(UpdateKind::Always),
         );
     }
-    let epochs = system
-        .processes()
+    let epochs = census
+        .rows
         .iter()
-        .map(|(pid, process)| (pid.as_u32(), process.start_time()))
+        .map(|(pid, row)| (*pid, row.start_time))
         .collect::<BTreeMap<_, _>>();
     let legacy_processes = legacy_process_observations(
-        system,
+        census,
         scalar_system.as_ref(),
         &legacy_hosts,
         &legacy_identities,
@@ -611,16 +768,9 @@ fn capture_process_resources_with_system(
         .chain(uncertain_pids)
         .chain(orphan_hosts)
         .collect::<BTreeSet<_>>();
-    let processes = system
-        .processes()
+    let processes = named
         .iter()
-        .filter(|(pid, _)| named.contains(&pid.as_u32()))
-        .map(|(pid, process)| {
-            (
-                pid.as_u32(),
-                crate::process::snapshot_process_start_identity(pid.as_u32(), process),
-            )
-        })
+        .filter_map(|pid| Some((*pid, census.start_identity(*pid)?)))
         .collect::<BTreeMap<_, _>>();
     let mut resources = MachineProcessResources::default();
     if let Some(scalar_system) = scalar_system.as_mut().filter(|_| measure_resources) {
@@ -730,44 +880,223 @@ fn observe_candidate_resources(
         candidates,
         &resources.processes,
         &resources.epochs,
-        crate::process::is_process_group_alive,
+        crate::process::exited_child_group_is_alive,
         inventory,
         &resources.legacy_processes,
     );
 }
 
-fn process_snapshot() -> Result<sysinfo::System, sysinfo::Error> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut system = System::new()?;
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    Ok(system)
+type ProcessSnapshot = Result<Arc<ProcessCensus>, String>;
+
+/// Serves callers that ask at the same time from one census.
+///
+/// Issue #8121: when several projects refresh together, each took a census of
+/// the whole machine. A caller only needs one that began after it asked.
+struct SharedCensus<T> {
+    requested: std::sync::atomic::AtomicU64,
+    /// The last census, and how many requests were made before it began.
+    last: std::sync::Mutex<Option<(u64, T)>>,
+}
+
+impl<T: Clone> SharedCensus<T> {
+    const fn new() -> Self {
+        Self {
+            requested: std::sync::atomic::AtomicU64::new(0),
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn get(&self, take: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::Ordering::SeqCst;
+        let ticket = self.requested.fetch_add(1, SeqCst);
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((requested_before, census)) = last.as_ref() {
+            if ticket < *requested_before {
+                return census.clone();
+            }
+        }
+        let requested_before = self.requested.load(SeqCst);
+        let census = take();
+        *last = Some((requested_before, census.clone()));
+        census
+    }
+}
+
+fn process_snapshot() -> ProcessSnapshot {
+    static CENSUS: SharedCensus<ProcessSnapshot> = SharedCensus::new();
+    #[cfg(test)]
+    PROCESS_SNAPSHOTS.with(|count| count.set(count.get() + 1));
+    CENSUS.get(|| {
+        ProcessCensus::take()
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Which processes exist, with the parent and start time of each: all that
+/// a liveness or identity decision reads from a machine-wide census.
+struct ProcessCensus {
+    rows: std::collections::HashMap<u32, ProcessCensusRow>,
+}
+
+struct ProcessCensusRow {
+    parent: Option<u32>,
+    start_time: u64,
+    /// Carried by a census copied from `sysinfo`; otherwise read on demand.
+    name: Option<std::ffi::OsString>,
+}
+
+impl ProcessCensus {
+    fn of_system(system: &sysinfo::System) -> Self {
+        Self {
+            rows: system
+                .processes()
+                .iter()
+                .map(|(pid, process)| {
+                    (
+                        pid.as_u32(),
+                        ProcessCensusRow {
+                            parent: process.parent().map(|pid| pid.as_u32()),
+                            start_time: process.start_time(),
+                            name: Some(process.name().to_os_string()),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn take() -> Result<Self, sysinfo::Error> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new()?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(Self::of_system(&system))
+    }
+
+    /// Issue #8121: to name a process `sysinfo` copies its whole argument
+    /// and environment block out of the kernel, for every process, on every
+    /// census. Ask for the parent and start time alone. The rows are the
+    /// ones `sysinfo` keeps: a process whose record is unreadable (another
+    /// user's) stays, without parent or start time, while its executable
+    /// path can still be read.
+    #[cfg(target_os = "macos")]
+    fn take() -> Result<Self, sysinfo::Error> {
+        // SAFETY: a null buffer of size zero only asks for the pid count.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // Processes may start between the count and the listing.
+        let mut pids = vec![0 as libc::pid_t; usize::try_from(count).unwrap_or(0) + 64];
+        // SAFETY: the buffer is valid for the byte length passed with it.
+        let listed = unsafe {
+            libc::proc_listallpids(
+                pids.as_mut_ptr().cast(),
+                (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+            )
+        };
+        pids.truncate(usize::try_from(listed).unwrap_or(0));
+        let record_size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let mut rows = std::collections::HashMap::with_capacity(pids.len());
+        for pid in pids.into_iter().filter(|pid| *pid > 0) {
+            // SAFETY: an all-zero `proc_bsdinfo` is a valid value and the
+            // kernel writes at most `record_size` bytes into it.
+            let mut record: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    std::ptr::addr_of_mut!(record).cast(),
+                    record_size,
+                )
+            };
+            let row = if read == record_size {
+                ProcessCensusRow {
+                    parent: Some(record.pbi_ppid).filter(|parent| *parent != 0),
+                    start_time: record.pbi_start_tvsec,
+                    name: None,
+                }
+            } else {
+                // SAFETY: the buffer is valid for the length passed with it.
+                let readable =
+                    unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+                if readable <= 0 {
+                    continue;
+                }
+                ProcessCensusRow {
+                    parent: None,
+                    start_time: 0,
+                    name: None,
+                }
+            };
+            rows.insert(pid as u32, row);
+        }
+        Ok(Self { rows })
+    }
+
+    /// The token `snapshot_process_start_identity` gives for a listed process.
+    fn start_identity(&self, pid: u32) -> Option<u64> {
+        let row = self.rows.get(&pid)?;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = row;
+            Some(crate::process::host_process_start_time(pid).unwrap_or(0))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(row.start_time)
+    }
+
+    /// The name `sysinfo` gives a listed process, read now when the census
+    /// did not carry it. `None` once the process is gone or replaced.
+    fn name(&self, pid: u32) -> Option<std::ffi::OsString> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let row = self.rows.get(&pid)?;
+        if row.name.is_some() {
+            return row.name.clone();
+        }
+        let mut system = System::new().ok()?;
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        system
+            .process(pid)
+            .filter(|process| process.start_time() == row.start_time)
+            .map(|process| process.name().to_os_string())
+    }
 }
 
 fn legacy_process_observations(
-    system: &sysinfo::System,
+    census: &ProcessCensus,
     scalar_system: Option<&sysinfo::System>,
     legacy_hosts: &BTreeSet<u32>,
     legacy_identities: &BTreeMap<u32, u64>,
 ) -> Vec<LegacyProcessObservation> {
     // Preserve snapshot existence independently of readable attribution.
     // Only matching fresh identities may supply the Session id and cwd.
-    system
-        .processes()
+    census
+        .rows
         .iter()
-        .filter_map(|(pid, process)| {
-            let parent_pid = process.parent()?.as_u32();
+        .filter_map(|(pid, row)| {
+            let (pid, parent_pid) = (*pid, row.parent?);
             if !legacy_hosts.contains(&parent_pid) {
                 return None;
             }
-            let started_at = legacy_identities
-                .get(&pid.as_u32())
-                .copied()
-                .unwrap_or_default();
+            let started_at = legacy_identities.get(&pid).copied().unwrap_or_default();
             let scalar = scalar_system
-                .and_then(|system| system.process(*pid))
+                .and_then(|system| system.process(sysinfo::Pid::from_u32(pid)))
                 .filter(|scalar| {
                     started_at > 0
-                        && crate::process::snapshot_process_start_identity(pid.as_u32(), scalar)
+                        && crate::process::snapshot_process_start_identity(pid, scalar)
                             == started_at
                 });
             let session_id = scalar
@@ -780,18 +1109,16 @@ fn legacy_process_observations(
                 })
                 .unwrap_or_default();
             Some(LegacyProcessObservation {
-                pid: pid.as_u32(),
+                pid,
                 parent_pid,
-                parent_may_be_host: system
-                    .process(sysinfo::Pid::from_u32(parent_pid))
-                    .is_none_or(|parent| {
-                        let name = Path::new(parent.name())
-                            .file_stem()
-                            .and_then(|name| name.to_str());
-                        name.is_none_or(|name| {
-                            name.eq_ignore_ascii_case("gwt") || name.eq_ignore_ascii_case("gwtd")
-                        })
-                    }),
+                parent_may_be_host: census.name(parent_pid).is_none_or(|parent| {
+                    let name = Path::new(&parent)
+                        .file_stem()
+                        .and_then(|name| name.to_str());
+                    name.is_none_or(|name| {
+                        name.eq_ignore_ascii_case("gwt") || name.eq_ignore_ascii_case("gwtd")
+                    })
+                }),
                 started_at,
                 session_id: session_id.to_string(),
                 // Retain present children even when attribution is unreadable.
@@ -828,7 +1155,7 @@ pub(crate) fn observe_with_processes(
         candidates,
         processes,
         processes,
-        group_alive,
+        |pid, _| group_alive(pid),
         &mut inventory,
         &[],
     );
@@ -879,7 +1206,7 @@ fn historical_runtime(
     runtime: &SessionRuntimeState,
     host_pid: u32,
     processes: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     exact_direct_child: bool,
 ) -> bool {
     if exact_direct_child {
@@ -887,7 +1214,7 @@ fn historical_runtime(
     }
     if let Some(pid) = runtime.child_pid.filter(|pid| *pid > 0) {
         return match processes.get(&pid) {
-            None => !group_alive(pid),
+            None => !group_alive(pid, runtime.child_started_at),
             Some(started) if *started > 0 => runtime
                 .child_started_at
                 .filter(|expected| *expected > 0)
@@ -895,7 +1222,7 @@ fn historical_runtime(
             Some(_) => {
                 runtime.status == gwt_agent::AgentStatus::Stopped
                     && !processes.contains_key(&host_pid)
-                    && !group_alive(pid)
+                    && !group_alive(pid, runtime.child_started_at)
             }
         };
     }
@@ -917,15 +1244,7 @@ fn runtime_from_previous_boot(
         .is_some_and(|started| started > 0 && started < boot)
 }
 
-fn read_candidates(
-    project_root: &Path,
-    sessions_dir: &Path,
-    session_id: Option<&str>,
-    inventory: &mut SessionInventory,
-) -> Vec<RuntimeCandidate> {
-    read_candidates_scope(Some(project_root), sessions_dir, session_id, inventory)
-}
-
+#[cfg(test)]
 fn read_candidates_scope(
     project_root: Option<&Path>,
     sessions_dir: &Path,
@@ -946,10 +1265,10 @@ fn read_candidates_scope_with_snapshot(
     sessions_dir: &Path,
     session_id: Option<&str>,
     inventory: &mut SessionInventory,
-    snapshot: &mut Option<Result<sysinfo::System, sysinfo::Error>>,
+    snapshot: &mut Option<ProcessSnapshot>,
 ) -> Vec<RuntimeCandidate> {
     let mut process_evidence = None;
-    read_candidates_with_liveness(
+    let candidates = read_candidates_with_liveness(
         project_root,
         sessions_dir,
         session_id,
@@ -972,7 +1291,48 @@ fn read_candidates_scope_with_snapshot(
             });
             !*observed || pids.contains(&host_pid)
         },
-    )
+    );
+    // A missing legacy ledger cannot be attributed to any project. A PID
+    // recycled after the sidecar was written is not its original host.
+    inventory.uncertainties.retain(|row| {
+        if !row.reason.starts_with("session_unreadable:") {
+            return true;
+        }
+        let Some(id) = row.session_id.as_deref() else {
+            return true;
+        };
+        if !matches!(
+            sessions_dir.join(format!("{id}.toml")).try_exists(),
+            Ok(false)
+        ) {
+            return true;
+        }
+        let Ok(runtime) = cached_runtime(&row.runtime_path) else {
+            return true;
+        };
+        if runtime.child_pid.is_some() || runtime.host_started_at.is_some() {
+            return true;
+        }
+        let Some(pid) = row
+            .runtime_path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str()?.parse::<u32>().ok())
+        else {
+            return true;
+        };
+        let Ok(census) = snapshot.get_or_insert_with(process_snapshot) else {
+            return true;
+        };
+        let started = census
+            .rows
+            .get(&pid)
+            .and_then(|row| i64::try_from(row.start_time).ok())
+            .and_then(gwt_core::timestamp::UtcTimestamp::from_unix_seconds);
+        started.is_none_or(|start| start <= runtime.updated_at)
+            || census.rows.values().any(|row| row.parent == Some(pid))
+    });
+    candidates
 }
 
 fn runtime_has_live_process(host_pid: u32, runtime: &SessionRuntimeState) -> bool {
@@ -983,19 +1343,14 @@ fn runtime_has_live_process(host_pid: u32, runtime: &SessionRuntimeState) -> boo
         })
 }
 
-fn process_liveness_evidence(system: &sysinfo::System) -> (bool, BTreeSet<u32>) {
+fn process_liveness_evidence(census: &ProcessCensus) -> (bool, BTreeSet<u32>) {
     (
-        !system.processes().is_empty(),
-        system
-            .processes()
+        !census.rows.is_empty(),
+        census
+            .rows
             .keys()
-            .map(|pid| pid.as_u32())
-            .chain(
-                system
-                    .processes()
-                    .values()
-                    .filter_map(|process| process.parent().map(|pid| pid.as_u32())),
-            )
+            .copied()
+            .chain(census.rows.values().filter_map(|row| row.parent))
             .collect(),
     )
 }
@@ -1013,6 +1368,7 @@ fn read_candidates_with_liveness(
         .and_then(gwt_core::repo_hash::detect_repo_identity)
         .map(|identity| identity.hash.as_str().to_string());
     let mut runtimes = Vec::new();
+    let mut namespaces = HashSet::new();
     let runtime_root = sessions_dir.join("runtime");
     for entry in read_entries(&runtime_root, inventory) {
         let namespace = entry.path();
@@ -1027,11 +1383,42 @@ fn read_candidates_with_liveness(
         else {
             continue;
         };
+        namespaces.insert(namespace.clone());
+        let modified = std::fs::metadata(&namespace)
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        let known = namespace_cache().get(&namespace).cloned();
+        if let Some(known) = known.filter(|known| {
+            Some(known.modified) == modified && known.read_at.elapsed() < NAMESPACE_STANDS
+        }) {
+            runtimes.extend(
+                known
+                    .sidecars
+                    .iter()
+                    .filter(|(path, _)| {
+                        session_id.is_none_or(|expected| {
+                            path.file_stem().and_then(|name| name.to_str()) == Some(expected)
+                        })
+                    })
+                    .map(|(path, runtime)| (host_pid, path.clone(), Ok(Arc::clone(runtime)))),
+            );
+            continue;
+        }
+        let read_at = Instant::now();
+        let first = runtimes.len();
+        let settled = modified.filter(|modified| {
+            modified
+                .elapsed()
+                .is_ok_and(|age| age >= NAMESPACE_SETTLES_AFTER)
+        });
+        let uncertain = inventory.uncertainties.len();
+        let mut linked = false;
         for entry in read_entries(&namespace, inventory) {
             let path = entry.path();
             if !inventory.check_deadline(&runtime_root) {
                 break;
             }
+            linked |= entry.file_type().map_or(true, |kind| kind.is_symlink());
             if path.extension().is_none_or(|extension| extension != "json") {
                 continue;
             }
@@ -1056,6 +1443,35 @@ fn read_candidates_with_liveness(
             let runtime = cached_runtime_entry(&entry, &path);
             runtimes.push((host_pid, path, runtime));
         }
+        // Keep only what was read whole and without a doubt.
+        let sidecars = settled
+            .filter(|_| {
+                session_id.is_none() && !linked && inventory.uncertainties.len() == uncertain
+            })
+            .zip(
+                runtimes[first..]
+                    .iter()
+                    .map(|(_, path, runtime)| {
+                        Some((path.clone(), Arc::clone(runtime.as_ref().ok()?)))
+                    })
+                    .collect::<Option<Vec<_>>>(),
+            );
+        match sidecars {
+            Some((modified, sidecars)) => {
+                namespace_cache().insert(
+                    namespace,
+                    Arc::new(CachedNamespace {
+                        modified,
+                        read_at,
+                        sidecars,
+                    }),
+                );
+            }
+            None if session_id.is_none() => {
+                namespace_cache().remove(&namespace);
+            }
+            None => {}
+        }
     }
     if session_id.is_none()
         && gwt_core::operation_deadline::ensure_remaining("session census").is_ok()
@@ -1073,6 +1489,7 @@ fn read_candidates_with_liveness(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|path, _| !path.starts_with(&root) || seen.contains(path.as_path()));
         }
+        namespace_cache().retain(|path, _| !path.starts_with(&root) || namespaces.contains(path));
     }
     let mut candidates = Vec::new();
     for (host_pid, path, runtime) in runtimes {
@@ -1086,6 +1503,11 @@ fn read_candidates_with_liveness(
             .as_ref()
             .is_ok_and(|runtime| !may_be_live(host_pid, runtime))
         {
+            continue;
+        }
+        // A restart of the machine ended every process a record from before it
+        // can name, so not being able to read that record leaves nothing open.
+        if runtime.is_err() && was_last_written_before_boot(&path) {
             continue;
         }
         // Preserve the original ledger/scope/error priority for uncertain rows.
@@ -1116,6 +1538,20 @@ fn read_candidates_with_liveness(
     }
     inventory.check_deadline(&runtime_root);
     candidates
+}
+
+fn was_last_written_before_boot(path: &Path) -> bool {
+    // The clock can be set back a little after a start.
+    const CLOCK_MARGIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    let Some(boot) = sysinfo::System::boot_time().ok().filter(|boot| *boot > 0) else {
+        return false;
+    };
+    // A record can be reached through a link, whose own time says nothing.
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|written| {
+            written + CLOCK_MARGIN < std::time::UNIX_EPOCH + std::time::Duration::from_secs(boot)
+        })
 }
 
 fn read_entries(directory: &Path, inventory: &mut SessionInventory) -> Vec<std::fs::DirEntry> {
@@ -1157,7 +1593,7 @@ fn observe_candidates(
     candidates: Vec<RuntimeCandidate>,
     processes: &BTreeMap<u32, u64>,
     epochs: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     inventory: &mut SessionInventory,
     legacy_processes: &[LegacyProcessObservation],
 ) {
@@ -1232,9 +1668,9 @@ fn observe_candidates(
             // Sessions. Census counts children; recovery fences the Host
             // separately in observe_candidate_resources.
             if unidentified_child
-                || runtime
-                    .child_pid
-                    .is_some_and(|pid| processes.contains_key(&pid) || group_alive(pid))
+                || runtime.child_pid.is_some_and(|pid| {
+                    processes.contains_key(&pid) || group_alive(pid, runtime.child_started_at)
+                })
             {
                 inventory.uncertain(
                     &path,
@@ -1257,7 +1693,7 @@ fn observe_candidates(
                 }
                 Some(_) => continue, // Recycled PID, not this PTY.
                 None => {
-                    if group_alive(child_pid) {
+                    if group_alive(child_pid, Some(child_started_at)) {
                         inventory.uncertain(
                             &path,
                             Some(&session.id),
@@ -1514,7 +1950,7 @@ mod tests {
             &candidates,
             &inventory,
             false,
-            Some(Err(sysinfo::Error::Unsupported)),
+            Some(Err(sysinfo::Error::Unsupported.to_string())),
         );
         observe_candidate_resources(candidates, &mut inventory, &resources, true);
         assert!(inventory.sessions.is_empty());
@@ -1571,6 +2007,71 @@ mod tests {
                 "scoped and unknown failures survive"
             );
         }
+    }
+
+    /// Issue #8121: most folders belong to a Host that ended. The time of such a
+    /// folder vouches for the sidecars in it until one is replaced.
+    #[cfg(unix)] // Windows does not open a folder to change its time.
+    #[test]
+    fn a_folder_that_did_not_change_is_not_read_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let namespace = sessions.join("runtime/4100");
+        let path = |id: &str| namespace.join(format!("{id}.json"));
+        let folder_changed_a_minute_ago = || {
+            std::fs::File::open(&namespace)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+        };
+        let read = |session_id: Option<&str>| {
+            let mut seen = Vec::new();
+            let mut inventory = SessionInventory::default();
+            read_candidates_with_liveness(
+                None,
+                &sessions,
+                session_id,
+                &mut inventory,
+                |host_pid, runtime| {
+                    seen.push((host_pid, runtime.status));
+                    false
+                },
+            );
+            assert!(inventory.uncertainties.is_empty());
+            seen
+        };
+        SessionRuntimeState::new(AgentStatus::Running)
+            .save(&path("one"))
+            .unwrap();
+        // Just written, so nothing is kept yet.
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+        std::fs::File::options()
+            .append(true)
+            .open(path("one"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, b" \n"))
+            .unwrap();
+        folder_changed_a_minute_ago();
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+
+        // gwt never writes in place; doing so here shows what is not read again.
+        std::fs::write(
+            path("one"),
+            serde_json::to_string(&SessionRuntimeState::new(AgentStatus::Idle)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read(None), [(4100, AgentStatus::Running)]);
+        assert_eq!(read(Some("one")), [(4100, AgentStatus::Running)]);
+        assert_eq!(read(Some("two")), []);
+
+        SessionRuntimeState::new(AgentStatus::Stopped)
+            .save(&path("two"))
+            .unwrap();
+        assert_eq!(
+            read(None),
+            [(4100, AgentStatus::Idle), (4100, AgentStatus::Stopped)]
+        );
+        std::fs::remove_dir_all(&namespace).unwrap();
+        assert_eq!(read(None), []);
     }
 
     #[test]
@@ -1690,6 +2191,31 @@ mod tests {
             cached_runtime(&path).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    /// Issue #9051: a sidecar on a disk that does not answer holds up only
+    /// whoever reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_that_does_not_answer_holds_up_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck.json");
+        let missing = dir.path().join("missing.json");
+        gwt_core::test_support::make_fifo(&stuck);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| cached_runtime(&stuck).map(drop));
+            // Opens once the reader is waiting for the contents.
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&stuck)
+                .unwrap();
+            assert_eq!(
+                cached_runtime(&missing).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            drop(writer);
+            assert!(reader.join().unwrap().is_err(), "an empty file is refused");
+        });
     }
 
     #[test]
@@ -1819,6 +2345,117 @@ mod tests {
         assert_eq!(candidates[0].session.id, "later");
     }
 
+    /// A sidecar whose host is gone needs the process table to be told from a
+    /// live one. The live rows are then measured against that same table.
+    #[test]
+    fn a_census_serves_only_the_callers_that_asked_before_it_began() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let shared = std::sync::Arc::new(super::SharedCensus::new());
+        let waiting = |number: usize| {
+            let shared = std::sync::Arc::clone(&shared);
+            std::thread::spawn(move || shared.get(|| number))
+        };
+        let asked = |count| {
+            while shared.requested.load(SeqCst) < count {
+                std::thread::yield_now();
+            }
+        };
+        let mut late = Vec::new();
+        let first = shared.get(|| {
+            // These ask while the first census runs: it may have passed the
+            // process that they are about to look for.
+            late.extend((2..5).map(waiting));
+            asked(4);
+            1
+        });
+        assert_eq!(first, 1);
+        let late = late
+            .into_iter()
+            .map(|caller| caller.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_ne!(late[0], 1);
+        assert!(late.iter().all(|census| *census == late[0]), "{late:?}");
+        assert_eq!(shared.get(|| 9), 9, "nothing is reused later");
+    }
+
+    #[test]
+    fn one_observation_takes_one_process_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let child = std::process::id();
+        let started = crate::process::host_process_start_time(child).unwrap();
+        save_runtime(
+            &sessions,
+            temp.path(),
+            temp.path(),
+            "live",
+            Some((child, started)),
+        );
+        save_runtime(&sessions, temp.path(), temp.path(), "gone", None);
+        let gone = gwt_agent::runtime_state_path_for_pid(&sessions, 100, "gone");
+        let absent_host = gwt_agent::runtime_state_path_for_pid(&sessions, 3_999_999, "gone");
+        std::fs::create_dir_all(absent_host.parent().unwrap()).unwrap();
+        std::fs::rename(gone, absent_host).unwrap();
+        let snapshots = || PROCESS_SNAPSHOTS.with(std::cell::Cell::get);
+
+        let before = snapshots();
+        let project = observe_sessions(temp.path(), &sessions);
+        assert_eq!(snapshots() - before, 1);
+        assert_eq!(project.sessions.len(), 1, "{project:?}");
+
+        let before = snapshots();
+        let machine = observe_machine_sessions(&sessions);
+        assert_eq!(snapshots() - before, 1);
+        assert_eq!(machine.sessions.len(), 1, "{machine:?}");
+    }
+
+    /// Issue #8121: the census read straight from the kernel keeps the rows
+    /// `sysinfo` keeps, with the same parent and start time for each.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_direct_process_census_agrees_with_sysinfo() {
+        let through_sysinfo = || {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+            let mut system = System::new().unwrap();
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            ProcessCensus::of_system(&system)
+        };
+        let before = through_sysinfo();
+        let direct = ProcessCensus::take().unwrap();
+        let after = through_sysinfo();
+        let mut compared = 0;
+        for (pid, row) in &before.rows {
+            // A process that came or went between the censuses is churn.
+            if after
+                .rows
+                .get(pid)
+                .map(|same| (same.parent, same.start_time))
+                != Some((row.parent, row.start_time))
+            {
+                continue;
+            }
+            let direct = direct
+                .rows
+                .get(pid)
+                .unwrap_or_else(|| panic!("{pid} is missing from the direct census"));
+            assert_eq!(
+                (direct.parent, direct.start_time),
+                (row.parent, row.start_time),
+                "{pid}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 1, "{compared}");
+        let own = std::process::id();
+        assert!(direct.rows[&own].name.is_none(), "names are read on demand");
+        assert_eq!(direct.name(own), before.name(own));
+        assert!(direct.name(own).is_some());
+    }
+
     #[test]
     fn machine_capacity_reads_all_sidecars_before_one_shared_process_refresh() {
         let temp = tempfile::tempdir().unwrap();
@@ -1829,12 +2466,13 @@ mod tests {
         let mut system = sysinfo::System::new().unwrap();
         let mut refreshes = 0;
         let inventory =
-            observe_machine_sessions_with_system_refresh(&sessions, &mut system, |_| {
+            observe_machine_sessions_with_system_refresh(&sessions, &mut system, |system| {
                 refreshes += 1;
                 for id in ["first", "later"] {
                     let path = gwt_agent::runtime_state_path_for_pid(&sessions, 100, id);
                     std::fs::write(path, b"changed after process observation").unwrap();
                 }
+                ProcessCensus::of_system(system)
             });
         assert_eq!(refreshes, 1, "all machine observations share one refresh");
         assert!(
@@ -1845,7 +2483,10 @@ mod tests {
         observe_machine_sessions_with_system_refresh(
             &temp.path().join("empty"),
             &mut system,
-            |_| refreshes += 1,
+            |system| {
+                refreshes += 1;
+                ProcessCensus::of_system(system)
+            },
         );
         assert_eq!(refreshes, 2, "GUI CPU still refreshes without any Sessions");
     }
@@ -1900,6 +2541,54 @@ mod tests {
     }
 
     #[test]
+    fn issue_8121_missing_legacy_session_and_recycled_host_do_not_hold_all_issues() {
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = temp.path().join("sessions");
+        let pid = std::process::id();
+        let mut runtime = SessionRuntimeState::new(AgentStatus::Running);
+        runtime.updated_at = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(100).unwrap();
+        runtime
+            .save(&gwt_agent::runtime_state_path_for_pid(
+                &sessions, pid, "old",
+            ))
+            .unwrap();
+        for (start, child, expected) in [(99, false, 1), (101, true, 1), (101, false, 0)] {
+            let mut rows = std::collections::HashMap::new();
+            rows.insert(
+                pid,
+                ProcessCensusRow {
+                    parent: None,
+                    start_time: start,
+                    name: None,
+                },
+            );
+            if child {
+                rows.insert(
+                    pid + 1,
+                    ProcessCensusRow {
+                        parent: Some(pid),
+                        start_time: 102,
+                        name: None,
+                    },
+                );
+            }
+            let mut inventory = SessionInventory::default();
+            read_candidates_scope_with_snapshot(
+                Some(temp.path()),
+                &sessions,
+                None,
+                &mut inventory,
+                &mut Some(Ok(Arc::new(ProcessCensus { rows }))),
+            );
+            assert_eq!(
+                inventory.uncertainties.len(),
+                expected,
+                "start {start}, child {child}"
+            );
+        }
+    }
+
+    #[test]
     fn namespace_pid_presence_without_recorded_host_identity_is_not_live_session_proof() {
         let mut runtime = SessionRuntimeState::new(AgentStatus::Stopped);
         assert!(
@@ -1918,56 +2607,56 @@ mod tests {
         runtime.child_pid = Some(201);
         runtime.child_started_at = Some(20);
         assert!(
-            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_| false, true),
+            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_, _| false, true),
             "a current exact direct child must retain missing-ledger uncertainty"
         );
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 99)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 20)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 10), (201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| true,
+            |_, _| true,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             true
         ));
         runtime.status = AgentStatus::Running;
@@ -1975,7 +2664,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         runtime.status = AgentStatus::Stopped;
@@ -1983,7 +2672,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| true,
+            |_, _| true,
             false
         ));
         runtime.child_pid = None;
@@ -1992,14 +2681,14 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             true
         ));
     }
@@ -2046,6 +2735,26 @@ mod tests {
             1,
             "unreadable actual runtime remains fail-closed"
         );
+        // The machine was started again after it was written.
+        std::fs::File::options()
+            .write(true)
+            .open(namespace.join("actual.json"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+            .unwrap();
+        let mut inventory = SessionInventory::default();
+        let candidates = read_candidates_scope(None, &sessions, None, &mut inventory);
+        assert!(candidates.is_empty() && inventory.uncertainties.is_empty());
+        // The age of a linked record is that of the record, not of the link.
+        #[cfg(unix)]
+        {
+            let record = temp.path().join("record.json");
+            std::fs::rename(namespace.join("actual.json"), &record).unwrap();
+            std::os::unix::fs::symlink(&record, namespace.join("actual.json")).unwrap();
+            let mut inventory = SessionInventory::default();
+            read_candidates_scope(None, &sessions, None, &mut inventory);
+            assert!(inventory.uncertainties.is_empty());
+        }
     }
 
     fn machine_fixture(
@@ -2071,7 +2780,7 @@ mod tests {
             candidates,
             processes,
             processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[],
         );
@@ -2118,21 +2827,24 @@ mod tests {
             ("pm", &pm, 201),
             ("review", &project, 202),
             ("manual", &project, 203),
+            ("saved-review", &project, 204),
         ] {
             save_runtime(&sessions, &project, worktree, id, Some((pid, 20)));
         }
         let mut review = Session::load(&sessions.join("review.toml")).unwrap();
         review.launch_route = gwt_agent::LaunchRoute::Manual;
-        review.launch_args =
-            vec![crate::issue_monitor::ISSUE_MONITOR_LAUNCH_PROVENANCE.to_string()];
+        review.launch_args = vec![crate::scheduler::SCHEDULER_LAUNCH_PROVENANCE.to_string()];
         review.save(&sessions).unwrap();
+        let mut saved = Session::load(&sessions.join("saved-review.toml")).unwrap();
+        saved.review_dispatch = true;
+        saved.save(&sessions).unwrap();
         let inventory = machine_fixture(
             &sessions,
-            &BTreeMap::from([(201, 20), (202, 20), (203, 20)]),
+            &BTreeMap::from([(201, 20), (202, 20), (203, 20), (204, 20)]),
             &MachineProcessResources {
-                memory: BTreeMap::from([(201, 10), (202, 20), (203, 30)]),
+                memory: BTreeMap::from([(201, 10), (202, 20), (203, 30), (204, 40)]),
                 reviews: BTreeSet::from([202]),
-                scalar_identities: BTreeMap::from([(201, 20), (202, 20), (203, 20)]),
+                scalar_identities: BTreeMap::from([(201, 20), (202, 20), (203, 20), (204, 20)]),
                 ..MachineProcessResources::default()
             },
         );
@@ -2146,6 +2858,11 @@ mod tests {
         };
         assert_eq!(get("pm").role, MachineSessionRole::Pm);
         assert_eq!(get("review").role, MachineSessionRole::Review);
+        assert_eq!(
+            get("saved-review").role,
+            MachineSessionRole::Review,
+            "the saved Session says it when the process does not"
+        );
         assert!(
             get("review").monitor_owned,
             "legacy Manual Monitor stamps use the canonical resolver"
@@ -2385,7 +3102,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut observed,
             &[LegacyProcessObservation {
                 pid: 202,
@@ -2426,7 +3143,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[LegacyProcessObservation {
                 pid: 201,
@@ -2459,8 +3176,12 @@ mod tests {
         let parent = process.parent().expect("current process parent").as_u32();
         let started_at = crate::process::snapshot_process_start_identity(pid.as_u32(), process);
         let identities = BTreeMap::from([(pid.as_u32(), started_at)]);
-        let rows =
-            legacy_process_observations(&system, None, &BTreeSet::from([parent]), &identities);
+        let rows = legacy_process_observations(
+            &ProcessCensus::of_system(&system),
+            None,
+            &BTreeSet::from([parent]),
+            &identities,
+        );
         assert_eq!(
             rows.len(),
             1,
@@ -2545,7 +3266,7 @@ mod tests {
                 candidates,
                 processes,
                 processes,
-                |_| false,
+                |_, _| false,
                 &mut inventory,
                 &legacy_processes,
             );

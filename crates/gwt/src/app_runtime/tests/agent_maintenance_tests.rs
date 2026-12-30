@@ -461,6 +461,8 @@ fn startup_fixture(
     fs::create_dir(&bin).unwrap();
     let codex = bin.join("codex");
     if let Some(version) = installed {
+        // npm keeps the package beside the command it links.
+        fs::create_dir_all(bin.join("node_modules/@openai/codex")).unwrap();
         fs::write(
             &codex,
             format!("#!/bin/sh\nprintf 'codex-cli {version}\\n'\n"),
@@ -685,9 +687,9 @@ fn startup_surface_ready_preserves_pm_queue_until_maintenance_finishes() {
     );
     tab.kind = ProjectKind::NonRepo;
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    runtime.deferred_issue_monitor_launches = Some(Vec::new());
+    runtime.deferred_scheduler_launches = Some(Vec::new());
     runtime.agent_maintenance.busy = true;
-    assert!(!runtime.issue_monitor_materializer_ready());
+    assert!(!runtime.scheduler_materializer_ready());
     runtime.pending_startup_pm_tabs.push("tab-1".into());
     runtime.pending_startup_auto_resume_sessions.push(
         super::super::PendingStartupAutoResumeSession {
@@ -714,7 +716,7 @@ fn startup_surface_ready_preserves_pm_queue_until_maintenance_finishes() {
     );
     assert!(immediate.is_empty());
     assert!(
-        !runtime.issue_monitor_materializer_ready(),
+        !runtime.scheduler_materializer_ready(),
         "canvas arrival cannot admit launches while maintenance defers the restore drain"
     );
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
@@ -738,7 +740,7 @@ fn startup_surface_ready_preserves_pm_queue_until_maintenance_finishes() {
             },
         )
     });
-    assert!(runtime.issue_monitor_materializer_ready());
+    assert!(runtime.scheduler_materializer_ready());
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     assert!(
         runtime.pending_startup_auto_resume_sessions.is_empty(),

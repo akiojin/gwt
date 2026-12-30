@@ -235,6 +235,106 @@ pub fn is_descendant_of(pid: u32, ancestor: u32) -> Result<bool, sysinfo::Error>
     ancestry::is_descendant_of(pid, ancestor)
 }
 
+/// The command lines of the processes above `pid` and its own, the oldest
+/// first, and whether they lead to `ancestor`. Where they do not, or one of
+/// them can't be read, only the nearest ones that carry `mark` in their
+/// environment are returned.
+pub(crate) fn command_lines_above(
+    pid: u32,
+    ancestor: Option<u32>,
+    mark: (&str, &str),
+) -> (Vec<Vec<String>>, bool) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let (chain, reached) = ancestry::chain_above(pid, ancestor);
+    let chain: Vec<Pid> = chain.into_iter().map(Pid::from_u32).collect();
+    let Ok(mut system) = System::new() else {
+        return (Vec::new(), false);
+    };
+    let read = |system: &mut System, what: ProcessRefreshKind| {
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&chain), true, what);
+    };
+    let lines = |system: &System, belongs: &dyn Fn(&sysinfo::Process) -> bool| {
+        let mut lines: Vec<Vec<String>> = chain
+            .iter()
+            .map_while(|pid| system.process(*pid).filter(|process| belongs(process)))
+            .map(|process| {
+                let line = process.cmd().iter();
+                line.map(|arg| arg.to_string_lossy().into_owned()).collect()
+            })
+            .collect();
+        lines.reverse();
+        lines
+    };
+    let nothing = ProcessRefreshKind::nothing;
+    read(&mut system, nothing().with_cmd(UpdateKind::Always));
+    if reached {
+        let lines = lines(&system, &|_| true);
+        if lines.len() == chain.len() {
+            return (lines, true);
+        }
+    }
+    let mark = std::ffi::OsString::from(format!("{}={}", mark.0, mark.1));
+    read(&mut system, nothing().with_environ(UpdateKind::Always));
+    (
+        lines(&system, &|process| process.environ().contains(&mark)),
+        false,
+    )
+}
+
+/// Whether a process above `pid`, up to the gwt that started it, has the
+/// environment variable `name` with a value. What can't be read shows nothing.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn runs_with_variable_above(pid: u32, name: &str) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let (chain, _) = ancestry::chain_above(pid, None);
+    let above: Vec<Pid> = chain[1..].iter().copied().map(Pid::from_u32).collect();
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&above),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
+    );
+    let prefix = format!("{name}=");
+    let mut inside = above.iter().take_while(|pid| {
+        !system
+            .process(**pid)
+            .is_some_and(|p| keeps_windows(p.cmd()))
+    });
+    inside.any(|pid| {
+        system.process(*pid).is_some_and(|process| {
+            process.environ().iter().any(|entry| {
+                let entry = entry.to_string_lossy();
+                entry
+                    .strip_prefix(&prefix)
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        })
+    })
+}
+
+/// Whether this command line is the gwt that starts what runs in the windows:
+/// the app, its daemon or a seat host. What it inherited says nothing about
+/// them.
+fn keeps_windows(argv: &[std::ffi::OsString]) -> bool {
+    let mut argv = argv.iter().map(|arg| arg.to_string_lossy());
+    let Some(program) = argv.next() else {
+        return false;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+    let name = name.to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "gwt" => true,
+        "gwtd" => argv.any(|arg| arg == "daemon" || arg == crate::seat_host::SEAT_HOST_ARG),
+        _ => false,
+    }
+}
+
 /// Runtime callers include the exact process, ordinary descendants, and a
 /// Windows recovery worker linked by its caller's Job, or a daemon verification
 /// command authenticated by its original caller's local broker.
@@ -459,7 +559,10 @@ pub(crate) mod test_clock {
     }
 }
 
-/// Return whether a Unix process group still contains any process.
+/// Return whether a Unix process group still contains a process that has not
+/// exited. One that has, and that its parent did not collect yet, keeps the
+/// group's number but writes nothing. An orphan waits for that on PID 1, which
+/// in a container may take its time or never do it.
 ///
 /// PTY children are session/process-group leaders. The direct leader can exit
 /// while a foreground descendant remains the execution writer, so PID
@@ -475,6 +578,9 @@ pub fn is_process_group_alive(process_group_id: u32) -> bool {
         // negative pid addresses the whole process group.
         let rc = unsafe { libc::kill(-(process_group_id as libc::pid_t), 0) };
         if rc == 0 {
+            #[cfg(target_os = "linux")]
+            return !process_group_has_exited(process_group_id);
+            #[cfg(not(target_os = "linux"))]
             return true;
         }
         matches!(
@@ -488,10 +594,103 @@ pub fn is_process_group_alive(process_group_id: u32) -> bool {
     }
 }
 
+/// The state and process group in a `/proc/<pid>/stat` line. A process that is
+/// being collected right now has no group any more, which reads as -1: group 0.
+#[cfg(target_os = "linux")]
+fn proc_stat_state_and_group(stat: &str) -> Option<(char, u32)> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let group = fields.nth(1)?.parse::<i64>().ok()?;
+    Some((state, u32::try_from(group).unwrap_or(0)))
+}
+
+/// Whether every process of a group that still exists has exited. Anything
+/// that cannot be read counts as running.
+#[cfg(target_os = "linux")]
+fn process_group_has_exited(group: u32) -> bool {
+    let state_in_group = |pid: u32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => proc_stat_state_and_group(&stat).map_or(Some('?'), |(state, found)| {
+            (found == group).then_some(state)
+        }),
+        // It went away while the others were read.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            None
+        }
+        Err(_) => Some('?'),
+    };
+    let exited = |state: char| matches!(state, 'Z' | 'X');
+    // The leader of a running group answers without a look at the others.
+    if state_in_group(group).is_some_and(|state| !exited(state)) {
+        return false;
+    }
+    // A /proc that hides other users' processes cannot show the whole group.
+    if std::fs::metadata("/proc/1/stat").is_err() {
+        return false;
+    }
+    let exited_members = || -> Option<Vec<u32>> {
+        let mut members = Vec::new();
+        for entry in std::fs::read_dir("/proc").ok()? {
+            let name = entry.ok()?.file_name();
+            let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) else {
+                continue;
+            };
+            match state_in_group(pid) {
+                Some(state) if exited(state) => members.push(pid),
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        members.sort_unstable();
+        Some(members)
+    };
+    for _ in 0..EXITED_GROUP_LOOKS {
+        // A process can start another one and exit between two reads, so the
+        // same answer is needed twice.
+        let Some(members) = exited_members() else {
+            return false;
+        };
+        match exited_members() {
+            Some(again) if again == members && !members.is_empty() => return true,
+            Some(_) => {}
+            None => return false,
+        }
+        // Nobody runs, but the last of them were collected while they were
+        // read. Only the system knows then whether the group is gone.
+        // SAFETY: signal 0 performs only an existence/permission probe.
+        let gone = unsafe { libc::kill(-(group as libc::pid_t), 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone {
+            return true;
+        }
+    }
+    false
+}
+
+/// Looks at a group whose exited members are being collected meanwhile.
+#[cfg(target_os = "linux")]
+const EXITED_GROUP_LOOKS: usize = 4;
+
 /// Check the exact PTY child or any surviving member of its process group.
 pub fn exact_pty_process_tree_is_alive(child_pid: u32, child_started_at: u64) -> bool {
     host_process_start_time(child_pid) == Some(child_started_at)
-        || is_process_group_alive(child_pid)
+        || exited_child_group_is_alive(child_pid, Some(child_started_at))
+}
+
+/// Whether something of an exited PTY child still runs in its process group.
+/// The system gives a pid out again only once no process has it as its group,
+/// so another process under that pid shows that the whole group is gone.
+pub(crate) fn exited_child_group_is_alive(child_pid: u32, child_started_at: Option<u64>) -> bool {
+    let recycled = || {
+        child_started_at
+            .filter(|started| *started > 0)
+            .zip(host_process_start_time(child_pid).filter(|started| *started > 0))
+            .is_some_and(|(child, now)| child != now)
+    };
+    is_process_group_alive(child_pid) && !recycled()
 }
 
 #[cfg(test)]
@@ -594,6 +793,89 @@ mod tests {
         assert!(process_group > 0);
         assert!(is_process_group_alive(process_group as u32));
         assert!(!is_process_group_alive(0));
+    }
+
+    /// The child is this test's own and is collected only at the end, like an
+    /// orphan that waits for a slow PID 1.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_group_of_exited_processes_is_not_alive() {
+        use std::os::unix::process::CommandExt;
+        let start = |script: &str| {
+            gwt_core::process::hidden_command("sh")
+                .args(["-c", script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let exited = |child: &std::process::Child| {
+            // SAFETY: WNOWAIT leaves this test's own child waitable.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOWAIT;
+                assert_eq!(libc::waitid(libc::P_PID, child.id(), &mut info, options), 0);
+            }
+        };
+
+        let mut alone = start("read -r line");
+        assert!(is_process_group_alive(alone.id()));
+        drop(alone.stdin.take());
+        exited(&alone);
+        assert!(!is_process_group_alive(alone.id()));
+        alone.wait().unwrap();
+
+        // The leader exits and leaves one behind that still runs. It reads from a
+        // copy of the input: a shell gives a background command an empty one.
+        let mut leader = start("exec 3<&0; cat <&3 & exit 0");
+        exited(&leader);
+        assert!(is_process_group_alive(leader.id()));
+        drop(leader.stdin.take());
+        std::io::Read::read_to_end(&mut leader.stdout.take().unwrap(), &mut Vec::new()).unwrap();
+        leader.wait().unwrap();
+    }
+
+    /// A pid is given out again only once its group is empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_under_a_recycled_pid_is_not_the_group_of_the_exited_child() {
+        // SAFETY: getpgrp has no preconditions or side effects.
+        let group = unsafe { libc::getpgrp() } as u32;
+        assert!(exited_child_group_is_alive(group, None));
+        if let Some(leader) = host_process_start_time(group).filter(|started| *started > 0) {
+            assert!(exited_child_group_is_alive(group, Some(leader)));
+            assert!(!exited_child_group_is_alive(group, Some(leader + 1)));
+            assert!(!exact_pty_process_tree_is_alive(group, leader + 1));
+        }
+    }
+
+    /// The last exited process of a group can be collected while the group is
+    /// looked at. Nothing ran at any time, so no look may say that it did.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_collected_while_it_is_looked_at_is_not_alive() {
+        use std::os::unix::process::CommandExt;
+        for round in 0..200 {
+            let mut child = gwt_core::process::hidden_command("true")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let group = child.id();
+            // SAFETY: WNOWAIT leaves this test's own child waitable.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOWAIT;
+                assert_eq!(libc::waitid(libc::P_PID, group, &mut info, options), 0);
+            }
+            let looked = std::thread::spawn(move || is_process_group_alive(group));
+            // Collect it at another moment of the look each time.
+            for _ in 0..round * 5 {
+                std::thread::yield_now();
+            }
+            child.wait().unwrap();
+            assert!(!looked.join().unwrap());
+        }
     }
 
     #[test]
@@ -751,5 +1033,28 @@ mod tests {
         assert!(!is_process_alive(i32::MAX as u32));
         assert!(!is_process_alive(u32::MAX - 7));
         assert_eq!(super::host_process_liveness(u32::MAX - 7), Some(false));
+    }
+
+    /// A person's terminal in a gwt that an agent started stays the person's.
+    #[test]
+    fn only_the_gwt_that_starts_windows_ends_the_look_for_a_session() {
+        let line = |argv: &[&str]| argv.iter().map(Into::into).collect::<Vec<_>>();
+        for keeps in [
+            &["/Applications/gwt.app/Contents/MacOS/gwt"][..],
+            &["C:\\Program Files\\gwt\\GWT.exe"],
+            &["/usr/bin/gwtd", "daemon", "start"],
+            &["gwtd", crate::seat_host::SEAT_HOST_ARG],
+        ] {
+            assert!(super::keeps_windows(&line(keeps)), "{keeps:?}");
+        }
+        for other in [
+            &[][..],
+            &["gwtd"],
+            &["gwtd", "hook", "event", "Stop"],
+            &["claude", "daemon"],
+            &["/bin/zsh", "-l"],
+        ] {
+            assert!(!super::keeps_windows(&line(other)), "{other:?}");
+        }
     }
 }

@@ -1,6 +1,8 @@
 /** Settings shared-state replies through the isolated live backend. */
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { gotoLiveGwt, openLiveGwtProject, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const PROJECT = process.env.GWT_PLAYWRIGHT_PROJECT_ROOT ?? process.cwd();
@@ -48,9 +50,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
             if (!lostReply) { lostReply = true; return; }
             connection.reply = reply;
           }
-          // Show the provider draft controls without saving remote configuration.
-          if (reply?.kind === "system_settings") socket.send(JSON.stringify({ ...reply, board_provider: "slack" }));
-          else socket.send(message);
+          socket.send(message);
         });
       });
       await gotoLiveGwt(page, BASE, { enableTestBridge: true });
@@ -60,17 +60,10 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const status = settings.locator('[data-role="autostart-settings-status"]');
       const toggle = settings.locator('input[id$="-settings-system-autostart"]');
-      const client = settings.getByLabel("Client ID", { exact: true });
-      const port = settings.getByLabel("OAuth callback port", { exact: true });
       await expect.poll(() => lostReply).toBe(true);
       await expect(status).toHaveText("Checking login launch status…");
       await expect(toggle).toBeDisabled();
-      await client.fill("unsaved-client-draft");
-      await port.fill("9876");
-      // End the native input interaction; its guard deliberately defers display updates.
-      await port.blur();
-      await client.evaluate(input => { (window as any).__settingsReconnectClient = input; });
-      await port.evaluate(input => { (window as any).__settingsReconnectPort = input; });
+      await openSettingsTab(settings, "issues");
       reconnectRequested = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
@@ -83,18 +76,12 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(toggle).toBeEnabled();
       expect(await toggle.isChecked()).toBe(replacement!.reply!.enabled);
       await expect(status).toHaveText("");
-      await expect(client).toHaveValue("unsaved-client-draft");
-      await expect(port).toHaveValue("9876");
-      expect(await client.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectClient)).toBe(true);
-      expect(await port.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectPort)).toBe(true);
       expect(requests.filter(kind => ["update_system_settings", "update_autostart", "set_auto_apply_updates",
-        "update_board_provider_config", "update_board_oauth_port", "update_custom_agent", "delete_custom_agent"].includes(kind))).toEqual([]);
+        "update_custom_agent", "delete_custom_agent"].includes(kind))).toEqual([]);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       // Recovery is proven above, even when navigation has parked this live view.
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       await expect(settings).toBeVisible();
-      expect(await client.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectClient)).toBe(true);
-      expect(await port.evaluate(input => input.isConnected && input === (window as any).__settingsReconnectPort)).toBe(true);
       await info.attach(`settings-reconnect-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       await info.attach("Settings reconnect requests", { body: JSON.stringify({ requests, preventedPmOpens }), contentType: "application/json" });
       expect(errors).toEqual([]);
@@ -127,10 +114,9 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator("[data-update-settings-status]");
-      const toggle = settings.getByLabel("Auto-apply updates", { exact: true });
+      const toggle = settings.getByLabel("Update automatically", { exact: true });
       const status = { auto_apply_updates: true, auto_apply_updates_effective: true, update_drain: null };
       transport!.send(JSON.stringify({ kind: "update_settings", project_root: PROJECT, status }));
-      await expect(panel).toContainText("Saved: On · Effective: On");
       await expect(toggle).toBeChecked();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await toggle.focus();
@@ -139,9 +125,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         const before = panel.innerHTML;
         const focused = document.activeElement;
         let renders = 0;
-        const observer = new MutationObserver(records => {
-          renders += records.filter(record => record.type === "childList" && record.removedNodes.length > 0).length;
-        });
+        // One call for one commit, however many lines it adds.
+        const observer = new MutationObserver(() => { renders += 1; });
         observer.observe(panel, { childList: true });
         try {
           for (let index = 1; index <= 50; index++) {
@@ -277,20 +262,20 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText("Updated backend");
       await expect(panel.locator('[data-agent="claudeCode"] .agent-backend-row')).toHaveCount(1);
       reply({ kind: "agent_backend_deleted", agent: "claudeCode", id: profile.id });
-      await expect(panel).toContainText("No Claude Code backend profiles saved.");
+      await expect(panel).toContainText("None is added, so Claude Code uses Anthropic itself.");
       await expect(panel).toContainText("Codex fixture");
       reply({ kind: "agent_backend_error", message: "Fixture backend unavailable" });
       await expect(settings.locator('[data-settings-panel="custom-agents"]')).toContainText("Fixture backend unavailable");
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       const reads = requests.length;
       await open();
       await expect.poll(() => requests.length).toBeGreaterThan(reads);
       await expect(panel).toContainText("Codex fixture");
-      await expect(panel).toContainText("No Claude Code backend profiles saved.");
+      await expect(panel).toContainText("None is added, so Claude Code uses Anthropic itself.");
       await info.attach(`agent-backends-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       expect(errors).toEqual([]);
     });
@@ -361,7 +346,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         let renders = 0;
         const observer = new MutationObserver(records => {
           renders += records.flatMap(record => Array.from(record.addedNodes))
-            .filter(node => node instanceof HTMLButtonElement && node.textContent?.startsWith("＋ Add Claude Code backend")).length;
+            .filter(node => node instanceof HTMLButtonElement && node.textContent?.startsWith("Add another provider for Claude Code")).length;
         });
         observer.observe(panel, { childList: true });
         try {
@@ -402,6 +387,13 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await panel.getByLabel("Environment value", { exact: true }).evaluate(input => {
         (window as any).__customAgentReconnectDraft = input;
       });
+      await panel.getByRole("button", { name: "Add environment row" }).click();
+      const rows = panel.locator('[data-role="custom-agent-env-row"]');
+      await expect(rows).toHaveCount(2);
+      await rows.last().getByLabel("Environment key").fill("TEMPORARY");
+      await rows.last().getByRole("button", { name: "Remove environment row" }).click();
+      await expect(rows).toHaveCount(1);
+      await info.attach(`custom-agent-env-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       recoverCatalog = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
@@ -441,15 +433,15 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText('Saved custom agent "fixture-cli".');
       reply({ kind: "custom_agent_error", code: "invalid", message: "Fixture rejected" });
       await expect(panel).toContainText("Error [invalid]: Fixture rejected");
-      page.once("dialog", dialog => dialog.accept());
       await panel.getByLabel("Delete agent", { exact: true }).click();
+      await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
       await expect.poll(() => requests.some(request => request.kind === "delete_custom_agent" && request.agent_id === agent.id)).toBe(true);
       reply({ kind: "custom_agent_deleted", agent_id: agent.id });
       await expect(panel).toContainText("No custom agents configured yet.");
       await expect(panel).toContainText('Deleted custom agent "fixture-cli".');
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "custom-agents" } })));
@@ -495,14 +487,16 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator('[data-system-settings-content]');
-      const language = panel.getByLabel("Output Language", { exact: true });
-      const trust = panel.getByLabel("Trust gwt-managed Codex hooks", { exact: true });
+      const language = panel.getByLabel("Language agents write in", { exact: true });
+      const trust = panel.getByLabel("Let Codex run gwt's checks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
+      const show = (tab: string) => openSettingsTab(settings, tab);
+      await show("general");
       await expect.poll(() => requests.some(request => request.kind === "get_system_settings")).toBe(true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       reply({ kind: "system_settings", language: "en", board_provider: "slack", agent_resource: resource });
       await expect(language).toHaveValue("en");
-      await expect(panel.getByLabel("Build parallelism per agent (jobs)", { exact: true })).toHaveValue("2");
+      await expect(panel.getByLabel("Build steps of a task at once", { exact: true })).toHaveValue("2");
       await language.focus();
       await language.dispatchEvent("pointerdown");
       await language.evaluate(element => element.setAttribute("data-system-probe", "original"));
@@ -515,8 +509,9 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(language).toHaveValue("en");
       await language.blur();
       await expect(language).toHaveValue("ja");
+      await show("work");
       await expect(trust).not.toBeChecked();
-      await expect(status).toHaveText("Saved system settings.");
+      await expect(status).toHaveText("");
       await trust.focus();
       await panel.hover();
       for (const suspendRaf of [false, true]) {
@@ -568,7 +563,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
           body: JSON.stringify(result), contentType: "application/json",
         });
       }
-      const jobs = panel.getByLabel("Build parallelism per agent (jobs)", { exact: true });
+      const jobs = panel.getByLabel("Build steps of a task at once", { exact: true });
       await jobs.fill("4");
       await jobs.evaluate(element => element.setAttribute("data-focused-resource", "original"));
       await jobs.press("Enter");
@@ -580,11 +575,12 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(trust).toBeFocused();
       await expect.poll(() => requests.filter(request => request.kind === "update_system_settings").length).toBe(2);
       expect(requests.filter(request => request.kind === "update_system_settings")).toEqual([
-        { kind: "update_system_settings", language: "ja", agent_resource: { ...resource, build_jobs: 4 } },
-        { kind: "update_system_settings", language: "ja", codex_trust_managed_hooks: true },
+        { kind: "update_system_settings", agent_resource: { ...resource, build_jobs: 4 } },
+        { kind: "update_system_settings", codex_trust_managed_hooks: true },
       ]);
       reply({ kind: "system_settings_error", message: "System fixture rejected" });
       await expect(status).toHaveText("System fixture rejected");
+      await show("board");
       const secret = panel.locator('.board-config-form input[type="password"]');
       await secret.fill("fixture-unsaved-system-secret");
       const beforeDraftReply = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
@@ -597,98 +593,16 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await secret.blur();
       const id = await settings.getAttribute("data-id");
       expect(id).toBeTruthy();
-      await page.locator('.op-rail__item[data-surface="agents"]').click();
+      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
       await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       await expect(language).toHaveValue("en");
-      await expect(panel.getByLabel("Build parallelism per agent (jobs)", { exact: true })).toHaveValue("2");
+      await expect(panel.getByLabel("Build steps of a task at once", { exact: true })).toHaveValue("2");
       await expect(secret).toHaveValue("");
       expect(requests.filter(request => request.kind === "update_system_settings")).toHaveLength(2);
-      const provider = await panel.evaluate(panel => {
-        const select = panel.querySelector<HTMLSelectElement>('[id$="-settings-system-board-provider"]')!;
-        select.value = "teams";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        return panel.querySelector<HTMLElement>(".board-config-form")?.dataset.provider;
-      });
-      expect(provider).toBe("teams");
       await settings.evaluate(element => element.querySelector('select[id$="-settings-system-language"]')?.scrollIntoView({ block: "center" }));
       await info.attach(`system-settings-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
-      expect(errors).toEqual([]);
-    });
-  });
-
-  test("Board auth snapshots preserve guarded controls and unsaved provider drafts", async ({ page }, info) => {
-    await withLiveGwtBackendLock(BASE, info, async () => {
-      const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-      const theme = info.project.name.endsWith("light") ? "light" : "dark";
-      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-      const requests: any[] = [];
-      let transport: WebSocketRoute | undefined;
-      await page.routeWebSocket(/\/ws(?:\?|$)/, socket => {
-        const server = socket.connectToServer();
-        transport = socket;
-        socket.onMessage(message => {
-          const payload = typeof message === "string" ? JSON.parse(message) : null;
-          // Exercise the actual receiver without external OAuth or secret writes.
-          if (["get_board_auth_status", "board_provider_sign_out", "update_board_provider_config"].includes(payload?.kind)) {
-            requests.push(payload);
-          } else server.send(message);
-        });
-        server.onMessage(message => {
-          const payload = typeof message === "string" ? JSON.parse(message) : null;
-          if (payload?.kind === "board_auth_status") return;
-          if (payload?.kind === "system_settings") {
-            socket.send(JSON.stringify({ ...payload, board_provider: "slack" }));
-          } else socket.send(message);
-        });
-      });
-      const reply = (slack: boolean, client: string) => transport!.send(JSON.stringify({
-        kind: "board_auth_status", slack, slack_client_id: client, oauth_redirect_port: 8765,
-      }));
-      await gotoLiveGwt(page, BASE, { enableTestBridge: true });
-      await openLiveGwtProject(page, PROJECT);
-      await page.bringToFront();
-      await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
-      const settings = page.locator('.workspace-window[data-preset="settings"]');
-      const panel = settings.locator('[data-system-settings-content]');
-      await expect(panel.locator(".board-auth-status")).toBeVisible();
-      await expect.poll(() => requests.filter(request => request.kind === "get_board_auth_status").length).toBeGreaterThan(0);
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      reply(true, "client-a");
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "true");
-      const language = panel.getByLabel("Output Language", { exact: true });
-      await language.focus();
-      await language.dispatchEvent("pointerdown");
-      await language.evaluate(element => element.setAttribute("data-probe", "guarded"));
-      const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
-      reply(false, "client-b");
-      // A native-select guard keeps the node until focus leaves it.
-      await page.waitForFunction(before => ((window as any).__gwtPlaywrightMessages ?? [])
-        .some(({ sequence, payload }: any) => sequence > before && payload.kind === "board_auth_status" && payload.slack === false), before);
-      await expect(language).toHaveAttribute("data-probe", "guarded");
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "true");
-      await language.blur();
-      await expect(panel.locator(".board-auth-status")).toHaveAttribute("data-signed-in", "false");
-      await expect(panel.locator('.board-config-form input[type="text"]').first()).toHaveValue("client-b");
-      const secret = panel.locator('.board-config-form input[type="password"]');
-      await secret.fill("fixture-unsaved-secret");
-      reply(true, "client-c");
-      await expect(secret).toHaveValue("fixture-unsaved-secret");
-      await panel.locator(".board-config-form button").click();
-      await expect.poll(() => requests.filter(request => request.kind === "update_board_provider_config").length).toBe(1);
-      reply(true, "client-c");
-      await expect(secret).toHaveValue("");
-      await expect(panel.locator('.board-config-form input[type="text"]').first()).toHaveValue("client-c");
-      await panel.getByRole("button", { name: "Sign out", exact: true }).click();
-      await expect.poll(() => requests.some(request => request.kind === "board_provider_sign_out" && request.provider === "slack")).toBe(true);
-      reply(false, "client-c");
-      await expect(panel.locator(".board-auth-status")).toHaveText("Not signed in to slack");
-      await settings.evaluate(element => element.querySelector(".board-auth-status")
-        ?.scrollIntoView({ block: "center" }));
-      await info.attach(`board-auth-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
       expect(errors).toEqual([]);
     });
   });
@@ -744,17 +658,19 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         expect(id).toBeTruthy();
         // A fixed host recreates its selected surface when its window closes.
         // Leave Settings first so this lifecycle probe actually unmounts it.
-        await page.locator('.op-rail__item[data-surface="agents"]').click();
+        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
         await sendLiveGwtEvent(page, { kind: "close_window", id });
         // Closing is a backend round trip, not a latency assertion for this Issue.
         await expect(settings).toHaveCount(0, { timeout: 30_000 });
       };
       const panel = settings.locator('[data-system-settings-content]');
-      const toggle = panel.getByLabel("Launch GWT at login", { exact: true });
+      const toggle = panel.getByLabel("Launch gwt at login", { exact: true });
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
-      const language = panel.getByLabel("Output Language", { exact: true });
+      const language = panel.getByLabel("Language agents write in", { exact: true });
+      const show = (tab: string) => openSettingsTab(settings, tab);
       const saveLanguage = async (value: string) => {
+        await show("general");
         const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
         await language.selectOption(value);
         await page.waitForFunction(({ before, value }) => ((window as any).__gwtPlaywrightMessages ?? [])
@@ -763,6 +679,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
         { before, value }, { timeout: 30_000 });
         await expect(systemStatus).toHaveText("Saved system settings.", { timeout: 30_000 });
         await expect(language).toHaveValue(value);
+        await show("system");
       };
 
       await open();
@@ -775,11 +692,9 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await open();
       await expect(toggle).toBeDisabled();
       await expect(status).toHaveText("Checking login launch status…");
-      await settings.getByRole("tab", { name: "Supported Agents", exact: true }).click();
-      await expect(settings.locator('[data-settings-panel="supported-agents"] tbody [data-agent-id]').first())
-        .toBeVisible({ timeout: 60_000 });
-      await expect(settings.locator('[data-settings-panel="supported-agents"]')).not.toContainText("Loading agent detection…");
-      await settings.getByRole("tab", { name: "System", exact: true }).click();
+      await settings.getByRole("tab", { name: "Custom Agents", exact: true }).click();
+      await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
+      await settings.getByRole("tab", { name: "Phone & system", exact: true }).click();
       await expect(status).toHaveText("Checking login launch status…");
       await expect(language).toBeEnabled();
       const originalLanguage = await language.inputValue();
@@ -792,7 +707,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       reply({ kind: "autostart_error", message: "Fixture status query unavailable." });
       await expect(status).toHaveText("Login launch status unavailable. Fixture status query unavailable.");
       await expect(toggle).toBeDisabled();
-      await expect(systemStatus).toHaveText("Saved system settings.");
       await settings.evaluate(element => element.querySelector('[data-role="autostart-settings-status"]')
         ?.scrollIntoView({ block: "center" }));
       await info.attach(`autostart-unavailable-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });
@@ -819,7 +733,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(status).toHaveText("Fixture login setting denied.");
       await expect(toggle).toBeEnabled();
       await expect(toggle).toBeChecked();
-      await expect(systemStatus).toHaveText("Saved system settings.");
 
       await toggle.uncheck();
       const queriesBeforePendingReopen = requests.filter(request => request.kind === "get_autostart_status").length;
@@ -833,7 +746,6 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(toggle).toBeEnabled();
       await expect(toggle).not.toBeChecked();
       await expect(status).toHaveText("Saved login launch setting.");
-      await expect(systemStatus).toHaveText("Saved system settings.");
       await settings.evaluate(element => element.querySelector('[data-role="autostart-settings-status"]')
         ?.scrollIntoView({ block: "center" }));
       await info.attach(`autostart-saved-${theme}`, { body: await settings.screenshot(), contentType: "image/png" });

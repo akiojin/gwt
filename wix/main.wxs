@@ -19,7 +19,7 @@
     <Launch
       Condition="NOT GWT_LEGACY_PER_MACHINE_EXE OR GWT_ALLOW_LEGACY_MIGRATION = &quot;1&quot;"
       Message="A per-machine GWT installation was found in Program Files. Uninstall the existing GWT from Windows Settings, then run this installer again." />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of GWT is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of GWT is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <UI>

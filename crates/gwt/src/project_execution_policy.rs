@@ -200,8 +200,23 @@ pub fn write_observation(repo: &Path, observation: &RuntimeObservation) -> io::R
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread looked at whether a Project is open.
+    pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Show `repo` as open in this process.
+#[cfg(test)]
+pub(crate) fn open_for_test(repo: &Path) {
+    write_observation(repo, &tests::accepted_observation(repo)).unwrap();
+    assert_eq!(actual_open(repo), Ok(true));
+}
+
 /// A dead or reused GUI process cannot leave behind an actual-open grant.
 pub fn observation(repo: &Path) -> Result<Option<RuntimeObservation>, String> {
+    #[cfg(test)]
+    LOOKS.set(LOOKS.get() + 1);
     if !observation_path(repo)
         .try_exists()
         .map_err(|error| error.to_string())?
@@ -271,6 +286,36 @@ pub fn revoke_saved_observation(
     }
 }
 
+fn last_opened_path(repo: &Path) -> PathBuf {
+    store::policy_path(repo).with_file_name("project-last-opened.json")
+}
+
+/// A person opened the Project under this policy revision. The observation
+/// speaks for one run of gwt, so what outlives a run is kept beside it.
+pub fn note_opened(repo: &Path, policy_revision: u64) -> io::Result<()> {
+    gwt_core::atomic_file::write_atomic(
+        &last_opened_path(repo),
+        &serde_json::to_vec(&policy_revision)?,
+    )
+}
+
+/// The policy revision a person last opened the Project under. It says what
+/// they did, and never lets anything start by itself.
+pub fn last_opened(repo: &Path) -> Option<u64> {
+    if let Some(revision) = std::fs::read(last_opened_path(repo))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        return Some(revision);
+    }
+    // Saved by a gwt that did not keep it yet.
+    let _lock = lock_observation(repo).ok()?;
+    let bytes = std::fs::read(observation_path(repo)).ok()?;
+    let saved: RuntimeObservation = serde_json::from_slice(&bytes).ok()?;
+    (saved.schema_version == 1 && saved.project_key == store::project_key(repo))
+        .then_some(saved.last_open_receipt?.admitted_policy_revision)
+}
+
 pub fn actual_open(repo: &Path) -> Result<bool, String> {
     let policy = store::load(repo).map_err(|error| error.to_string())?;
     let Some(observed) = observation(repo)? else {
@@ -321,8 +366,9 @@ pub fn session_lineage(repo: &Path, session: &gwt_agent::Session) -> Vec<String>
                 .ok()
             });
     }
-    if let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) {
-        for work in works.work_items {
+    if let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    {
+        for work in &works.work_items {
             if work
                 .agents
                 .iter()
@@ -368,8 +414,14 @@ pub fn agent_lineage(repo: &Path, config: &gwt_agent::LaunchConfig) -> Vec<Strin
         if let Ok(prefs) = crate::pm_registry::load_pm_prefs(
             &crate::pm_registry::pm_prefs_path_for_repo_path(repo),
         ) {
-            let profile = prefs.settings.launch_profile_or_default();
-            if gwt_agent::resolve_agent_id(&profile.agent_id).as_ref() == Some(&config.agent_id)
+            let saved = prefs.settings.launch_profile_with_agent_defaults(repo);
+            let tool = config.agent_id.command();
+            // gwt chooses the tool, the model and the reasoning as it starts
+            // the Project Manager (Issue #9052), so what was saved is not what
+            // it is started with.
+            let profile = saved.clone().for_project_manager(tool, None).normalized();
+            if (gwt_agent::resolve_agent_id(&saved.agent_id).as_ref() == Some(&config.agent_id)
+                || crate::pm_registry::project_manager_can_use(&saved.agent_id, tool))
                 && config.model == profile.model
                 && config.reasoning_level == profile.reasoning
             {
@@ -380,13 +432,100 @@ pub fn agent_lineage(repo: &Path, config: &gwt_agent::LaunchConfig) -> Vec<Strin
     lineage
 }
 
+// #8115 ruling 83. This is a Monitor-only exception, never an open receipt
+// or a Continue grant. In particular, issue lineage alone cannot request it.
+pub(crate) fn monitor_reservation_allowed(repo: &Path) -> bool {
+    store::load(repo).is_ok_and(|policy| policy.choice != Some(Choice::Stop))
+}
+
+fn current_reservation(
+    repo: &Path,
+    issue: u64,
+    matches: impl FnOnce(&crate::SchedulerPrefs) -> bool,
+) -> bool {
+    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo))
+    else {
+        return false;
+    };
+    prefs.enabled
+        && prefs.autonomous_mode
+        && prefs
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .is_some_and(|queue| queue.entries.iter().any(|entry| entry.number == issue))
+        && matches(&prefs)
+        && monitor_reservation_allowed(repo)
+}
+
+/// Recheck the journal at both selection and submission, including after a retry.
+pub fn monitor_claim_permitted(repo: &Path, effect: &crate::PendingSchedulerEffect) -> bool {
+    let crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } = &effect.payload else {
+        return false;
+    };
+    admission(repo, &[format!("issue:{issue_number}")]).is_ok()
+        || current_reservation(repo, *issue_number, |prefs| {
+            prefs.effect_authority_epoch == effect.authority_epoch
+                && prefs.pending_effects.contains(effect)
+        })
+}
+
+/// Only the current unacknowledged delivery can materialize a viewless launch.
+pub fn monitor_delivery_permitted(repo: &Path, issue: u64, id: &str) -> bool {
+    !id.is_empty()
+        && current_reservation(repo, issue, |prefs| {
+            prefs.pending_launch_deliveries.iter().any(|delivery| {
+                delivery.issue_number == issue
+                    && delivery.delivery_id == id
+                    && !delivery.claim_id.is_empty()
+                    && prefs.claim_identities.iter().any(|claim| {
+                        claim.issue_number == issue
+                            && claim.claim_id == delivery.claim_id
+                            && claim.owner == delivery.claim_owner
+                    })
+            })
+        })
+}
+
+/// Repeat the check at the GUI-to-owner boundary and in the physical owner.
+pub fn monitor_agent_permitted(
+    repo: &Path,
+    config: &gwt_agent::LaunchConfig,
+    metadata: &crate::project_runtime::launch_payload::OwnerLaunchMetadata,
+) -> bool {
+    let Some(feedback) = metadata.launch_feedback_context.as_ref() else {
+        return false;
+    };
+    let Some(issue) = feedback.scheduler_launch_binding_issue_number() else {
+        return false;
+    };
+    config.launch_route == gwt_agent::LaunchRoute::Autonomous
+        && config.linked_issue_number == Some(issue)
+        // Match the physical owner's project identity, including path aliases.
+        && feedback.scheduler_project_root.as_deref().is_some_and(|root| {
+            gwt_core::paths::project_scope_hash(root) == gwt_core::paths::project_scope_hash(repo)
+        })
+        && feedback
+            .scheduler_delivery_id
+            .as_deref()
+            .is_some_and(|id| monitor_delivery_permitted(repo, issue, id))
+}
+
 /// This predicate only supplies the Project policy prerequisite. Existing
 /// singleton, claim, execution, provider and permission gates still run.
 pub fn admission(repo: &Path, lineage: &[String]) -> Result<(), String> {
-    if actual_open(repo).unwrap_or(false) {
-        return Ok(());
-    }
-    admission_without_actual_view(repo, lineage)
+    let unobserved = match actual_open(repo) {
+        Ok(true) => return Ok(()),
+        Ok(false) => None,
+        Err(error) => Some(error),
+    };
+    // A failed look is not an open grant, but it is not a closed project
+    // either: say so, or the refusal asks for a Project that is open already.
+    admission_without_actual_view(repo, lineage).map_err(|refusal| match unobserved {
+        Some(error) => format!(
+            "{refusal}; whether the Project is open could not be read, so it may be open already: {error}"
+        ),
+        None => refusal,
+    })
 }
 
 /// Restricts admission after a failed observation; this never creates an open grant.
@@ -571,7 +710,8 @@ pub fn record_derived_owner(
 }
 
 fn work_has_continued_lineage(repo: &Path, work_id: &str, policy: &store::Policy) -> bool {
-    let Ok(Some(works)) = gwt_core::workspace_projection::load_workspace_work_items(repo) else {
+    let Ok(Some(works)) = gwt_core::workspace_projection::load_shared_workspace_work_items(repo)
+    else {
         return false;
     };
     let mut pending = vec![work_id];
@@ -614,11 +754,11 @@ pub fn has_queued_continue_work(repo: &Path) -> bool {
     if policy.choice != Some(Choice::Continue) {
         return false;
     }
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(repo))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo))
         .ok()
         .is_some_and(|prefs| {
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor
                 .local_terminal_queue_numbers()
                 .into_iter()
@@ -885,7 +1025,7 @@ mod tests {
         assert_eq!(status.effective_state, "stopping");
         assert_eq!(status.operation_outcome.unwrap().choice, Choice::Continue);
     }
-    fn accepted_observation(repo: &Path) -> RuntimeObservation {
+    pub(super) fn accepted_observation(repo: &Path) -> RuntimeObservation {
         let receipt = ActualViewReceipt {
             receipt_id: uuid::Uuid::new_v4().to_string(),
             accepted_at: gwt_core::timestamp::UtcTimestamp::now(),
@@ -925,6 +1065,19 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(observation(&repo).is_err());
         assert!(admission(&repo, &["issue:999".into()]).is_err());
+    }
+
+    #[test]
+    fn a_failed_look_at_the_open_project_is_named_in_the_refusal() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        write_observation(&repo, &accepted_observation(&repo)).unwrap();
+        assert_eq!(admission(&repo, &[]), Ok(()));
+        std::fs::write(observation_path(&repo), b"{").unwrap();
+        let refusal = admission(&repo, &[]).unwrap_err();
+        assert!(refusal.contains("could not be read"), "{refusal}");
     }
 
     #[test]
@@ -1010,17 +1163,29 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
         std::fs::create_dir_all(&worktree).unwrap();
-        let profile = crate::pm_registry::PmLaunchProfile::default_profile();
+        // What gwt itself starts it with: the model of its level, not the
+        // empty one of a profile nobody has set.
+        let profile = crate::pm_registry::PmLaunchProfile::default_profile()
+            .for_project_manager("claude", None);
+        assert!(profile.model.is_some());
         let agent = gwt_agent::resolve_agent_id(&profile.agent_id).unwrap();
         let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
-            .working_dir(worktree)
+            .working_dir(worktree.clone())
             .build();
         config.suppress_execution_control = true;
+        config.model.clone_from(&profile.model);
+        config.reasoning_level.clone_from(&profile.reasoning);
         continued(&repo, vec!["pm".into()]);
         assert!(
             admission(&repo, &agent_lineage(&repo, &config)).is_ok(),
             "a Continued PM can restart through the final owner gate without a view"
         );
+        config.model = Some("another-model".into());
+        assert!(
+            admission(&repo, &agent_lineage(&repo, &config)).is_err(),
+            "only what gwt starts the PM with is the PM"
+        );
+        config.model = profile.model;
         config.working_dir = Some(repo.clone());
         assert!(
             admission(&repo, &agent_lineage(&repo, &config)).is_err(),

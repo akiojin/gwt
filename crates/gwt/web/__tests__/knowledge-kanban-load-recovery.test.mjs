@@ -16,28 +16,13 @@ import { parseHTML } from "linkedom";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-// The knowledge_detail receive path consults the Kanban Drawer via
-// document.getElementById; the functional harness runs without a page, so
-// provide the minimal document surface when none exists.
+// The functional harness runs without a page, so provide the minimal document
+// surface when none exists.
 if (typeof globalThis.document === "undefined") {
   globalThis.document = { getElementById: () => null };
 }
 
-async function importSurfaceModule() {
-  const source = readFileSync(
-    resolve(here, "../knowledge-kanban-surface.js"),
-    "utf8",
-  ).replace(
-    'from "/focus-trap.js"',
-    'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-  ).replace(
-    'from "./launch-pending-controller.js"',
-    'from "data:text/javascript,export function createLaunchOperationId(){return%20%22resume-test%22}"',
-  );
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`
-  );
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function createSurface(mod, sent, preset = "issue", options = {}) {
   const windowData = options.windowData || { id: "win-1", preset };
@@ -64,8 +49,9 @@ function createSurface(mod, sent, preset = "issue", options = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
+    issueThemes: options.issueThemes,
   });
 }
 
@@ -84,7 +70,6 @@ test("Issue #5531: resync replaces lost Knowledge owners and retains selection w
     state.searchInFlight = true;
     state.inFlightSearchRequestId = 100;
     state.revisionPending = true;
-    state.pendingPhaseUpdates.set(101, { issueNumber: 42 });
 
     surface.resyncKnowledge(["win-1"]);
 
@@ -98,7 +83,6 @@ test("Issue #5531: resync replaces lost Knowledge owners and retains selection w
     assert.equal(state.revisionPending, false);
     assert.equal(state.query, "retained query");
     assert.equal(state.selectionGeneration, 3);
-    assert.equal(state.pendingPhaseUpdates.size, 0, "a lost phase reply cannot leave a permanent pending marker");
     surface.clearKnowledgeBridgeState("win-1");
   });
 });
@@ -111,51 +95,13 @@ const ROW_A = {
   title: "Alpha issue",
   state: "open",
   labels: ["bug"],
-  phase: "backlog",
 };
 const ROW_B = {
   number: 2,
   title: "Beta issue",
   state: "open",
-  labels: ["gwt-spec"],
-  phase: "draft",
+  labels: ["design"],
 };
-
-test("phase completion preserves synchronous acknowledgement and rollback state", async () => {
-  const surface = createSurface(await importSurfaceModule(), []);
-  const state = surface.ensureKnowledgeBridgeState("win-1", "issue");
-  state.entries = [ROW_B];
-  state.baseEntries = [ROW_B];
-  state.selectedNumber = ROW_B.number;
-  state.query = "Beta";
-  state.dndSnapshot = { issueNumber: ROW_B.number, entry: ROW_B };
-  state.pendingPhaseUpdates.set(ROW_B.number, {});
-  const fresh = { ...ROW_B, phase: "implementation" };
-  const reply = { kind: "knowledge_bridge_phase_updated", id: "win-1",
-    issue_number: ROW_B.number, result: { kind: "ok", fresh_entry: fresh } };
-  surface.applyKnowledgeReceiveEvent({ ...reply, id: "other-window" });
-  assert.equal(state.pendingPhaseUpdates.size, 1);
-  surface.applyKnowledgeReceiveEvent(reply);
-  assert.equal(state.pendingPhaseUpdates.size, 0);
-  assert.equal(state.entries[0], fresh);
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.dndSnapshot, null);
-
-  state.entries[0] = { ...fresh, phase: "done" };
-  state.dndSnapshot = { issueNumber: ROW_B.number, entry: fresh };
-  state.pendingPhaseUpdates.set(ROW_B.number, {});
-  surface.applyKnowledgeReceiveEvent({ ...reply, result: { kind: "error", message: "Phase write failed" } });
-  assert.equal(state.pendingPhaseUpdates.size, 0);
-  assert.equal(state.entries[0], fresh);
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.dndSnapshot, null);
-  assert.equal(state.error, "Phase write failed");
-  assert.equal(state.selectedNumber, ROW_B.number);
-  assert.equal(state.query, "Beta");
-  surface.clearKnowledgeBridgeState("win-1");
-  surface.applyKnowledgeReceiveEvent(reply);
-  assert.equal(surface.knowledgeBridgeStateMap.has("win-1"), false);
-});
 
 function detailFor(row, body) {
   return {
@@ -273,7 +219,6 @@ for (const kind of ["issue", "spec"]) {
     assert.equal(state.detail.title, ROW_B.title);
     assert.equal(state.detail.subtitle, `#${ROW_B.number}`);
     assert.equal(state.detail.state, ROW_B.state);
-    assert.equal(state.detail.phase, ROW_B.phase);
     assert.deepEqual(state.detail.labels, ROW_B.labels);
     assert.equal(
       state.detail.launch_issue_number,
@@ -340,16 +285,8 @@ test("a late initial load cannot move a newer explicit selection (AS-17.5)", asy
   assert.equal(state.baseEntries.length, 1, "the list receipt must own its outer array");
   assert.deepEqual(state.baseEntries[0].labels, ["bug"], "nested caller mutation must be isolated");
   assert.ok(Object.isFrozen(state.baseEntries[0].labels));
-  assert.equal(Object.isFrozen(state.baseEntries), false, "Phase ACKs replace local list slots");
+  assert.equal(Object.isFrozen(state.baseEntries), false, "The local list is independent of the immutable receipt");
   assert.equal(Object.isFrozen(state.entries), false);
-  const fresh = { ...ROW_A, title: "Confirmed Alpha" };
-  surface.applyKnowledgeReceiveEvent({
-    kind: "knowledge_bridge_phase_updated", id: "win-1", issue_number: ROW_A.number,
-    result: { kind: "ok", fresh_entry: fresh },
-  });
-  assert.equal(state.baseEntries[0], fresh);
-  assert.equal(state.entries[0], fresh);
-
   assert.equal(
     state.selectedNumber,
     ROW_B.number,
@@ -404,11 +341,6 @@ test("a search completion cannot move a newer explicit selection (AS-17.5)", asy
       "a search completion may refresh its rows but must not move the newer explicit selection (FR-101)",
     );
     assert.equal(state.detail?.number, ROW_B.number);
-    surface.applyKnowledgeReceiveEvent({
-      kind: "knowledge_bridge_phase_updated", id: "win-1", issue_number: ROW_A.number,
-      result: { kind: "ok", fresh_entry: { ...ROW_A, title: "Updated phase" } },
-    });
-    assert.equal(state.entries[0].title, "Updated phase");
   });
 });
 
@@ -1298,7 +1230,7 @@ test("offline retries never enter the generic pending queue; reconnect restarts 
       focusWindowLocally() {},
       sendWindowFocus() {},
       focusOrSpawnPreset() {},
-      openIssueLaunchWizard() {},
+      startByHand() {},
       launchPending: {},
     });
     const state = seedListAndAuthoritativeA(surface, "issue");
@@ -1483,15 +1415,7 @@ test("a new query filters baseEntries locally before semantic results arrive (T-
 test("unchanged entry revisions retain rows while completing loads and preserving selection/search", async () => {
   const mod = await importSurfaceModule();
   const { document } = parseHTML(`
-    <section id="knowledge-window"><div class="issue-bridge-root">
-      <button data-action="refresh-knowledge"></button>
-      <input class="knowledge-search" />
-      <div class="knowledge-status"></div><div class="knowledge-list"></div>
-      <div class="knowledge-detail-pane"></div>
-    </div></section>
-    <div id="kanban-drawer-backdrop"></div>
-    <aside id="kanban-drawer"><h2 id="kanban-drawer-title"></h2>
-      <div id="kanban-drawer-body"></div><div id="kanban-drawer-footer"></div></aside>
+    <section id="knowledge-window"></section>
   `);
   const originalDocument = globalThis.document;
   globalThis.document = document;
@@ -1515,12 +1439,10 @@ test("unchanged entry revisions retain rows while completing loads and preservin
         request_id: state.loadRequestId, revision, entries,
         selected_number: ROW_A.number, refresh_enabled: true,
       });
-      surface.requestKnowledgeBridge("win-1", "issue");
+      surface.mountKnowledgeWindow({ id: "win-1", preset: "issue" }, element);
       receive("rows-v1");
       surface.requestKnowledgeDetail("win-1", "issue", ROW_B.number);
       const originalRow = element.querySelector('[data-issue-number="2"]');
-      const refresh = element.querySelector('[data-action="refresh-knowledge"]');
-      refresh.disabled = true;
       surface.requestKnowledgeBridge("win-1", "issue");
       receive("rows-v1");
       assert.ok(element.querySelector('[data-issue-number="2"]') === originalRow,
@@ -1528,10 +1450,9 @@ test("unchanged entry revisions retain rows while completing loads and preservin
       assert.equal(state.loading, false);
       assert.equal(state.refreshing, false);
       assert.equal(state.loadRecoveryTimer, null);
-      assert.equal(refresh.disabled, false, "load completion must re-enable refresh");
       assert.equal(state.selectedNumber, ROW_B.number);
       assert.equal(element.querySelector(".knowledge-detail-title").textContent, ROW_B.title);
-      assert.equal(originalRow.classList.contains("selected"), true);
+      assert.equal(originalRow.hasAttribute("data-selected"), true);
 
       assert.ok(element.querySelector(".knowledge-detail-pane").textContent.includes("Loading detail"));
       surface.applyKnowledgeReceiveEvent({
@@ -1547,17 +1468,14 @@ test("unchanged entry revisions retain rows while completing loads and preservin
       assert.ok(element.querySelector(".knowledge-detail-pane .knowledge-notification-badge"));
       state.error = "";
 
-      const drawer = document.getElementById("kanban-drawer");
-      drawer.focus = () => {};
-      surface.openKanbanDrawer({ windowId: "win-1", kind: "issue", number: ROW_B.number });
       surface.applyKnowledgeReceiveEvent({
         kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue",
         request_id: state.detailRequestId,
-        detail: { ...detailFor(ROW_B, "Completed drawer body"), title: "Completed beta" },
+        detail: { ...detailFor(ROW_B, "Completed detail body"), title: "Completed beta" },
       });
       assert.equal(state.detailLoading, false, "detail completion is synchronous");
-      assert.equal(document.getElementById("kanban-drawer-title").textContent, "Completed beta");
-      assert.ok(document.getElementById("kanban-drawer-body").textContent.includes("Completed drawer body"));
+      assert.equal(element.querySelector(".knowledge-detail-title").textContent, "Completed beta");
+      assert.ok(element.querySelector(".knowledge-detail-pane").textContent.includes("Completed detail body"));
       assert.ok(element.querySelector('[data-issue-number="2"]') === originalRow,
         "detail completion must preserve the list row");
       const other = surface.ensureKnowledgeBridgeState("other-window", "issue");
@@ -1567,9 +1485,8 @@ test("unchanged entry revisions retain rows while completing loads and preservin
         detail: detailFor(ROW_A, "Other window body"),
       });
       assert.equal(other.detail.number, ROW_A.number);
-      assert.equal(document.getElementById("kanban-drawer-title").textContent, "Completed beta");
-      assert.ok(!document.getElementById("kanban-drawer-body").textContent.includes("Other window body"));
-      surface.closeKanbanDrawer();
+      assert.equal(element.querySelector(".knowledge-detail-title").textContent, "Completed beta");
+      assert.ok(!element.querySelector(".knowledge-detail-pane").textContent.includes("Other window body"));
       surface.clearKnowledgeBridgeState("other-window");
 
       surface.applyKnowledgeReceiveEvent({
@@ -1578,16 +1495,13 @@ test("unchanged entry revisions retain rows while completing loads and preservin
       });
       surface.requestKnowledgeBridge("win-1", "issue");
       receive("rows-v1");
-      assert.ok(!element.querySelector(".knowledge-list").textContent.includes("Issue load failed"),
+      assert.ok(!element.querySelector('[data-action="load-failure"]'),
         "a later successful response must clear the rendered load error");
 
       receive("rows-v2", [ROW_A, { ...ROW_B, title: "Updated beta" }]);
-      assert.ok(element.querySelector('[data-issue-number="2"]') !== originalRow);
-      assert.ok(element.querySelector(".knowledge-list").textContent.includes("Updated beta"));
-      const updatedRow = element.querySelector('[data-issue-number="2"]');
+      assert.match(element.querySelector('[data-issue-number="2"]').textContent, /Updated beta/);
       receive(undefined, [ROW_A, { ...ROW_B, title: "Legacy beta" }]);
-      assert.ok(element.querySelector('[data-issue-number="2"]') !== updatedRow,
-        "changed legacy entries still update their row");
+      assert.match(element.querySelector('[data-issue-number="2"]').textContent, /Legacy beta/);
 
       receive("rows-v2");
       state.query = "Alpha";
@@ -1651,112 +1565,55 @@ test("unchanged entry revisions retain rows while completing loads and preservin
   }
 });
 
-test("virtualized 500-row selection keeps mounted row identity and updates the right pane within p95 50ms", async () => {
+test("opening one of 1500 tasks keeps every row's node and never works out the list again", async () => {
   const mod = await importSurfaceModule();
-  const { document, window } = parseHTML(`
-    <section id="knowledge-window">
-      <div class="issue-bridge-root">
-      <button data-action="refresh-knowledge"></button>
-      <input class="knowledge-search" />
-      <button data-issue-filter="open"></button>
-      <button data-issue-filter="closed"></button>
-      <button data-issue-filter="all"></button>
-      <div class="knowledge-status"></div>
-      <div class="knowledge-list"></div>
-      <div class="knowledge-detail-pane"></div>
-      </div>
-    </section>
+  const { document } = parseHTML(`
+    <section id="knowledge-window"></section>
   `);
   const originalDocument = globalThis.document;
   globalThis.document = document;
   try {
     const element = document.getElementById("knowledge-window");
-    const windowMap = new Map([["win-1", element]]);
-    const sent = [];
-    const createNode = (tagName, className = "", text = "") => {
-      const node = document.createElement(tagName);
-      if (className) node.className = className;
-      if (text !== undefined && text !== null) node.textContent = String(text);
-      return node;
-    };
-    const surface = createSurface(mod, sent, "issue", {
-      windowMap,
-      createNode,
+    let listed = 0;
+    const surface = createSurface(mod, [], "issue", {
+      windowMap: new Map([["win-1", element]]),
+      createNode: (tagName, className = "", text = "") => {
+        const node = document.createElement(tagName);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      },
       createKnowledgeMarkdownBody: () => document.createElement("div"),
+      issueThemes: () => { listed += 1; return { themes: [], truncated: false, completedToday: null }; },
     });
     const state = surface.ensureKnowledgeBridgeState("win-1", "issue");
-    state.entries = Array.from({ length: 500 }, (_, index) => ({
-      number: index + 1,
-      title: `Issue ${index + 1}`,
-      state: "open",
-      labels: index === 1 ? [] : index % 2 === 0 ? ["bug", "long label", "third", "fourth", "fifth"] : ["gwt-spec"],
-      phase: "backlog",
-    }));
+    state.entries = Array.from({ length: 1500 }, (_, index) => ({ number: index + 1, title: `Issue ${index + 1}`, state: "open", labels: [] }));
     state.baseEntries = state.entries.slice();
-    state.refreshEnabled = true;
-    surface.applyRepositoryLabels({ labels: [{ name: "bug", color: "d73a4a" }], loaded: true });
-    surface.renderKnowledgeBridge("win-1");
-    const firstLabels = element.querySelector(".issue-card-labels");
-    assert.equal(firstLabels.querySelectorAll(".issue-card-label").length, 3);
-    assert.equal(firstLabels.querySelector(".issue-card-label-overflow").textContent, "+2");
-    assert.equal(firstLabels.querySelector(".issue-card-label").style.getPropertyValue("--github-label-color"), "#d73a4a");
+    state.issueListFilter = "unqueued";
+    surface.mountKnowledgeWindow({ id: "win-1", preset: "issue" }, element);
 
-    const coloredRow = element.querySelector('[data-issue-number="1"]');
-    const unlabeledRow = element.querySelector('[data-issue-number="2"]');
-    const unrelatedRow = element.querySelector('[data-issue-number="4"]');
-    assert.ok(unlabeledRow && unrelatedRow);
-    surface.applyRepositoryLabels({ labels: [{ name: "bug", color: "0075ca" }], loaded: true });
-    assert.ok(element.querySelector('[data-issue-number="2"]') === unlabeledRow,
-      "catalog updates must preserve unlabeled row identity during pointer actions");
-    assert.ok(element.querySelector('[data-issue-number="4"]') === unrelatedRow,
-      "catalog updates must preserve rows whose label colors did not change");
-    assert.ok(element.querySelector('[data-issue-number="1"]') !== coloredRow);
-    assert.equal(element.querySelector('[data-issue-number="1"] .issue-card-label')
-      .style.getPropertyValue("--github-label-color"), "#0075ca");
-
-    state.searching = true;
-    surface.renderKnowledgeBridge("win-1");
-    assert.equal(
-      element.querySelector(".knowledge-status")?.textContent,
-      "",
-      "Issue/SPEC semantic progress must not create a visible status",
-    );
-    assert.equal(
-      element.querySelector(".knowledge-status")?.classList.contains("visible"),
-      false,
-    );
-    state.searching = false;
-    surface.renderKnowledgeBridge("win-1");
-
-    const list = element.querySelector(".knowledge-list");
-    const originalRows = [...list.querySelectorAll(".knowledge-row")];
-    assert.ok(originalRows.length > 0 && originalRows.length < 200);
+    const rows = () => [...element.querySelectorAll(".knowledge-row")];
+    const original = rows();
+    assert.equal(original.length, 50);
+    listed = 0;
     const samples = [];
     for (let index = 0; index < 40; index += 1) {
-      const target = originalRows[(index * 13) % originalRows.length];
+      const target = original[(index * 13) % original.length], number = target.dataset.issueNumber;
       const started = performance.now();
-      target.dispatchEvent(new window.Event("click", { bubbles: true }));
+      target.querySelector(".knowledge-row-select").click();
       samples.push(performance.now() - started);
-      assert.equal(
-        element.querySelector(".knowledge-detail-title")?.textContent,
-        `Issue ${((index * 13) % originalRows.length) + 1}`,
-        "the clicked identity must be visible in the same synchronous turn",
-      );
-      assert.equal(
-        element.querySelector(".knowledge-detail-subtitle")?.textContent,
-        `#${((index * 13) % originalRows.length) + 1}`,
-      );
+      assert.equal(element.querySelector(".knowledge-detail-title")?.textContent, `Issue ${number}`,
+        "the clicked identity must be visible in the same synchronous turn");
+      assert.equal(element.querySelector(".knowledge-detail-subtitle")?.textContent, `#${number}`);
       assert.ok(element.querySelector(".knowledge-detail-empty")?.textContent.includes("Loading detail"));
+      assert.deepEqual(rows().filter(row => row.hasAttribute("data-selected")).map(row => row.dataset.issueNumber), [number]);
     }
-
-    assert.deepEqual(
-      [...list.querySelectorAll(".knowledge-row")],
-      originalRows,
-      "selection must not replace or reorder any list row node",
-    );
+    assert.equal(listed, 0, "opening a task never works out the list again");
+    assert.ok(rows().every((row, index) => row === original[index]), "selection must not replace or reorder any row node");
     samples.sort((left, right) => left - right);
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1];
     assert.ok(p95 < 50, `selection p95 ${p95.toFixed(2)}ms must stay below 50ms`);
+    surface.clearKnowledgeBridgeState("win-1");
   } finally {
     globalThis.document = originalDocument;
   }
@@ -1885,7 +1742,7 @@ test("cache load deadline errors recover on the original late response (#5413 AC
       id: "win-1",
       knowledge_kind: "issue",
       request_id: requestId,
-      entries: [{ number: 42, title: "Issue bridge", phase: "backlog" }],
+      entries: [{ number: 42, title: "Issue bridge", state: "open" }],
       selected_number: 42,
       empty_message: "",
       refresh_enabled: true,

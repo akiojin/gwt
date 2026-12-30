@@ -132,6 +132,7 @@ pub fn run<E: CliEnv>(
         // No watcher exists on the CLI path: the search state machine joins
         // the coordinated repair and waits before failing (Phase 70 FR-388).
         true,
+        crate::index_search::RepairHost::DetachedWorker,
     ) {
         Ok(outcome) => outcome,
         Err(crate::index_search::IndexSearchAttemptError::Public(
@@ -159,6 +160,10 @@ pub fn run<E: CliEnv>(
             render_repair_required(out, cmd.json, &error);
             return Ok(error.exit_code());
         }
+        Err(error @ crate::index_search::IndexSearchAttemptError::PythonRequired(_)) => {
+            render_python_required(out, cmd.json, &error);
+            return Ok(error.exit_code());
+        }
         Err(crate::index_search::IndexSearchAttemptError::Public(error)) => {
             return Err(SpecOpsError::from(ApiError::Unexpected(error.to_string())));
         }
@@ -169,6 +174,8 @@ pub fn run<E: CliEnv>(
         results.truncate(limit);
         suggestions.truncate(limit);
     }
+    drop_excerpts(&mut results);
+    drop_excerpts(&mut suggestions);
     if cmd.json {
         render_json(
             out,
@@ -190,6 +197,14 @@ pub fn run<E: CliEnv>(
         render_unavailable_scope_warning(out, &outcome.unavailable_scopes);
     }
     Ok(0)
+}
+
+/// The excerpt is for the search window. Agents read this output in full, so
+/// it keeps its size.
+fn drop_excerpts(results: &mut [IndexSearchResult]) {
+    for result in results {
+        result.excerpt = None;
+    }
 }
 
 fn render_search_unavailable(
@@ -239,6 +254,29 @@ fn render_repair_required(
         out.push('\n');
     } else {
         out.push_str(&format!("{error}\n"));
+    }
+}
+
+/// Only the person can install it, so an agent is told to pass it on and to
+/// look for duplicates another way meanwhile.
+fn render_python_required(
+    out: &mut String,
+    json: bool,
+    error: &crate::index_search::IndexSearchAttemptError,
+) {
+    let recovery = crate::index_search::PYTHON_REQUIRED_RECOVERY;
+    if json {
+        let payload = serde_json::json!({
+            "ok": false,
+            "error_code": error.error_code(),
+            "retryable": false,
+            "reason": error.to_string(),
+            "recovery": recovery,
+        });
+        out.push_str(&payload.to_string());
+        out.push('\n');
+    } else {
+        out.push_str(&format!("{error}\n{recovery}\n"));
     }
 }
 
@@ -397,6 +435,7 @@ mod tests {
             match_mode: None,
             matched_terms: Vec::new(),
             missing_terms: Vec::new(),
+            excerpt: Some("around the match".to_string()),
             target: IndexSearchTarget::Issue { number: 3049 },
         }
     }
@@ -743,6 +782,43 @@ mod tests {
         assert!(text.contains("index.repair"), "{text}");
     }
 
+    /// setup-prerequisites-discoverability AC-007.
+    #[test]
+    fn a_missing_python_is_reported_as_the_persons_to_install() {
+        let error = crate::index_search::IndexSearchAttemptError::PythonRequired(
+            "Search needs Python 3.10 to 3.14.".into(),
+        );
+        let mut out = String::new();
+        render_python_required(&mut out, true, &error);
+        let payload: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+        assert_eq!(payload["error_code"], "PYTHON_REQUIRED");
+        assert_eq!(payload["retryable"], false);
+        assert_eq!(payload["reason"], "Search needs Python 3.10 to 3.14.");
+        let recovery = payload["recovery"].as_str().expect("what to do");
+        assert!(recovery.contains("Do not install"), "{recovery}");
+        assert!(recovery.contains("gh search issues"), "{recovery}");
+
+        let mut text = String::new();
+        render_python_required(&mut text, false, &error);
+        assert!(
+            text.starts_with("Search needs Python 3.10 to 3.14.\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn agent_output_carries_no_excerpt() {
+        let mut results = vec![sample_result(IndexSearchScope::Issues, "issue hit")];
+        assert!(results[0].excerpt.is_some());
+        drop_excerpts(&mut results);
+        let mut out = String::new();
+        render_json(&mut out, "q", &results, &results, &[], false, &[]);
+        assert!(
+            out.contains("issue hit") && !out.contains("excerpt"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn render_text_lists_results_and_suggestions() {
         let mut out = String::new();
@@ -797,24 +873,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_reports_stale_metadata_and_not_ready_exit() {
-        use gwt_core::test_support::ScopedEnvVar;
+        use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
         use std::os::unix::fs::PermissionsExt;
 
-        let _lock = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).expect("home");
-        let _home = ScopedEnvVar::set("HOME", &home);
-        let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+        let _home = ScopedGwtHome::set(&home);
 
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         let git = |args: &[&str], cwd: &std::path::Path| {
-            let output = gwt_core::process::hidden_command("git")
+            // The fixture home is not handed to a child, so keep host Git
+            // configuration out of the fixture repository explicitly.
+            let output = gwt_core::test_support::fixture_git_command(cwd)
                 .args(args)
-                .current_dir(cwd)
                 .output()
                 .expect("git");
             assert!(
@@ -840,10 +913,10 @@ mod tests {
         git(&["commit", "-m", "init"], &repo);
 
         let runner_log = tmp.path().join("runner-log.txt");
-        let _log_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_LOG", &runner_log);
+        let _log_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_LOG", &runner_log);
         let payload =
             r#"{"ok": true, "scopes": {"issues": {"state": "stale"}}, "stale_scopes": ["issues"]}"#;
-        let _payload_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
+        let _payload_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", payload);
         let python = gwt_core::runtime::project_index_python_path();
         std::fs::create_dir_all(python.parent().expect("venv dir")).expect("create venv dir");
         std::fs::write(
@@ -878,32 +951,64 @@ mod tests {
         assert!(out.contains("\"stale_scopes\""), "{out}");
 
         // Missing scopes return the typed retryable exit code (FR-388).
-        let _wait = ScopedEnvVar::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "100");
+        let _wait = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR_WAIT_MS", "100");
         let missing_payload = r#"{"ok": true, "scopes": {"issues": {"state": "missing"}}}"#;
-        let _missing_env = ScopedEnvVar::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
+        let _missing_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
         let mut out = String::new();
-        let mut not_ready = command;
+        let mut not_ready = command.clone();
         not_ready.json = true;
         let code = run(&mut env, not_ready, &mut out).expect("not-ready returns typed exit");
         assert_eq!(code, 75, "{out}");
         assert!(out.contains("INDEX_NOT_READY"), "{out}");
 
+        // The rebuild outlives this process, so it goes to a worker, once.
+        let missing_payload = r#"{"ok": true, "scopes": {"board": {"state": "missing"}}}"#;
+        let _missing_env = ScopedEnvOverride::set("GWT_FAKE_RUNNER_PAYLOAD", missing_payload);
+        for _ in 0..2 {
+            let mut out = String::new();
+            let mut not_ready = command.clone();
+            not_ready.scopes = vec![IndexSearchScope::Board];
+            not_ready.json = true;
+            assert_eq!(run(&mut env, not_ready, &mut out).expect("typed exit"), 75);
+            assert!(out.contains("\"rebuilding_scopes\":[\"board\"]"), "{out}");
+        }
+        let handed_over: Vec<_> = crate::cli::index::DETACHED_OPERATIONS
+            .with(|operations| operations.take())
+            .into_iter()
+            .filter(|(marker, _)| marker.ends_with("=board"))
+            .collect();
+        let [(marker, envelope)] = handed_over.as_slice() else {
+            panic!("one worker for two searches: {handed_over:?}");
+        };
+        assert!(envelope.contains("index.rebuild"), "{envelope}");
+        let ran = |action: &str| {
+            std::fs::read_to_string(&runner_log)
+                .unwrap_or_default()
+                .lines()
+                .any(|line| line.contains(action) && line.contains("--qos background"))
+        };
+        assert!(
+            !ran("--action index-board"),
+            "this process must not rebuild"
+        );
+        assert_eq!(marker, "GWT_INDEX_SEARCH_REPAIR=board");
+        let _worker = ScopedEnvOverride::set("GWT_INDEX_SEARCH_REPAIR", "board");
+        let mut out = String::new();
+        let rebuild = crate::cli::index::IndexCommand::Rebuild {
+            scope: crate::cli::index::IndexScope::Board,
+        };
+        let code = crate::cli::index::run(&mut env, rebuild, &mut out).expect("worker runs");
+        assert_eq!(code, 0, "{out}");
+        assert!(ran("--action index-board"), "the worker runs the rebuild");
+
         // The stale refresh queued in the background must actually run the
         // issues rebuild (single-flight against the fake runner) before the
         // scoped HOME reverts.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            if std::fs::read_to_string(&runner_log)
-                .unwrap_or_default()
-                .contains("--action index-issues")
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "queued stale refresh never invoked the issues rebuild"
-            );
-            // test-hygiene: allow-short-duration Polling interval inside a bounded loop; the runner log decides.
+        while !std::fs::read_to_string(&runner_log)
+            .unwrap_or_default()
+            .contains("--action index-issues")
+        {
+            // test-hygiene: allow-short-duration Polling interval; the runner log decides.
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert!(

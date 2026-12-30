@@ -8,6 +8,7 @@ pub(crate) mod agent_switch;
 pub mod client;
 pub mod continuation;
 pub mod events;
+mod go_on;
 pub mod installation;
 pub mod launch;
 pub mod launch_authority;
@@ -16,10 +17,13 @@ pub mod launch_output_mirror;
 pub mod launch_payload;
 pub mod launch_readiness;
 pub mod monitor;
+mod output_wire;
 pub(crate) mod owner;
 pub mod pm_delivery;
 pub(crate) mod presence;
+pub(crate) mod quit_note;
 pub mod runtime_events;
+pub(crate) mod seat_takeover;
 pub mod startup;
 #[cfg(any(test, feature = "test-gh-guard"))]
 #[doc(hidden)]
@@ -28,7 +32,7 @@ pub(crate) mod transport;
 pub mod workspace;
 
 use gwt_terminal::{
-    pty::{ProcessPolicy, SpawnConfig},
+    pty::{ProcessPolicy, PtySpawn},
     Pane,
 };
 use std::path::{Path, PathBuf};
@@ -141,7 +145,7 @@ impl Drop for ActiveLaunchHandshakeCleanup {
 /// Required observations must be durable before releasing a gated target.
 pub fn spawn_unbound_pane(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     policy_gate: Option<(ProcessPolicy, PathBuf, Vec<String>)>,
     incarnation: u64,
     observation: Option<(&Path, &str)>,
@@ -161,7 +165,7 @@ pub fn spawn_unbound_pane(
 /// Observe the OS child-spawn boundary of an unbound or gated pane.
 pub fn spawn_unbound_pane_with_attempt_observer(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     policy_gate: Option<(ProcessPolicy, PathBuf, Vec<String>)>,
     incarnation: u64,
     observation: Option<(&Path, &str)>,
@@ -263,7 +267,7 @@ pub fn spawn_unbound_pane_with_attempt_observer(
 /// Publish exact Session proof before releasing the gated producing child.
 pub fn spawn_bound_pane(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     resource_policy: Option<ProcessPolicy>,
     gate: (PathBuf, Vec<String>),
     incarnation: u64,
@@ -286,7 +290,7 @@ pub fn spawn_bound_pane(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_bound_pane_with_attempt_observer(
     id: &str,
-    spawn_config: SpawnConfig,
+    spawn_config: impl Into<PtySpawn>,
     resource_policy: Option<ProcessPolicy>,
     gate: (PathBuf, Vec<String>),
     incarnation: u64,
@@ -384,13 +388,15 @@ mod tests {
             let mut buffer = [0u8; 4096];
             while reader.read(&mut buffer).is_ok_and(|read| read > 0) {}
         });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed exit status decides the verdict.
+        let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         loop {
             if *pane.check_status().expect("check child status")
                 != gwt_terminal::PaneStatus::Running
             {
                 break;
             }
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the observed exit status decides the verdict.
             assert!(std::time::Instant::now() < deadline, "child did not exit");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }

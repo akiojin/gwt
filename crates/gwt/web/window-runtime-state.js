@@ -73,7 +73,7 @@ export function selectNextAgentFocusWindowId(
 ) {
   const candidates = (windows || [])
     .map((windowData, index) => ({ windowData, index }))
-    .filter(({ windowData }) => windowData?.id && surfaceForWindow(windowData) === "works")
+    .filter(({ windowData }) => windowData?.id && surfaceForWindow(windowData) === "agent")
     .map((candidate) => ({
       ...candidate,
       priority: agentFocusPriority(

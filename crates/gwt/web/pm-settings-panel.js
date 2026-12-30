@@ -4,27 +4,32 @@
 // The controller owns every PM settings event so entry points and Settings
 // rendering cannot grow separate mutation paths.
 
-import { bindControlExplanations, setControlExplanation } from "./control-explanations.js";
-import { mountProjectExecutionStatus } from "./project-execution-policy-model.js";
+import { reasoningName } from "./agent-avatar.js";
+import { bindControlExplanations } from "./control-explanations.js";
+import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { agentAvatar } from "./agent-avatar.js";
+import { mountIsland } from "./react/islands.js";
+import { formatObservedTime, shortIdentifier } from "./time-format.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
 const MIN_LOOP_INTERVAL_SECS = 10;
 const MAX_U64 = 18446744073709551615n;
 // Issue #7728: the patrol has no switch of its own; it follows the project stop/start.
 const PATROL_HELP =
-  "The Project Manager patrol follows the project stop/start in Settings > Issues and the project list. The conversation stays available while the project is stopped.";
+  "The Project Manager patrol follows the project stop/start in Project settings and the project list. The conversation stays available while the project is stopped.";
 const AUTO_START_HELP =
-  "Start the Project Manager automatically when this project opens.";
+  "Start the Project Manager automatically when a project opens. This applies to all projects.";
 const LOOP_INTERVAL_HELP =
-  "Default: 60 seconds. Minimum: 10 seconds. Changes apply to the next cycle without restarting the Project Manager.";
-const PROFILE_HELP =
-  "Agent, model, and effort changes apply after restart. Restarting starts a new conversation; history is not carried over.";
+  "How often it looks for tasks that stopped or finished, while a project is not stopped. Minimum: 10 seconds. Default: 60 seconds.";
+const RUNNING_HELP = "The tool, model and effort of the conversation that runs now.";
+const PENDING_HELP = "This conversation keeps the tool, model and effort it started with. If the tool changed, start over with a new conversation.";
+// Issue #8639: the reason every PM operation is disabled before the first pm_status.
+const LOADING_REASON = "Available after the Project Manager status loads.";
 const RESTART_CONFIRM =
-  "Restart the Project Manager?\n\n"
-  + "The current PM session ends and a new conversation starts on the "
-  + "configured agent. History is not carried over.";
+  "Restart the Project Manager and resume the previous conversation?\n\n"
+  + "If the configured agent cannot resume it, a new conversation will start.";
+const RESTART_NEW_CONFIRM =
+  "Restart the Project Manager with a new conversation?\n\nHistory is not carried over.";
 function normalizedLoopInterval(value) {
   const decimal = String(value ?? "").trim();
   if (!/^\d+$/.test(decimal)) return String(DEFAULT_LOOP_INTERVAL_SECS);
@@ -43,6 +48,8 @@ function normalizedLoopInterval(value) {
 // project during hydration.
 function emptyStatus() {
   return {
+    // Issue #8639 AC-1: no pm_status yet. Loading, not unavailable.
+    received: false,
     available: false,
     paused: false,
     autoStart: true,
@@ -54,6 +61,7 @@ function emptyStatus() {
     runningModel: "",
     runningReasoning: "",
     isRunning: false,
+    isStarting: false,
     agentOptions: [],
   };
 }
@@ -78,6 +86,7 @@ function normalizeStatus(status) {
     runningModel: String(status?.running_model ?? ""),
     runningReasoning: String(status?.running_reasoning ?? ""),
     isRunning: Boolean(status?.is_running),
+    isStarting: status?.is_starting === true,
     // #4486 AC-7: a start refusal a Restart cannot clear. Absent means the
     // button is worth offering.
     startBlock: status?.start_block
@@ -107,35 +116,147 @@ function agentLabel(state, agentId) {
   return match ? match.name : agentId;
 }
 
-export function createPmSettingsPanel({ document, executionModel, projectTitle, send, confirm, scheduleFrame, projectKey, projectName = () => "", onOpenMember = () => {}, onOpenAgents = () => {}, onRender = () => {}, onNavigateProject = () => {}, onReloadProfile = null } = {}) {
+// Issue #8511: the one Project Manager state, decided from pm_status alone.
+// Project and Monitor state affect patrol, never the resident PM process.
+function pmStateOf(state) {
+  if (state?.received === false) return { kind: "loading", text: "Loading Project Manager status…" };
+  if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
+  if (state.isRunning) return { kind: "running", text: "Running" };
+  // The reason may be a whole sentence with its own full stop.
+  const block = state.startBlock && { ...state.startBlock, reason: String(state.startBlock.reason || "").replace(/\.$/, "") };
+  if (block && !block.restartClearsIt) {
+    return { kind: "blocked", text: `The Project Manager cannot start: ${block.reason}. `
+      + `Restarting will not clear this. ${block.requiredOperation}` };
+  }
+  if (block) return { kind: "stopped", text: `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}` };
+  if (state.isStarting) return { kind: "starting", text: "Starting" };
+  return { kind: "stopped", text: "Not running" };
+}
+
+function projectState(state, monitor, execution) {
+  return projectOperationStatus(pmStateOf(state), Boolean(state.available && state.paused), monitor, execution);
+}
+
+export function projectManagerState(status, monitor, execution) {
+  const own = status?.available === true;
+  return projectState(own ? normalizeStatus(status) : { available: false }, monitor, execution);
+}
+
+export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenSettings = () => {}, onOpenAccounts = () => {}, onOpenTerminal = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
-  const ask = typeof confirm === "function"
-    ? confirm
-    : (message) => Boolean(document.defaultView?.confirm?.(message));
+  const ask = confirm;
 
   const model = createUiStateStore(emptyStatus(), { scheduleFrame });
-  // Issue #7646 AC-6 (A-26): the PM the ledger designates for this project,
-  // the same one the footer names.
-  const pmMember = createUiStateStore({ name: "", avatar: null }, { scheduleFrame });
   const canEdit = () => { const state = model.read(); return state.available && !!projectKey && state.projectKey === projectKey; };
   const mounts = new Map();
   const boundDocuments = new Set();
   let nextErrorId = 0;
+  let monitorStatus = null, executionStatus = null;
+  // The Project Manager's terminal, and what it waits for there.
+  let terminal = { windowId: "", waiting: "" };
+  // Publish one immutable snapshot, even before a settings view is mounted.
+  const projection = createUiStateStore(projectState(model.read(), null, null), { scheduleFrame });
+  function publishStatus() {
+    const next = projectState(model.read(), monitorStatus, executionStatus);
+    projection.update(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+  }
+  model.subscribe(state => state, publishStatus);
+  let repairView = null;
 
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
+  function paint(view) {
+    if (view.island) view.island.update(view.props);
+    else view.island = mountIsland("pm-settings", view.container, view.props);
+    view.explanations.refresh();
   }
 
   function releaseMount(container) {
     const view = mounts.get(container);
+    if (repairView === view) repairView = null;
+    view?.drain?.unmount();
     view?.unsubscribe?.();
-    view?.releaseExecution?.();
     view?.explanations.dispose();
+    view?.island?.unmount();
     mounts.delete(container);
+  }
+
+  // Show the same overdue targets and confirmation as Settings, without
+  // introducing another general Stop / Start switch here.
+  function renderDrain(view) {
+    const status = monitorStatus;
+    if (!createProjectAutonomyControl || !canEdit() || !model.read().paused
+      || status?.enabled !== false || !status.drain || !(status.active_count > 0)) {
+      view.drain?.unmount();
+      view.drain = null;
+      view.props.drain = null;
+      return;
+    }
+    if (!view.drain) {
+      view.drain = createProjectAutonomyControl({ document, projectTitle: projectName,
+        send: (running, force_stop) => {
+          if (!force_stop || running || !canEdit() || !view.drain) return "unavailable";
+          return dispatch({ kind: "set_project_autonomy", running, force_stop });
+        } });
+      view.props.drain = view.drain.element;
+    }
+    view.drain.update({ monitor_enabled: false, pm_paused: true, active_agents: status.active_count, drain: status.drain, snapshot: status });
+  }
+
+  function showRepair(view, props) {
+    view.props.repair = props ? { receipt: view.receipt, props } : null;
+    paint(view);
+  }
+
+  function closeRepair() {
+    if (!repairView) return;
+    const view = repairView;
+    repairView = null;
+    showRepair(view, null);
+  }
+
+  function setRestartError(message) {
+    model.update(state => ({ ...state, restartError: message }));
+  }
+
+  function applyRepair(event) {
+    if (!repairView || event?.project_key !== projectKey) return;
+    if (event.saved) {
+      setRestartError(null);
+      return closeRepair();
+    }
+    const view = repairView;
+    // A new receipt invalidates the previous selection even at the same revision.
+    const key = ++view.receipt;
+    const candidates = (event.candidates ?? []).map(({ session_id, agent_id, created_at }, index) => {
+      const time = formatObservedTime(created_at);
+      const id = shortIdentifier(session_id);
+      // A receipt-local number distinguishes even identical agents, times and ID prefixes.
+      const label = `${index + 1}. ${agent_id} · ${id.text} · ${time.text}`;
+      return { id: session_id, label, title: [id.title, time.title].filter(Boolean).join(" · ") };
+    });
+    const current = () => repairView === view && view.receipt === key && view.container.isConnected
+      && model.read().repairProjectKey === projectKey;
+    const save = async sessionId => {
+      if (!current()) return;
+      const candidate = candidates.find(item => item.id === sessionId);
+      if (sessionId !== null && !candidate) return;
+      const action = candidate ? `Register Session ${candidate.label} as Project Manager` : "Unlink the invalid PM registration";
+      const agreed = await ask(`${action} for ${projectName() || projectKey}?\nSaved sessions and other projects stay.`,
+        { title: "Repair the PM", action: candidate ? "Register" : "Unlink", danger: !candidate });
+      if (!agreed || !current()) return;
+      showRepair(view, { message: "Saving registration…" });
+      if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
+        showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
+      }
+    };
+    showRepair(view, {
+      message: event.error || event.reason || "No invalid registration for this project.",
+      error: Boolean(event.error),
+      allowUnlink: Boolean(event.reason),
+      candidates,
+      onSave: !event.error && event.revision ? save : null,
+      onCancel: closeRepair,
+    });
   }
 
   function pruneDetachedMounts() {
@@ -150,115 +271,62 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
   // while Settings is still building its detached DOM.
   model.subscribe(state => state, pruneDetachedMounts);
 
-  function renderPmMember(view, member) {
-    const avatar = agentAvatar(member);
-    if (avatar.imageUrl) {
-      const image = document.createElement("img"); image.className = "agent-avatar-image"; image.alt = ""; image.src = avatar.imageUrl;
-      view.watchingAvatar.replaceChildren(image);
-    } else view.watchingAvatar.textContent = avatar.glyph;
-    view.watchingAvatar.hidden = !member.name;
-    view.watchingName.textContent = member.name
-      ? `${member.name} is this device's Project Manager.`
-      : "No Project Manager is designated yet.";
+  // Patrol and roster notifications do not commit or reset an interval draft.
+  function updatePatrol() {
+    publishStatus();
+    for (const view of mounts.values()) {
+      const previous = view.props.pmState;
+      const next = projection.read();
+      const drain = view.props.drain;
+      renderDrain(view);
+      if (previous === next && drain === view.props.drain) continue;
+      view.props.pmState = next;
+      paint(view);
+    }
   }
 
   function renderView(view, state) {
-    view.heading.textContent = `Project Manager · ${projectName() || projectKey || "Unknown project"}`;
-    const runningName = agentLabel(state, state.runningAgentId);
-    const runningProfile = [runningName];
-    if (state.runningModel) runningProfile.push(`Model: ${state.runningModel}`);
-    if (state.runningReasoning) {
-      runningProfile.push(`Effort: ${state.runningReasoning}`);
+    const name = agentLabel(state, state.runningAgentId);
+    const profile = [name];
+    if (state.runningModel) profile.push(`Model: ${state.runningModel}`);
+    if (state.runningReasoning) profile.push(`Reasoning: ${reasoningName(state.runningReasoning)}`);
+    const pmState = projection.read();
+    const repairEnabled = Boolean(projectKey && state.repairProjectKey === projectKey);
+    if (!repairEnabled && repairView === view) {
+      repairView = null;
+      view.props.repair = null;
     }
-    view.runningLine.textContent = !state.available
-      ? "Project Manager unavailable for this project."
-      : state.isRunning && runningName
-        ? `Running as: ${runningProfile.join(" · ")}`
-        : "Not running";
-    view.autonomyStatus.textContent = !state.available
-      ? "Autonomous loop unavailable"
-      : state.paused ? "Autonomous loop stopped with the project" : "Autonomous loop active";
-    setControlExplanation(view.autonomyStatus,
-      `${view.autonomyStatus.textContent}. ${PATROL_HELP}`, "pm-autonomy-status");
-
-    view.pendingChip.hidden = !(
-      state.isRunning
-      && state.runningAgentId !== ""
-      && state.configuredAgentId !== ""
-      && (
-        state.memberId && state.runningMemberId && state.memberId !== state.runningMemberId
-        || state.configuredAgentId !== state.runningAgentId
-        || (state.configuredModel !== "" && state.configuredModel !== state.runningModel)
-        || (state.configuredReasoning !== "" && state.configuredReasoning !== state.runningReasoning)
-      )
-    );
-
-    const foreign = state.foreignProjectKey;
-    view.profileStatus.textContent = state.available && state.profileRevision && state.configuredAgentId
-      ? `Saved profile: ${[agentLabel(state, state.configuredAgentId), state.configuredModel || "Default model", state.configuredReasoning || "Default reasoning"].join(" · ")}`
-      : "Saved profile unavailable. Reload the current profile; any Agents draft is retained.";
-    view.openMember.disabled = !canEdit() || !state.memberId;
-    view.reload.disabled = !canEdit() || !onReloadProfile;
-    view.navigate.hidden = !foreign; view.navigate.disabled = !foreign; view.navigate.textContent = foreign ? `Open project ${state.foreignProjectKey}` : "";
-    view.navigate.onclick = () => onNavigateProject(state.foreignProjectKey);
-    if (state.available) {
-      view.intervalInput.value = String(state.loopIntervalSecs);
-      view.autoStartInput.checked = state.autoStart;
-    }
-    for (const control of [
-      view.intervalInput,
-      view.autoStartInput,
-      view.restart,
-    ]) {
-      control.disabled = !canEdit();
-    }
-    // #4486 AC-7: when the PM is held back by something a Restart cannot
-    // clear, say so and name the operation that can. Leaving the button live
-    // invites people to press it repeatedly while nothing changes.
-    const block = state.available ? state.startBlock : null;
-    const blockHoldsRestart = Boolean(block) && !block.restartClearsIt;
-    view.startBlockLine.hidden = !block;
-    view.startBlockLine.textContent = !block
-      ? ""
-      : block.restartClearsIt
-        ? `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}`
-        : `The Project Manager cannot start: ${block.reason}. ` +
-          `Restarting will not clear this. ${block.requiredOperation}`;
-    if (blockHoldsRestart) view.restart.disabled = true;
-    view.intervalError.hidden = true;
-    view.intervalError.textContent = "";
-    view.intervalInput.setAttribute("aria-invalid", "false");
-    view.explanations.refresh();
-    onRender();
+    Object.assign(view.props, {
+      state, pmState, repairEnabled, terminal, editable: canEdit(), error: "",
+      heading: `Project Manager · ${projectName() || projectKey || "Unknown project"}`,
+      running: pmState.kind === "running" && name ? `Running as: ${profile.join(" · ")}` : pmState.text,
+    });
+    renderDrain(view);
+    paint(view);
   }
 
   function setIntervalError(view, message) {
-    view.intervalError.textContent = message;
-    view.intervalError.dataset.kind = "error";
-    view.intervalError.hidden = false;
-    view.intervalInput.setAttribute("aria-invalid", "true");
+    view.props.error = message;
+    paint(view);
   }
 
-  function sendLoopInterval(view) {
-    const state = model.read();
+  function sendLoopInterval(view, value) {
     if (!canEdit()) return;
-    const decimal = view.intervalInput.value.trim();
+    const decimal = value.trim();
     if (!/^\d+$/.test(decimal)) {
       setIntervalError(view, "Enter a whole number of seconds.");
       return;
     }
     const interval = BigInt(decimal);
     if (interval < BigInt(MIN_LOOP_INTERVAL_SECS)) {
-      setIntervalError(view, "Loop interval must be at least 10 seconds.");
+      setIntervalError(view, "Enter 10 seconds or more.");
       return;
     }
     if (interval > MAX_U64) {
-      setIntervalError(view, "Loop interval exceeds the supported range.");
+      setIntervalError(view, "This number is too large.");
       return;
     }
-    view.intervalError.hidden = true;
-    view.intervalError.textContent = "";
-    view.intervalInput.setAttribute("aria-invalid", "false");
+    setIntervalError(view, "");
     dispatch({
       kind: "set_pm_loop_interval",
       loop_interval_secs: interval <= BigInt(Number.MAX_SAFE_INTEGER)
@@ -268,140 +336,58 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
   }
 
   function build(container) {
-    container.replaceChildren();
-
-    const section = el("div", "settings-section");
-    const heading = el("h3", "settings-section-heading");
-    section.appendChild(heading);
-    const releaseExecution = executionModel ? mountProjectExecutionStatus(section, executionModel, { projectTitle }) : null;
-
-    const watching = el("div", "settings-field pm-watching");
-    watching.dataset.role = "pm-watching";
-    const watchingAvatar = el("span", "roster-avatar");
-    watchingAvatar.setAttribute("aria-hidden", "true");
-    const watchingText = el("div");
-    watchingText.appendChild(el("span", "settings-label", "Project Manager for this project"));
-    const watchingName = el("p", "settings-help");
-    watchingText.appendChild(watchingName);
-    watching.append(watchingAvatar, watchingText);
-    section.appendChild(watching);
-
-    const runningLine = el("p", "settings-status");
-    runningLine.dataset.role = "pm-running-as";
-    section.appendChild(runningLine);
-
-    const autonomyStatus = el("p", "settings-status");
-    autonomyStatus.dataset.role = "pm-autonomy-status";
-    autonomyStatus.setAttribute("role", "status");
-    autonomyStatus.setAttribute("aria-live", "polite");
-    section.appendChild(autonomyStatus);
-    section.appendChild(el("p", "settings-help", PATROL_HELP));
-
-    const pendingChip = el(
-      "p",
-      "settings-status",
-      "Pending profile change — restart to apply.",
-    );
-    pendingChip.dataset.role = "pm-pending-chip";
-    pendingChip.hidden = true;
-    section.appendChild(pendingChip);
-
-    const navigate = el("button", "wizard-button"); navigate.type = "button"; navigate.hidden = true; section.append(navigate);
-    const profileStatus = el("p", "settings-status"); profileStatus.dataset.role = "pm-configured-profile"; profileStatus.setAttribute("role", "status"); section.append(profileStatus);
-    const openMember = el("button", "wizard-button", "Edit member in Agents"); openMember.type = "button"; openMember.dataset.role = "pm-open-member";
-    openMember.addEventListener("click", () => { if (canEdit() && model.read().memberId) onOpenMember(model.read().memberId); }); section.append(openMember);
-    const reload = el("button", "wizard-button", "Reload profile"); reload.type = "button"; reload.dataset.role = "pm-reload-profile";
-    reload.addEventListener("click", () => { if (canEdit()) onReloadProfile?.(); }); section.append(reload);
-    section.appendChild(el("p", "settings-help", PROFILE_HELP));
-
-    const intervalField = el("label", "settings-field");
-    intervalField.appendChild(el("span", "settings-label", "Loop interval (seconds)"));
-    const intervalInput = el("input", "settings-input");
-    intervalInput.type = "number";
-    intervalInput.min = String(MIN_LOOP_INTERVAL_SECS);
-    intervalInput.step = "1";
-    intervalInput.dataset.role = "pm-loop-interval";
-    intervalInput.setAttribute("aria-invalid", "false");
-    intervalField.appendChild(intervalInput);
-    section.appendChild(intervalField);
-    section.appendChild(el("p", "settings-help", LOOP_INTERVAL_HELP));
-
-    const intervalError = el("p", "settings-status");
-    intervalError.dataset.role = "pm-loop-interval-error";
-    intervalError.dataset.kind = "error";
-    intervalError.id = `pm-loop-interval-error-${++nextErrorId}`;
-    intervalError.setAttribute("role", "alert");
-    intervalError.setAttribute("aria-live", "polite");
-    intervalError.hidden = true;
-    intervalInput.setAttribute("aria-describedby", intervalError.id);
-    section.appendChild(intervalError);
-
-    const autoField = el("label", "settings-checkbox-label");
-    const autoStartInput = el("input", "settings-checkbox");
-    autoStartInput.type = "checkbox";
-    autoStartInput.dataset.role = "pm-auto-start";
-    autoField.appendChild(autoStartInput);
-    autoField.appendChild(el("span", "", "Auto start"));
-    section.appendChild(autoField);
-    section.appendChild(el("p", "settings-help", AUTO_START_HELP));
-
-    const startBlockLine = el("p", "settings-status");
-    startBlockLine.dataset.role = "pm-start-block";
-    startBlockLine.hidden = true;
-    section.appendChild(startBlockLine);
-
-    const restart = el("button", "wizard-button", "Restart Project Manager");
-    restart.type = "button";
-    restart.dataset.role = "pm-restart";
-    section.appendChild(restart);
-    container.appendChild(section);
-
-    for (const [control, text, key] of [
-      [runningLine, "The agent, model and effort of the current Project Manager session. Saved profile changes apply after restart.", "pm-running-as"],
-      [pendingChip, PROFILE_HELP, "pm-pending-chip"],
-      [intervalInput, LOOP_INTERVAL_HELP, "pm-loop-interval"],
-      [autoStartInput, AUTO_START_HELP, "pm-auto-start"],
-      [restart, RESTART_CONFIRM, "pm-restart"],
-    ]) setControlExplanation(control, text, key);
-    const explanations = bindControlExplanations({ document, root: container, id: `pm-control-explanation-${intervalError.id}` });
-
+    const errorId = `pm-loop-interval-error-${++nextErrorId}`;
     const view = {
-      heading, navigate, profileStatus, openMember, reload, watchingAvatar, watchingName,
-      releaseExecution,
-      autoStartInput,
-      autonomyStatus,
-      explanations,
-      intervalError,
-      intervalInput,
-      pendingChip,
-      restart,
-      runningLine,
-      startBlockLine,
+      container,
+      explanations: bindControlExplanations({ document, root: container, id: `pm-control-explanation-${errorId}` }),
+      receipt: 0,
+      props: {
+        errorId,
+        help: {
+          patrol: PATROL_HELP, autoStart: AUTO_START_HELP, interval: LOOP_INTERVAL_HELP,
+          minimum: MIN_LOOP_INTERVAL_SECS, running: RUNNING_HELP, pending: PENDING_HELP, loading: LOADING_REASON,
+          restart: RESTART_CONFIRM, restartNew: RESTART_NEW_CONFIRM,
+        },
+        onRestart: restartPm,
+        onInterval: value => sendLoopInterval(view, value),
+        onAutoStart(enabled) {
+          if (canEdit()) dispatch({ kind: "set_pm_auto_start", enabled });
+        },
+        onNavigate: onNavigateProject,
+        onOpenTerminal: () => { if (terminal.windowId) onOpenTerminal(terminal.windowId); },
+        onOpenAccounts,
+        onRepair() {
+          if (!projectKey || model.read().repairProjectKey !== projectKey) return;
+          closeRepair();
+          repairView = view;
+          showRepair(view, { message: "Checking PM registration…" });
+          if (dispatch({ kind: "get_pm_repair", project_key: projectKey }) === "unavailable") {
+            showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
+          }
+        },
+      },
     };
-
-    intervalInput.addEventListener("change", () => sendLoopInterval(view));
-    autoStartInput.addEventListener("change", () => {
-      if (!canEdit()) return;
-      dispatch({
-        kind: "set_pm_auto_start",
-        enabled: Boolean(autoStartInput.checked),
-      });
-    });
-    restart.addEventListener("click", () => {
-      const state = model.read();
-      if (!canEdit()) return;
-      // Guard the action as well as the control: a stale render or a
-      // programmatic click must not spend a restart on a block it cannot clear.
-      if (state.startBlock && !state.startBlock.restartClearsIt) return;
-      if (!ask(RESTART_CONFIRM)) return;
-      dispatch({ kind: "restart_pm_agent" });
-    });
-
+    // Guard the action as well as the control: a stale render or a
+    // programmatic click must not spend a restart on a block it cannot clear.
+    function canRestart(newConversation) {
+      const { startBlock } = model.read();
+      return canEdit() && (!startBlock || startBlock.restartClearsIt || newConversation && startBlock.kind === "registration_review");
+    }
+    async function restartPm(newConversation) {
+      if (!canRestart(newConversation)) return;
+      const review = newConversation && model.read().startBlock?.kind === "registration_review";
+      const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
+      const agreed = await ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question,
+        { title: "Restart the PM", action: newConversation ? "Start over" : "Restart", danger: Boolean(newConversation) });
+      // The state can have changed while the question was open.
+      if (!agreed || !canRestart(newConversation)) return;
+      const result = dispatch(newConversation
+        ? { kind: "restart_pm_agent", new_conversation: true }
+        : { kind: "restart_pm_agent" });
+      setRestartError(result === "unavailable"
+        ? "Restart was not sent. Reconnect and try again." : null);
+    }
     return view;
-  }
-
-  function openSettings() {
-    onOpenAgents(model.read().memberId);
   }
 
   function applyPmSettingsReceiveEvent(status) {
@@ -412,15 +398,15 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
     const own = !!projectKey && status?.project_key === projectKey && status.available === true
       && typeof status.paused === "boolean" && typeof status.auto_start === "boolean" && validInterval;
     model.update(previous => {
-      if (!own) return { ...previous, available: false,
+      if (!own) return { ...previous, received: true, available: false, repairProjectKey: status?.project_key,
         foreignProjectKey: status?.project_key && status.project_key !== projectKey ? status.project_key : null };
       const next = normalizeStatus(status);
-      return { ...next, foreignProjectKey: null };
+      return { ...next, restartError: previous.restartError, received: true, repairProjectKey: status.project_key, foreignProjectKey: null };
     });
   }
 
   return {
-    openAgents: openSettings,
+    subscribeProjectStatus: listener => projection.subscribe(state => state, listener),
     mount(container) {
       if (!container) {
         throw new TypeError("pmSettingsPanel.mount requires a container");
@@ -429,9 +415,7 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
       releaseMount(container);
       const view = build(container);
       mounts.set(container, view);
-      const subscriptions = [model.subscribeFrame(state => state, state => renderView(view, state)),
-        pmMember.subscribeFrame(state => state, member => renderPmMember(view, member))];
-      view.unsubscribe = () => subscriptions.forEach(unsubscribe => unsubscribe());
+      view.unsubscribe = model.subscribeFrame(state => state, state => renderView(view, state));
       return this;
     },
     unmount(container) {
@@ -439,23 +423,30 @@ export function createPmSettingsPanel({ document, executionModel, projectTitle, 
       return this;
     },
     applyStatus: applyPmSettingsReceiveEvent,
-    setPmMember({ name = "", avatar = null } = {}) {
-      pmMember.update(() => ({ name: String(name || "").trim(), avatar: avatar || null }));
+    applyRepair,
+    applyRestartRejected(event) {
+      if (projectKey && event?.project_key === projectKey) setRestartError(event.message);
+    },
+    applyMonitorStatus(status) {
+      monitorStatus = status;
+      updatePatrol();
+    },
+    applyTerminal(next) {
+      if (next.windowId === terminal.windowId && next.waiting === terminal.waiting) return;
+      terminal = next;
+      for (const view of mounts.values()) { view.props.terminal = terminal; paint(view); }
+    },
+    applyExecutionStatus(status) {
+      executionStatus = status;
+      updatePatrol();
     },
     bindEntryPoints({ document: entryDocument = document } = {}) {
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;
       boundDocuments.add(entryDocument);
 
-      entryDocument
-        .getElementById("op-pm-settings-button")
-        ?.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openSettings(entryDocument);
-        });
       entryDocument.addEventListener("op:command", (event) => {
         if (event.detail?.id !== "pm-settings") return;
-        openSettings(entryDocument);
+        onOpenSettings();
       });
       return this;
     },

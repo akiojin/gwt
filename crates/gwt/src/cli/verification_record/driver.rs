@@ -301,7 +301,7 @@ mod tests {
         let _lock = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _target = gwt_core::test_support::ScopedEnvVar::unset("CARGO_TARGET_DIR");
+        let _target = gwt_core::test_support::ScopedEnvOverride::unset("CARGO_TARGET_DIR");
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         std::fs::write(

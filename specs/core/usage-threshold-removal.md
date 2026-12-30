@@ -2,8 +2,8 @@
 id: usage-threshold-removal
 title: usage_threshold_percent の撤去（GUI / JSON 操作 / 観測面 / prefs）
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on:
   - launch-profile-candidate-pool
@@ -58,6 +58,7 @@ JSON operation issue.monitor.profiles.set の params.usage_threshold_percent
 - **FR-006**: 「しきい値で切り替えが守られる」と読める記述を docs / README / GUI 文言から消す（元は ID なし、転記時に付番。原典 AC-6 の規範内容）。
 - **FR-007**: 旧形式の frontend event `issue_monitor_profiles_set` と旧 daemon frames は読み取り互換を保つ。しきい値が供給されても無視し、適用も保存もしない（元は ID なし、転記時に付番。原典の #5628 amendment）。
 - **FR-008**: 本 amendment は #3914（launch-profile-candidate-pool）の FR-002／009／010／011 と AC-6／8／9 に残るしきい値の UI／保存の文言を supersede する（元は ID なし、転記時に付番。原典の #5628 amendment）。
+- **FR-009**: Old prefs keys are ignored on read and absent on the next ordinary save; no eager migration rewrite is performed（元は ID なし、転記時に付番。原典の #5628 amendment）。
 
 ## 受け入れ基準
 
@@ -85,3 +86,4 @@ JSON operation issue.monitor.profiles.set の params.usage_threshold_percent
 ## 変更履歴
 
 - v1 r1（2026-12-04）：初版。Issue #4922 から転記（#8148 第13弾）。転記時に FR-001〜FR-008 を付番。
+- v2 r1（2026-12-08、#8149）：原典（Issue #4922 の本文、spec 節）と箇条単位で照合し、仕様のどの行にも当たらなかった原典の箇条 1 件（#5628 amendment の旧 prefs キーの扱い）を FR-009 として原文のまま追加した。差し替え 0 件。

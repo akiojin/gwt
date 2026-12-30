@@ -17,14 +17,17 @@ function preview(current, overrides = {}) {
   current.controller.receive({ kind: 'close_project_preview', token, title: 'Alpha', running_agents: [],
     choice_required: true, policy_revision: 3, view_set_revision: 4, view_count: 1, project_wide: false, ...overrides });
 }
+const choose = (current, choice) => {
+  for (const role of [choice, 'confirm']) current.document.querySelector(`[data-role="close-project-${role}"]`).click();
+};
 test('last view always offers Continue Stop Cancel, including an idle project', () => {
   const current = fixture(); preview(current);
   assert.equal(current.sent.length, 1);
   const dialog = current.controller.modal.querySelector('[role="dialog"]');
   assert.equal(dialog.getAttribute('aria-modal'), 'true');
   for (const primitive of ['modal-header', 'modal-body', 'modal-footer']) assert.ok(dialog.querySelector(`.${primitive}`));
-  for (const role of ['continue', 'stop', 'cancel']) assert.ok(dialog.querySelector(`[data-role="close-project-${role}"]`));
-  current.document.querySelector('[data-role="close-project-continue"]').click();
+  for (const role of ['continue', 'stop', 'cancel', 'confirm']) assert.ok(dialog.querySelector(`[data-role="close-project-${role}"]`));
+  choose(current, 'continue');
   const intent = current.sent.at(-1);
   assert.equal(intent.kind, 'confirm_close_project');
   assert.equal(intent.choice, 'continue');
@@ -33,9 +36,18 @@ test('last view always offers Continue Stop Cancel, including an idle project', 
   assert.match(intent.operation_id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(intent.token, token);
 });
+test('the × in the head cancels as Cancel does, and is not where the focus starts', () => {
+  const current = fixture(); preview(current);
+  const close = current.document.querySelector('.modal-header [data-sheet-close]');
+  assert.equal(close.getAttribute('aria-label'), 'Close');
+  assert.notEqual(current.document.activeElement, close);
+  close.click();
+  assert.deepEqual(current.sent.at(-1), { kind: 'cancel_close_project', token });
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
+});
 test('ordinary multi-view close detaches only this view without fabricating a choice', () => {
   const current = fixture(); preview(current, { choice_required: false, view_count: 2 });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
   assert.equal(current.sent.at(-1).choice, null);
   assert.equal(current.sent.at(-1).kind, 'confirm_close_project');
   current.controller.receive({ kind: 'project_view_closed', project_key: token.project_key });
@@ -50,12 +62,12 @@ test('Cancel changes no policy and Hub requests an explicit project-wide close',
   assert.match(current.controller.modal.textContent, /2.*view/i);
   current.document.querySelector('[data-role="close-project-cancel"]').click();
   assert.deepEqual(current.sent.at(-1), { kind: 'cancel_close_project', token });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
 });
 test('ACK loss preserves the immutable exact intent and reconciles status without resending', () => {
   const current = fixture(), payload = { ...token };
   preview(current, { token: payload }); payload.nonce = 'changed';
-  current.document.querySelector('[data-role="close-project-stop"]').click();
+  choose(current, 'stop');
   const intent = current.sent.at(-1);
   assert.equal(intent.token.nonce, 'nonce');
   current.controller.connectionLost();
@@ -73,7 +85,7 @@ test('ACK loss preserves the immutable exact intent and reconciles status withou
 });
 test('reload restores only an unanswered exact intent for status reconciliation', () => {
   const current = fixture(); preview(current);
-  current.document.querySelector('[data-role="close-project-continue"]').click();
+  choose(current, 'continue');
   const intent = current.sent.at(-1), sent = [];
   const restored = createCloseProjectController({ document: current.document, sessionStorage: current.sessionStorage, navigationType: 'reload', send: event => sent.push(event) });
   restored.reconnect();
@@ -85,16 +97,16 @@ test('repeated requests and disconnected previews cannot retain stale authority'
   current.controller.connectionLost(); current.controller.request(token.project_key);
   assert.equal(current.sent.length, 2);
   current.controller.receive({ kind: 'close_project_preview', token: { ...token, project_key: 'foreign' }, title: 'Foreign', choice_required: true });
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
 });
 test('an unsent choice clears only its local intent and permits a fresh preview', () => {
   let available = true;
   const current = fixture(() => available ? 'sent' : 'unavailable');
   preview(current);
   available = false;
-  current.document.querySelector('[data-role="close-project-stop"]').click();
+  choose(current, 'stop');
   assert.equal(current.sessionStorage.getItem('gwt:project-close-intent'), undefined);
-  assert.equal(current.controller.modal.classList.contains('open'), false);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
   assert.deepEqual(current.closed, []);
   available = true;
   current.controller.request(token.project_key);
@@ -109,11 +121,11 @@ test('an unsent preview does not block another Close request', () => {
   current.controller.request(token.project_key);
   assert.equal(current.sent.length, 2);
   current.controller.receive({ kind: 'close_project_preview', token, title: 'Alpha', choice_required: true });
-  assert.equal(current.controller.modal.classList.contains('open'), true);
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), true);
 });
 test('a missing or degraded receipt never reallocates the unanswered choice', () => {
   const current = fixture(); preview(current);
-  current.document.querySelector('[data-role="close-project-stop"]').click();
+  choose(current, 'stop');
   const intent = current.sent.at(-1);
   current.controller.receive({ kind: 'project_execution_status', status: { project_key: token.project_key, degraded: true, operation_outcome: null } });
   const buttons = [...current.controller.modal.querySelectorAll('button')];
@@ -124,7 +136,7 @@ test('a missing or degraded receipt never reallocates the unanswered choice', ()
 });
 test('only a correlated known-before-save refusal permits the exact same intent in this document', () => {
   const current = fixture(); preview(current);
-  current.document.querySelector('[data-role="close-project-stop"]').click();
+  choose(current, 'stop');
   const intent = current.sent.at(-1);
   current.controller.receive({ kind: 'close_project_error', project_key: token.project_key, code: 'ChoiceNotStarted',
     operation_id: 'foreign', retry_same_intent: true, message: 'Not started' });
@@ -155,7 +167,7 @@ test('lost ordinary-view detach ACK never leaves a durable choice or blocks a ne
 
 test('a confirmed receipt from an earlier generation cannot close the fresh incarnation', () => {
   const current = fixture(); preview(current);
-  current.document.querySelector('[data-role="close-project-continue"]').click();
+  choose(current, 'continue');
   const intent = current.sent.at(-1);
   current.controller.receive({ kind: 'project_execution_status', status: { project_key: token.project_key, generation: 2,
     operation_outcome: { operation_id: intent.operation_id, generation: 1, choice: 'continue', effect_state: 'confirmed' } } });
@@ -166,7 +178,7 @@ test('a confirmed receipt from an earlier generation cannot close the fresh inca
 });
 test('cloned tab storage never restores close authority on a fresh navigation', () => {
   const current = fixture(); preview(current);
-  current.document.querySelector('[data-role="close-project-continue"]').click();
+  choose(current, 'continue');
   const intent = current.sent.at(-1), values = new Map([['gwt:project-close-intent', current.sessionStorage.getItem('gwt:project-close-intent')]]);
   const clone = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   const sent = [], closed = [];

@@ -17,13 +17,14 @@ use std::{
 use time::{format_description::well_known::Rfc3339, macros::datetime, Duration};
 
 use crate::client::{
-    ApiError, CollectionGeneration, CommentId, CommentSnapshot, CommitComparison,
+    ApiError, CollectionGeneration, CommentId, CommentOrigin, CommentSnapshot, CommitComparison,
     CompleteCollection, CreateRepositoryIssue, FetchResult, IssueClient, IssueCloseReason,
-    IssueFieldsPatch, IssueNumber, IssueSnapshot, IssueState, LabelAssignment, MergedPullRequest,
-    OwnerMutationError, OwnerMutationResult, OwnerRepositoryClient, RepositoryActorType,
-    RepositoryAuthorAssociation, RepositoryComment, RepositoryIdentity, RepositoryIssue,
-    RepositoryIssueKind, RepositoryRelease, ResolutionDeadline, SpecListFilter, SpecSummary,
-    ThemeIssue, ThemeListing, UpdatedAt,
+    IssueFieldsPatch, IssueNumber, IssueParent, IssuePlacement, IssueSnapshot, IssueState,
+    LabelAssignment, MergedPullRequest, OwnerMutationError, OwnerMutationResult,
+    OwnerRepositoryClient, RepositoryActorType, RepositoryAuthorAssociation, RepositoryComment,
+    RepositoryIdentity, RepositoryIssue, RepositoryIssueKind, RepositoryRelease,
+    ResolutionDeadline, SpecListFilter, SpecSummary, ThemeIssue, ThemeListing, ThemeSubIssue,
+    UpdatedAt, THEME_LABEL,
 };
 
 type FetchHook = Box<dyn FnOnce() + Send>;
@@ -48,15 +49,21 @@ pub struct FakeIssueClient {
     /// error and writes nothing (Issue #3865 AC-5).
     fail_next_issue_patch: Arc<Mutex<Option<ApiError>>>,
     fail_next_fetch: Arc<Mutex<Option<ApiError>>>,
+    fail_next_create_issue_reply: Arc<Mutex<Option<ApiError>>>,
+    fail_next_sub_issue_write: Arc<Mutex<Option<ApiError>>>,
     after_next_fetch: Arc<Mutex<Option<FetchHook>>>,
 }
 
 struct FakeState {
     issues: HashMap<IssueNumber, IssueSnapshot>,
     label_assignments: HashMap<(IssueNumber, String), LabelAssignment>,
+    /// The account the client writes as. Its comments name it as their author.
+    login: Option<String>,
     /// Recorded call log for tests (operation + target).
     pub call_log: Vec<String>,
     themes: Vec<ThemeIssue>,
+    /// Sub-issue → parent, as written through the client.
+    parents: HashMap<IssueNumber, IssueNumber>,
     owner_issues: HashMap<RepositoryIdentity, HashMap<IssueNumber, RepositoryIssue>>,
     owner_comments: HashMap<(RepositoryIdentity, IssueNumber), Vec<RepositoryComment>>,
     merged_pull_requests: HashMap<(RepositoryIdentity, IssueNumber), MergedPullRequest>,
@@ -119,10 +126,12 @@ impl FakeIssueClient {
     pub fn new() -> Self {
         FakeIssueClient {
             inner: Arc::new(Mutex::new(FakeState {
+                login: None,
                 issues: HashMap::new(),
                 label_assignments: HashMap::new(),
                 call_log: Vec::new(),
                 themes: Vec::new(),
+                parents: HashMap::new(),
                 owner_issues: HashMap::new(),
                 owner_comments: HashMap::new(),
                 merged_pull_requests: HashMap::new(),
@@ -146,6 +155,8 @@ impl FakeIssueClient {
             corrupt_next_create_comment: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fail_next_issue_patch: Arc::new(Mutex::new(None)),
             fail_next_fetch: Arc::new(Mutex::new(None)),
+            fail_next_create_issue_reply: Arc::new(Mutex::new(None)),
+            fail_next_sub_issue_write: Arc::new(Mutex::new(None)),
             after_next_fetch: Arc::new(Mutex::new(None)),
         }
     }
@@ -163,6 +174,16 @@ impl FakeIssueClient {
     /// Fail the next Issue read without affecting a preceding mutation.
     pub fn fail_next_fetch(&self, error: ApiError) {
         *self.fail_next_fetch.lock().unwrap() = Some(error);
+    }
+
+    /// The next `create_issue` stores the Issue but its reply is lost.
+    pub fn fail_next_create_issue_reply(&self, error: ApiError) {
+        *self.fail_next_create_issue_reply.lock().unwrap() = Some(error);
+    }
+
+    /// The next sub-issue write fails and changes nothing.
+    pub fn fail_next_sub_issue_write(&self, error: ApiError) {
+        *self.fail_next_sub_issue_write.lock().unwrap() = Some(error);
     }
 
     /// Failure injection: the next `patch_body` / `patch_title` /
@@ -248,6 +269,14 @@ impl FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .call_log
             .clone()
+    }
+
+    /// Act as `login` from now on.
+    pub fn sign_in(&self, login: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .login = Some(login.to_string());
     }
 
     /// Seed the themes `list_themes` answers with (Issue #7643).
@@ -554,7 +583,91 @@ impl Default for FakeIssueClient {
     }
 }
 
+/// The seeded themes, then the stored Issues that are themes, each with the
+/// issues put under it through the client.
+/// The themes in one state: the seeded ones, which count as open until their
+/// Issue is closed, and the stored Issues that are themes. A seeded theme whose
+/// Issue is stored shows that Issue's body.
+fn listed_themes(state: &FakeState, wanted: IssueState) -> Vec<ThemeIssue> {
+    let url = |number: IssueNumber| format!("https://github.com/example/repo/issues/{}", number.0);
+    let mut stored: Vec<_> = state
+        .issues
+        .values()
+        .filter(|issue| {
+            issue.state == wanted
+                && !state
+                    .themes
+                    .iter()
+                    .any(|theme| theme.number == issue.number)
+                && (issue.labels.iter().any(|label| label == THEME_LABEL)
+                    || (wanted == IssueState::Open
+                        && state.parents.values().any(|parent| *parent == issue.number)))
+        })
+        .map(|issue| ThemeIssue {
+            number: issue.number,
+            title: issue.title.clone(),
+            body: issue.body.clone(),
+            url: url(issue.number),
+            sub_issues_total: 0,
+            sub_issues_completed: 0,
+            sub_issues: Vec::new(),
+        })
+        .collect();
+    stored.sort_by_key(|theme| theme.number);
+    let mut themes: Vec<_> = state
+        .themes
+        .iter()
+        .filter(|theme| {
+            let issue = state.issues.get(&theme.number);
+            issue.map_or(IssueState::Open, |issue| issue.state) == wanted
+                && (wanted == IssueState::Open
+                    || issue
+                        .is_some_and(|issue| issue.labels.iter().any(|label| label == THEME_LABEL)))
+        })
+        .cloned()
+        .map(|mut theme| {
+            if let Some(issue) = state.issues.get(&theme.number) {
+                if !issue.body.is_empty() {
+                    theme.body = issue.body.clone();
+                }
+            }
+            theme
+        })
+        .collect();
+    themes.append(&mut stored);
+    let mut placed: Vec<_> = state.parents.iter().collect();
+    placed.sort();
+    for (number, parent) in placed {
+        let Some(theme) = themes.iter_mut().find(|theme| theme.number == *parent) else {
+            continue;
+        };
+        let issue = state.issues.get(number);
+        let sub = ThemeSubIssue {
+            number: *number,
+            title: issue.map(|issue| issue.title.clone()).unwrap_or_default(),
+            state: issue.map_or(IssueState::Open, |issue| issue.state),
+            cancelled: false,
+            closed_at: None,
+            url: url(*number),
+            in_repository: true,
+        };
+        theme.sub_issues_total += 1;
+        theme.sub_issues_completed += u64::from(sub.state == IssueState::Closed);
+        theme.sub_issues.push(sub);
+    }
+    themes
+}
+
 impl IssueClient for FakeIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .login
+            .clone())
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
@@ -727,6 +840,11 @@ impl IssueClient for FakeIssueClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "create_comment", &number.to_string());
+        let origin = state.login.clone().map(|login| CommentOrigin {
+            author_login: Some(login),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            author_association: Some("COLLABORATOR".to_string()),
+        });
         let issue = state
             .issues
             .get_mut(&number)
@@ -735,6 +853,7 @@ impl IssueClient for FakeIssueClient {
             id: new_id,
             body: stored_body,
             updated_at: self.tick(),
+            origin,
         };
         issue.comments.push(snapshot.clone());
         issue.updated_at = snapshot.updated_at.clone();
@@ -783,6 +902,9 @@ impl IssueClient for FakeIssueClient {
             comments: Vec::new(),
         };
         state.issues.insert(number, snapshot.clone());
+        if let Some(error) = self.fail_next_create_issue_reply.lock().unwrap().take() {
+            return Err(error);
+        }
         Ok(snapshot)
     }
 
@@ -882,9 +1004,114 @@ impl IssueClient for FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "list_themes", "*");
         Ok(ThemeListing {
-            themes: state.themes.clone(),
+            themes: listed_themes(&state, IssueState::Open),
+            ended: listed_themes(&state, IssueState::Closed),
             truncated: false,
         })
+    }
+
+    fn fetch_issue_placement(&self, number: IssueNumber) -> Result<IssuePlacement, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "fetch_issue_placement", &number.to_string());
+        let seeded = state.themes.iter().find(|theme| theme.number == number);
+        let issue = state.issues.get(&number);
+        if seeded.is_none() && issue.is_none() {
+            return Err(ApiError::NotFound(number));
+        }
+        Ok(IssuePlacement {
+            number,
+            state: issue.map_or(IssueState::Open, |issue| issue.state),
+            theme_label: issue.is_some_and(|issue| issue.labels.iter().any(|l| l == THEME_LABEL)),
+            sub_issues_total: listed_themes(&state, IssueState::Open)
+                .iter()
+                .find(|theme| theme.number == number)
+                .map_or(0, |theme| theme.sub_issues_total),
+            parent: state.parents.get(&number).map(|parent| IssueParent {
+                number: *parent,
+                repository: "example/repo".into(),
+                in_repository: true,
+            }),
+        })
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "add_sub_issue", &format!("{parent}:{issue}"));
+        if let Some(error) = self.fail_next_sub_issue_write.lock().unwrap().take() {
+            return Err(error);
+        }
+        if state.parents.contains_key(&issue) && !replace_parent {
+            return Err(ApiError::Unexpected(
+                "422: Sub issue may only have one parent".into(),
+            ));
+        }
+        state.parents.insert(issue, parent);
+        Ok(())
+    }
+
+    fn list_open_sub_issues(&self, parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_open_sub_issues", &parent.to_string());
+        let mut children: Vec<_> = state
+            .parents
+            .iter()
+            .filter(|(child, of)| {
+                **of == parent
+                    && state
+                        .issues
+                        .get(child)
+                        .is_some_and(|issue| issue.state == IssueState::Open)
+            })
+            .map(|(child, _)| *child)
+            .collect();
+        children.sort_unstable_by_key(|child| child.0);
+        Ok(children)
+    }
+
+    fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "remove_sub_issue", &format!("{parent}:{issue}"));
+        if let Some(error) = self.fail_next_sub_issue_write.lock().unwrap().take() {
+            return Err(error);
+        }
+        if state.parents.get(&issue) != Some(&parent) {
+            return Err(ApiError::Unexpected("not found: Not Found".into()));
+        }
+        state.parents.remove(&issue);
+        Ok(())
+    }
+
+    fn list_recent_open_issues(&self) -> Result<Vec<IssueSnapshot>, ApiError> {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.record(&mut state, "list_recent_open_issues", "*");
+        let mut issues: Vec<_> = state
+            .issues
+            .values()
+            .filter(|issue| issue.state == IssueState::Open)
+            .cloned()
+            .collect();
+        issues.sort_by_key(|issue| Reverse(issue.number));
+        Ok(issues)
     }
 
     fn list_spec_issues(&self, filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
@@ -896,14 +1123,7 @@ impl IssueClient for FakeIssueClient {
         let mut out: Vec<SpecSummary> = state
             .issues
             .values()
-            .filter(|i| i.labels.iter().any(|l| l == "gwt-spec"))
-            .filter(|i| match &filter.phase {
-                Some(p) => i
-                    .labels
-                    .iter()
-                    .any(|l| l == &format!("phase/{p}") || l == p.as_str()),
-                None => true,
-            })
+            .filter(|i| crate::body::is_spec_body(&i.body))
             .filter(|i| match filter.state {
                 Some(s) => i.state == s,
                 None => true,
@@ -1122,7 +1342,7 @@ impl OwnerRepositoryClient for FakeIssueClient {
         if input.body.len() > 65_536 {
             return Err(OwnerMutationError::PreSubmit(ApiError::BodyTooLarge));
         }
-        let expected_kind = if input.labels.iter().any(|label| label == "gwt-spec") {
+        let expected_kind = if crate::body::is_spec_body(&input.body) {
             RepositoryIssueKind::Spec
         } else {
             RepositoryIssueKind::Plain
@@ -1357,11 +1577,11 @@ mod owner_repository_tests {
             repository: repository.clone(),
             number: IssueNumber(number),
             title: format!("owner {number}"),
-            body: format!("body {number}"),
-            labels: match kind {
-                RepositoryIssueKind::Plain => Vec::new(),
-                RepositoryIssueKind::Spec => vec!["gwt-spec".to_string()],
+            body: match kind {
+                RepositoryIssueKind::Plain => format!("body {number}"),
+                RepositoryIssueKind::Spec => format!("<!-- gwt-spec id={number} version=1 -->"),
             },
+            labels: vec![],
             state,
             kind,
             updated_at: UpdatedAt::new(format!("u{number}")),
@@ -1370,12 +1590,18 @@ mod owner_repository_tests {
 
     #[test]
     fn resolution_deadline_uses_one_absolute_expiry_and_caps_connect_time() {
-        let expires_at = Instant::now() + Duration::from_secs(10);
+        let total = Duration::from_secs(3600);
+        // test-hygiene: allow-wall-clock-deadline Origin of an absolute expiry, not a wait: an hour ahead of host time so host expiry cannot decide the verdict.
+        let expires_at = Instant::now() + total;
         let deadline = ResolutionDeadline::at(expires_at, Duration::from_secs(3));
 
         assert_eq!(deadline.expires_at(), expires_at);
-        assert!(deadline.remaining("list issues").unwrap() <= Duration::from_secs(10));
-        assert!(deadline.remaining("list issues").unwrap() > Duration::from_secs(9));
+        // The remaining time is measured against the one absolute expiry: it
+        // can only fall between the reads of the clock that bracket the call.
+        let remaining = deadline.remaining("list issues").unwrap();
+        let after = Instant::now();
+        assert!(remaining <= total);
+        assert!(remaining >= expires_at.saturating_duration_since(after));
         assert_eq!(
             deadline.connect_timeout("list issues").unwrap(),
             Duration::from_secs(3)
@@ -1778,17 +2004,17 @@ mod owner_repository_tests {
     }
 
     #[test]
-    fn fake_owner_issue_kind_is_derived_from_requested_labels() {
+    fn fake_owner_issue_kind_is_derived_from_body() {
         let client = FakeIssueClient::new();
         let repository = RepositoryIdentity::gwt_upstream();
-        let labels = vec!["triage".to_string(), "gwt-spec".to_string()];
+        let labels = vec!["triage".to_string()];
 
         let created = client
             .create_owner_issue(
                 &repository,
                 &CreateRepositoryIssue {
                     title: "SPEC-3305".to_string(),
-                    body: "body".to_string(),
+                    body: "<!-- gwt-spec id=3305 version=1 -->".to_string(),
                     labels: labels.clone(),
                 },
                 &deadline(),

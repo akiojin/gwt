@@ -5,9 +5,9 @@ use std::{fs, io, path::Path};
 use gwt_config::Settings;
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::{
-    issue_monitor_prefs_path_for_repo_path, load_issue_monitor_prefs, IssueMonitorPrefs,
-    IssueMonitorUpdateDrain, IssueMonitorUpdateDrainReason,
+use crate::scheduler::{
+    load_scheduler_prefs, scheduler_prefs_path_for_repo_path, SchedulerPrefs, SchedulerUpdateDrain,
+    SchedulerUpdateDrainReason,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,17 +15,169 @@ pub struct Status {
     pub auto_apply_updates: Option<bool>,
     pub auto_apply_updates_effective: bool,
     /// The project's current admission hold, rather than saved inactive metadata.
-    pub update_drain: Option<IssueMonitorUpdateDrain>,
+    pub update_drain: Option<SchedulerUpdateDrain>,
     /// Issue #7248: the last settled apply, shown in Settings status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_apply_result: Option<gwt_core::update::UpdateApplyResult>,
+    /// SPEC release-notes-window FR-030: the downloaded release of this install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_update: Option<StagedUpdate>,
+    /// installer-and-update FR-108: the version that is installed and starts
+    /// once Windows restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_os_restart: Option<String>,
+    /// When gwt may update by itself.
+    #[serde(default)]
+    pub update_hours: UpdateHours,
+    /// The updates of this install, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<gwt_core::update::UpdateApplyResult>,
+}
+
+/// How many updates the screen lists.
+pub const HISTORY_ROWS: usize = 20;
+
+/// When gwt may update by itself (installer-and-update FR-RC6). An update the
+/// person asks for never waits for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateHours {
+    #[default]
+    Any,
+    /// 23:00 to 6:00 in this computer's time.
+    Night,
+}
+
+impl UpdateHours {
+    const NIGHT_STARTS: u32 = 23 * 60;
+    const NIGHT_ENDS: u32 = 6 * 60;
+
+    pub(crate) fn from_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("night") => Self::Night,
+            _ => Self::Any,
+        }
+    }
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Night => "night",
+        }
+    }
+
+    /// Whether an update may start at `minute` of the local day. An unknown
+    /// time zone never blocks updates for good.
+    pub fn allow(self, minute: Option<u32>) -> bool {
+        match (self, minute) {
+            (Self::Any, _) | (_, None) => true,
+            (Self::Night, Some(minute)) => {
+                !(Self::NIGHT_ENDS..Self::NIGHT_STARTS).contains(&minute)
+            }
+        }
+    }
+
+    pub fn allow_at(self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        // Only a restriction needs the time zone.
+        self == Self::Any || self.allow(local_minute_at(now))
+    }
+}
+
+/// Minute of the day of `at` in this computer's time zone.
+fn local_minute_at(at: gwt_core::timestamp::UtcTimestamp) -> Option<u32> {
+    let zone = crate::usage_collection::landed_host_timezone().filter(|zone| !zone.is_unknown())?;
+    let local = jiff::Timestamp::from_second(at.timestamp())
+        .ok()?
+        .to_zoned_datetime(zone);
+    Some(u32::try_from(local.hour()).ok()? * 60 + u32::try_from(local.minute()).ok()?)
+}
+
+/// The saved hours. Settings that cannot be read do not restrict updates:
+/// automatic updates themselves are off then.
+pub fn hours() -> UpdateHours {
+    let path = gwt_core::paths::gwt_config_path();
+    if !path.exists() {
+        return UpdateHours::Any;
+    }
+    Settings::load_from_path(&path).map_or(UpdateHours::Any, |settings| {
+        UpdateHours::from_setting(settings.update_hours.as_deref())
+    })
+}
+
+pub fn set_hours(hours: UpdateHours) -> io::Result<()> {
+    let path = gwt_core::paths::gwt_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Settings::persist_update_hours(&path, hours.as_setting()).map_err(io::Error::other)
+}
+
+/// The hours as the running gwt last saw them. The drain tick asks every few
+/// seconds, so it reads memory and never the settings file.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateHoursGate {
+    hours: Option<UpdateHours>,
+    was_open: Option<bool>,
+}
+
+impl UpdateHoursGate {
+    /// The settings were read or saved.
+    pub fn learn(&mut self, hours: UpdateHours) {
+        self.hours = Some(hours);
+    }
+
+    pub fn is_open(&mut self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        self.hours.get_or_insert_with(hours).allow_at(now)
+    }
+
+    /// Whether the hours began since the last call.
+    pub fn just_opened(&mut self, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        let open = self.is_open(now);
+        self.was_open.replace(open) == Some(false) && open
+    }
+}
+
+/// A downloaded release that waits to be applied by the running executable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedUpdate {
+    pub version: String,
+    /// The user put it off, so the next launch of this executable applies it.
+    /// An automatic, held or older release is staged but never promised.
+    pub applies_on_next_start: bool,
+}
+
+pub fn awaiting_os_restart() -> Option<String> {
+    gwt_core::update::update_awaiting_os_restart().map(|marker| marker.to_version)
+}
+
+/// What the pending manifest says about this executable. A payload another
+/// executable staged belongs to that install and is not reported here.
+pub fn staged_update() -> Option<StagedUpdate> {
+    use gwt_core::update;
+    let manifest = update::load_pending_update_manifest()?;
+    let exe = std::env::current_exe().ok()?;
+    let target = manifest.target_for(&exe);
+    if target == update::PendingUpdateTarget::AnotherExecutable {
+        return None;
+    }
+    let applies_on_next_start = target == update::PendingUpdateTarget::ThisExecutable
+        && update::pending_version_is_newer(&manifest.version, &update::effective_current_version())
+        // Automatic releases follow another rule at startup, so ask only
+        // whether the user's own choice permits it.
+        && manifest.permits_startup_apply(false, false)
+        && update::load_update_resume_marker()
+            .is_none_or(|marker| marker.to_version != manifest.version);
+    Some(StagedUpdate {
+        version: manifest.version,
+        applies_on_next_start,
+    })
 }
 
 /// Read the global preference and this project's effective admission hold.
 /// Status reads preserve raw drain metadata and never migrate or write either source.
 pub fn status(project_root: &Path) -> io::Result<Status> {
     let auto_apply_updates = configured()?;
-    let prefs = load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(project_root))?;
+    let prefs = load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root))?;
     let mut update_drain = prefs.effective_update_drain().cloned();
     if let Some(drain) = update_drain.as_mut() {
         let wait = gwt_core::update::load_update_wait_observation(project_root).filter(|wait| {
@@ -46,6 +198,10 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         auto_apply_updates_effective: auto_apply_updates.unwrap_or(false),
         update_drain,
         last_apply_result: gwt_core::update::load_update_apply_result(),
+        staged_update: staged_update(),
+        awaiting_os_restart: awaiting_os_restart(),
+        update_hours: hours(),
+        history: gwt_core::update::load_own_update_history(HISTORY_ROWS),
     })
 }
 
@@ -59,13 +215,13 @@ struct LegacyPrefs {
 /// Preserve an old drain's origin before project preferences discard the old
 /// update override. Explicit legacy OFF identifies a manual-click drain even
 /// when the project's autonomous mode was ON.
-pub(crate) fn decode_project_prefs(content: &str) -> Result<IssueMonitorPrefs, serde_json::Error> {
+pub(crate) fn decode_project_prefs(content: &str) -> Result<SchedulerPrefs, serde_json::Error> {
     decode_stored_project_prefs(content).map(|(prefs, _)| prefs)
 }
 
 fn decode_stored_project_prefs(
     content: &str,
-) -> Result<(IssueMonitorPrefs, Option<bool>), serde_json::Error> {
+) -> Result<(SchedulerPrefs, Option<bool>), serde_json::Error> {
     // A serde flatten buffer loses JSON's numeric map-key conversion, which
     // monitor launch maps require. Keep JSON's own value deserializer instead.
     let mut value: serde_json::Value = serde_json::from_str(content)?;
@@ -78,9 +234,9 @@ fn decode_stored_project_prefs(
     if let Some(continuity) = value.get("last_auto_max_active_agents").cloned() {
         value["max_active_agents"] = continuity;
     }
-    let mut prefs: IssueMonitorPrefs = serde_json::from_value(value)?;
+    let mut prefs = SchedulerPrefs::from_stored(value)?;
     if let Some(drain) = prefs.update_drain.as_mut().filter(|drain| {
-        drain.reason == IssueMonitorUpdateDrainReason::Auto && drain.automatic.is_none()
+        drain.reason == SchedulerUpdateDrainReason::Auto && drain.automatic.is_none()
     }) {
         drain.automatic = legacy_override;
     }
@@ -132,11 +288,11 @@ fn set_with_legacy_reset(
     let enabled =
         Settings::persist_auto_apply_updates(&path, |configured| match (value, configured) {
             (Some(enabled), _) | (None, Some(enabled)) => Ok(enabled),
-            (None, None) => legacy_projects_enabled(untrusted_project).map_err(|error| {
-                gwt_config::ConfigError::ParseError {
+            (None, None) => legacy_projects_enabled(untrusted_project)
+                .map(|legacy| legacy.enabled)
+                .map_err(|error| gwt_config::ConfigError::ParseError {
                     reason: error.to_string(),
-                }
-            }),
+                }),
         })
         .map_err(io::Error::other)?;
     Ok(enabled)
@@ -145,6 +301,12 @@ fn set_with_legacy_reset(
 pub fn migrate() -> io::Result<bool> {
     if let Some(enabled) = configured()? {
         return Ok(enabled);
+    }
+    let legacy = legacy_projects_enabled(None)?;
+    if legacy.skipped_unreadable && !legacy.enabled {
+        // The unreadable project may hold the ON that decides this, so it
+        // stays undecided until that project can be read or a save forces it.
+        return Ok(false);
     }
     set(None)
 }
@@ -174,29 +336,56 @@ pub(crate) fn migrate_before_project_save(
             // its replacement baseline. Trusted legacy ON elsewhere survives.
             set_with_legacy_reset(None, Some(path))?;
         } else {
-            migrate()?;
+            set(None)?;
         }
     }
     Ok(())
 }
 
-fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<bool> {
+#[derive(Default)]
+struct LegacyProjects {
+    enabled: bool,
+    skipped_unreadable: bool,
+}
+
+fn legacy_projects_enabled(untrusted_project: Option<&Path>) -> io::Result<LegacyProjects> {
     let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LegacyProjects::default())
+        }
         Err(error) => return Err(error),
     };
-    let mut enabled = false;
+    let mut legacy = LegacyProjects::default();
     for entry in entries {
-        let path = entry?.path().join("project-state/issue-monitor.json");
+        let project = entry?.path();
+        // Finder drops files such as .DS_Store beside the project folders.
+        if !project.is_dir() {
+            continue;
+        }
+        let path = project.join("project-state/issue-monitor.json");
         if untrusted_project == Some(path.as_path()) {
             continue;
         }
-        if let Some(prefs) = legacy_project_prefs(&path)? {
-            enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+        match legacy_project_prefs(&path) {
+            Ok(Some(prefs)) => {
+                legacy.enabled |= prefs.auto_apply_updates.unwrap_or(prefs.autonomous_mode);
+            }
+            Ok(None) => {}
+            // One unreadable project must not stop every settings save. It
+            // counts as OFF, the side that never restarts the app unasked.
+            Err(error) => {
+                legacy.skipped_unreadable = true;
+                tracing::warn!(
+                    target: "gwt::update",
+                    path = %path.display(),
+                    %error,
+                    "skipped an unreadable project while migrating the automatic update setting"
+                );
+            }
         }
     }
-    Ok(enabled)
+    Ok(legacy)
 }
 
 fn legacy_project_prefs(path: &Path) -> io::Result<Option<LegacyPrefs>> {
@@ -267,15 +456,126 @@ mod tests {
     }
 
     #[test]
+    fn migration_and_project_saves_skip_entries_that_are_not_readable_projects() {
+        for (readable_on, migrate_first) in [(true, true), (true, false), (false, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            // The shared agent limit has its own migration, which must be done.
+            crate::machine_agent_settings::ensure_migrated().unwrap();
+            let projects = gwt_core::paths::gwt_projects_dir();
+            let prefs_path = |name: &str| {
+                let path = projects.join(name).join("project-state/issue-monitor.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                path
+            };
+            fs::write(
+                prefs_path("readable"),
+                serde_json::json!({"auto_apply_updates": readable_on}).to_string(),
+            )
+            .unwrap();
+            fs::write(prefs_path("broken"), "{").unwrap();
+            fs::write(projects.join(".DS_Store"), b"finder").unwrap();
+            fs::create_dir_all(projects.join("odd")).unwrap();
+            fs::write(projects.join("odd/project-state"), b"a file").unwrap();
+
+            if migrate_first {
+                assert_eq!(super::migrate().unwrap(), readable_on);
+            } else {
+                let saved = prefs_path("saved");
+                fs::write(&saved, "{}").unwrap();
+                crate::scheduler::save_scheduler_prefs(
+                    &saved,
+                    &crate::scheduler::SchedulerPrefs::default(),
+                )
+                .unwrap();
+            }
+            // A read leaves an OFF that the unreadable project could still
+            // overturn undecided; a save has to settle it.
+            let undecided = migrate_first && !readable_on;
+            assert_eq!(
+                super::configured().unwrap(),
+                (!undecided).then_some(readable_on)
+            );
+            assert_eq!(
+                fs::read_to_string(prefs_path("broken")).unwrap(),
+                "{",
+                "a skipped project keeps its bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn night_hours_run_from_23_to_6_in_local_time() {
+        use super::UpdateHours::{Any, Night};
+        let at = |hour: u32, minute: u32| Some(hour * 60 + minute);
+        for (minute, open) in [
+            (at(22, 59), false),
+            (at(23, 0), true),
+            (at(0, 0), true),
+            (at(5, 59), true),
+            (at(6, 0), false),
+            (at(14, 0), false),
+            // An unknown time zone must not hold updates back for good.
+            (None, true),
+        ] {
+            assert_eq!(Night.allow(minute), open, "{minute:?}");
+            assert!(Any.allow(minute));
+        }
+        let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "JST-9");
+        let utc = |text| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(text).unwrap();
+        assert!(
+            Night.allow_at(utc("2026-12-26T14:00:00Z")),
+            "23:00 in Japan"
+        );
+        assert!(
+            !Night.allow_at(utc("2026-12-26T23:00:00Z")),
+            "8:00 in Japan"
+        );
+
+        let mut gate = super::UpdateHoursGate::default();
+        gate.learn(Night);
+        assert!(!gate.just_opened(utc("2026-12-26T13:59:00Z")));
+        assert!(gate.just_opened(utc("2026-12-26T14:00:00Z")));
+        assert!(!gate.just_opened(utc("2026-12-26T14:01:00Z")));
+        gate.learn(Any);
+        assert!(!gate.just_opened(utc("2026-12-26T23:00:00Z")));
+    }
+
+    #[test]
+    fn update_hours_change_only_their_own_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        assert_eq!(super::hours(), super::UpdateHours::Any);
+        let config_path = gwt_core::paths::gwt_config_path();
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            "# preserved comment\nauto_apply_updates = true\n[future]\nvalue = 7\n",
+        )
+        .unwrap();
+        super::set_hours(super::UpdateHours::Night).unwrap();
+        assert_eq!(super::hours(), super::UpdateHours::Night);
+        let config = fs::read_to_string(&config_path).unwrap();
+        assert!(config.contains("# preserved comment") && config.contains("[future]"));
+        assert!(super::enabled());
+        fs::write(&config_path, "update_hours = \"weekends\"\n").unwrap();
+        assert_eq!(
+            super::hours(),
+            super::UpdateHours::Any,
+            "a value of a newer gwt never blocks updates"
+        );
+    }
+
+    #[test]
     fn project_save_migrates_legacy_preference_before_removing_it() {
         for (legacy_override, migrated) in [(Some(false), false), (None, true)] {
             let home = tempfile::tempdir().unwrap();
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let project_root = home.path().join("repo");
             fs::create_dir_all(&project_root).unwrap();
-            let path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project_root);
+            let path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project_root);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut stored = serde_json::to_value(crate::issue_monitor::IssueMonitorPrefs {
+            let mut stored = serde_json::to_value(crate::scheduler::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             })
@@ -284,11 +584,11 @@ mod tests {
                 stored["auto_apply_updates"] = serde_json::json!(value);
             }
             fs::write(&path, stored.to_string()).unwrap();
-            let mut prefs = crate::issue_monitor::load_issue_monitor_prefs(&path).unwrap();
+            let mut prefs = crate::scheduler::load_scheduler_prefs(&path).unwrap();
             assert_eq!(super::configured().unwrap(), None, "loads stay read-only");
             let custom_path = home.path().join("custom-monitor.json");
             fs::write(&custom_path, stored.to_string()).unwrap();
-            crate::issue_monitor::save_issue_monitor_prefs(&custom_path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&custom_path, &prefs).unwrap();
             assert_eq!(
                 super::configured().unwrap(),
                 None,
@@ -298,7 +598,7 @@ mod tests {
             if legacy_override.is_none() {
                 prefs.autonomous_mode = false;
             }
-            crate::issue_monitor::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&path, &prefs).unwrap();
 
             assert_eq!(super::configured().unwrap(), Some(migrated));
             let saved: serde_json::Value =
@@ -309,7 +609,7 @@ mod tests {
 
             super::set(Some(!migrated)).unwrap();
             fs::write(&path, stored.to_string()).unwrap();
-            crate::issue_monitor::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&path, &prefs).unwrap();
             assert_eq!(super::configured().unwrap(), Some(!migrated));
         }
     }
@@ -320,21 +620,19 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project_root = home.path().join("repo");
         fs::create_dir_all(&project_root).unwrap();
-        let prefs_path =
-            crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project_root);
-        let mut monitor = crate::issue_monitor::IssueMonitorState::new(
-            crate::issue_monitor::IssueMonitorConfig {
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project_root);
+        let mut monitor =
+            crate::scheduler::SchedulerState::new(crate::scheduler::SchedulerConfig {
                 enabled: true,
                 ..Default::default()
-            },
-        );
+            });
         monitor.set_update_drain_with_origin(
-            crate::issue_monitor::IssueMonitorUpdateDrainReason::Auto,
+            crate::scheduler::SchedulerUpdateDrainReason::Auto,
             "9.110.0",
             "2026-10-05T19:10:00Z",
             Some(true),
         );
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let before = fs::read(&prefs_path).unwrap();
         gwt_core::update::log_update_event(
             "pending_waiting",
@@ -370,6 +668,7 @@ mod tests {
             recorded_at: "2026-10-05T19:12:00Z".into(),
             message: Some("version mismatch".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         };
         gwt_core::update::persist_update_apply_result(&failure).unwrap();
         let status = super::status(&project_root).unwrap();
@@ -389,7 +688,7 @@ mod tests {
         let mut prefs = monitor.prefs();
         for (enabled, deferred) in [(false, false), (true, true)] {
             prefs.enabled = enabled;
-            crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
             gwt_core::update::persist_pending_update_manifest(
                 &gwt_core::update::PendingUpdateManifest {
                     version: "9.110.0".into(),
@@ -400,6 +699,7 @@ mod tests {
                     downloaded_at: "2026-10-05T19:10:00Z".into(),
                     origin: gwt_core::update::PendingUpdateOrigin::Automatic,
                     auto_apply_deferred: deferred,
+                    target_exe: None,
                 },
             )
             .unwrap();
@@ -412,11 +712,56 @@ mod tests {
                 "status must preserve raw prefs"
             );
             assert_eq!(
-                crate::issue_monitor::load_issue_monitor_prefs(&prefs_path)
+                crate::scheduler::load_scheduler_prefs(&prefs_path)
                     .unwrap()
                     .update_drain,
                 prefs.update_drain
             );
+        }
+    }
+
+    // SPEC release-notes-window AC-037.
+    #[test]
+    fn staged_update_promises_the_next_start_only_for_a_release_the_user_put_off() {
+        use gwt_core::update::PendingUpdateOrigin::{Automatic, ManualLater};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        assert_eq!(super::staged_update(), None);
+        let payload = home.path().join("staged-gwt");
+        fs::write(&payload, b"staged payload").unwrap();
+        let this = std::env::current_exe().ok();
+        let other = Some(home.path().join("another-gwt"));
+        for (version, origin, deferred, target, expected) in [
+            ("999.0.0", ManualLater, false, &this, Some(true)),
+            ("999.0.0", Automatic, false, &this, Some(false)),
+            ("999.0.0", ManualLater, true, &this, Some(false)),
+            ("0.0.1", ManualLater, false, &this, Some(false)),
+            ("999.0.0", ManualLater, false, &None, Some(false)),
+            ("999.0.0", ManualLater, false, &other, None),
+        ] {
+            // Staging the same version again keeps its origin and hold.
+            gwt_core::update::clear_pending_update_manifest().unwrap();
+            gwt_core::update::persist_pending_update_manifest(
+                &gwt_core::update::PendingUpdateManifest {
+                    version: version.into(),
+                    asset_url: "https://example.invalid/update".into(),
+                    payload: gwt_core::update::PreparedPayload::PortableBinary {
+                        path: payload.clone(),
+                    },
+                    downloaded_at: "2026-12-25T00:00:00Z".into(),
+                    origin,
+                    auto_apply_deferred: deferred,
+                    target_exe: target.clone(),
+                },
+            )
+            .unwrap();
+            let staged = super::staged_update();
+            assert_eq!(
+                staged.as_ref().map(|staged| staged.applies_on_next_start),
+                expected,
+                "{version} {origin:?} deferred={deferred} target={target:?}"
+            );
+            assert!(staged.is_none_or(|staged| staged.version == version));
         }
     }
 

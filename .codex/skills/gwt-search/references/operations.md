@@ -5,14 +5,17 @@ layout plus SPEC-2805 Memory):
 
 | Scope | Content | Lifecycle |
 |-------|---------|-----------|
-| SPECs | GitHub Issue cache (`~/.gwt/cache/issues/`) | Populated by JSON operation `issue.spec.pull` or gwt GUI startup sync |
-| Issues | GitHub Issues (all states) | gwt GUI startup async refresh (TTL 15 min) + auto-build on first search |
+| SPECs | `specs/**/*.md` with front matter; SPEC Issues from the GitHub Issue cache (`~/.gwt/cache/issues/`) where no file replaced them | Files are read at search time; the cache is populated by JSON operation `issue.spec.pull` or gwt GUI startup sync |
+| Issues | Open GitHub Issues; closed ones are not indexed | gwt GUI startup async refresh (TTL 15 min) + auto-build on first search |
 | Files | Project implementation files (excludes skill assets, SPEC trees, snapshots) | Per-worktree watcher (gwt GUI) + auto-build on first search |
 | Project docs | Project documentation files | Per-worktree watcher (gwt GUI) + auto-build on first search |
 | Memory | Post-mortem entries in the machine-local work-notes memory log (`~/.gwt/projects/<repo-hash>/work-notes/memory.md`; repo-local `.gwt/work/memory.md` is a read fallback) | Manifest refresh + auto-build on first search |
 | Board | Coordination Board entries | Repo-local event log + auto-build on first search |
 | Discussions | Git-managed discussion notes | Repo-local discussion notes + auto-build on first search |
 | Reports | Durable PM digest and Q&A reports, including their question, answer, and Issue references | Report-ledger mtime+size refresh + auto-build on first search |
+
+Closed plain Issues never appear in a search. To learn whether something already
+landed, read the code, `git log`, and merged PRs, or view the Issue by number.
 
 SPECs and plain Issues share the repo-scoped `issues` generation store. SPECs
 appear once as heading chunks; they are excluded from plain Issue records.
@@ -54,15 +57,24 @@ then run canonical verification through it.
 Identity comes first: `pane.name` → `workspace.ensure` → `cargo build -p gwt --bin gwtd`.
 The Workspace identity gate refuses every other command, the bootstrap build
 included, until `workspace.ensure` succeeds, so run that first `pane.name` and
-`workspace.ensure` through the resolved installed gwtd. The checkout-binary
-rule below applies from the build onward.
+`workspace.ensure` through the resolved installed gwtd.
 
-Decide first whether the checkout binary is needed. Only operations that
-execute checkout code need it: `execution.*`, `workspace.*`, `build.*`,
-`verify.*`, and any operation added in the checkout. Read-only `issue.*`,
-`pr.*`, `board.*`, and `search` operations run through the resolved installed
-gwtd (`GWT_BIN_PATH` / PATH). Never wait for the build or a lease just to read
-Issue, PR, or Board state.
+After the build, two binaries exist, and each has its part. The records of the
+work go through the resolved installed gwtd (`GWT_BIN_PATH` / PATH), the build
+that the running gwt uses: `execution.*`, `workspace.*`, `build.*` (it records
+the phases of the work and compiles nothing), `issue.*`, `pr.*`, `board.*`, and
+`search`. The verification of the checkout goes through
+`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation added in the
+checkout. `verify.run` also saves its result: leave that to the checkout binary,
+and let the installed gwtd read it at `execution.complete`. Never wait for the
+build or a lease just to read Issue, PR, or Board state.
+
+When your change adds to the shape of a record, the installed gwtd may refuse
+what the checkout binary saved ("unreadable", a hash mismatch, "upgrade gwtd").
+Do not answer that with `execution.repair`, which sets the good record aside.
+Run `verify.plan` and `verify.run` again through the installed gwtd. If it
+refuses that too, say so on the Board and leave the close to the PM. Try the new
+shape itself only with a separate HOME.
 
 ## Quick Reference
 
@@ -88,8 +100,8 @@ JSON
 | JSON parameter | Scope |
 |----------------|-------|
 | omit `params.scopes` | All scopes merged (same default as the GUI search window) |
-| `"scopes":["specs"]` | SPEC Issues only |
-| `"scopes":["issues"]` | Plain GitHub Issues only (excludes `gwt-spec`) |
+| `"scopes":["specs"]` | Specifications only |
+| `"scopes":["issues"]` | Plain GitHub Issues only (excludes SPEC) |
 | `"scopes":["files"]` | Implementation files only |
 | `"scopes":["files_docs"]` | Project docs only |
 | `"scopes":["memory"]` | Post-mortem memory only |

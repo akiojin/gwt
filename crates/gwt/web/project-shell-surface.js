@@ -1,8 +1,10 @@
-// Project picker/onboarding, Open/Clone project dialogs and migration chrome.
+// The page of a project that is not open or cannot start, and the change of a folder's layout.
 // Shared catalog navigation lives in app.js and the Agents/Works surfaces.
 import { renderMigrationModal as renderMigrationModalView } from "/migration-modal.js";
-import { renderProjectCloneModal as renderProjectCloneModalView, createFolderPickerController, createOpenProjectPathForm, createOpenProjectPathDialog } from "/project-clone-modal.js";
+import { createFolderPickerController } from "/folder-picker.js";
 import { createUiStateStore } from "/ui-state-store.js";
+import { shownPath } from "/home-path.js";
+import { mountIsland, setCovered } from "/react/islands.js";
 
 function shouldTriggerOpenFolderHotkey(event, { modalOpen = false } = {}) {
   const target = event?.target;
@@ -14,79 +16,18 @@ function shouldTriggerOpenFolderHotkey(event, { modalOpen = false } = {}) {
 
 export function createProjectShellSurface({
   send,
-  createNode,
   getAppState,
   getProjectError,
   activeProjectTab,
-  appendRenderKeyPart,
-
-
-  cloneProjectModal,
-  cloneProjectDialog,
   migrationModal,
   migrationDialog,
   scheduleFrame,
   isModalOpen = () => false,
+  onAddProject,
+  onLeaveProject,
 }) {
-      const projectPicker = document.getElementById("project-picker");
-      const projectPickerError = document.getElementById("project-picker-error");
-      const pickerOpenProjectButton = document.getElementById("picker-open-project");
-      const pickerCloneProjectButton = document.getElementById("picker-clone-project");
-      const recentProjectList = document.getElementById("recent-project-list");
-      const projectOnboarding = document.getElementById("project-onboarding");
-      const projectOnboardingTitle = document.getElementById(
-        "project-onboarding-title",
-      );
-      const projectOnboardingCopy = document.getElementById(
-        "project-onboarding-copy",
-      );
-      const onboardingOpenProjectButton = document.getElementById(
-        "onboarding-open-project",
-      );
-
-      let renderedRecentProjectsKey = "";
-      let renderedProjectPickerKey = "";
-      let renderedProjectOnboardingKey = "";
-
-
-      function recentProjectsRenderKey(state) {
-        return JSON.stringify(
-          (state?.recent_projects || []).map((project) => ({
-            title: project?.title || "",
-            kind: project?.kind || "",
-            path: project?.path || "",
-          })),
-        );
-      }
-
-      function projectPickerRenderKey(activeTab = activeProjectTab()) {
-        const appState = getAppState();
-        const projectError = getProjectError();
-        const shouldShow = !activeTab;
-        const parts = [];
-        appendRenderKeyPart(parts, "visible");
-        appendRenderKeyPart(parts, shouldShow);
-        appendRenderKeyPart(parts, "error");
-        appendRenderKeyPart(parts, projectError || "");
-        appendRenderKeyPart(parts, "recent_projects");
-        appendRenderKeyPart(
-          parts,
-          shouldShow ? recentProjectsRenderKey(appState) : "",
-        );
-        return parts.join("");
-      }
-
-      function projectOnboardingRenderKey(tab) {
-        const visible = Boolean(tab && tab.kind !== "git");
-        const parts = [];
-        appendRenderKeyPart(parts, "visible");
-        appendRenderKeyPart(parts, visible);
-        appendRenderKeyPart(parts, "kind");
-        appendRenderKeyPart(parts, visible ? tab.kind || "" : "");
-        appendRenderKeyPart(parts, "project_root");
-        appendRenderKeyPart(parts, visible ? tab.project_root || "" : "");
-        return parts.join("");
-      }
+      // The screen without a project, and the one for a folder gwt cannot work in.
+      const entryModel = createUiStateStore({ shown: false, error: "", recent: [], setup: null });
 
       // SPEC-1934 US-6: state for the migration confirmation / progress modal.
       // `tabId` identifies which tab the active migration belongs to so a
@@ -98,7 +39,7 @@ export function createProjectShellSurface({
         projectRoot: "",
         branch: null,
         hasDirty: false,
-        hasLocked: false,
+        lockedWorktrees: [],
         hasSubmodules: false,
         phase: "confirm",
         percent: 0,
@@ -106,218 +47,41 @@ export function createProjectShellSurface({
         recovery: "",
       }, { scheduleFrame });
       let renderedMigrationSnapshot = null;
-      // Draft edits are model updates too, but do not rebuild focused inputs.
-      const cloneProjectModel = createUiStateStore({
-        form: { url: "", parentPath: "", query: "" },
-        modal: {
-          open: false,
-          mode: "url",
-          repositories: [],
-          selectedRepositoryUrl: "",
-          searching: false,
-          cloning: false,
-          progress: "",
-          error: "",
-        },
-      }, { scheduleFrame });
-      let observedCloneState = null;
-      let renderedCloneSnapshot = null;
-
-      function sendOpenProjectDialog() {
-        openPathDialog.open();
-        folderPicker.begin("open");
+      // What the screen that asked does with the folder.
+      let folderChosen = null;
+      function chooseFolder(onChosen) {
+        const begun = folderPicker.begin("clone_parent");
+        if (begun) folderChosen = onChosen;
+        return begun;
       }
-
-      const openPathDialog = createOpenProjectPathDialog(document, {
-        onChoose: () => folderPicker.begin("open"),
-        onOpen: (path, request_id) => send({ kind: "reopen_recent_project", path, request_id }),
-      });
 
       const folderPicker = createFolderPickerController({
         send,
-        onChange: (pending, message) => {
-          openPathDialog.update(pending, message);
-          for (const button of [pickerOpenProjectButton, onboardingOpenProjectButton]) {
-            button.textContent = pending ? "Choosing folder…" : "Open Folder…";
-            button.setAttribute("aria-busy", String(Boolean(pending)));
-          }
-          cloneProjectModel.update(current => ({ ...current,
-            modal: { ...current.modal, pickerPending: Boolean(pending), pickerMessage: message },
-          }));
-        },
-        onSelected: (event) => {
-          if (event.purpose === "open") openPathDialog.waitForOpen(event.path, `picker:${event.request_id}`);
-          if (event.purpose === "clone_parent") {
-            cloneProjectModel.update(current => ({
-              form: { ...current.form, parentPath: event.path },
-              modal: { ...current.modal, error: "" },
-            }));
-          }
+        onChange: (pending, message) => { if (!pending) folderChosen?.(null, message); },
+        onSelected: event => {
+          folderChosen?.(event.path);
+          folderChosen = null;
         },
       });
 
       function applyPickerReceiveEvent(event) { return folderPicker.receive(event); }
-      function applyProjectOpenReceiveEvent(event) { openPathDialog.receive(event); }
-      function clearPickerPending() { folderPicker.connectionLost(); }
+      const hubConnectionLost = () => folderPicker.connectionLost();
 
-      function openCloneProjectModal() {
-        cloneProjectModel.update(current => ({ ...current,
-          modal: { ...current.modal, open: true, error: "", progress: "" },
-        }));
-      }
-
-      function closeCloneProjectModal() {
-        if (cloneProjectModel.read().modal.cloning) return;
-        cloneProjectModel.update(current => ({ ...current,
-          modal: { ...current.modal, open: false, searching: false, error: "", progress: "" },
-        }));
-      }
-
-      function resyncCloneProjectSearch(replayedQueries = []) {
-        const { form, modal } = cloneProjectModel.read();
-        const query = form.query.trim();
-        if (!modal.open || !modal.searching || modal.cloning) return;
-        if (!query) {
-          cloneProjectModel.update(current => ({ ...current, modal: { ...current.modal, searching: false } }));
-        } else if (!replayedQueries.includes(query)) {
-          send({ kind: "github_repository_search", query });
-        }
-      }
-
-      function renderProjectCloneModal() {
-        if (!cloneProjectModal || !cloneProjectDialog) return;
-        const { form, modal } = cloneProjectModel.read();
-        renderProjectCloneModalView({
-          modalEl: cloneProjectModal,
-          dialogEl: cloneProjectDialog,
-          state: { ...modal, ...form },
-          createNode: (tagName, className, textContent) => {
-            const node = document.createElement(tagName);
-            if (className) node.className = className;
-            if (textContent !== undefined) node.textContent = textContent;
-            return node;
-          },
-          onClose: closeCloneProjectModal,
-          onModeChange: (mode) => {
-            cloneProjectModel.update(current => ({ ...current,
-              modal: { ...current.modal, mode, error: "", progress: "" },
-            }));
-          },
-          onUrlChange: (url) => {
-            cloneProjectModel.update(current => ({ ...current, form: { ...current.form, url } }));
-          },
-          onParentSelect: () => { folderPicker.begin("clone_parent"); },
-          onParentChange: (parentPath) => {
-            cloneProjectModel.update(current => ({ ...current, form: { ...current.form, parentPath } }));
-          },
-          onSearchQueryChange: (query) => {
-            cloneProjectModel.update(current => ({ ...current, form: { ...current.form, query } }));
-          },
-          onSearch: () => {
-            const query = cloneProjectModel.read().form.query.trim();
-            if (!query) return;
-            cloneProjectModel.update(current => ({ ...current,
-              modal: { ...current.modal, searching: true, error: "" },
-            }));
-            send({ kind: "github_repository_search", query });
-          },
-          onRepositorySelect: (url) => {
-            cloneProjectModel.update(current => ({
-              form: { ...current.form, url },
-              modal: { ...current.modal, selectedRepositoryUrl: url, error: "" },
-            }));
-          },
-          onClone: () => {
-            const { form, modal } = cloneProjectModel.read();
-            const url = (modal.mode === "search" ? modal.selectedRepositoryUrl : form.url).trim();
-            const parentPath = form.parentPath.trim();
-            if (!url || !parentPath) {
-              cloneProjectModel.update(current => ({ ...current,
-                modal: { ...current.modal, error: !url
-                  ? "Select or enter a repository URL."
-                  : "Choose a destination parent folder." },
-              }));
-              return;
-            }
-            cloneProjectModel.update(current => ({ ...current,
-              modal: { ...current.modal, cloning: true, progress: "Cloning repository...", error: "" },
-            }));
-            send({ kind: "clone_project_start", url, parent_path: parentPath });
-          },
-        });
-        renderedCloneSnapshot = modal;
-      }
-
-      function renderRecentProjects({ force = false } = {}) {
-        const appState = getAppState();
-        const nextKey = recentProjectsRenderKey(appState);
-        if (!force && renderedRecentProjectsKey === nextKey) {
-          return;
-        }
-        renderedRecentProjectsKey = nextKey;
-        recentProjectList.replaceChildren();
-        const recentProjects = appState?.recent_projects || [];
-        if (recentProjects.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "file-tree-empty workspace-empty-state";
-          empty.textContent = "No recent projects";
-          recentProjectList.appendChild(empty);
-        } else {
-          for (const project of recentProjects) {
-            const row = document.createElement("button");
-            row.type = "button";
-            row.className = "recent-project-row";
-            // Issue #2746 follow-up — meta truncates with ellipsis, so the
-            // full path lives in the native title tooltip on hover/focus.
-            row.title = `${project.kind} · ${project.path}`;
-            const titleEl = document.createElement("span");
-            titleEl.className = "recent-project-title";
-            titleEl.textContent = project.title;
-            const metaEl = document.createElement("span");
-            metaEl.className = "recent-project-meta";
-            metaEl.textContent = `${project.kind} · ${project.path}`;
-            row.append(titleEl, metaEl);
-            row.addEventListener("click", () => {
-              send({ kind: "reopen_recent_project", path: project.path });
-            });
-            recentProjectList.appendChild(row);
-          }
-        }
-      }
-
+      // Recent projects are read only while they show.
       function renderProjectPicker(activeTab = activeProjectTab()) {
-        const projectError = getProjectError();
-        const nextProjectPickerKey = projectPickerRenderKey(activeTab);
-        if (renderedProjectPickerKey === nextProjectPickerKey) {
-          return;
-        }
-        renderedProjectPickerKey = nextProjectPickerKey;
-        const shouldShow = !activeTab;
-        projectPicker.classList.toggle("visible", shouldShow);
-        projectPickerError.hidden = !projectError;
-        projectPickerError.textContent = projectError;
-        if (shouldShow) {
-          renderRecentProjects();
-        }
+        const shown = !activeTab, error = getProjectError() || "";
+        const recent = shown ? (getAppState()?.recent_projects || []).slice(0, 12).map(({ title, kind, path }) => ({ title, kind, path })) : null;
+        entryModel.update(current => {
+          const same = !recent || (recent.length === current.recent.length
+            && recent.every((project, index) => Object.keys(project).every(key => project[key] === current.recent[index][key])));
+          if (same && current.shown === shown && current.error === error) return current;
+          return { ...current, shown, error, recent: same ? current.recent : recent };
+        });
       }
 
       function renderProjectOnboarding(tab) {
-        const nextProjectOnboardingKey = projectOnboardingRenderKey(tab);
-        if (renderedProjectOnboardingKey === nextProjectOnboardingKey) {
-          return;
-        }
-        renderedProjectOnboardingKey = nextProjectOnboardingKey;
-        if (!tab || tab.kind === "git") {
-          projectOnboarding.classList.remove("visible");
-          return;
-        }
-        projectOnboarding.classList.add("visible");
-        projectOnboardingTitle.textContent =
-          tab.kind === "bare" ? "Bare repository selected" : "Project setup required";
-        projectOnboardingCopy.textContent =
-          tab.kind === "bare"
-            ? `No develop worktree was found for ${tab.project_root}. Open a worktree folder or another project.`
-            : `${tab.project_root} is not a Git workspace yet. Open another project or initialize this folder in your shell first.`;
+        const setup = tab && tab.kind !== "git" ? { kind: tab.kind || "", root: shownPath(tab.project_root) } : null;
+        entryModel.update(current => setup?.kind === current.setup?.kind && setup?.root === current.setup?.root ? current : { ...current, setup });
       }
 
       // Migration receivers and local actions commit data; this view reads
@@ -328,60 +92,21 @@ export function createProjectShellSurface({
         renderMigrationModalView({
           modalEl: migrationModal,
           dialogEl: migrationDialog,
-          state: { migrationModal: migrationModalState },
-          createNode,
-          onMigrate: () => {
+          state: { migrationModal: { ...migrationModalState, projectRoot: shownPath(migrationModalState.projectRoot) } },
+          // "restore" and "keep" are for a change that stopped half way (FR-065).
+          onMigrate: recover => {
             if (!migrationModalState.tabId) return;
             const tabId = migrationModalState.tabId;
             migrationModel.update(current => ({
-              ...current, stage: "running", phase: "validate", percent: 0,
+              ...current, stage: "running", phase: recover ? "rolled_back" : "validate", percent: 0,
             }));
-            send({ kind: "start_migration", tab_id: tabId });
+            send({ kind: "start_migration", tab_id: tabId, ...(recover && { recover }) });
           },
-          // SPEC-1934 US-7 / FR-032: only the error stage exposes a dismissal
-          // affordance ("Close"), and it must not flip migration_pending —
-          // the tab keeps its pending status so the next Open Project shows
-          // the Accept-only modal again.
-          onClose: () => {
-            migrationModel.update(current => ({
-              ...current, open: false, stage: "confirm", message: "", recovery: "",
-            }));
-          },
+          // SPEC-1934 FR-064: the folder stays as it is, and so does the
+          // question: nothing is sent, and this page is left behind.
+          onLeave: () => onLeaveProject(),
         });
         renderedMigrationSnapshot = migrationModalState;
-      }
-
-      // SPEC-3064 Phase 3 (E7): receive() bodies for the clone-project /
-      // GitHub repository search events. The case arms stay in app.js as
-      // thin delegates.
-      function applyCloneProjectReceiveEvent(event) {
-        cloneProjectModel.update(current => {
-          const { form, modal } = current;
-          switch (event.kind) {
-            case "clone_project_parent_selected":
-              return { form: { ...form, parentPath: event.path || "" },
-                modal: { ...modal, error: "" } };
-            case "github_repository_search_results":
-              if (event.query !== form.query.trim()) return current;
-              return { ...current, modal: { ...modal, repositories: event.repositories || [],
-                selectedRepositoryUrl: "", searching: false, error: "" } };
-            case "github_repository_search_error":
-              if (event.query !== form.query.trim()) return current;
-              return { ...current, modal: { ...modal, searching: false,
-                error: event.message || "Repository search failed." } };
-            case "clone_project_progress":
-              return { ...current, modal: { ...modal, cloning: true,
-                progress: event.message || "Cloning repository...", error: "" } };
-            case "clone_project_done":
-              return { ...current, modal: { ...modal, open: false, cloning: false,
-                searching: false, progress: "", error: "" } };
-            case "clone_project_error":
-              return { ...current, modal: { ...modal, cloning: false,
-                progress: "", error: event.message || "Clone failed." } };
-            default:
-              return current;
-          }
-        });
       }
 
       // SPEC-3064 Phase 3 (E7): receive() bodies for the migration events.
@@ -398,7 +123,7 @@ export function createProjectShellSurface({
               projectRoot: event.project_root || "",
               branch: event.branch || null,
               hasDirty: Boolean(event.has_dirty),
-              hasLocked: Boolean(event.has_locked),
+              lockedWorktrees: event.locked_worktrees || [],
               hasSubmodules: Boolean(event.has_submodules),
               phase: "confirm",
               percent: 0,
@@ -450,13 +175,15 @@ export function createProjectShellSurface({
       // Esc handler. Returns true when the open migration modal consumed
       // the event so the caller stops walking the remaining branches.
       function handleMigrationModalEscape(event) {
-        if (migrationModal && migrationModal.classList.contains("open")) {
-          // SPEC-1934 US-7 / FR-032: the confirmation modal is Accept-only.
+        if (migrationModel.read().open) {
+          // SPEC-1934 US-7 / FR-032: the confirmation modal is never skipped.
           // Esc no longer routes to skip — at the confirm stage it is
           // swallowed (so the user can't bypass migration), at the error
           // stage it dismisses the failure UI without flipping
           // migration_pending so the next Open Project re-presents Accept.
-          if (migrationModel.read().stage === "error") {
+          // Files that are not back yet are never dismissed that way (FR-065).
+          if (migrationModel.read().stage === "error"
+            && !["interrupted", "partial", "by_hand"].includes(migrationModel.read().recovery)) {
             migrationModel.update(current => ({
               ...current, open: false, stage: "confirm", message: "", recovery: "",
             }));
@@ -470,16 +197,12 @@ export function createProjectShellSurface({
       function projectShellModalOrDropdownOpen() {
         return (
           Boolean(isModalOpen?.()) ||
-          document.getElementById("close-project-modal")?.classList.contains("open") ||
-          openPathDialog.modal.classList.contains("open") ||
-          cloneProjectModal?.classList.contains("open") ||
-          migrationModal?.classList.contains("open")
+          migrationModel.read().open
         );
       }
 
-      // SPEC-2013 US-10 / FR-025: Cmd+O (mac) / Ctrl+O (Windows/Linux) opens the
-      // native folder dialog directly, recovering the one-press Open Folder the
-      // retired split button's primary half used to give.
+      // SPEC-2013 US-10 / FR-025: Cmd+O (mac) / Ctrl+O (Windows/Linux) goes to
+      // the screen that adds a project, as "Open a project" in the navigation does.
       function handleOpenFolderHotkey(event) {
         if (
           !shouldTriggerOpenFolderHotkey(event, {
@@ -489,24 +212,20 @@ export function createProjectShellSurface({
           return false;
         }
         event.preventDefault();
-        sendOpenProjectDialog();
+        onAddProject();
         return true;
       }
 
-      // Project picker and onboarding entry points share the existing dialogs.
-      //
       // SPEC-2013 Phase 8: the standalone Open Project split-button was retired.
-      // Open Folder / Clone now live inside the consolidated `Projects ▾`
-      // switcher (onOpenFolder / onCloneFromGithub above) and Open Folder is
-      // also reachable via the Cmd+O / Ctrl+O hotkey (handleOpenFolderHotkey).
+      // Projects are added on the Hub's own screen (HUB_OPEN_URL_PATH).
+      let entryIsland = null;
+      const unsubscribeEntry = entryModel.subscribe(state => Boolean(state.shown || state.setup),
+        covered => setCovered(document.getElementById("split-surfaces"), covered));
       function installProjectShellChrome() {
-        document.body.append(openPathDialog.modal);
-        for (const button of [pickerOpenProjectButton, onboardingOpenProjectButton]) {
-          button.parentElement.append(createOpenProjectPathForm(document, (path) => send({ kind: "reopen_recent_project", path })));
-        }
-        pickerOpenProjectButton.addEventListener("click", sendOpenProjectDialog);
-        pickerCloneProjectButton.addEventListener("click", openCloneProjectModal);
-        onboardingOpenProjectButton.addEventListener("click", sendOpenProjectDialog);
+        entryIsland = mountIsland("project-entry", document.getElementById("project-entry"), {
+          store: entryModel, onAdd: onAddProject,
+          onOpen: path => send({ kind: "reopen_recent_project", path }),
+        });
 
         window.addEventListener(
           "keydown",
@@ -515,7 +234,6 @@ export function createProjectShellSurface({
           },
           true,
         );
-
       }
 
       // Keep open/close, actions and stage transitions synchronous. During a
@@ -527,35 +245,13 @@ export function createProjectShellSurface({
       const unsubscribeMigrationFrame = migrationModel.subscribeFrame(state => state, state => {
         if (state !== renderedMigrationSnapshot) renderMigrationModal();
       });
-      // Only progress-only updates wait for a frame. Picker results and
-      // actions stay synchronous, while draft-only changes never rebuild inputs.
-      const unsubscribeClone = cloneProjectModel.subscribe(state => state, state => {
-        const previous = observedCloneState;
-        observedCloneState = state;
-        if (previous && (state.modal === previous.modal || (
-          state.form === previous.form && state.modal.open && previous.modal.open
-          && state.modal.cloning && previous.modal.cloning
-          && Object.keys(state.modal).every(key => key === "progress"
-            || Object.is(state.modal[key], previous.modal[key]))
-        ))) return;
-        renderProjectCloneModal();
-      });
-      const unsubscribeCloneFrame = cloneProjectModel.subscribeFrame(state => state.modal, modal => {
-        if (modal !== renderedCloneSnapshot) renderProjectCloneModal();
-      });
-
       return {
-        dispose() { unsubscribeMigration(); unsubscribeMigrationFrame(); unsubscribeClone(); unsubscribeCloneFrame(); folderPicker.dispose(); openPathDialog.dispose(); },
-        sendOpenProjectDialog,
-        closeCloneProjectModal,
-        resyncCloneProjectSearch,
-        renderRecentProjects,
+        dispose() { unsubscribeEntry(); unsubscribeMigration(); unsubscribeMigrationFrame(); folderPicker.dispose(); entryIsland?.unmount(); entryModel.dispose(); },
         renderProjectPicker,
         renderProjectOnboarding,
-        applyCloneProjectReceiveEvent,
         applyPickerReceiveEvent,
-        applyProjectOpenReceiveEvent,
-        clearPickerPending,
+        chooseFolder,
+        hubConnectionLost,
         applyMigrationReceiveEvent,
         handleMigrationModalEscape,
         installProjectShellChrome,

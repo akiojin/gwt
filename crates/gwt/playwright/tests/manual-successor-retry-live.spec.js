@@ -1,5 +1,6 @@
 // Issues #4964 / #5288: retry creates usable successor Work across host history.
 // Opt in after building this checkout's gwt/gwtd. No production HOME is used.
+const { seedFixturePm } = require('./_helpers/pm-state.cjs');
 const { test, expect } = require('@playwright/test');
 const { spawn, spawnSync } = require('node:child_process');
 const { access, copyFile, mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } = require('node:fs/promises');
@@ -139,7 +140,7 @@ async function startFixture(info) {
   const hash = rpc('issue.monitor.status').project_store.hash;
   const preferences = join(state, 'projects', hash, 'project-state');
   await mkdir(preferences, { recursive: true });
-  await writeFile(join(preferences, 'pm.json'), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(preferences);
   await writeFile(join(preferences, 'issue-monitor.json'), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
   await writeFile(join(state, 'session.json'), JSON.stringify({
     tabs: [{ id: 'fixture', title: 'fixture', project_root: project, kind: 'git' }], active_tab_id: 'fixture', recent_projects: [],

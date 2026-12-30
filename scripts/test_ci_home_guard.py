@@ -39,6 +39,25 @@ class HomeGuardTests(unittest.TestCase):
             self.assertIn('"added": ["leaked"]', output.getvalue())
             self.assertTrue((projects / "leaked").is_dir(), "diagnostics never clean up evidence")
 
+    def test_settings_a_test_wrote_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root / "home/.gwt/projects"
+            projects.mkdir(parents=True)
+            config = projects.parent / "config.toml"
+            state = root / "before.json"
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                write_snapshot(state, projects)
+                self.assertEqual(check_snapshot(state), 0)
+                config.write_text("a = 1")
+                self.assertEqual(check_snapshot(state), 1, "a file that appears")
+                write_snapshot(state, projects)
+                self.assertEqual(check_snapshot(state), 0)
+                config.write_text("a = 2")
+                self.assertEqual(check_snapshot(state), 1, "a file that changes")
+            self.assertIn('"changed": ["config.toml"]', output.getvalue())
+
     def test_absent_real_home_is_not_created_by_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

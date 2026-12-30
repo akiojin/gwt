@@ -1,0 +1,15 @@
+[package]
+name = "gwt-records"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Durable records of the resident process: an append-only log and snapshots, readable after a crash"
+publish = false
+
+[dependencies]
+crc32fast = "1.5"
+
+[dev-dependencies]
+tempfile.workspace = true

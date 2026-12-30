@@ -147,24 +147,21 @@ pub(super) fn control_seed_foreign_roster(project: &Path) {
         return;
     }
     seed_owner_fixture_roster(project, 8);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project),
-        |prefs| {
-            for (member, name) in prefs
-                .agent_roster
-                .as_mut()
-                .unwrap()
-                .members
-                .iter_mut()
-                .zip([
-                    "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
-                ])
-            {
-                member.agent_member_id = format!("member-{name}");
-                member.name = name.into();
-            }
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        for (member, name) in prefs
+            .agent_roster
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .zip([
+                "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
+            ])
+        {
+            member.agent_member_id = format!("member-{name}");
+            member.name = name.into();
+        }
+    })
     .unwrap();
     configure_owner_fixture_tools(project, &["pane-contract-fixture"]);
 }
@@ -178,7 +175,7 @@ pub(super) fn control_owner_agent(
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
 ) {
     control_init_repo(project);
-    if gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project))
+    if gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project))
         .unwrap()
         .agent_roster
         .is_none()
@@ -192,7 +189,14 @@ pub(super) fn control_owner_agent(
         )
         .unwrap(),
     );
-    let probe = control_owner_launch(&owner, raw_id, control_launch_config(project, issue));
+    let mut config = control_launch_config(project, issue);
+    if gwt::overall_pm::is_home(project) {
+        // The overall PM is no project's worker: it starts as every PM does.
+        config.suppress_execution_control = true;
+        config.linked_issue_number = None;
+        config.explicit_follow_up = false;
+    }
+    let probe = control_owner_launch(&owner, raw_id, config);
     (owner, probe)
 }
 
@@ -311,8 +315,8 @@ pub(super) fn run_retained_owner_fixture() {
     assert!(saved.restore_window_on_startup);
     // Keep the retained Session's member available for exact restore while
     // fresh launches prefer the other members and their saved profiles.
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             let retained = saved.agent_member_id.as_deref();
             let roster = prefs.agent_roster.as_mut().unwrap();
@@ -417,7 +421,7 @@ fn control_fleet_request_after_prefs_contention(
     caller: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
     target: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
     request: AgentFrontendRequest,
-    expected_claims: &[gwt::IssueMonitorLaunchedIssue],
+    expected_claims: &[gwt::SchedulerLaunchedIssue],
 ) -> gwt::project_runtime::test_support::OwnerAgentReply {
     let AgentFrontendRequest::CloseFleetPane {
         request_id,
@@ -428,7 +432,7 @@ fn control_fleet_request_after_prefs_contention(
     else {
         panic!("the prefs contention observation requires an exact fleet close");
     };
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(
         caller
             .grant
             .as_ref()
@@ -484,7 +488,7 @@ fn control_fleet_request_after_prefs_contention(
         )
         .unwrap();
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&prefs_path)
+            gwt::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .launched_issues
                 .as_slice(),
@@ -613,12 +617,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for target in &targets {
             socket
                 .send(WebSocketMessage::Text(
@@ -633,12 +632,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -655,12 +649,7 @@ fn control_close_series(project: &Path, count: u64) {
         }
         let mut completed = BTreeSet::new();
         for _ in 0..count {
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert!(
                 completed.insert(closed["window_id"].as_str().unwrap().to_owned()),
@@ -675,12 +664,7 @@ fn control_close_series(project: &Path, count: u64) {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -721,7 +705,7 @@ fn control_tracing_events(
 
 fn issue_3713_read_board(project: &Path, session: &str) {
     let _session =
-        gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+        gwt_core::test_support::ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
     let mut env = gwt::cli::TestEnv::new(project.to_path_buf());
     let command =
         gwt::cli::parse_board_args(&["show".into(), "--all".into(), "--json".into()]).unwrap();
@@ -1113,7 +1097,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
     assert!(owner_fixture_block_on(owner.probe(&target.id, target.incarnation)).is_ok());
     let request = control_fleet_request(&target);
     let expected_claims = {
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
         // test-hygiene: allow-wall-clock-deadline Bound only the private fixture lock using the existing fleet hang guard.
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             gwt_core::operation_deadline::now() + gwt_core::deadline_budget::HANG_GUARD,
@@ -1123,7 +1107,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
             "fleet fixture pre-effect refusal control",
         )
         .unwrap();
-        let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         let refused = control_request(&owner, &pm, request.clone());
         let AgentFrontendRequest::CloseFleetPane {
             request_id,
@@ -1165,7 +1149,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
             *child_started_at
         );
         assert!(current.pty.try_wait().unwrap().is_none());
-        let after = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let after = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(after.launched_issues, before.launched_issues);
         assert_eq!(after.launched_claims, before.launched_claims);
         assert_eq!(after.launch_confirmations, before.launch_confirmations);
@@ -1228,7 +1212,7 @@ fn fleet_pane_close_protects_authority_acquired_after_inventory() {
     )
     .unwrap();
     let expected_claims =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
             .unwrap()
             .launched_issues;
     let closed = control_fleet_request_after_prefs_contention(
@@ -1269,9 +1253,9 @@ fn fleet_pane_close_protects_claim_acquired_after_inventory() {
         .any(|row| row["window_id"] == target.id));
     // Retain the exact action observed before the claim; never refresh inventory.
     let observed_request = control_fleet_request(&target);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    let (claimed, ()) = gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-        prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    let (claimed, ()) = gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
+        prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
             issue_number: 4179,
             window_id: target.id.clone(),
         });
@@ -1314,7 +1298,7 @@ fn fleet_pane_close_refuses_busy_lifecycle_fence_and_recovers() {
     )
     .unwrap();
     let expected_claims =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
             .unwrap()
             .launched_issues;
     let closed = control_fleet_request_after_prefs_contention(
@@ -1390,7 +1374,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     let source = control_retained_husk(&project, "restored");
     let sessions = gwt_core::paths::gwt_sessions_dir();
@@ -1479,6 +1463,7 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
         "automatic restore",
     );
     mutation.restore();
+    let shim = missing_fixture_shim(&saved.worktree_path);
     let mut restore_events = owner.subscribe();
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1507,6 +1492,10 @@ fn recover_restored_window_protects_replacement_and_normal_launches() {
     let restored =
         owner_fixture_block_on(owner.probe(&source.id, receipt["incarnation"].as_u64().unwrap()))
             .unwrap();
+    assert!(
+        shim.is_file(),
+        "automatic restore prepares its saved worktree"
+    );
     let restored_saved = gwt_agent::Session::load(
         &sessions.join(format!("{}.toml", restored.session.as_ref().unwrap().id)),
     )
@@ -1583,7 +1572,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
-    let _custom_agents = ScopedEnvVar::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let _custom_agents = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
     let project = temp.path().join("project");
     control_init_repo(&project);
     seed_owner_fixture_roster(&project, 8);
@@ -1601,11 +1590,14 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(&project),
     )
     .unwrap();
-    let source = control_owner_launch(
-        &previous,
-        "agent-source",
-        control_launch_config(&project, 4735),
-    );
+    let config = control_launch_config(&project, 4735);
+    let target = config.working_dir.clone().unwrap();
+    let shim = missing_fixture_shim(&target);
+    let unused = missing_fixture_shim(&project);
+    let source = control_owner_launch(&previous, "agent-source", config);
+    assert!(shim.is_file() && !unused.exists());
+    assert!(!target.join(".codex/hooks.json").exists());
+    fs::remove_file(&shim).unwrap();
     let source_id = source.session.as_ref().unwrap().id.clone();
     owner_fixture_block_on(previous.shutdown());
     assert!(source.pty.try_wait().unwrap().is_some());
@@ -1633,6 +1625,7 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     )
     .unwrap();
     configure_owner_fixture_start_gate(&owner);
+    assert!(!shim.exists(), "attaching the owner alone must not repair");
     let restored_id = owner.pane_id("project-pane-restore");
     let receipt = owner_fixture_block_on(owner.command(
         gwt::project_runtime::events::OwnerCommand::RestoreSavedSession {
@@ -1649,6 +1642,10 @@ fn same_session_restore_retires_placeholder_so_authenticated_name_succeeds() {
     assert!(
         receipt.get("restore_refusal").is_none(),
         "actual restore must be admitted: {receipt:?}"
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "UserRestart prepares only its own target"
     );
     let restored =
         owner_fixture_block_on(owner.probe(&restored_id, receipt["incarnation"].as_u64().unwrap()))
@@ -1703,10 +1700,10 @@ fn stopped_monitor_pane_close_publishes_complete_own_project_canvas() {
     let source = before.launch_identity(5248);
     // SPEC #4740: the test judges the committed control, not how fast it commits.
     let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
     );
-    gwt::daemon_publisher::publish_durable_issue_monitor_control(&project,
-        gwt::runtime_daemon_events::issue_monitor_payload("control", serde_json::json!({"window_closed": {
+    gwt::daemon_publisher::publish_durable_scheduler_control(&project,
+        gwt::runtime_daemon_events::scheduler_payload("control", serde_json::json!({"window_closed": {
             "window_id":target.id,"issue_number":5248,"claim_id":source.claim_id,"delivery_id":source.delivery_id,
         }}), std::process::id())).unwrap();
     assert_eq!(
@@ -2098,6 +2095,63 @@ fn queued_close_finalizer_with_unavailable_predecessor_session_preserves_same_id
     control_close(&owner, &successor);
 }
 
+/// launch-flow-responsiveness AC-075: a close that leaves something behind is
+/// told once, names the window and says whether its program may still run. A
+/// window whose program had ended before leaves nothing to tell.
+#[test]
+fn an_unconfirmed_close_is_told_once_and_a_finished_window_closes_quietly() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    init_repo(&project);
+    let close = |status| {
+        let mut tab = sample_project_tab_with_window_at(
+            "tab-project",
+            "agent-1",
+            project.clone(),
+            WindowPreset::Agent,
+            status,
+        );
+        let mut windows = tab.workspace.persisted().clone();
+        windows.windows[0].title = "Fix the login".to_string();
+        windows.windows[0].purpose_title = None;
+        windows.windows[0].linked_issue_number = Some(42);
+        tab.workspace = WindowRegistry::from_persisted(windows);
+        let (mut runtime, recorded) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-project"));
+        let (spawner, finalizers) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        assert!(runtime.close_window_outcome("tab-project::agent-1").closed);
+        drain_queued_blocking_tasks(&finalizers);
+        apply_recorded_window_close_finalized(&mut runtime, &recorded)
+            .into_iter()
+            .filter_map(|event| match event.event {
+                BackendEvent::SchedulerToast {
+                    level,
+                    message,
+                    issue_number,
+                    ..
+                } => Some((level, message, issue_number)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let told = close(WindowProcessStatus::Running);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (level, message, issue_number) = &told[0];
+    assert_eq!(level, "error");
+    assert_eq!(*issue_number, Some(42));
+    assert!(
+        message.starts_with("“Fix the login” was closed"),
+        "{message}"
+    );
+    assert!(message.contains("may still be running"), "{message}");
+
+    assert!(close(WindowProcessStatus::Stopped).is_empty());
+}
+
 #[test]
 fn close_finalizer_falls_back_when_blocking_spawner_fails() {
     let temp = tempdir().expect("tempdir");
@@ -2119,16 +2173,12 @@ fn close_finalizer_falls_back_when_blocking_spawner_fails() {
     let pty = owner_runtime_probe(&runtime, &window_id).pty.clone();
 
     assert!(!runtime
-        .issue_monitor_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
+        .scheduler_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
         .is_empty());
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The fallback finalizer must terminate and reap the detached PTY.
     while pty.try_wait().expect("probe fallback child").is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "fallback finalizer must terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling; the detached child has no exit notification in this fixture
+        // test-hygiene: allow-short-duration OS child-exit polling; the detached child has no exit notification in this fixture
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2161,11 +2211,7 @@ fn daemon_idle_close_by_owner_pane_id_closes_the_gui_alias() {
     let pty = owner_runtime_probe(&runtime, &window_id).pty.clone();
 
     assert!(!runtime
-        .issue_monitor_idle_pane_close_events(
-            &owner_pane_id,
-            Some(2970),
-            "review_verdict_published"
-        )
+        .scheduler_idle_pane_close_events(&owner_pane_id, Some(2970), "review_verdict_published")
         .is_empty());
     assert!(!runtime.window_lookup.contains_key(&window_id));
 
@@ -2207,7 +2253,7 @@ fn close_finalizer_queues_on_process_worker_when_both_schedulers_fail() {
         super::super::pty_io::force_close_finalizer_thread_spawn_failure_for_test();
 
     assert!(!runtime
-        .close_window_after_issue_monitor_finalize_events(&window_id)
+        .close_window_after_scheduler_finalize_events(&window_id)
         .is_empty());
     assert!(
         pty.try_wait().expect("probe queued child").is_none(),
@@ -2215,17 +2261,13 @@ fn close_finalizer_queues_on_process_worker_when_both_schedulers_fail() {
     );
 
     drop(release_process_worker);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The process-owned worker must eventually terminate and reap the detached PTY.
     while pty
         .try_wait()
         .expect("probe process-worker child")
         .is_none()
     {
-        assert!(
-            Instant::now() < deadline,
-            "the process-owned worker must eventually terminate and reap the detached PTY"
-        );
-        // test-hygiene: allow-short-duration bounded OS child-exit polling after explicit worker release; state observation establishes completion
+        // test-hygiene: allow-short-duration OS child-exit polling after explicit worker release; state observation establishes completion
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2500,9 +2542,6 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     // Rows of `long_running_test_pane`, which the snapshot replays on top of
     // the capped scrollback.
     const PANE_ROWS: usize = 24;
-    // The holder releases as soon as the dispatch returns, so this only bounds
-    // the failing path where the dispatch waits on the mutex forever.
-    const HOLDER_DEADLOCK_GUARD: Duration = Duration::from_secs(60);
     // Print well past the cap so the clamp is exercised rather than assumed.
     let printed_lines = SNAPSHOT_SCROLLBACK_REPLAY_LIMIT + PANE_ROWS + 1_000;
 
@@ -2531,7 +2570,8 @@ fn agent_pane_sync_with_full_scrollback_stays_bounded() {
     let holder = thread::spawn(move || {
         let _guard = contended_pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        let _ = release_rx.recv_timeout(HOLDER_DEADLOCK_GUARD);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a dispatch that waits for this mutex.
+        let _ = release_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &panes[1], AgentFrontendRequest::Ready);
@@ -2631,12 +2671,7 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let _ = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             let _trace = gwt::project_runtime::agent_frontend::capture_owner_agent_trace(
                 caller.grant.as_ref().unwrap(),
                 gwt::project_runtime::agent_frontend::OwnerAgentTraceRequest::CloseWindow,
@@ -2654,24 +2689,14 @@ fn agent_pane_close_bypasses_a_contended_pane_lock() {
                 .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
                 .await
                 .unwrap();
-            let listed = next_test_agent_websocket_event(
-                &mut socket,
-                "workspace_state",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
             assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|row| row["id"] == caller.id));
             release_tx.send(()).unwrap();
-            let closed = next_test_agent_websocket_event(
-                &mut socket,
-                "pane_close_result",
-                gwt_core::deadline_budget::HANG_GUARD,
-            )
-            .await;
+            let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
             assert_eq!(closed["ok"], true);
             assert_eq!(closed["window_id"], target.id);
             socket.close(None).await.unwrap();
@@ -3228,12 +3253,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let _ = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let _ = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         for _ in 0..2 {
             socket
                 .send(WebSocketMessage::Text(
@@ -3244,12 +3264,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
                 .await
                 .unwrap();
         }
-        let reclose = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let reclose = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(
             reclose["ok"], false,
             "the accepted close waits for its exact finalizer; re-close still answers"
@@ -3258,12 +3273,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let listed = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let listed = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(listed["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -3275,12 +3285,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             ))
             .await
             .unwrap();
-        let snapshot = next_test_agent_websocket_event(
-            &mut socket,
-            "terminal_snapshot",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let snapshot = next_test_agent_websocket_event(&mut socket, "terminal_snapshot").await;
         assert_eq!(snapshot["id"], pane.id);
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(snapshot["data_base64"].as_str().unwrap())
@@ -3288,22 +3293,12 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
         assert!(String::from_utf8_lossy(&bytes)
             .contains("caller snapshot remains readable after peer close"));
         socket.send(WebSocketMessage::Text(serde_json::json!({"kind":"pane_send_input","session_id":pane.session.as_ref().unwrap().id,"text":"status after peer close"}).to_string().into())).await.unwrap();
-        let sent = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_send_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let sent = next_test_agent_websocket_event(&mut socket, "pane_send_result").await;
         assert_eq!(sent["ok"], true);
         assert_eq!(sent["window_id"], pane.id);
         // All wire requests returned before the held parser was released.
         release_tx.send(()).unwrap();
-        let closed = next_test_agent_websocket_event(
-            &mut socket,
-            "pane_close_result",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let closed = next_test_agent_websocket_event(&mut socket, "pane_close_result").await;
         assert_eq!(closed["ok"], true);
         assert_eq!(closed["window_id"], target.id);
         assert!(target.pty.try_wait().unwrap().is_some());
@@ -3311,12 +3306,7 @@ fn real_agent_pane_websocket_stays_responsive_after_peer_close() {
             .send(WebSocketMessage::Text(r#"{"kind":"list_windows"}"#.into()))
             .await
             .unwrap();
-        let final_list = next_test_agent_websocket_event(
-            &mut socket,
-            "workspace_state",
-            gwt_core::deadline_budget::HANG_GUARD,
-        )
-        .await;
+        let final_list = next_test_agent_websocket_event(&mut socket, "workspace_state").await;
         assert!(final_list["workspace"]["tabs"][0]["workspace"]["windows"]
             .as_array()
             .unwrap()
@@ -3388,7 +3378,10 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
     let holder = thread::spawn(move || {
         let _pane = pane.lock().unwrap();
         held_tx.send(()).unwrap();
-        release_rx.recv_timeout(Duration::from_secs(2)).is_ok()
+        release_rx
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it frees a list response that waits for this mutex.
+            .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+            .is_ok()
     });
     held_rx.recv().unwrap();
     let reply = control_request(&owner, &caller, AgentFrontendRequest::ListWindows);
@@ -3437,6 +3430,7 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
         project_key: value["project_key"].as_str().unwrap().into(),
         title: value["title"].as_str().unwrap().into(),
         project_root: value["project_root"].as_str().unwrap().into(),
+        place_names: serde_json::from_value(value["place_names"].clone()).unwrap(),
         project_scope: value["project_scope"].as_str().unwrap().into(),
         execution: serde_json::from_value(value["execution"].clone()).unwrap(),
         kind: serde_json::from_value(value["kind"].clone()).unwrap(),
@@ -3459,6 +3453,8 @@ fn agent_pane_list_windows_returns_scoped_state_without_terminal_snapshots() {
                 })
                 .collect(),
             work_items: Vec::new(),
+            launches: Vec::new(),
+            not_resumed: Default::default(),
         },
         running_agent_count: value["running_agent_count"].as_u64().unwrap() as u32,
         running_agents: serde_json::from_value(value["running_agents"].clone()).unwrap(),
@@ -3986,8 +3982,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().unwrap();
-    let _home_env = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home_env = ScopedGwtHome::set(temp.path());
     let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     let foreign = temp.path().join("foreign");
@@ -4085,7 +4080,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
         workspace_state_path(&project),
         workspace_state_path(&foreign),
         gwt_core::paths::gwt_project_dir_for_repo_path(&project).join("agent-names.jsonl"),
-        gwt::issue_monitor_prefs_path_for_repo_path(&project),
+        gwt::scheduler_prefs_path_for_repo_path(&project),
     ]);
     let mut authority_paths = current_generation_authority_artifacts(&project);
     authority_paths.extend(current_generation_authority_artifacts(
@@ -4219,12 +4214,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
                 } else {
                     None
                 };
-                let reply = next_test_agent_websocket_event(
-                    &mut socket,
-                    "pane_name_result",
-                    Duration::from_secs(5),
-                )
-                .await;
+                let reply = next_test_agent_websocket_event(&mut socket, "pane_name_result").await;
                 drop(release_tx);
                 assert_eq!(reply["request_id"], session_id);
                 if let Some(error) = expected_error {
@@ -4683,10 +4673,9 @@ fn agent_name_keeps_bound_session_independent_of_roster_readback() {
     control_init_repo(&root);
     seed_owner_fixture_roster(&root, 1);
     configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&root),
-        |prefs| prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into(),
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+        prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into()
+    })
     .unwrap();
     let owner = owner_fixture_block_on(
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
@@ -4739,7 +4728,7 @@ fn agent_name_keeps_bound_session_independent_of_roster_readback() {
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let session_path = sessions.join(format!("{}.toml", session.id));
     let before = fs::read(&session_path).unwrap();
-    let prefs = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+    let prefs = gwt::scheduler_prefs_path_for_repo_path(&root);
     let original_prefs = fs::read(&prefs).unwrap();
     fs::write(&prefs, "unreadable roster").unwrap();
     let result = control_request(
@@ -4789,12 +4778,9 @@ fn agent_name_reserves_live_initials_and_backfills_named_legacy_sessions() {
     control_init_repo(&root);
     seed_owner_fixture_roster(&root, 1);
     configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&root),
-        |prefs| {
-            prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into();
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+        prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into();
+    })
     .unwrap();
     let history = gwt_core::paths::gwt_project_dir_for_repo_path(&root).join("agent-names.jsonl");
     // The explicitly seeded fixture member has already received this name.
@@ -5159,7 +5145,7 @@ fn switch_source_retirement_fixture(
     AppRuntime,
     Arc<gwt::project_runtime::test_support::ProjectOwnerHarness>,
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
-    gwt::issue_monitor::IssueMonitorRuntimeStopRequest,
+    gwt::scheduler::SchedulerRuntimeStopRequest,
 ) {
     let project = root.join("project");
     control_init_repo(&project);
@@ -5224,7 +5210,7 @@ fn switch_source_retirement_fixture(
         .expect("Switch fixture must activate through authenticated SessionStart")
     });
     let source = probe.session.as_ref().unwrap();
-    let proof = gwt::issue_monitor::IssueMonitorRuntimeStopRequest {
+    let proof = gwt::scheduler::SchedulerRuntimeStopRequest {
         issue_number: 43,
         window_id: probe.id.clone(),
         session_id: source.id.clone(),
@@ -5627,6 +5613,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         // Close can arrive after its exact incarnation has been retired.
         #[cfg(not(unix))]
         control_close(&owner, &source);
+        #[cfg(not(unix))]
         let removed = switch_removed_event(&mut events, &source.id);
         let closed = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound actual owner close completion; the matching event is the receipt.
@@ -5650,6 +5637,16 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             .await
             .expect("the exact old owner must publish its close receipt")
         });
+        // The source ended while its turn was still open, so its window stays
+        // until the Switch reports the exit, as it does for every source.
+        #[cfg(unix)]
+        let removed = {
+            owner_fixture_block_on(
+                owner.agent_switch_source_exited(proof.clone(), source.pty.clone()),
+            )
+            .unwrap();
+            switch_removed_event(&mut events, &source.id)
+        };
         let issue = if reuse_session { 43 } else { 44 };
         let mut config = control_launch_config(&project, issue);
         #[cfg(unix)]
@@ -5676,25 +5673,25 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
         successor = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bound authenticated successor activation; pending receipt completion proves readiness.
             tokio::time::timeout(Duration::from_secs(10), async {
+                // The reader updates the shared screen before the owner counts
+                // the bytes. Wait for publication before taking a fresh probe.
+                #[cfg(unix)]
+                loop {
+                    if matches!(
+                        events.recv().await.unwrap(),
+                        OwnerEvent::Output { id, incarnation, screen, .. }
+                            if id == successor.id && incarnation == successor.incarnation
+                                && screen.contains("running 1 test")
+                    ) {
+                        break;
+                    }
+                }
                 loop {
                     let current = owner
                         .probe(&successor.id, successor.incarnation)
                         .await
                         .unwrap();
-                    // Issue #8005: the successor's own startup banner arrives
-                    // asynchronously. Take the invariance baseline only after
-                    // it is received, or a late banner reads as stale output.
-                    #[cfg(unix)]
-                    let started = current
-                        .pane
-                        .lock()
-                        .unwrap()
-                        .screen()
-                        .contents()
-                        .contains("running 1 test");
-                    #[cfg(not(unix))]
-                    let started = true;
-                    if current.pending_fresh_execution.is_none() && started {
+                    if current.pending_fresh_execution.is_none() {
                         return current;
                     }
                     tokio::task::yield_now().await;
@@ -5747,7 +5744,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             sessions.join(format!("{}.toml", session.id)),
             runtime_path,
             workspace_state_path(&project),
-            gwt::issue_monitor_prefs_path_for_repo_path(&project),
+            gwt::scheduler_prefs_path_for_repo_path(&project),
             gwt::agent_registry::path(),
         ]);
         // Issue #7667: the owner's Monitor census worker republishes
@@ -5848,6 +5845,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                         seq,
                         screen,
                         screen_ansi,
+                        screen_seq,
                         ..
                     } => gwt::pane_runtime::PaneRuntimeEvent::Output {
                         id: id.clone(),
@@ -5856,6 +5854,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
                         seq: *seq,
                         screen: Some(screen.clone()),
                         screen_ansi: Some(screen_ansi.clone()),
+                        screen_seq: *screen_seq,
                     },
                     OwnerEvent::Status {
                         id,

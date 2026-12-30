@@ -411,6 +411,11 @@ mod tests {
     }
 
     fn probe(source: &str, job: &mut WindowsJobObject) -> bool {
+        probe_as(source, job, false)
+    }
+
+    /// `claim_client` makes the member fixture forge itself as the origin.
+    fn probe_as(source: &str, job: &mut WindowsJobObject, claim_client: bool) -> bool {
         let mut command = resolved_command(ProcessPlanRequest::new(
             std::env::current_exe().expect("test binary"),
         ))
@@ -426,6 +431,9 @@ mod tests {
             .env("GWT_RECOVERY_ANCESTOR", std::process::id().to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        if claim_client {
+            command.env("GWT_RECOVERY_CLAIM_CLIENT", "1");
+        }
         WindowsJobObject::configure_suspended(&mut command);
         let mut child = OwnedChild(command.spawn().unwrap());
         job.assign_and_resume(child.0.id()).unwrap();
@@ -456,6 +464,7 @@ mod tests {
                 forged["pid"] = serde_json::json!(std::process::id());
                 forged["birth"] =
                     serde_json::json!(process_birth(unsafe { GetCurrentProcess() }).unwrap());
+                // test-hygiene: allow-process-env #4072 dedicated child process; the captured process-env locator is the subject
                 ScopedEnvVar::set(SOURCE_ENV, forged.to_string())
             });
             let ancestor = std::env::var("GWT_RECOVERY_ANCESTOR")
@@ -464,6 +473,7 @@ mod tests {
                 .unwrap();
             let member = is_recovered_descendant_of(std::process::id(), ancestor);
             {
+                // test-hygiene: allow-process-env #4072 dedicated child process; the captured process-env locator is the subject
                 let _unset = ScopedEnvVar::unset(SOURCE_ENV);
                 assert_eq!(
                     is_recovered_descendant_of(std::process::id(), ancestor),
@@ -472,6 +482,7 @@ mod tests {
                 );
             }
             {
+                // test-hygiene: allow-process-env #4072 dedicated child process; the captured process-env locator is the subject
                 let _replacement = ScopedEnvVar::set(SOURCE_ENV, "malformed replacement");
                 assert_eq!(
                     is_recovered_descendant_of(std::process::id(), ancestor),
@@ -513,13 +524,10 @@ mod tests {
         assert!(probe(&descriptor, &mut job));
         let mut foreign = WindowsJobObject::new().unwrap();
         assert!(!probe(&descriptor, &mut foreign));
-        {
-            let _claim = ScopedEnvVar::set("GWT_RECOVERY_CLAIM_CLIENT", "1");
-            assert!(
-                !probe(&descriptor, &mut job),
-                "native server PID must match the retained origin"
-            );
-        }
+        assert!(
+            !probe_as(&descriptor, &mut job, true),
+            "native server PID must match the retained origin"
+        );
         let mut forged: serde_json::Value = serde_json::from_str(&descriptor).unwrap();
         forged["birth"] = serde_json::json!(forged["birth"].as_u64().unwrap() + 1);
         assert!(!probe(&forged.to_string(), &mut job));

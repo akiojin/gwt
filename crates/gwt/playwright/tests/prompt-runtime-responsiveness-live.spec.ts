@@ -8,6 +8,7 @@
  * trigger which exercises the real hook/refresh routes. Missing or undersized
  * fixtures are setup errors, never skips.
  */
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import {
   execFile,
   spawn,
@@ -37,6 +38,7 @@ import {
   readLiveHubCatalog,
   sendLiveGwtEvent,
 } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const execFileAsync = promisify(execFile);
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
@@ -171,7 +173,7 @@ test.describe.serial("Issue #3777 prompt/runtime responsiveness (live backend)",
       const controlIssueRow = issueSurface.locator(
         `.knowledge-row[data-issue-number="${fixture.controlIssueNumber}"]`,
       );
-      const allIssueFilter = issueSurface.locator('[data-issue-filter="all"]');
+      const allIssueFilter = issueSurface.locator('[data-issue-list-filter="open"]');
       try {
         await expect(allIssueFilter).toBeVisible({ timeout: 20_000 });
         await allIssueFilter.click();
@@ -184,8 +186,7 @@ test.describe.serial("Issue #3777 prompt/runtime responsiveness (live backend)",
       } catch (error) {
         const snapshot = await issueSurface.evaluateAll((surfaces) =>
           surfaces.map((surface) => ({
-            heading: surface.querySelector(".knowledge-heading")?.textContent ?? "",
-            status: surface.querySelector(".knowledge-status")?.textContent ?? "",
+            notes: Array.from(surface.querySelectorAll(".task-note, .issue-list-empty")).map(note => note.textContent),
             issues: Array.from(surface.querySelectorAll(".knowledge-row")).map(
               (row) => (row as HTMLElement).dataset.issueNumber ?? "",
             ),
@@ -651,14 +652,7 @@ async function createRefreshProject(
   const projectStateRoot = join(storeRoot, "project-state");
   await rm(storeRoot, { recursive: true, force: true });
   await mkdir(projectStateRoot, { recursive: true });
-  await writeFile(
-    join(projectStateRoot, "pm.json"),
-    `${JSON.stringify({
-      registration: null,
-      settings: { auto_start: false, loop_interval_secs: 60 },
-    })}\n`,
-    "utf8",
-  );
+  seedFixturePm(projectStateRoot);
   return {
     root,
     storeRoot,
@@ -679,7 +673,7 @@ async function currentBranchName(projectRoot: string): Promise<string> {
 }
 
 async function selectTheme(page: Page, theme: "light" | "dark"): Promise<void> {
-  await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+  await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 }
 
@@ -862,7 +856,7 @@ async function measureIssueSelection(
     let lastDetailNumber = Number.NaN;
     while (performance.now() - startedAt < 5_000) {
       const selected = surface.querySelector(
-        ".knowledge-row.selected .knowledge-row-select[aria-current='true']",
+        ".knowledge-row-select[aria-current='true']",
       );
       const selectedNumber = selected
         ? Number((selected.closest(".knowledge-row") as HTMLElement | null)?.dataset.issueNumber)

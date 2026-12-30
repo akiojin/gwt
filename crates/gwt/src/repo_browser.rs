@@ -1,14 +1,12 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    thread,
 };
 
 use crate::{app_runtime::ProjectContext, AppEventProxy, OutboundEvent, UserEvent};
 use gwt::{
-    hydrate_branch_entries_with_active_sessions, list_branch_entries_with_active_sessions,
-    list_branch_inventory, BackendEvent, BranchEntriesPhase, BranchListEntry, BranchResumeInfo,
-    BranchScope,
+    hydrate_branch_entries_with_active_sessions, list_branch_inventory, BackendEvent,
+    BranchEntriesPhase, BranchListEntry, BranchResumeInfo, BranchScope,
 };
 
 pub(crate) fn spawn_branch_load_async(
@@ -19,7 +17,7 @@ pub(crate) fn spawn_branch_load_async(
     active_session_branches: HashSet<String>,
     sessions_dir: PathBuf,
 ) {
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-branch-list", move || {
         // Load resume candidates fresh from disk (off the main thread) rather
         // than from the GUI's in-memory session cache, so branch Resume
         // availability reflects session TOMLs updated out-of-process by the
@@ -56,22 +54,24 @@ pub(crate) fn spawn_remote_start_work_branches_async(
     active_session_branches: HashSet<String>,
     issue_link_cache_dir: PathBuf,
 ) {
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-origin-list", move || {
         if let Ok(git_root) = gwt_git::worktree::main_worktree_root(&project_root) {
             let _ = gwt_git::WorktreeManager::new(&git_root).fetch_origin();
         }
         let issue_by_branch =
             crate::app_runtime::load_issue_branch_links(&project_root, &issue_link_cache_dir);
-        let branches =
-            list_branch_entries_with_active_sessions(&project_root, &active_session_branches)
-                .map(|mut entries| {
-                    retain_unlinked_branches(&mut entries, &issue_by_branch);
-                    gwt::branch_list::eligible_remote_start_work_branch_names(
-                        &entries,
-                        &active_session_branches,
-                    )
-                })
-                .unwrap_or_default();
+        // Issue #8121: eligibility reads only each ref's name, scope and commit
+        // date. The hydrated listing also resolves a cleanup target for every
+        // local branch, several git processes each, which these rows never show.
+        let branches = list_branch_inventory(&project_root)
+            .map(|mut entries| {
+                retain_unlinked_branches(&mut entries, &issue_by_branch);
+                gwt::branch_list::eligible_remote_start_work_branch_names(
+                    &entries,
+                    &active_session_branches,
+                )
+            })
+            .unwrap_or_default();
         dispatch_async_events(
             &proxy,
             &context,

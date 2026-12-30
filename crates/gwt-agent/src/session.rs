@@ -11,6 +11,7 @@ use std::{
 
 use fs2::FileExt;
 use gwt_core::{
+    file_version::FileVersion,
     operation_deadline::{self, NamedFileLock},
     timestamp::UtcTimestamp,
 };
@@ -21,7 +22,7 @@ use crate::{
     launch::{normalize_launch_args, CodexSpeed, LaunchConfig, ManualLaunchRuntimeProof},
     types::{
         AgentId, AgentStatus, DockerLifecycleIntent, LaunchRoute, LaunchRuntimeTarget, SessionMode,
-        WindowsShellKind, WorkflowBypass,
+        WindowsShellKind,
     },
 };
 
@@ -29,6 +30,9 @@ use crate::{
 const IDLE_TIMEOUT_SECS: i64 = 60;
 const CODEX_PLACEHOLDER_SESSION_ID: &str = "agent-session";
 const SESSION_LEASE_WAIT: Duration = Duration::from_secs(2);
+/// Opens every refusal of a Session lease that another gwt operation holds.
+pub const SESSION_LEASE_HELD: &str =
+    "Session lease is held by another gwt operation; retry after it settles";
 const SESSION_LEASE_POLL: Duration = Duration::from_millis(25);
 
 std::thread_local! {
@@ -346,6 +350,56 @@ pub struct ExecutionAccount {
     /// `None` uses the tool's default credential home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_home: Option<String>,
+    /// Opaque fingerprint of the provider account signed in when the
+    /// conversation started. It holds no token. `None` means the owner was
+    /// not confirmed, so the conversation is never resumed automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_identity: Option<String>,
+}
+
+impl ExecutionAccount {
+    /// Stands for the variable of a credential home where the work runs on a
+    /// model server, which has none.
+    const MODEL_SERVER: &'static str = "GWT_MODEL_SERVER";
+
+    pub fn model_server(id: impl Into<String>) -> Self {
+        Self {
+            account_id: id.into(),
+            env_key: Self::MODEL_SERVER.into(),
+            credential_home: None,
+            owner_identity: None,
+        }
+    }
+
+    /// Whether this is a server the user gave the address of. What was said
+    /// there never goes on at a maker's service by itself.
+    pub fn is_model_server(&self) -> bool {
+        self.env_key == Self::MODEL_SERVER
+    }
+}
+
+/// Why a session runs on its account, as known when it was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountChoice {
+    /// The launch named the account: a person did, or the work stays where it
+    /// was before.
+    Asked,
+    /// Its conversation belongs to that account.
+    Conversation,
+    /// The account before it reached its limit.
+    AfterLimit,
+    /// No other account of the tool may be used.
+    Only,
+    /// It comes first in the order of the accounts.
+    First,
+    /// The accounts before it have less left than new work needs.
+    Room,
+    /// None has as much left as new work needs; it has the most.
+    MostLeft,
+    /// The account that gwt would have picked could not be used, for example
+    /// because it is signed out.
+    NextUsable,
 }
 
 /// Reason the account changed when starting a session again.
@@ -363,6 +417,24 @@ pub struct AccountSwitch {
     pub to: String,
     pub reason: AccountSwitchReason,
     pub at: UtcTimestamp,
+}
+
+/// Another model than the requested one ran in a session (Issue #9052).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSubstitution {
+    /// A model name, or the series of a level the tool did not list.
+    pub requested: String,
+    /// `None` while only the tool knows which model it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<String>,
+}
+
+fn saved_docker_lifecycle_intent<'de, D>(deserializer: D) -> Result<DockerLifecycleIntent, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    DockerLifecycleIntent::deserialize(deserializer)
+        .map(DockerLifecycleIntent::without_one_time_action)
 }
 
 /// Represents a single agent session.
@@ -388,6 +460,19 @@ pub struct Session {
     /// Project roster identity, preserved across provider conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_member_id: Option<String>,
+    /// Issue #9052: the proficiency level that chose `model`, with the
+    /// revision of the table that named it. Absent when something else did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_rank: Option<String>,
+    /// The gwt Session whose unfinished work this one took over because the
+    /// tool before it reached its usage limit (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_over_from: Option<String>,
+    /// Issue #9052: the last time another model stood in for the requested
+    /// one, by a downgrade gwt was allowed or by the tool itself. Kept after
+    /// the requested model returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_substitution: Option<ModelSubstitution>,
     pub agent_session_id: Option<String>,
     /// Forward-only history of agent-tool conversation sessions (the Session
     /// level of Workspace → Work → Session). Appended by
@@ -428,10 +513,19 @@ pub struct Session {
     pub execution_binding: Option<SessionExecutionBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_account: Option<ExecutionAccount>,
+    /// `None` for a session from before gwt kept it, or without an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_account_choice: Option<AccountChoice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_switches: Vec<AccountSwitch>,
-    #[serde(default)]
+    /// Never a one-time `Restart` / `Recreate`, also when an older record on
+    /// disk still names one.
+    #[serde(default, deserialize_with = "saved_docker_lifecycle_intent")]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
+    /// The place was chosen for this work alone: a launch that runs where the
+    /// project's last one ran does not look at it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_once: bool,
     #[serde(default)]
     pub linked_issue_number: Option<u64>,
     /// Independent review dispatch, distinct from a producing agent session.
@@ -448,12 +542,10 @@ pub struct Session {
     /// Predecessor gwt Session id, distinct from the provider conversation id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_source_session_id: Option<String>,
-    #[serde(default)]
-    pub workflow_bypass: Option<WorkflowBypass>,
-    /// When the bypass was armed. Consumers treat a bypass without a fresh
-    /// timestamp as expired so a forgotten disarm cannot outlive its release.
-    #[serde(default)]
-    pub workflow_bypass_armed_at: Option<UtcTimestamp>,
+    /// The Session this one carried on before it was opened again under its own
+    /// id: its source is itself from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_on_from: Option<String>,
     #[serde(default)]
     pub launch_command: String,
     #[serde(default)]
@@ -595,6 +687,11 @@ pub struct SessionRuntimeState {
     /// that no identified tool call remains in flight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tool_calls: Option<BTreeSet<String>>,
+    /// Whether the last finished turn left something of the agent's going: a
+    /// command in the background, or a time at which it goes on by itself.
+    /// `None` when its CLI does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_work_going: Option<bool>,
     /// When the most recent managed hook event finished successfully,
     /// protocol output included (Issue #3541). `hook.health` compares it with
     /// the newest hook failure to tell "recovered" from "unresolved".
@@ -610,7 +707,67 @@ pub struct SessionRuntimeState {
     pub pending_discussion: Option<PendingDiscussionResume>,
 }
 
+/// Whether gwt session `current` carries on what `earlier` was doing: both ran
+/// one conversation, or one was restored from the other or took its unfinished
+/// work over, directly or through sessions in between.
+pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> bool {
+    /// More restores in a row than a conversation has, against a loop.
+    const LONGEST_CHAIN: usize = 64;
+    let load = |id: &str| {
+        validate_session_id_path_component(id).ok()?;
+        Session::load(&sessions_dir.join(format!("{id}.toml"))).ok()
+    };
+    let Some(mut session) = load(current) else {
+        return false;
+    };
+    if load(earlier).is_some_and(|earlier| {
+        earlier.agent_id == session.agent_id
+            && earlier.exact_resume_session_id().is_some()
+            && earlier.exact_resume_session_id() == session.exact_resume_session_id()
+    }) {
+        return true;
+    }
+    for _ in 0..LONGEST_CHAIN {
+        let Some(source) = session.carries_on() else {
+            return false;
+        };
+        if source == earlier {
+            return true;
+        }
+        let Some(next) = load(&source) else {
+            return false;
+        };
+        session = next;
+    }
+    false
+}
+
 impl Session {
+    /// The Session whose work this one carries on.
+    pub fn carries_on(&self) -> Option<String> {
+        let restored_from = self.restore_source_session_id.as_ref();
+        restored_from
+            .filter(|source| **source != self.id)
+            .or(self.carried_on_from.as_ref())
+            .or(self.took_over_from.as_ref())
+            .cloned()
+    }
+
+    /// What the session asked for when it runs another model now, given the
+    /// model its transcript names (Issue #9052).
+    pub fn model_substituted_for(&self, observed: Option<&str>) -> Option<String> {
+        // A downgrade is known from the launch, whatever runs since.
+        if let Some(recorded) = self
+            .model_substitution
+            .as_ref()
+            .filter(|recorded| self.model.as_ref() != Some(&recorded.requested))
+        {
+            return Some(recorded.requested.clone());
+        }
+        let requested = self.model.as_deref()?;
+        gwt_core::usage::runs_another_model(requested, observed?).then(|| requested.to_string())
+    }
+
     /// Current persisted session schema version. SPEC-1921 Phase 53 / FR-066.
     /// Bump when adding a new migration in `migrate_legacy_launch_args` and
     /// ensure the new migration is idempotent relative to this value.
@@ -636,6 +793,9 @@ impl Session {
             agent_id,
             agent_name: None,
             agent_member_id: None,
+            model_rank: None,
+            took_over_from: None,
+            model_substitution: None,
             agent_session_id: None,
             session_history: Vec::new(),
             status: AgentStatus::Unknown,
@@ -653,15 +813,16 @@ impl Session {
             docker_runtime_binding: None,
             execution_binding: None,
             execution_account: None,
+            execution_account_choice: None,
             account_switches: Vec::new(),
             docker_lifecycle_intent: DockerLifecycleIntent::Connect,
             linked_issue_number: None,
+            place_once: false,
             review_dispatch: false,
             launch_route: LaunchRoute::Manual,
             launch_origin: SessionLaunchOrigin::Launch,
             restore_source_session_id: None,
-            workflow_bypass: None,
-            workflow_bypass_armed_at: None,
+            carried_on_from: None,
             launch_command: String::new(),
             launch_args: Vec::new(),
             codex_auth_root: None,
@@ -704,7 +865,8 @@ impl Session {
         session.codex_fast_mode = config.codex_fast_mode;
         session.runtime_target = config.runtime_target;
         session.docker_service = config.docker_service.clone();
-        session.docker_lifecycle_intent = config.docker_lifecycle_intent;
+        session.place_once = config.place_once;
+        session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
         session.linked_issue_number = config.linked_issue_number;
         session.review_dispatch = config
             .env_vars
@@ -797,10 +959,35 @@ impl Session {
         self.updated_at = UtcTimestamp::now();
     }
 
+    /// Whether the agent ended by itself, with exit code 0, before it finished
+    /// its turn. A Session cut off by the end of gwt keeps its restore flag.
+    pub fn ended_mid_turn(&self) -> bool {
+        self.status == AgentStatus::Interrupted
+            && !self.restore_window_on_startup
+            && self.last_exit_code == Some(0)
+    }
+
+    /// Whether the last sign of the agent is that somebody cut its turn off.
+    pub fn interrupted_in_its_terminal(&self) -> bool {
+        self.last_hook_event.as_deref() == Some("Interrupt")
+    }
+
+    /// Whether the end of the process left a turn unfinished: the last sign is
+    /// from inside a turn, and nobody closed the agent.
+    pub fn cut_off_at_work(&self) -> bool {
+        let in_turn = self.last_hook_event.as_deref().and_then(hook_event_status)
+            == Some(AgentStatus::Running);
+        self.restore_window_on_startup
+            && in_turn
+            && self.last_hook_event_at > self.last_completed_stop_at
+    }
+
     /// Apply hook status without reviving an explicitly stopped or closed Session.
     /// Explicit launch enables restore before the new child's hooks run.
     pub fn record_hook_status(&mut self, status: AgentStatus) {
-        if self.status == AgentStatus::Stopped && !self.restore_window_on_startup {
+        if self.ended_mid_turn()
+            || self.status == AgentStatus::Stopped && !self.restore_window_on_startup
+        {
             return;
         }
         self.update_status(status);
@@ -834,10 +1021,16 @@ impl Session {
     /// Persist with the existing Session update transaction before retrying.
     pub fn record_interruption(&mut self) {
         self.consecutive_interruptions = self.consecutive_interruptions.saturating_add(1).min(2);
-        if self.consecutive_interruptions == 2 {
+        if self.interrupted_repeatedly() {
             self.restore_window_on_startup = false;
         }
         self.update_status(AgentStatus::Interrupted);
+    }
+
+    /// The conversation was interrupted again right after its one automatic
+    /// resume. Only a person may resume it now.
+    pub fn interrupted_repeatedly(&self) -> bool {
+        self.consecutive_interruptions >= 2
     }
 
     /// Carry the retry budget into an exact automatic-resume successor before spawn.
@@ -1126,6 +1319,23 @@ impl Session {
     /// `load` must not silently rewrite `launch_args`. Callers that need
     /// legacy migration applied should use [`Session::load_and_migrate`].
     pub fn load(path: &Path) -> std::io::Result<Self> {
+        let stamp = FileVersion::read(path);
+        if let Some(session) = stamp
+            .as_ref()
+            .and_then(|stamp| loaded_sessions().get(path, stamp))
+        {
+            return Ok(session);
+        }
+        let session = Self::parse_file(path)?;
+        if let Some(stamp) = stamp.filter(FileVersion::is_settled) {
+            loaded_sessions().insert(path, stamp, session.clone());
+        }
+        Ok(session)
+    }
+
+    fn parse_file(path: &Path) -> std::io::Result<Self> {
+        #[cfg(test)]
+        SESSION_FILE_PARSES.with(|count| count.set(count.get() + 1));
         let content = std::fs::read_to_string(path)?;
         let mut session: Self = toml::from_str(&content).map_err(|error| {
             tracing::warn!(path = %path.display(), %error, "Cannot load session; leaving it unchanged");
@@ -1362,17 +1572,15 @@ fn acquire_session_lock(
     operation: &str,
     deadline: Option<Instant>,
 ) -> io::Result<NamedFileLock> {
-    NamedFileLock::acquire_until(&session_lock_path(dir, session_id), operation, deadline)
-        .map_err(|error| {
+    NamedFileLock::acquire_until(&session_lock_path(dir, session_id), operation, deadline).map_err(
+        |error| {
             if error.kind() == io::ErrorKind::WouldBlock {
-                io::Error::new(
-                    error.kind(),
-                    format!("Session lease is held by another gwt operation; retry after it settles: {error}"),
-                )
+                io::Error::new(error.kind(), format!("{SESSION_LEASE_HELD}: {error}"))
             } else {
                 error
             }
-        })
+        },
+    )
 }
 
 /// Ordered Session path locks held until this guard is dropped.
@@ -2151,6 +2359,7 @@ impl SessionRuntimeState {
             child_started_at: None,
             source_event: None,
             active_tool_calls: None,
+            left_work_going: None,
             last_completed_hook_event_at: None,
             last_completed_hook_outcome: None,
             current_hook_event: None,
@@ -3325,10 +3534,69 @@ pub fn persist_session_restore_window_on_startup(
 
 fn hook_event_status(event: &str) -> Option<AgentStatus> {
     match event {
-        "SessionStart" | "Stop" => Some(AgentStatus::Idle),
+        "SessionStart" | "Stop" | "Interrupt" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => Some(AgentStatus::Running),
         _ => None,
     }
+}
+
+/// Sessions as last parsed. The periodic readers of the live seats load the
+/// same few files several times every few seconds (Issue #8121). Every load
+/// compares the file's stamp again, so a write by any process is read.
+#[derive(Default)]
+struct LoadedSessions {
+    files: std::collections::HashMap<PathBuf, LoadedSession>,
+    /// Counts the uses, so that the files used last are known.
+    uses: u64,
+}
+
+struct LoadedSession {
+    stamp: FileVersion,
+    session: Session,
+    used: u64,
+}
+
+/// At the limit only the half that was used longest ago is forgotten. Forgetting
+/// all of them parsed every file on each round once a host had a few more.
+const LOADED_SESSIONS: usize = 2048;
+
+fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
+    static LOADED: std::sync::LazyLock<std::sync::Mutex<LoadedSessions>> =
+        std::sync::LazyLock::new(Default::default);
+    LOADED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl LoadedSessions {
+    fn get(&mut self, path: &Path, stamp: &FileVersion) -> Option<Session> {
+        self.uses += 1;
+        let known = self.files.get_mut(path)?;
+        known.used = self.uses;
+        (known.stamp == *stamp).then(|| known.session.clone())
+    }
+
+    fn insert(&mut self, path: &Path, stamp: FileVersion, session: Session) {
+        if self.files.len() >= LOADED_SESSIONS && !self.files.contains_key(path) {
+            let mut uses: Vec<_> = self.files.values().map(|known| known.used).collect();
+            let (_, middle, _) = uses.select_nth_unstable(LOADED_SESSIONS / 2);
+            let middle = *middle;
+            self.files.retain(|_, known| known.used >= middle);
+        }
+        self.uses += 1;
+        let used = self.uses;
+        let loaded = LoadedSession {
+            stamp,
+            session,
+            used,
+        };
+        self.files.insert(path.to_path_buf(), loaded);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SESSION_FILE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -3338,6 +3606,85 @@ mod tests {
     };
 
     use super::*;
+
+    /// Issue #8121: an unchanged Session file is parsed once, and every
+    /// change to it is read, whichever process wrote it.
+    #[test]
+    fn an_unchanged_session_file_is_parsed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        session.save(dir.path()).unwrap();
+        let path = dir.path().join(format!("{}.toml", session.id));
+        let age = |seconds: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let load = || {
+            SESSION_FILE_PARSES.with(|count| count.set(0));
+            let loaded = Session::load(&path).unwrap();
+            (loaded, SESSION_FILE_PARSES.with(std::cell::Cell::get))
+        };
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(load().1, 1);
+        assert_eq!(load().1, 1, "a file whose time may be written again");
+        age(60);
+        assert_eq!(load().1, 1);
+        let (kept, parses) = load();
+        assert_eq!(parses, 0);
+        assert_eq!(kept.branch, "main");
+
+        session.branch = "next".into();
+        session.save(dir.path()).unwrap();
+        let (changed, parses) = load();
+        assert_eq!((changed.branch.as_str(), parses), ("next", 1));
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(Session::load(&path).is_err());
+    }
+
+    /// With more files than were kept, each round parsed all of them.
+    #[test]
+    fn a_round_over_many_session_files_keeps_them_parsed() {
+        let mut loaded = LoadedSessions::default();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("any");
+        std::fs::write(&file, "one").unwrap();
+        let stamp = FileVersion::read(&file).unwrap();
+        let session = Session::new("/tmp/wt", "main", AgentId::Codex);
+        let path = |index: usize| PathBuf::from(format!("{index}.toml"));
+        for index in 0..LOADED_SESSIONS {
+            loaded.insert(&path(index), stamp.clone(), session.clone());
+        }
+        for _ in 0..2 {
+            for index in 0..LOADED_SESSIONS {
+                assert!(loaded.get(&path(index), &stamp).is_some(), "{index}");
+            }
+        }
+        std::fs::write(&file, "changed").unwrap();
+        let changed = FileVersion::read(&file).unwrap();
+        assert!(loaded.get(&path(0), &changed).is_none());
+        // One more forgets files that were not used lately, and no others.
+        assert!(loaded.get(&path(1), &stamp).is_some());
+        let one_more = path(LOADED_SESSIONS);
+        loaded.insert(&one_more, stamp.clone(), session.clone());
+        for index in [1, LOADED_SESSIONS - 1, LOADED_SESSIONS] {
+            assert!(loaded.get(&path(index), &stamp).is_some(), "{index}");
+        }
+        assert!(loaded.get(&path(2), &stamp).is_none());
+        for index in 0..3 * LOADED_SESSIONS {
+            loaded.insert(&path(index), stamp.clone(), session.clone());
+        }
+        assert!(loaded.files.len() <= LOADED_SESSIONS);
+    }
 
     #[test]
     fn new_session_has_uuid_id() {
@@ -3387,7 +3734,6 @@ mod tests {
             session.docker_lifecycle_intent,
             DockerLifecycleIntent::Connect
         );
-        assert!(session.workflow_bypass.is_none());
         assert!(!session.restore_window_on_startup);
         // SPEC-1921 FR-102: new sessions default to no backend override.
         assert!(session.backend_id.is_none());
@@ -4938,6 +5284,7 @@ display_name = "Codex"
             account_id: "codex-2".into(),
             env_key: "CODEX_HOME".into(),
             credential_home: Some("/tmp/accounts/codex/codex-2".into()),
+            owner_identity: None,
         };
         let switch = AccountSwitch {
             from: "codex-1".into(),
@@ -5070,7 +5417,6 @@ display_name = "Claude Code"
         session.runtime_target = LaunchRuntimeTarget::Docker;
         session.docker_service = Some("web".into());
         session.docker_lifecycle_intent = DockerLifecycleIntent::Restart;
-        session.workflow_bypass = Some(WorkflowBypass::Release);
         session.launch_command = "codex".into();
         session.launch_args = vec![
             "--no-alt-screen".into(),
@@ -5098,7 +5444,8 @@ display_name = "Claude Code"
         assert_eq!(loaded.docker_service, Some("web".into()));
         assert_eq!(
             loaded.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect,
+            "a one-time Restart in an older record is not repeated"
         );
         assert_eq!(loaded.launch_command, "codex");
         assert_eq!(
@@ -5110,7 +5457,6 @@ display_name = "Claude Code"
                 "--last".to_string()
             ]
         );
-        assert_eq!(loaded.workflow_bypass, Some(WorkflowBypass::Release));
         assert_eq!(loaded.display_name, "OpenCode");
     }
 
@@ -5219,6 +5565,11 @@ display_name = "Claude Code"
         legacy.insert("reasoning_level".into(), toml::Value::String("high".into()));
         legacy.insert("skip_permissions".into(), toml::Value::Boolean(true));
         legacy.insert("codex_fast_mode".into(), toml::Value::Boolean(false));
+        // Written by versions that had a release exception.
+        legacy.insert(
+            "workflow_bypass".into(),
+            toml::Value::String("Release".into()),
+        );
         legacy.insert(
             "created_at".into(),
             toml::Value::try_from(session.created_at).unwrap(),
@@ -5247,7 +5598,6 @@ display_name = "Claude Code"
         );
         assert!(loaded.launch_command.is_empty());
         assert!(loaded.launch_args.is_empty());
-        assert!(loaded.workflow_bypass.is_none());
     }
 
     #[test]
@@ -5497,6 +5847,7 @@ display_name = "Claude Code"
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
                 "--model=gpt-5.4".to_string(),
                 "resume".to_string(),
                 "sess-legacy".to_string(),
@@ -5755,6 +6106,7 @@ display_name = "Claude Code"
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
                 "--model=gpt-5.4".to_string(),
                 "resume".to_string(),
                 "sess-legacy".to_string(),
@@ -7074,7 +7426,7 @@ display_name = "Claude Code"
         assert_eq!(session.docker_service.as_deref(), Some("app"));
         assert_eq!(
             session.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect
         );
         assert_eq!(session.linked_issue_number, Some(1921));
         assert_eq!(session.session_mode, crate::SessionMode::Continue);

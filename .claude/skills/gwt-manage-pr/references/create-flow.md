@@ -4,7 +4,7 @@
 
 - Repo root: `git rev-parse --show-toplevel`
 - Current branch (head): `git rev-parse --abbrev-ref HEAD`
-- Base branch defaults to `develop` unless user specifies.
+- Base branch: `develop` when `origin` has it, otherwise the remote default branch (`origin/HEAD`), unless the user specifies.
 
 ## Step 2: Check local working tree state (preflight)
 
@@ -59,7 +59,7 @@
 ### Decision rules
 
 1. **Do not create or switch branches.** Always use the current branch as head.
-2. **`main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
+2. **In a repository with `develop`, `main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
 3. **No PR exists** --> create a new PR.
 4. **Open unmerged PR exists and merge state is clean** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
 5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY` / `BEHIND`** --> switch to fix mode before push-only.
@@ -69,7 +69,8 @@
 ## Step 6: Decide PR readiness before pushing
 
 - Apply the Ready PR Gate before any code-changing push or PR write.
-- Draft PRs are prohibited. If the change is not a releaseable slice, has
+- Create a Ready PR. The repository decides whether auto-merge is enabled;
+  do not enable it yourself. If the change is not a releaseable slice, has
   known blockers or Remaining acceptance, or lacks pre-PR PASS evidence,
   repair the failure before creating a PR. Report NO ACTION if no safe
   in-scope repair can proceed.
@@ -101,11 +102,12 @@
 | Summary | **YES** | 1-3 bullet points. Include both the what and the why. |
 | Changes | **YES** | Enumerate changes by file or module. |
 | Testing | **YES** | List commands or exact manual test steps. |
-| PR Readiness | **YES** | State Ready for review or Draft. Include releaseable slice, Known blockers, and Remaining acceptance. |
+| PR Readiness | **YES** | State Ready for review. Include releaseable slice, Known blockers, and Remaining acceptance. |
 | Closing Issues | **YES** | `Closes #N` or `None`. |
 | Related Issues / Links | **YES** | Reference-only. `#N` or URL or `None`. |
 | Checklist | **YES** | Review every item; mark checked or N/A with reason. |
 | Context | Conditional | Required when 3+ files changed or non-trivial rationale. |
+| Decided without asking | Conditional | Required for an autonomous launch. One line for each choice made without asking, or `None`. |
 | Risk / Impact | Conditional | Required when breaking, performance-sensitive, or rollback needed. |
 | Screenshots | Conditional | Required only for UI changes. |
 | Deployment | Optional | Include only when deployment steps exist. |
@@ -144,6 +146,8 @@
 ```bash
 head=$(git rev-parse --abbrev-ref HEAD)
 base=develop
+git show-ref --verify --quiet refs/remotes/origin/develop ||
+  base=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||')
 PR_BODY_TEMPLATE="${GWT_MANAGE_PR_TEMPLATE:-}"
 
 if [ -z "$PR_BODY_TEMPLATE" ]; then
@@ -228,15 +232,9 @@ case "$action" in
   create)
     git push -u origin "$head"
     body_json="$(jq -Rs . < /tmp/pr-body.md)"
-    if grep -q 'State: Draft' /tmp/pr-body.md; then
-      "$GWT_BIN" <<JSON
-{"schema_version":1,"operation":"pr.create","params":{"base":"$base","head":"$head","title":"...","body":$body_json,"draft":true}}
-JSON
-    else
-      "$GWT_BIN" <<JSON
+    "$GWT_BIN" <<JSON
 {"schema_version":1,"operation":"pr.create","params":{"base":"$base","head":"$head","title":"...","body":$body_json,"draft":false}}
 JSON
-    fi
     ;;
   fix)
     printf '%s\n' "$pr_summary"

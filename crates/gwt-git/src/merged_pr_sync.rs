@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use crate::pr_status::{
-    run_cached_list_command_with_observed_at, run_gh_command, GhCliOutput, MergedPrDeliveries,
-    MergedPrDelivery, MergedPrRow,
+    run_cached_list_command_with_observed_at, GhCliOutput, MergedPrDeliveries, MergedPrDelivery,
+    MergedPrRow,
 };
 
 /// Rows per REST page (GitHub's maximum).
@@ -54,6 +54,9 @@ pub struct MergedPrRecord {
     pub head_ref: String,
     pub base_ref: Option<String>,
     pub merge_sha: Option<String>,
+    /// Absent on rows saved before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
     pub merged_at: Option<String>,
     pub updated_at: String,
 }
@@ -184,13 +187,23 @@ pub fn store_path_for_repo_path(repo_path: &Path) -> PathBuf {
     gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join(STORE_FILE)
 }
 
+/// Read the latest bounded witness without triggering a GitHub request.
+/// Missing, legacy, or damaged data has no usable completeness witness.
+pub fn read_merged_pr_observation(repo_path: &Path) -> Option<MergedPrObservation> {
+    let store = load_store(&store_path_for_repo_path(repo_path));
+    (store.schema_version == STORE_SCHEMA_VERSION)
+        .then_some(store.observation)
+        .flatten()
+}
+
 /// Sync merged PRs for `repo_path` through the budget-gated `gh` spawn and
 /// return the accumulated deliveries. A failed request returns `Err` without
 /// touching the store, so a transient failure never looks like "nothing
 /// merged".
 pub fn sync_merged_pr_deliveries(repo_path: &Path) -> Result<MergedPrDeliveries> {
     let store_path = store_path_for_repo_path(repo_path);
-    sync_with(&store_path, repo_path, run_gh_command).map(|outcome| outcome.deliveries)
+    sync_with(&store_path, repo_path, crate::pr_status::run_list_command)
+        .map(|outcome| outcome.deliveries)
 }
 
 /// Short-lived inventory cache for non-destructive Monitor reconciliation.
@@ -202,6 +215,15 @@ pub fn sync_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<MergedP
         run_cached_list_command_with_observed_at,
     )
     .map(|outcome| outcome.deliveries)
+}
+
+/// The same, with no use of a kept answer.
+pub(crate) fn resync_merged_pr_deliveries_for_monitor(
+    repo_path: &Path,
+) -> Result<MergedPrDeliveries> {
+    let store_path = store_path_for_repo_path(repo_path);
+    let run = crate::pr_status::reread_list_command_with_observed_at;
+    sync_with_observed_at(&store_path, repo_path, run).map(|outcome| outcome.deliveries)
 }
 
 /// Injectable core of [`sync_merged_pr_deliveries`].
@@ -305,7 +327,7 @@ where
     // means the next sync re-reads the same pages.
     let _ = save_store(store_path, &store);
     Ok(MergedPrSyncOutcome {
-        deliveries: deliveries_from_store(&store),
+        deliveries: deliveries_from_store(&store, &crate::integration_base_branch(repo_path)),
         requests,
         complete,
     })
@@ -317,16 +339,18 @@ fn closed_pulls_endpoint(page: usize) -> String {
     )
 }
 
-fn deliveries_from_store(store: &MergedPrStore) -> MergedPrDeliveries {
-    MergedPrDeliveries::from_rows(store.merged.values().map(|record| MergedPrRow {
+fn deliveries_from_store(store: &MergedPrStore, integration_base: &str) -> MergedPrDeliveries {
+    let rows = store.merged.values().map(|record| MergedPrRow {
         head_ref: record.head_ref.clone(),
         delivery: Some(MergedPrDelivery {
             number: record.number,
             merge_sha: record.merge_sha.clone(),
+            head_sha: record.head_sha.clone(),
             base_ref: record.base_ref.clone(),
             merged_at: record.merged_at.clone(),
         }),
-    }))
+    });
+    MergedPrDeliveries::from_rows(rows, integration_base)
 }
 
 fn load_store(path: &Path) -> MergedPrStore {
@@ -354,6 +378,7 @@ struct ClosedPullRow {
     head_ref: String,
     base_ref: Option<String>,
     merge_sha: Option<String>,
+    head_sha: Option<String>,
     merged_at: Option<String>,
     updated_at: String,
 }
@@ -367,6 +392,7 @@ impl ClosedPullRow {
             head_ref: self.head_ref,
             base_ref: self.base_ref,
             merge_sha: self.merge_sha,
+            head_sha: self.head_sha,
             merged_at: Some(merged_at),
             updated_at: self.updated_at,
         })
@@ -394,6 +420,7 @@ fn parse_closed_pull_rows(arr: &[serde_json::Value]) -> Vec<ClosedPullRow> {
                 head_ref: text(value, &["head", "ref"])?,
                 base_ref: text(value, &["base", "ref"]),
                 merge_sha: text(value, &["merge_commit_sha"]),
+                head_sha: text(value, &["head", "sha"]),
                 merged_at: text(value, &["merged_at"]),
                 updated_at: text(value, &["updated_at"])?,
             })
@@ -434,6 +461,7 @@ fn observation_from_page(
                     head_ref: row.head_ref.clone(),
                     base_ref: row.base_ref.clone(),
                     merge_sha: row.merge_sha.clone(),
+                    head_sha: row.head_sha.clone(),
                     merged_at: row.merged_at.clone(),
                     updated_at: row.updated_at.clone(),
                 });
@@ -473,7 +501,7 @@ mod tests {
         serde_json::json!({
             "number": number,
             "state": "closed",
-            "head": {"ref": format!("work/issue-{number}")},
+            "head": {"ref": format!("work/issue-{number}"), "sha": format!("head{number}")},
             "base": {"ref": base},
             "merged_at": stamp(number as i64),
             "merge_commit_sha": format!("sha{number}"),
@@ -676,6 +704,60 @@ mod tests {
     }
 
     #[test]
+    fn default_branch_merge_is_the_delivery_without_develop() {
+        // workspace-initialization FR-060 (AC-045).
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        std::fs::create_dir(&repo).unwrap();
+        git(&["init", "-q", "-b", "trunk"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "seed",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ]);
+        let store = store_in(&temp);
+        let sync = || {
+            let mut github =
+                FakeGitHub::with_rows(vec![merged_row(2, "trunk"), merged_row(1, "develop")]);
+            sync_with(&store, &repo, |_, args| github.serve(args))
+                .unwrap()
+                .deliveries
+                .deliveries
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sync(), ["work/issue-2"]);
+
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        assert_eq!(
+            sync(),
+            ["work/issue-1"],
+            "develop stays the only delivery base"
+        );
+    }
+
+    #[test]
     fn successful_sync_freezes_only_the_first_raw_page() {
         let temp = tempfile::tempdir().unwrap();
         let store = store_in(&temp);
@@ -693,6 +775,26 @@ mod tests {
         assert_eq!(merged.len(), SYNC_PAGE_SIZE);
         assert_eq!(merged[0]["number"], 150);
         assert_eq!(merged[SYNC_PAGE_SIZE - 1]["number"], 51);
+    }
+
+    #[test]
+    fn observation_reader_preserves_missing_and_invalid_witnesses() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
+        let store = store_path_for_repo_path(&repo);
+        let mut github = FakeGitHub::merged(1..=2);
+        github.sync(&store).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo).unwrap().merged.len(), 2);
+        let mut future: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        future["schema_version"] = serde_json::json!(999);
+        std::fs::write(&store, serde_json::to_vec(&future).unwrap()).unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
+        std::fs::write(&store, b"not json").unwrap();
+        assert_eq!(read_merged_pr_observation(&repo), None);
     }
 
     #[test]
@@ -814,6 +916,7 @@ mod tests {
             head_ref: "work/shared".into(),
             base_ref: Some("develop".into()),
             merge_sha: None,
+            head_sha: None,
             merged_at: Some(start.to_rfc3339()),
             updated_at: start.to_rfc3339(),
         };
@@ -851,7 +954,7 @@ mod tests {
             .expect("a corrupt optional observation must preserve accumulated deliveries");
         assert!(recovered.observation.is_none());
         assert_eq!(recovered.merged.len(), 1);
-        assert!(deliveries_from_store(&recovered)
+        assert!(deliveries_from_store(&recovered, "develop")
             .deliveries
             .contains_key("work/shared"));
     }

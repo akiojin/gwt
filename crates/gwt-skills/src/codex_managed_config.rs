@@ -13,6 +13,7 @@ use std::{
 };
 
 use crate::{
+    codex_config_edit::render_codex_config,
     codex_hook_trust::{ensure_child_table, read_codex_config, with_codex_config_lock},
     settings_local::write_text_atomically,
 };
@@ -131,8 +132,7 @@ pub fn ensure_codex_context_management_experimental_mode(
 }
 
 fn write_codex_config(config_path: &Path, root: &toml::Value) -> io::Result<()> {
-    let rendered = toml::to_string_pretty(root)
-        .map_err(|err| io::Error::other(format!("Codex config TOML serialize failed: {err}")))?;
+    let rendered = render_codex_config(config_path, root)?;
     write_text_atomically(config_path, &rendered)
 }
 

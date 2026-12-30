@@ -519,14 +519,14 @@ pub(super) fn collect(project_root: &Path) -> FleetReport {
             }
         }
     }
-    let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project_root);
-    let prefs = crate::issue_monitor::load_issue_monitor_prefs(&prefs_path);
+    let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project_root);
+    let prefs = crate::scheduler::load_scheduler_prefs(&prefs_path);
     let mut monitor = prefs
         .as_ref()
         .ok()
         .and_then(|prefs| serde_json::to_value(prefs).ok())
         .unwrap_or_else(|| json!({}));
-    let published_inbox = crate::daemon_publisher::read_issue_monitor_status(&project_root)
+    let published_inbox = crate::daemon_publisher::read_scheduler_status(&project_root)
         .map_err(|error| error.to_string())
         .and_then(|status| status.ok_or_else(|| "no live Monitor daemon".to_string()))
         .and_then(|status| {
@@ -558,17 +558,17 @@ pub(super) fn collect(project_root: &Path) -> FleetReport {
                 let cache_root =
                     crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&project_root);
                 let candidates =
-                    crate::issue_monitor_worker::load_cached_issue_monitor_candidates(&cache_root)?;
-                let mut state = crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(),
+                    crate::scheduler_worker::load_cached_scheduler_candidates(&cache_root)?;
+                let mut state = crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
                     prefs.clone(),
                 );
-                crate::issue_monitor_worker::bind_issue_monitor_source_repository(
+                crate::scheduler_worker::bind_scheduler_source_repository(
                     &mut state,
                     &project_root,
                 );
                 let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-                crate::scan_issue_monitor_candidates(&mut state, &candidates, &now);
+                crate::scan_scheduler_candidates(&mut state, &candidates, &now);
                 serde_json::to_value(state.agent_status_at(&now).inbox)
                     .map_err(|error| error.to_string())
             })();
@@ -744,21 +744,18 @@ fn process_descends_from(system: &sysinfo::System, pid: u32, root: u32) -> bool 
 }
 
 fn integration_tip(project_root: &Path) -> Option<(String, String)> {
-    for base_ref in ["origin/develop", "origin/main", "origin/HEAD"] {
-        let output = gwt_core::process::hidden_command("git")
-            .arg("-C")
-            .arg(project_root)
-            .args(["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])
-            .output()
-            .ok()?;
-        if output.status.success() {
-            let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
-            if !sha.is_empty() {
-                return Some((base_ref.to_string(), sha));
-            }
-        }
-    }
-    None
+    let base_ref = format!(
+        "origin/{}",
+        gwt_git::known_integration_base_branch(project_root)?
+    );
+    let output = gwt_core::process::hidden_command("git")
+        .arg("-C")
+        .arg(project_root)
+        .args(["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")])
+        .output()
+        .ok()?;
+    let sha = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    (output.status.success() && !sha.is_empty()).then_some((base_ref, sha))
 }
 
 fn merge_in_base(project_root: &Path, merge: &str, base: &str) -> Option<bool> {
@@ -1121,18 +1118,18 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         super::super::trusted_store::init_git_repo_with_origin(project.path());
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.launch_bindings.insert("unobserved-pane".into(), 42);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let runtime_path = gwt_core::paths::gwt_sessions_dir().join("runtime/123/session.json");
         std::fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
         std::fs::write(&runtime_path, "{}").unwrap();
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             runtime_path,
         );
-        let _token = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
             "fleet-stalled-capability",
         );
@@ -1162,7 +1159,7 @@ mod tests {
                 drop(socket);
             });
         });
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_PANE_WS_URL_ENV,
             format!("ws://{address}/internal/pane-ws"),
         );

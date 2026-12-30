@@ -181,17 +181,31 @@ impl LaunchWizardState {
             builder = builder.linked_issue_number(n);
         }
 
-        let long_initial_prompt = self.initial_prompt.chars().count() > 4_096;
-        let initial_prompt = if long_initial_prompt {
-            self.initial_prompt.as_str()
+        let agent = agent_id_from_key(self.effective_agent_id());
+        // The note must not keep a tool from starting that takes no words.
+        let entered = if self.start_note.is_empty() || !agent.accepts_initial_prompt() {
+            std::borrow::Cow::from(&self.initial_prompt)
         } else {
-            self.initial_prompt.trim()
+            format!("{}{}", self.initial_prompt.trim(), self.start_note).into()
         };
+        let long_initial_prompt = entered.chars().count() > 4_096;
+        let initial_prompt = if long_initial_prompt {
+            entered.as_ref()
+        } else {
+            entered.trim()
+        };
+        if !initial_prompt.is_empty() && !agent.accepts_initial_prompt() {
+            return Err(format!(
+                "{agent} cannot start with a task already entered. Clear the task, launch, and type it in the session."
+            ));
+        }
         if !initial_prompt.is_empty() {
             builder = builder.extra_arg(initial_prompt.to_string());
         }
 
         let mut config = builder.build();
+        config.place_once = self.one_go.is_some();
+        config.execution_account_id = self.chosen_account().map(|account| account.id.clone());
         if long_initial_prompt {
             config.pending_initial_prompt = config.args.pop();
         } else if !initial_prompt.is_empty() {
@@ -254,10 +268,10 @@ impl LaunchWizardState {
     /// candidate pool, and it must preview the exact profile the save writes —
     /// so it reads it through the same builder the save uses. `None` when the
     /// current selection is not a launchable agent target.
-    pub fn preview_launch_profile(&self) -> Option<crate::IssueMonitorLaunchProfile> {
+    pub fn preview_launch_profile(&self) -> Option<crate::SchedulerLaunchProfile> {
         match self.build_launch_request().ok()? {
             LaunchWizardLaunchRequest::Agent(config) => {
-                Some(crate::IssueMonitorLaunchProfile::from(config.as_ref()))
+                Some(crate::SchedulerLaunchProfile::from(config.as_ref()))
             }
             LaunchWizardLaunchRequest::Shell(_) => None,
         }
@@ -758,15 +772,14 @@ mod tests {
         }
 
         request.force_skip_permissions_for_autonomous(true);
-        request
-            .record_permission_launch_source(gwt_agent::PermissionLaunchSource::SilentIssueMonitor);
+        request.record_permission_launch_source(gwt_agent::PermissionLaunchSource::SilentScheduler);
 
         match request {
             LaunchWizardLaunchRequest::Agent(config) => {
                 let decision = &config.permission_decision;
                 assert_eq!(
                     decision.source,
-                    gwt_agent::PermissionLaunchSource::SilentIssueMonitor
+                    gwt_agent::PermissionLaunchSource::SilentScheduler
                 );
                 assert!(decision.skip_forced);
                 // The argv was materialized before the monitor forced the
@@ -855,6 +868,8 @@ mod tests {
             sample_agent_options(),
             Vec::new(),
         );
+        // Only a saved profile still offers Fast mode (Issue #9052).
+        state.use_profile_launch_preferences();
         // SPEC-2014 FR-126: Settings フォーム項目は ConfigureAndStart の Settings
         // ステップ（未解決）で表示される。
         state.mark_runtime_context_unresolved();
@@ -883,6 +898,79 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "--settings" && pair[1].ends_with("claude-settings-fast.json")));
+    }
+
+    /// tools-and-accounts FR-035 and AC-038.
+    #[test]
+    fn an_account_gwt_never_picks_is_used_only_when_it_is_chosen() {
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+        );
+        let choose = |state: &mut LaunchWizardState, id: &str| {
+            state.apply(LaunchWizardAction::SetAccount {
+                account_id: id.to_string(),
+            });
+        };
+        let agent = |state: &mut LaunchWizardState, id: &str| {
+            state.apply(LaunchWizardAction::SetAgent {
+                agent_id: id.to_string(),
+            });
+        };
+        agent(&mut state, "claude");
+        assert!(state.view().account_options.is_empty(), "there is none");
+        state.set_accounts(vec![LaunchWizardAccount {
+            id: "model-server-1".into(),
+            name: "Z.ai …1234".into(),
+            model: "glm-5.4".into(),
+            tools: vec!["claude"],
+        }]);
+        let view = state.view();
+        assert_eq!(
+            view.account_options
+                .iter()
+                .map(|option| option.value.as_str())
+                .collect::<Vec<_>>(),
+            ["", "model-server-1"]
+        );
+        assert_eq!(
+            (view.selected_account.as_str(), view.account_model),
+            ("", None)
+        );
+        let config = state.build_launch_config().unwrap();
+        assert_eq!(config.execution_account_id, None);
+
+        choose(&mut state, "model-server-1");
+        let view = state.view();
+        assert_eq!(view.account_model.as_deref(), Some("glm-5.4"));
+        for (label, value) in [("Account", "Z.ai …1234"), ("Model", "glm-5.4")] {
+            assert!(view
+                .launch_summary
+                .iter()
+                .any(|item| item.label == label && item.value == value));
+        }
+        let started = |state: &LaunchWizardState| {
+            let config = state.build_launch_config().unwrap();
+            config.execution_account_id
+        };
+        assert_eq!(started(&state).as_deref(), Some("model-server-1"));
+        // The launch itself says that it cannot be used in Docker.
+        state.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+        assert_eq!(started(&state).as_deref(), Some("model-server-1"));
+        state.runtime_target = gwt_agent::LaunchRuntimeTarget::Host;
+
+        // Another tool cannot use it, and a session that goes on stays where
+        // it was.
+        agent(&mut state, "codex");
+        assert!(state.view().account_options.is_empty());
+        assert_eq!(started(&state), None);
+        agent(&mut state, "claude");
+        choose(&mut state, "gone");
+        assert_eq!(started(&state), None);
+        choose(&mut state, "model-server-1");
+        state.mode = "continue".into();
+        assert_eq!(started(&state), None);
     }
 
     #[test]
@@ -914,14 +1002,14 @@ mod tests {
     /// from the saved profile and launches. The resulting Claude `LaunchConfig`
     /// must not carry Fast Mode.
     #[test]
-    fn issue_monitor_profile_switched_to_claude_launches_without_fast_mode() {
+    fn scheduler_profile_switched_to_claude_launches_without_fast_mode() {
         // Step 1-2 of the reported reproduction: a Codex launch with Fast Mode
         // writes Issues head profile.
         let codex_config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .fast_mode(true)
             .build();
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.set_head_launch_profile(crate::IssueMonitorLaunchProfile::from(&codex_config));
+        let mut prefs = crate::SchedulerPrefs::default();
+        prefs.set_head_launch_profile(crate::SchedulerLaunchProfile::from(&codex_config));
         assert!(
             prefs.launch_profile.as_ref().expect("head").fast_mode,
             "the Codex launch really did opt into Fast Mode"
@@ -931,12 +1019,12 @@ mod tests {
         // `claude` while the pre-#4228 single bit is still set.
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
-        let mut stuck_prefs = serde_json::to_value(crate::IssueMonitorPrefs::default())
+        let mut stuck_prefs = serde_json::to_value(crate::SchedulerPrefs::default())
             .expect("serialize default prefs");
         stuck_prefs["launch_profile"] =
             serde_json::json!({"agent_id":"claude","codex_fast_mode":true});
         std::fs::write(&path, stuck_prefs.to_string()).expect("write stuck prefs");
-        let stuck = crate::load_issue_monitor_prefs(&path)
+        let stuck = crate::load_scheduler_prefs(&path)
             .expect("load stuck prefs")
             .launch_profile
             .expect("head profile");
@@ -965,6 +1053,108 @@ mod tests {
         assert!(!config.codex_fast_mode);
     }
 
+    /// Issue #4777 AC-RUN4: a saved Windows shell reaches the launches Issues
+    /// starts. Launch Agent keeps this machine's default (AC-RUN5).
+    #[test]
+    fn a_saved_windows_shell_reaches_a_launch_issues_starts() {
+        let default = default_windows_shell_kind();
+        let saved = if default == gwt_agent::WindowsShellKind::CommandPrompt {
+            gwt_agent::WindowsShellKind::PowerShell7
+        } else {
+            gwt_agent::WindowsShellKind::CommandPrompt
+        };
+        for (shell, from_issues, expected) in [
+            (Some(saved), true, saved),
+            (Some(saved), false, default),
+            (None, true, default),
+        ] {
+            let mut profile = crate::SchedulerLaunchProfile::from(
+                &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex).build(),
+            );
+            profile.windows_shell = shell;
+            let mut state = LaunchWizardState::open_with_previous_profiles(
+                context(branch("feature/gui"), "feature/gui"),
+                sample_agent_options(),
+                Vec::new(),
+                LaunchWizardPreviousProfiles::from_profile(Some(profile.into())),
+            );
+            if from_issues {
+                state.use_profile_launch_preferences();
+            }
+            assert_eq!(state.windows_shell, expected, "{shell:?} {from_issues}");
+            let config = state.build_launch_config().expect("launch config");
+            assert_eq!(config.windows_shell, cfg!(windows).then_some(expected));
+        }
+    }
+
+    /// Issue #4777 AC-DK3: a project's own Docker values reach the launches
+    /// Issues starts, on its list and in Automatic tiers alike.
+    #[test]
+    fn a_projects_docker_values_reach_a_launch_issues_starts() {
+        use gwt_agent::DockerLifecycleIntent::{Recreate, Restart, Start};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        for (service, lifecycle, expected) in [
+            (None, None, ("app", Restart)),
+            (Some("db"), None, ("db", Restart)),
+            (Some("db"), Some(Recreate), ("db", Recreate)),
+            // Not in the project's Docker setup any more.
+            (Some("gone"), Some(Recreate), ("web", Start)),
+        ] {
+            let prefs = crate::SchedulerPrefs {
+                execution_environments: vec![crate::ProjectExecutionEnvironment {
+                    environment_id: "claude".into(),
+                    tool: "claude".into(),
+                    docker_service: service.map(str::to_string),
+                    docker_lifecycle_intent: lifecycle,
+                }],
+                ..Default::default()
+            };
+            let candidate = serde_json::from_value(serde_json::json!({
+                "agent_id": "claude", "runtime_target": "Docker",
+                "docker_service": "app", "docker_lifecycle_intent": "Restart",
+            }))
+            .unwrap();
+            let started =
+                crate::execution_environments::candidate_as_started(&prefs, candidate, None);
+            let previous = LaunchWizardPreviousProfiles::from_profile(Some(started.into()));
+            let mut state = LaunchWizardState::open_with_previous_profiles(
+                context(branch("feature/gui"), "feature/gui"),
+                sample_agent_options(),
+                Vec::new(),
+                previous.clone(),
+            );
+            state.use_profile_launch_preferences();
+            // The project's Docker setup is read after the launch opens,
+            // and the service's state is never known by then.
+            state.mark_runtime_context_unresolved();
+            state.apply_runtime_context(LaunchWizardHydration {
+                selected_branch: None,
+                normalized_branch_name: "feature/gui".into(),
+                worktree_path: None,
+                quick_start_root: home.path().to_path_buf(),
+                docker_context: Some(DockerWizardContext {
+                    services: vec!["web".into(), "app".into(), "db".into()],
+                    suggested_service: Some("web".into()),
+                }),
+                docker_service_status: gwt_docker::ComposeServiceStatus::Unknown,
+                agent_options: sample_agent_options(),
+                quick_start_entries: Vec::new(),
+                previous_profiles: Some(previous),
+                open_branch_candidates: Vec::new(),
+            });
+            let config = state.build_launch_config().expect("launch config");
+            assert_eq!(
+                (
+                    config.docker_service.as_deref().unwrap(),
+                    config.docker_lifecycle_intent
+                ),
+                expected,
+                "{service:?} {lifecycle:?}"
+            );
+        }
+    }
+
     /// Issue #4228 AC-4: the restore path reads the Fast Mode of the agent the
     /// saved profile itself names. A profile recovered under a different agent
     /// key (a stale map entry, or a head profile whose agent was rewritten
@@ -975,7 +1165,7 @@ mod tests {
             .fast_mode(true)
             .build();
         let mismatched: LaunchWizardPreviousProfile =
-            crate::IssueMonitorLaunchProfile::from(&codex_config).into();
+            crate::SchedulerLaunchProfile::from(&codex_config).into();
         assert_eq!(mismatched.agent_id, "codex");
         assert!(mismatched.fast_mode);
 
@@ -1136,39 +1326,127 @@ mod tests {
     }
 
     #[test]
-    fn hermes_initial_prompt_uses_query_for_inline_and_file_backed_tasks() {
+    fn the_initial_prompt_goes_where_each_tool_takes_it() {
         let worktree = tempdir().unwrap();
         let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: None,
-            custom_agent: None,
-        });
+        for id in ["hermes", "opencode", "openclaw"] {
+            options.push(AgentOption {
+                id: id.to_string(),
+                name: id.to_string(),
+                available: true,
+                installed_version: None,
+                custom_agent: None,
+            });
+        }
         let mut state = LaunchWizardState::open_with(
             context(branch("work/issue-6868"), "work/issue-6868"),
             options,
             Vec::new(),
         );
-        state.set_agent_id("hermes");
-        for prompt in ["$gwt-execute #6868".to_string(), "task\n".repeat(1_000)] {
-            state.initial_prompt = prompt.clone();
-            let mut config = state.build_launch_config().unwrap();
-            let file = crate::launch_runtime::prepare_initial_prompt(&mut config, worktree.path())
-                .unwrap();
-            assert_eq!(config.args[config.args.len() - 2], "--query");
-            assert_eq!(
-                config.args.iter().filter(|arg| *arg == "--query").count(),
-                1
-            );
-            if let Some(file) = file {
-                assert_eq!(std::fs::read_to_string(&*file).unwrap(), prompt);
-                assert!(config.args.last().unwrap().contains(file.to_str().unwrap()));
-            } else {
-                assert_eq!(config.args.last(), Some(&prompt));
+        for (id, flag) in [
+            ("hermes", None),
+            ("opencode", Some("--prompt")),
+            ("openclaw", Some("--message")),
+        ] {
+            state.set_agent_id(id);
+            for prompt in ["$gwt-execute #6868".to_string(), "task\n".repeat(1_000)] {
+                state.initial_prompt = prompt.clone();
+                let mut config = state.build_launch_config().unwrap();
+                let file =
+                    crate::launch_runtime::prepare_initial_prompt(&mut config, worktree.path())
+                        .unwrap();
+                let given = match flag {
+                    Some(flag) => {
+                        let [.., before, given] = config.args.as_slice() else {
+                            panic!("{:?}", config.args);
+                        };
+                        assert_eq!(before, flag);
+                        assert_eq!(config.args.iter().filter(|arg| *arg == flag).count(), 1);
+                        given
+                    }
+                    // `--query` would answer once and exit.
+                    None => {
+                        assert!(!config.args.iter().any(|arg| arg == "--query"));
+                        &config.env_vars[gwt_agent::HERMES_INITIAL_PROMPT_ENV]
+                    }
+                };
+                match file {
+                    Some(file) => {
+                        assert_eq!(std::fs::read_to_string(&*file).unwrap(), prompt);
+                        assert!(given.contains(file.to_str().unwrap()));
+                    }
+                    None => assert_eq!(*given, prompt),
+                }
             }
         }
+    }
+
+    /// Issue #9072: a bare prompt ends a Qwen Code session after one answer,
+    /// and ZCode's prompt argument runs it headless without approvals.
+    #[test]
+    fn initial_prompt_keeps_qwen_code_interactive_and_is_refused_for_zcode() {
+        let mut options = sample_agent_options();
+        for (id, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
+            options.push(AgentOption {
+                id: id.to_string(),
+                name: name.to_string(),
+                available: true,
+                installed_version: None,
+                custom_agent: None,
+            });
+        }
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            options,
+            Vec::new(),
+        );
+        state.initial_prompt = "explain this".to_string();
+        state.set_agent_id("qwen");
+        let config = state.build_launch_config().unwrap();
+        assert!(config
+            .args
+            .ends_with(&["--prompt-interactive".into(), "explain this".into()]));
+
+        state.set_agent_id("zcode");
+        let error = state.build_launch_config().unwrap_err();
+        assert!(error.contains("ZCode cannot start with a task"), "{error}");
+        state.initial_prompt.clear();
+        assert!(state.build_launch_config().unwrap().args.is_empty());
+    }
+
+    /// issue-window-sole-work-surface FR-072: the note of the task follows what
+    /// was typed, and a tool that takes no words still starts.
+    #[test]
+    fn the_start_note_of_the_task_goes_with_what_was_typed() {
+        let mut options = sample_agent_options();
+        options.push(AgentOption {
+            id: "zcode".to_string(),
+            name: "ZCode".to_string(),
+            available: true,
+            installed_version: None,
+            custom_agent: None,
+        });
+        let mut state = LaunchWizardState::open_with(
+            context(branch("work/issue-7"), "work/issue-7"),
+            options,
+            Vec::new(),
+        );
+        state.start_note = "\n\nThe note.".to_string();
+        let last = |state: &LaunchWizardState| {
+            state
+                .build_launch_config()
+                .unwrap()
+                .args
+                .last()
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(last(&state), "The note.");
+        state.initial_prompt = " Start here. ".to_string();
+        assert_eq!(last(&state), "Start here.\n\nThe note.");
+        state.initial_prompt.clear();
+        state.set_agent_id("zcode");
+        assert!(state.build_launch_config().unwrap().args.is_empty());
     }
 
     #[test]
@@ -1514,6 +1792,12 @@ mod tests {
         state
     }
 
+    fn antigravity_install_command() -> String {
+        gwt_agent::builtin_agent_descriptor_for_command("agy")
+            .and_then(|descriptor| descriptor.distribution.install_shell_command())
+            .expect("Antigravity has an installer")
+    }
+
     /// SPEC-3864 FR-005 / FR-013 (AC-5): an uninstalled pre-install agent
     /// exposes an install affordance.
     #[test]
@@ -1526,9 +1810,7 @@ mod tests {
         assert_eq!(setup.kind, "install");
         assert!(setup.title.contains("not installed"), "{}", setup.title);
         assert!(
-            setup
-                .detail
-                .contains("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
+            setup.detail.contains(&antigravity_install_command()),
             "{}",
             setup.detail
         );
@@ -1609,11 +1891,17 @@ mod tests {
     #[test]
     fn run_agent_setup_for_install_route_launches_installer_shell() {
         let mut state = uninstalled_antigravity_state();
+        state.branch_name = "work/issue-42".to_string();
         state.apply(LaunchWizardAction::RunAgentSetup);
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(request)) => match request.as_ref() {
                 LaunchWizardLaunchRequest::Shell(config) => {
                     assert_eq!(config.display_name, "Antigravity CLI Setup");
+                    assert_eq!(
+                        (&config.branch, &config.base_branch),
+                        (&None, &None),
+                        "an installer must not create the wizard's branch and worktree"
+                    );
                     assert_eq!(config.runtime_target, gwt_agent::LaunchRuntimeTarget::Host);
                     assert_eq!(config.working_dir, state.context.worktree_path);
                     let args = config
@@ -1621,9 +1909,8 @@ mod tests {
                         .as_ref()
                         .expect("command args override");
                     assert!(
-                        args.iter().any(|arg| arg.contains(
-                            "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-                        )),
+                        args.iter()
+                            .any(|arg| arg.contains(&antigravity_install_command())),
                         "{args:?}"
                     );
                     assert!(config.command_override.is_some());

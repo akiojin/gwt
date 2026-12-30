@@ -361,7 +361,7 @@ pub fn deliver_board_recovery(
         |repo_root| {
             resolve_delivery_authority(
                 repo_root,
-                std::env::var(GWT_SESSION_ID_ENV).ok().as_deref(),
+                gwt_core::env::var(GWT_SESSION_ID_ENV).ok().as_deref(),
                 manual_recovery,
             )
         },

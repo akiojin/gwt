@@ -76,6 +76,8 @@ where
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+        // Taken for every event so that a skipped one leaves nothing behind.
+        let persisted_at = super::fmt_layer::take_persisted_at();
         let severity = LogLevel::from_tracing(*event.metadata().level());
         if severity == LogLevel::Debug {
             // Debug events are only persisted to the file; they are not
@@ -100,6 +102,9 @@ where
         let mut log_event = LogEvent::new(severity, source, message);
         if let Some(detail) = detail {
             log_event = log_event.with_detail(detail);
+        }
+        if let Some(timestamp) = persisted_at {
+            log_event.timestamp = timestamp;
         }
         log_event.fields = fields;
         log_event.project_scope = self

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page, TestInfo } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 
 type LiveGwtOptions = {
   enableTestBridge?: boolean;
@@ -106,23 +106,17 @@ export async function installLiveGwtInitScript(
   options: LiveGwtOptions = {},
 ): Promise<void> {
   await page.addInitScript(({ enableTestBridge, suppressUpdateApplyStart }) => {
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
     if (enableTestBridge) {
       (window as any).__gwtPlaywrightTestBridge = true;
       (window as any).__gwtPlaywrightMessages = [];
       (window as any).__gwtPlaywrightMessageSequence = 0;
       const NativeWebSocket = window.WebSocket;
-      window.WebSocket = new Proxy(NativeWebSocket, {
-        construct(Target, args) {
-          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
-          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
-          socket.addEventListener("message", (event) => {
+      // Issue #8121: a spliced projection frame arrives as binary; the page
+      // rebuilds its text and reports it here.
+      const record = (data: unknown) => {
+            if (typeof data !== "string") return;
             try {
-              const payload = JSON.parse(String(event.data));
+              const payload = JSON.parse(data);
               const sequence = ((window as any).__gwtPlaywrightMessageSequence as number) + 1;
               (window as any).__gwtPlaywrightMessageSequence = sequence;
               const messages = (window as any).__gwtPlaywrightMessages as Array<{
@@ -137,7 +131,13 @@ export async function installLiveGwtInitScript(
             } catch {
               /* non-JSON backend frames are irrelevant to the test bridge */
             }
-          });
+      };
+      (window as any).__gwtPlaywrightRecordFrame = record;
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(Target, args) {
+          const socket = new Target(...args as ConstructorParameters<typeof WebSocket>);
+          ((window as any).__gwtPlaywrightSockets ??= []).push(socket);
+          socket.addEventListener("message", (event) => record(event.data));
           return socket;
         },
       });
@@ -179,31 +179,23 @@ export async function gotoLiveGwt(
 const liveGwtPageOptions = new WeakMap<Page, LiveGwtOptions>();
 
 async function prepareLiveGwtPage(page: Page, options: LiveGwtOptions): Promise<void> {
-  const hiddenStartupSelectors = ["#op-briefing"];
   if (options.suppressProjectSurfaces) {
-    hiddenStartupSelectors.push("#project-picker", "#project-onboarding");
-  }
-  await page.addStyleTag({
-    content: `
-      ${hiddenStartupSelectors.join(",\n      ")} {
-        display: none !important;
-        pointer-events: none !important;
+    await page.addStyleTag({
+      content: `
+        #project-picker,
+        #project-onboarding {
+          display: none !important;
+          pointer-events: none !important;
+        }
+      `,
+    });
+    await page.evaluate(() => {
+      for (const id of ["project-picker", "project-onboarding"]) {
+        const element = document.getElementById(id);
+        if (element) element.hidden = true;
       }
-    `,
-  });
-
-  await page.evaluate(({ suppressProjectSurfaces }) => {
-    const hiddenStartupIds = ["op-briefing"];
-    if (suppressProjectSurfaces) {
-      hiddenStartupIds.push("project-picker", "project-onboarding");
-    }
-    for (const id of hiddenStartupIds) {
-      const element = document.getElementById(id);
-      if (element) element.hidden = true;
-    }
-  }, {
-    suppressProjectSurfaces: Boolean(options.suppressProjectSurfaces),
-  });
+    });
+  }
 
   if (options.enableTestBridge) {
     await page.waitForFunction(
@@ -329,6 +321,35 @@ export async function sendLiveGwtEvent(page: Page, payload: unknown): Promise<vo
   await page.evaluate((detail) => {
     window.dispatchEvent(new CustomEvent("__gwt_test_send", { detail }));
   }, payload);
+}
+
+// Issue #8553: the Hub creates the device's dedicated PM. Reopening setup
+// must reuse it across projects and must never promote a regular worker.
+export async function openLiveDedicatedPm(page: Page, name: string): Promise<string> {
+  const hub = await page.context().newPage();
+  const errors: string[] = [];
+  hub.on("pageerror", error => errors.push(error.message));
+  hub.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  try {
+    await hub.goto(new URL("/?view=setup&step=pm", page.url()).href);
+    const setup = hub.locator("[data-setup]");
+    await expect(setup.locator("[data-setup-pm]")).toBeVisible();
+    await expect(setup.locator(".gwt-setup__status")).toBeEmpty();
+    const field = setup.locator("[data-setup-pm-name]");
+    if (await field.isVisible()) {
+      await field.fill(name);
+      await setup.locator("[data-setup-next]").click();
+      await expect(setup.locator("[data-setup-open-folder]")).toBeVisible();
+    }
+  } finally {
+    await hub.close();
+  }
+  expect(errors).toEqual([]);
+  await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
+  await page.locator('.project-screens [data-surface="agents"]').click();
+  const pm = page.locator(".agents-surface .roster-fixed-pm .roster-row");
+  await expect(pm).toHaveCount(1);
+  return (await pm.getAttribute("data-member-id"))!;
 }
 
 /**

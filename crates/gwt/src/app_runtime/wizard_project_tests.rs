@@ -68,10 +68,10 @@ fn project_wizards_keep_independent_open_sessions() {
         .is_none());
 }
 
-/// Issue #7771: a new launch on an Issue offers the project's registered
-/// agents with their traits, and reserves the one chosen in its first stage.
+/// Issue #7771 and work-slots FR-002: a new launch on an Issue offers gwt's
+/// own choice and the project's tools, and takes a free place by itself.
 #[test]
-fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent() {
+fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
     let temp = tempfile::tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -79,41 +79,34 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     init_repo(&repo);
     let mut runtime = sample_runtime(
         temp.path(),
-        vec![sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])],
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
         Some("tab-1"),
     );
     let sessions = runtime.sessions_dir.clone();
-    // Reading the roster registers the project's first agent.
-    gwt::agent_names::read_project_roster(&repo, &sessions).unwrap();
-    let members = gwt::agent_names::mutate_project_roster(
-        &repo,
-        &sessions,
-        gwt::agent_names::AgentRosterAction::Add {
-            model: None,
-            reasoning: None,
-            pm_eligible: false,
-            name: None,
-            agent_id: Some("claude".into()),
-        },
-        None,
-    )
-    .unwrap()
-    .members;
-    assert_eq!(members.len(), 2);
+    // Reading the places makes the project's first one.
+    let place = gwt::agent_names::read_project_roster(&repo, &sessions)
+        .unwrap()
+        .members[0]
+        .agent_member_id
+        .clone();
     // The fixture machine has Codex only.
-    configure_owner_fixture_tools(&repo, &["claude", "codex"]);
-    gwt::try_mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        |prefs| {
-            let roster = prefs.agent_roster.as_mut().expect("fixture roster");
-            roster.members[1].traits = gwt::agent_names::AgentTraits {
-                reasoning_level: Some(gwt::agent_names::TraitReasoningLevel::High),
-                speed: Some(gwt::agent_names::TraitSpeed::Fast),
-                personality: Some("Implementation first.".into()),
-            };
-            Ok(())
-        },
-    )
+    configure_owner_fixture_tools(&repo, &["codex"]);
+    gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.execution_environments = ["claude", "codex"]
+            .map(|tool| gwt::ProjectExecutionEnvironment {
+                environment_id: tool.into(),
+                tool: tool.into(),
+                ..Default::default()
+            })
+            .into();
+        Ok(())
+    })
     .unwrap();
     let context = runtime.project_context("tab-1").unwrap();
     let view = |runtime: &AppRuntime| match runtime.launch_wizard_state_outbound(&context).event {
@@ -132,28 +125,25 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     runtime
         .open_launch_wizard_for_branch("tab-1", &repo, "feature/demo", Some(42), None)
         .unwrap();
-    let plan = view(&runtime).issue_plan.expect("an Issue launch is planned");
+    let plan = view(&runtime)
+        .issue_plan
+        .expect("an Issue launch is planned");
     assert_eq!(plan.issue_number, 42);
     assert_eq!(plan.stage, None, "the start method is chosen first");
     assert_eq!(
-        plan.assignees
+        plan.tools
             .iter()
-            .map(|agent| (agent.name.as_str(), agent.available, agent.selected))
+            .map(|tool| (tool.tool.as_deref(), tool.available, tool.selected))
             .collect::<Vec<_>>(),
         vec![
-            (members[0].name.as_str(), false, false),
-            (members[1].name.as_str(), true, true),
+            (None, true, true),
+            (Some("claude"), false, false),
+            (Some("codex"), true, false),
         ]
     );
     assert_eq!(
-        plan.assignees[0].status,
-        "Claude Code is not installed on this machine."
-    );
-    assert_eq!(plan.assignees[1].reasoning, "High");
-    assert_eq!(plan.assignees[1].speed, "Fast");
-    assert_eq!(
-        plan.assignees[1].personality.as_deref(),
-        Some("Implementation first.")
+        plan.tools[1].status,
+        "Claude Code is not installed on this computer."
     );
 
     runtime.handle_launch_wizard_action(
@@ -165,34 +155,34 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
     let planned = view(&runtime);
     assert_eq!(
         planned.issue_plan.and_then(|plan| plan.stage).as_deref(),
-        Some("assignee")
+        Some("tool")
     );
-    // The agent's traits decide the tool's tuning (Issue #7647).
+    // The Issue decides the reasoning, whatever is saved with the agent
+    // (Issue #9052).
     assert_eq!(planned.selected_agent_id, "codex");
-    assert_eq!(planned.selected_reasoning, "high");
-    assert_eq!(planned.codex_speed, gwt_agent::CodexSpeed::Fast);
-    let assignee = |runtime: &AppRuntime| {
+    assert_eq!(planned.selected_reasoning, "medium");
+    let taken = |runtime: &AppRuntime| {
         runtime
             .launch_wizard_for(&context)
             .unwrap()
             .wizard
-            .issue_plan_assignee_id()
+            .issue_plan_place()
             .map(str::to_string)
     };
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
 
-    // An agent that cannot take the launch is refused with its reason.
+    // A tool that cannot start is refused with its reason.
     runtime.handle_launch_wizard_action(
         &context,
-        gwt::LaunchWizardAction::SetAgentMember {
-            agent_member_id: members[0].agent_member_id.clone(),
+        gwt::LaunchWizardAction::SetIssueTool {
+            tool: Some("claude".into()),
         },
     );
     assert_eq!(
         view(&runtime).error.as_deref(),
-        Some("Claude Code is not installed on this machine.")
+        Some("Claude Code is not installed on this computer.")
     );
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
 
     // Stage 1 → 2 finds where the session can run, then 2 → 3 confirms.
     let AppEventProxy::Stub(recorded) = &runtime.proxy else {
@@ -215,7 +205,171 @@ fn an_issue_launch_offers_the_roster_with_traits_and_starts_as_the_chosen_agent(
             .iter()
             .map(|item| item.label.as_str())
             .collect::<Vec<_>>(),
-        ["Issue", "Assignee"]
+        ["Issue", "Branch"]
     );
-    assert_eq!(assignee(&runtime), Some(members[1].agent_member_id.clone()));
+    assert_eq!(taken(&runtime), Some(place.clone()));
+}
+
+/// launch-wizard FR-193, AC-128: "Launch now" does not wait here for a free
+/// place, and leaves which one to gwt. Every other start by hand says why not.
+#[test]
+fn launch_now_starts_while_every_place_is_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let mut runtime = sample_runtime(
+        temp.path(),
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
+        Some("tab-1"),
+    );
+    gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir.clone()).unwrap();
+    configure_owner_fixture_tools(&repo, &["codex"]);
+    gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.execution_environments = vec![gwt::ProjectExecutionEnvironment {
+            environment_id: "codex".into(),
+            tool: "codex".into(),
+            ..Default::default()
+        }];
+        let project_key = prefs.agent_registry_project_key.clone();
+        for member in &mut prefs.agent_roster.as_mut().unwrap().members {
+            member.assignment = Some(gwt::agent_names::AgentMemberAssignment {
+                role: Default::default(),
+                pm_profile_revision: None,
+                project_key: project_key.clone(),
+                reservation_id: "taken".into(),
+                session_id: None,
+                issue_number: Some(7),
+                spec_number: None,
+                delivery_id: None,
+                host_id: gwt::process::current_hostname(),
+                host_pid: std::process::id(),
+                host_started_at: None,
+                scope: None,
+                restore: None,
+                succeeded_sessions: Vec::new(),
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    for from_queue in [false, true] {
+        for tool in [None, Some("codex".to_string())] {
+            let events = runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::StartByHand {
+                    ask: gwt::start_by_hand::StartByHandAsk {
+                        target: gwt::start_by_hand::StartByHandTarget::Task,
+                        issue_number: Some(42),
+                        request: String::new(),
+                        tool,
+                        branch: None,
+                        docker: false,
+                        from_queue,
+                    },
+                },
+            );
+            if !from_queue {
+                assert!(
+                    matches!(&events[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+                        if message == gwt::agent_names::NO_FREE_PLACE),
+                    "{events:?}"
+                );
+                assert!(runtime.launch_wizard_for(&context).is_none());
+                continue;
+            }
+            let opened = runtime
+                .take_launch_wizard(&context)
+                .unwrap_or_else(|| panic!("it starts: {events:?}"));
+            assert_eq!(opened.wizard.error, None);
+            assert_eq!(opened.scheduler_launch_issue_number, Some(42));
+            assert_eq!(opened.wizard.issue_plan_place(), None, "gwt gives one");
+            assert_eq!(opened.wizard.agent_id, "codex");
+        }
+    }
+}
+
+/// Issue #4777 AC-PERM6, runtime-environment-model FR-019: what an execution
+/// environment saved reaches a launch that assigns an agent to an Issue, and
+/// not Launch Agent without an Issue. Permissions are fixed in Launch Agent, so
+/// what was saved for them changes neither.
+#[test]
+fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let mut runtime = sample_runtime(
+        temp.path(),
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
+        Some("tab-1"),
+    );
+    // Reading the roster registers the project's first agent.
+    gwt::agent_names::read_project_roster(&repo, &runtime.sessions_dir.clone()).unwrap();
+    configure_owner_fixture_tools(&repo, &["codex"]);
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        store.environments[0].runtime = gwt::execution_environments::RuntimeOptions {
+            model: Some("gpt-5.5".into()),
+            fast_mode: true,
+            // AC-RUN5: Launch Agent does not read these two.
+            runtime_target: Some(gwt_agent::LaunchRuntimeTarget::Docker),
+            windows_shell: Some(gwt_agent::WindowsShellKind::CommandPrompt),
+            ..Default::default()
+        };
+        Ok(())
+    })
+    .unwrap();
+    let context = runtime.project_context("tab-1").unwrap();
+    let mut configured = |saved_skip: bool, issue: Option<u64>| {
+        gwt::execution_environments::mutate(|store| {
+            store.environments[0].runtime.skip_permissions = saved_skip;
+            Ok(())
+        })
+        .unwrap();
+        runtime
+            .open_launch_wizard_for_branch("tab-1", &repo, "feature/demo", issue, None)
+            .unwrap();
+        runtime.handle_launch_wizard_action(
+            &context,
+            gwt::LaunchWizardAction::UseStartMethod {
+                method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
+            },
+        );
+        match runtime.launch_wizard_state_outbound(&context).event {
+            BackendEvent::LaunchWizardState { wizard: Some(view) } => {
+                assert_eq!(view.selected_agent_id, "codex");
+                assert_eq!(view.issue_plan.is_some(), issue.is_some());
+                assert_eq!(view.selected_runtime_target, "host");
+                assert_eq!(view.selected_docker_service, None);
+                (
+                    view.selected_model == "gpt-5.5",
+                    view.skip_permissions,
+                    view.codex_speed == gwt_agent::CodexSpeed::Fast,
+                )
+            }
+            _ => panic!("the wizard is open"),
+        }
+    };
+
+    for saved_skip in [true, false] {
+        // The Issue's level chooses the model, never a saved one (Issue #9052).
+        assert_eq!(configured(saved_skip, Some(42)), (false, true, true));
+        assert_eq!(configured(saved_skip, None), (false, true, false));
+    }
 }

@@ -172,7 +172,7 @@ pub fn write_pane_input_then_submit(pane: &Arc<Mutex<Pane>>, text: &str) -> Resu
             .map_err(|error| error.to_string())?;
     }
     let submit = submit.to_string();
-    thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-pane-submit", move || {
         thread::sleep(PANE_SUBMIT_SETTLE);
         if let Err(error) = reservation.write_input(submit.as_bytes()) {
             tracing::warn!(%error, "pane submit byte could not be written");
@@ -380,7 +380,7 @@ pub fn pane_snapshot_repair_events(
         .collect()
 }
 
-use crate::{pm_registry, WindowPreset, WindowProcessStatus};
+use crate::{pm_registry, WindowProcessStatus};
 const PM_DELIVERY_MAX_BODY_BYTES: usize = 16 * 1024;
 
 /// Reserved before the operation deadline for terminalizing the operation.
@@ -555,6 +555,10 @@ pub fn authenticated_pm_pane_send_input_events(
         Ok(pty) => pty,
         Err(error) => return finish("failed", Some(error)),
     };
+    // Issue #9163: the PM keeps a message for an agent that does not run yet.
+    if window_id.is_empty() {
+        return finish(pm_registry::messages::PM_SENDER_IS_PM, None);
+    }
 
     let Some(body) = text.strip_suffix('\r') else {
         return finish(
@@ -602,36 +606,42 @@ pub fn authenticated_pm_pane_send_input_events(
     let self_delivery_reason = (target_session_id.as_deref() == Some(principal_session_id.as_str())
             || target.as_ref().is_some_and(|(_, _, _, _, is_pm)| *is_pm))
             .then(|| format!("pm.message.send refused self-delivery to PM pane {window_id}; choose an implementation_agent from pane.list"));
-    let target_is_live_agent = target.as_ref().is_some_and(
-        |(target_tab_id, target_preset, target_status, target_session_id, _)| {
+    // The live agent in the target window, and whether gwt can see a message
+    // arrive there.
+    let live_target = target
+        .as_ref()
+        .filter(|(_, _, status, _, _)| {
             matches!(
-                target_status,
+                status,
                 WindowProcessStatus::Running
                     | WindowProcessStatus::Idle
                     | WindowProcessStatus::Waiting
-            ) && target_session_id
+            )
+        })
+        .and_then(|(tab_id, preset, _, session_id, _)| {
+            let session_id = session_id
                 .as_deref()
-                .is_some_and(|target_session_id| {
-                    panes
-                        .iter()
-                        .find(|pane| pane.window.id == window_id)
-                        .and_then(|pane| pane.active.as_ref())
-                        .is_some_and(|session| {
-                            let exact_prompt_ack =
-                                matches!(target_preset, WindowPreset::Claude | WindowPreset::Codex)
-                                    || (*target_preset == WindowPreset::Agent
-                                        && matches!(
-                                            session.agent_id.as_str(),
-                                            "claude" | "codex" | "grok"
-                                        ));
-                            exact_prompt_ack
-                                && session.window_id == window_id
-                                && session.tab_id == *target_tab_id
-                                && session.session_id == target_session_id
-                        })
-                })
-        },
-    );
+                .filter(|id| gwt_agent::validate_session_id_path_component(id).is_ok())?;
+            let active = panes
+                .iter()
+                .find(|pane| pane.window.id == window_id)?
+                .active
+                .as_ref()
+                .filter(|active| {
+                    active.window_id == window_id
+                        && active.tab_id == *tab_id
+                        && active.session_id == session_id
+                })?;
+            Some((
+                active.agent_id.clone(),
+                pm_registry::window_receives_pm_messages(*preset, Some(&active.agent_id)),
+            ))
+        });
+    let target_is_live_agent = live_target.as_ref().is_some_and(|(_, receives)| *receives);
+    let target_refusal = match live_target {
+        Some((agent, false)) => pm_registry::unconfirmed_pm_message_refusal(&agent),
+        _ => "pm.message.send refused: target is not an authorized live agent pane".to_string(),
+    };
     let target_is_grok = panes.iter().any(|pane| {
         pane.window.id == window_id
             && pane
@@ -694,6 +704,15 @@ pub fn authenticated_pm_pane_send_input_events(
             pm_registry::pm_delivery_receipt_for_operation(&receipt_path, &worker_operation_id)
                 .map_err(|error| format!("PM delivery receipt replay failed: {error}"))
                 .and_then(|existing| {
+                    if pm_registry::messages::cancelled_pm_message(
+                        &receipt_path,
+                        &worker_operation_id,
+                    )
+                    .map_err(|error| format!("PM message log is unavailable: {error}"))?
+                    .is_some()
+                    {
+                        return Err("pm.message.send refused: this message was cancelled".into());
+                    }
                     if let Some(existing) = existing {
                         if existing.principal_session_id != principal_session_id
                             || existing.target_window_id != worker_window_id
@@ -717,10 +736,7 @@ pub fn authenticated_pm_pane_send_input_events(
                     if self_delivery_reason.is_none()
                         && (!target_is_live_agent || expected_pty.is_none())
                     {
-                        return Err(
-                            "pm.message.send refused: target is not an authorized live agent pane"
-                                .to_string(),
-                        );
+                        return Err(target_refusal.clone());
                     }
                     let prepared = pm_registry::PmDeliveryReceipt {
                         operation_id: worker_operation_id.clone(),
@@ -1344,13 +1360,10 @@ fn prepare_pane_name_for_window(
         // Issue #7647: an agent may run any of the project's environments.
         if member.agent_id.as_deref() != tool
             && !tool.is_some_and(|tool| {
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
                     &pane.project_root,
                 ))
-                .is_ok_and(|prefs| {
-                    prefs.environment_lists_tool(tool)
-                        || prefs.member_environment_overrides_tool(member_id, tool)
-                })
+                .is_ok_and(|prefs| prefs.environment_lists_tool(tool))
             })
         {
             return Err("Registered Agent has a different fixed tool".into());
@@ -1608,10 +1621,13 @@ pub fn close_stopped_session(
 
 pub fn launch_error_terminal_bytes(detail: &str) -> Vec<u8> {
     let mut message = String::from("\r\n[gwt] Launch failed before PTY started.\r\n");
-    let detail = detail.trim();
-    if !detail.is_empty() {
-        message.push_str("[gwt] ");
-        message.push_str(detail);
+    // A terminal goes down a row on a line feed and keeps its column, so each
+    // line of the reason has to end the way a program's output does.
+    for (index, line) in detail.trim().lines().enumerate() {
+        if index == 0 {
+            message.push_str("[gwt] ");
+        }
+        message.push_str(line);
         message.push_str("\r\n");
     }
     message.into_bytes()
@@ -1693,7 +1709,7 @@ pub fn fresh_work_close_eligibility(
     panes: &[PaneProjection],
 ) -> Result<(), (String, bool)> {
     use gwt_core::workspace_projection as work;
-    let items = work::load_workspace_work_items(root)
+    let items = work::load_shared_workspace_work_items(root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let mut exact = items.work_items.iter().filter(|item| item.id == work_id);
@@ -1959,7 +1975,7 @@ pub fn record_work_close(
         ),
     }
     .map_err(|error| error.to_string())?;
-    let items = work::load_workspace_work_items(project_root)
+    let items = work::load_shared_workspace_work_items(project_root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Work state is unavailable after close".to_string())?;
     let target = items
@@ -1989,7 +2005,7 @@ pub fn supersede_invalid_work_for_pm(
     work_id: &str,
 ) -> Result<bool, (String, bool)> {
     use gwt_core::workspace_projection as work;
-    let items = work::load_workspace_work_items(project_root)
+    let items = work::load_shared_workspace_work_items(project_root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let exact_target = |items: &work::WorkItemsProjection| {
@@ -2107,6 +2123,22 @@ pub fn supersede_invalid_work_for_pm(
     Ok(changed)
 }
 
+const WORK_CLOSE_LIVE_AGENT: &str =
+    "Work close blocked: owning agent session is still live; stop the agent before closing";
+const WORK_CLOSE_UNCONFIRMED: &str =
+    "Work close blocked: whether the owning agent session has stopped could not be confirmed";
+
+/// The refusal in the words of the page.
+pub fn work_close_refusal_for_page(error: &str) -> String {
+    if error.contains(WORK_CLOSE_LIVE_AGENT) {
+        "Its agent is still running. Stop the agent first.".into()
+    } else if error.contains(WORK_CLOSE_UNCONFIRMED) {
+        "gwt could not confirm that its agent has stopped. Try again in a moment.".into()
+    } else {
+        format!("gwt could not record it. Try again. ({error})")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Native UI requests already hold the private fixed-project transport.
 /// Evaluate current owner membership rather than a GUI active-session cache.
@@ -2123,7 +2155,7 @@ pub fn close_work_from_native(
         "discarded" => work::WorkCloseKind::Discarded,
         _ => return Err("close_kind must be done or discarded".into()),
     };
-    let items = work::load_workspace_work_items(root).map_err(|error| error.to_string())?;
+    let items = work::load_shared_workspace_work_items(root).map_err(|error| error.to_string())?;
     let target = items
         .as_ref()
         .and_then(|items| items.work_items.iter().find(|item| item.id == work_id));
@@ -2140,20 +2172,25 @@ pub fn close_work_from_native(
     let mut has_live_agent = members
         .iter()
         .any(|session| live_session_ids.contains(session));
+    let mut unconfirmed = None;
     for id in members {
         let path = sessions_dir.join(format!("{id}.toml"));
         if path.exists() {
             let session = gwt_agent::Session::load(&path).map_err(|error| error.to_string())?;
-            has_live_agent |= !crate::session_inventory::observe_session(&session, sessions_dir)
-                .sessions
-                .is_empty();
+            let observed = crate::session_inventory::observe_session(&session, sessions_dir);
+            has_live_agent |= !observed.sessions.is_empty();
+            unconfirmed = unconfirmed.or_else(|| {
+                let uncertainty = observed.uncertainties.into_iter().next()?;
+                Some(uncertainty.reason)
+            });
         }
     }
     if work::decide_work_close(has_live_agent, None) == work::WorkCloseDecision::BlockedLiveAgent {
-        return Err(
-            "Work close blocked: owning agent session is still live; stop the agent before closing"
-                .into(),
-        );
+        return Err(WORK_CLOSE_LIVE_AGENT.into());
+    }
+    // Same as the agent route: an agent that may be running is not stopped.
+    if let Some(reason) = unconfirmed {
+        return Err(format!("{WORK_CLOSE_UNCONFIRMED} ({reason}); try again"));
     }
     record_work_close(root, work_id, kind)
 }
@@ -2208,7 +2245,7 @@ pub fn close_work_for_agent(
     let Some(kind) = kind else {
         return supersede_invalid_work_for_pm(root, sessions_dir, live_session_ids, work_id);
     };
-    let items = work::load_workspace_work_items(root)
+    let items = work::load_shared_workspace_work_items(root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let mut exact = items.work_items.iter().filter(|item| item.id == work_id);
@@ -2241,7 +2278,7 @@ pub fn pane_owner_number(pane: &PaneProjection, sessions_dir: &Path) -> Option<u
     pane.window
         .linked_issue_number
         .or_else(|| {
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
                 &pane.project_root,
             ))
             .ok()
@@ -2369,8 +2406,7 @@ pub fn close_fleet_pane<T>(
                 .map(|session| session.worktree_path)
         })
         .unwrap_or_else(|| principal.canonical_project_root().into());
-    let prefs_path =
-        crate::issue_monitor_prefs_path_for_repo_path(principal.canonical_project_root());
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(principal.canonical_project_root());
     crate::cli::execution_state::with_fleet_cleanup_lease(
         &worktree,
         sessions_dir,
@@ -2380,7 +2416,7 @@ pub fn close_fleet_pane<T>(
                 &prefs_path.with_extension("lock"),
                 "fleet.close",
             )?;
-            let prefs = crate::load_issue_monitor_prefs(&prefs_path)?;
+            let prefs = crate::load_scheduler_prefs(&prefs_path)?;
             let same = |candidate: &str| {
                 candidate == id
                     || (!candidate.contains("::")
@@ -2809,11 +2845,25 @@ pub fn write_current_pane_input(
     text: &str,
     held_session: Option<HeldMonitorPromptSession<'_>>,
 ) -> Result<(), String> {
+    write_current_pane_input_noting(writers, id, entry, text, held_session, &Default::default())
+}
+
+/// [`write_current_pane_input`], which also notes in `began` whether any of
+/// `text` may have reached the agent. Only text that did not is sent again.
+pub(crate) fn write_current_pane_input_noting(
+    writers: &PtyWriterRegistry,
+    id: &str,
+    entry: &Arc<PtyWriterEntry>,
+    text: &str,
+    held_session: Option<HeldMonitorPromptSession<'_>>,
+    began: &std::cell::Cell<bool>,
+) -> Result<(), String> {
     let (body, submit) = split_pane_submit(text);
     let Some(submit) = submit else {
         return if body.is_empty() {
             Ok(())
         } else {
+            began.set(true);
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
@@ -2828,7 +2878,9 @@ pub fn write_current_pane_input(
         with_current_writer(writers, id, entry, |_| {
             reservation
                 .write_input_authorized(&bytes, |commit| {
-                    with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                    with_current_monitor_prompt_input(entry, held_session, || {
+                        commit(&mut || began.set(true))
+                    })
                 })
                 .map_err(|error| error.to_string())
         })?;
@@ -2837,7 +2889,9 @@ pub fn write_current_pane_input(
     with_current_writer(writers, id, entry, |_| {
         reservation
             .write_input_authorized(submit.as_bytes(), |commit| {
-                with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                with_current_monitor_prompt_input(entry, held_session, || {
+                    commit(&mut || began.set(true))
+                })
             })
             .map_err(|error| error.to_string())
     })
@@ -3222,6 +3276,7 @@ impl AgentDispatchCapture {
                                     window_id: target.ok(),
                                     error: result.err(),
                                     request_id,
+                                    message_id: None,
                                 },
                             )]
                         }
@@ -3276,15 +3331,17 @@ impl AgentDispatchCapture {
                         | AgentFrontendRequest::RecoverRestoredWindow { .. }) => {
                             self.close_request(client_id, &principal, request, &mut completion)
                         }
-                        AgentFrontendRequest::IssueMonitorScanNow {
+                        AgentFrontendRequest::SchedulerScanNow {
                             expected_project_scope,
-                        } => issue_monitor_scan_now_events(
+                            launch_now,
+                        } => scheduler_scan_now_events(
                             &self.root,
                             &self.panes,
                             self.workspace.kind == crate::ProjectKind::Git,
                             client_id,
                             &principal,
                             &expected_project_scope,
+                            launch_now,
                         ),
                         AgentFrontendRequest::PmSendInput { .. } => Vec::new(),
                     }
@@ -3372,6 +3429,11 @@ impl AgentDispatchCapture {
                 .ok_or("close target changed before dispatch")?;
             if captured.id != id {
                 return Err("close target changed before dispatch".into());
+            }
+            // A requester that left while this worker was stalled can no longer
+            // observe the result; the Owner keeps the same incarnation instead.
+            if self.clients.scope(&client_id).is_none() {
+                return Err("requester disconnected before close acceptance".into());
             }
             captured.accepted = true;
             if let Some(runtime) = captured.runtime.as_ref() {
@@ -3515,7 +3577,7 @@ fn close_reply(
     )]
 }
 
-pub fn issue_monitor_scope_matches(expected: &str, actual: &str) -> bool {
+pub fn scheduler_scope_matches(expected: &str, actual: &str) -> bool {
     expected.len() == actual.len()
         && expected
             .as_bytes()
@@ -3527,14 +3589,14 @@ pub fn issue_monitor_scope_matches(expected: &str, actual: &str) -> bool {
             == 0
 }
 
-pub fn issue_monitor_scan_permission(
+pub fn scheduler_scan_permission(
     root: &Path,
     panes: &[PaneProjection],
     project_available: bool,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
 ) -> Result<(), &'static str> {
-    if !issue_monitor_scope_matches(
+    if !scheduler_scope_matches(
         expected_scope,
         gwt_core::paths::project_scope_hash(principal.canonical_project_root()).as_str(),
     ) {
@@ -3555,7 +3617,7 @@ pub fn issue_monitor_scan_permission(
     if !project_available || !principal.authorizes_project_root(root) {
         return Err("project_not_open");
     }
-    match crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root)) {
+    match crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root)) {
         Ok(prefs) if prefs.enabled => Ok(()),
         Ok(_) => Err("monitor_disabled"),
         Err(error) => {
@@ -3565,30 +3627,34 @@ pub fn issue_monitor_scan_permission(
     }
 }
 
-fn issue_monitor_scan_now_events(
+fn scheduler_scan_now_events(
     root: &Path,
     panes: &[PaneProjection],
     project_available: bool,
     client_id: String,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
+    launch_now: Option<u64>,
 ) -> Vec<OutboundEvent> {
     let result =
-        issue_monitor_scan_permission(root, panes, project_available, principal, expected_scope)
+        scheduler_scan_permission(root, panes, project_available, principal, expected_scope)
             .map_err(str::to_string)
             .and_then(|_| {
-                crate::daemon_publisher::publish_issue_monitor_control(
+                crate::daemon_publisher::publish_scheduler_control(
                     root,
-                    crate::runtime_daemon_events::issue_monitor_payload(
+                    crate::runtime_daemon_events::scheduler_payload(
                         "control",
-                        serde_json::json!({"scan_now_if_idle":{}}),
+                        match launch_now {
+                            Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
+                            None => serde_json::json!({"scan_now_if_idle":{}}),
+                        },
                         std::process::id(),
                     ),
                 )
                 .map_err(|error| {
                     if matches!(&error,
-                        crate::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(message)
-                        if message == crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR)
+                        crate::runtime_daemon_events::SchedulerControlPublishError::Rejected(message)
+                        if message == crate::runtime_daemon_events::SCHEDULER_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR)
             {
                 "scan_already_in_flight".to_string()
             } else {
@@ -3599,7 +3665,7 @@ fn issue_monitor_scan_now_events(
             });
     vec![OutboundEvent::reply(
         client_id,
-        BackendEvent::IssueMonitorScanRequestResult {
+        BackendEvent::SchedulerScanRequestResult {
             accepted: result.is_ok(),
             reason: result.err(),
         },
@@ -3686,7 +3752,7 @@ pub(crate) fn publish_owned_process_window(
     let mut state = registry.persisted().clone();
     state.windows.retain(|row| row.id != raw);
     state.windows.push(window);
-    *registry = crate::WindowRegistry::from_persisted(state);
+    registry.replace_rows(state);
     crate::persistence::save_workspace_state_durable(
         &crate::persistence::workspace_state_path(root),
         &registry.persistable_state(),
@@ -3706,16 +3772,27 @@ pub(crate) struct OwnedWindowRecordCleanup {
     pub canonical_id: String,
     pub expected_session_id: Option<String>,
 }
+
+enum RetainedRow {
+    Stopped,
+    Released,
+}
+
 impl OwnedWindowRecordCleanup {
     pub(crate) fn finish(&self) -> Result<(), String> {
-        self.finish_with_retention(false)
+        self.finish_with_retention(None)
     }
 
     pub(crate) fn retain_stopped(&self) -> Result<(), String> {
-        self.finish_with_retention(true)
+        self.finish_with_retention(Some(RetainedRow::Stopped))
     }
 
-    fn finish_with_retention(&self, retain: bool) -> Result<(), String> {
+    /// Keep the row over a restart of gwt too: the seat is only without work.
+    pub(crate) fn retain_released(&self) -> Result<(), String> {
+        self.finish_with_retention(Some(RetainedRow::Released))
+    }
+
+    fn finish_with_retention(&self, retain: Option<RetainedRow>) -> Result<(), String> {
         #[cfg(any(test, feature = "test-gh-guard"))]
         if let Some(session_id) = self.expected_session_id.as_deref() {
             super::agent_frontend::run_owner_agent_cleanup_test_hook(&self.root, session_id);
@@ -3732,14 +3809,20 @@ impl OwnedWindowRecordCleanup {
         {
             return Err("window Session changed before exact row cleanup".into());
         }
-        if retain {
-            let agent = registry.window(raw).is_some_and(window_is_agent_pane);
-            registry.set_status(raw, WindowProcessStatus::Stopped);
-            if agent {
-                registry.set_persist(raw, false);
+        match retain {
+            Some(RetainedRow::Stopped) => {
+                let agent = registry.window(raw).is_some_and(window_is_agent_pane);
+                registry.set_status(raw, WindowProcessStatus::Stopped);
+                if agent {
+                    registry.set_persist(raw, false);
+                }
             }
-        } else {
-            registry.close_window(raw);
+            Some(RetainedRow::Released) => {
+                registry.set_released(raw);
+            }
+            None => {
+                registry.close_window(raw);
+            }
         }
         // Persist even if an earlier failed sync already removed the in-memory
         // row. Success ACK is only possible after this durable barrier.
@@ -3765,6 +3848,13 @@ impl StoppedWindowRetirement {
             // A later registry fsync retry must use the already-committed exact
             // stopped snapshot rather than replaying an obsolete pre-write CAS.
             expected.restore_window_on_startup = false;
+            // Closing the window gives up the conversation its member waited for.
+            crate::agent_names::settle_refused_seat(
+                &self.cleanup.root,
+                &self.sessions_dir,
+                &expected.id,
+                true,
+            )?;
         }
         self.cleanup.finish()
     }
@@ -3801,7 +3891,9 @@ pub(crate) fn owned_process_window_state(
         placement: previous.map_or(crate::persistence::WindowPlacement::Surface, |row| {
             row.placement.clone()
         }),
-        persist: true,
+        // Launch-scoped shells have no Session to restore. A restartable shell
+        // uses its stable workspace ID instead of the operation's digest.
+        persist: session.is_some() || !crate::persistence::is_owner_operation_pane_id(raw),
         agent_id: active.map(|active| active.agent_id.clone()),
         agent_name: session.and_then(|session| session.agent_name.clone()),
         agent_color: None,
@@ -3809,6 +3901,8 @@ pub(crate) fn owned_process_window_state(
         session_id: session.map(|session| session.id.clone()),
         linked_issue_number: session.and_then(|session| session.linked_issue_number),
         runtime_started_at_ms: None,
+        released: false,
+        at_limit: false,
         is_pm: false,
         pm_activity: None,
     })
@@ -3872,5 +3966,57 @@ pub fn qualify_window_projection(window: &mut crate::PersistedWindowState, tab_i
             issue_window_id, ..
         } => *issue_window_id = format!("{tab_id}::{issue_window_id}"),
         crate::WindowPlacement::Surface => {}
+    }
+}
+
+#[cfg(test)]
+mod launch_error_terminal_tests {
+    #[test]
+    fn every_line_of_the_reason_starts_at_the_left_edge() {
+        let mut parser = vt100::Parser::new(6, 60, 0);
+        parser.process(&super::launch_error_terminal_bytes(
+            "docker is not running\nstart it and try again\r\nthen launch\n",
+        ));
+        let rows: Vec<String> = parser.screen().rows(0, 60).collect();
+        assert_eq!(
+            rows[1..5],
+            [
+                "[gwt] Launch failed before PTY started.",
+                "[gwt] docker is not running",
+                "start it and try again",
+                "then launch",
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod native_work_close_tests {
+    use super::*;
+
+    #[test]
+    fn work_is_not_closed_while_its_agent_cannot_be_observed() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
+        session.save(&sessions).unwrap();
+        let runtime =
+            gwt_agent::runtime_state_path_for_pid(&sessions, std::process::id(), &session.id);
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&runtime, b"{").unwrap();
+
+        let refused = close_work_from_native(
+            &root,
+            &sessions,
+            &format!("work-session-{}", session.id),
+            "done",
+            &HashSet::new(),
+        )
+        .unwrap_err();
+
+        assert!(refused.contains("could not be confirmed"), "{refused}");
     }
 }

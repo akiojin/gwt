@@ -24,6 +24,7 @@ use crate::cli::board::{BoardCommand, BoardPostCommand};
 use crate::cli::verification_lease::holder_activity::{HolderActivity, HolderProbe};
 use crate::cli::verification_lease::{self, DEFAULT_TTL_MINUTES};
 use crate::cli::CliEnv;
+use crate::protocol::AgentVerificationWaitReason as WaitReason;
 
 /// Default admission wait when `params.max_wait_secs` is absent.
 pub(crate) const DEFAULT_MAX_WAIT_SECS: u64 = 300;
@@ -219,6 +220,25 @@ impl Admission {
 
 fn unexpected(message: String) -> SpecOpsError {
     SpecOpsError::from(ApiError::Unexpected(message))
+}
+
+/// Why a command holds the place it holds, with the limit that really applies.
+fn slot_reason(command: Option<&str>, target_resolved: bool) -> String {
+    let short = command.filter(|command| verification_lease::is_short_non_cargo_slot_gate(command));
+    if let Some(limit) = short.and_then(verification_lease::short_non_cargo_timeout) {
+        format!(
+            "known bounded Node test uses one shared slot; execution limited to {}s",
+            limit.as_secs()
+        )
+    } else if target_resolved {
+        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
+            .to_string()
+    } else {
+        format!(
+            "no resolved build directory; exclusive command execution limited to {}s",
+            super::renewal::EXCLUSIVE_COMMAND_TIMEOUT.as_secs()
+        )
+    }
 }
 
 fn check_cancellation(attempt: Option<&HeavyAttempt<'_>>) -> Result<(), SpecOpsError> {
@@ -595,37 +615,46 @@ fn sleep_until(deadline: Instant, poll: Duration) {
     std::thread::sleep(remaining.min(poll));
 }
 
-// Board bodies are copied into shared Work events. Only these fixed reasons
-// cross that boundary; detailed holder and target diagnostics stay local.
-enum BoardWaitReason {
-    WorktreeClaim,
-    CargoTarget,
-    HostAdmission,
-}
-
 /// One Board `status` post per admission, and only once the wait has
 /// outlived a poll: a wait nobody can see is the failure mode #3844 records.
+/// The attempt's own record follows every change of the reason, so that the
+/// screens show the current one.
+///
+/// Board bodies are copied into shared Work events. Only the fixed reasons
+/// cross that boundary; detailed holder and target diagnostics stay local.
 #[derive(Default)]
-struct BoardNotice {
+struct BoardNotice<'a> {
     posted: bool,
+    told: Option<WaitReason>,
+    on_wait: Option<&'a dyn Fn(WaitReason)>,
 }
 
-impl BoardNotice {
+impl BoardNotice<'_> {
     fn maybe_post<E: CliEnv>(
         &mut self,
         env: &mut E,
         elapsed: Duration,
         max_wait: Duration,
-        reason: BoardWaitReason,
+        reason: WaitReason,
     ) {
-        if self.posted || elapsed < BOARD_NOTICE_AFTER {
+        if elapsed < BOARD_NOTICE_AFTER {
+            return;
+        }
+        if self.told != Some(reason) {
+            self.told = Some(reason);
+            if let Some(on_wait) = self.on_wait {
+                on_wait(reason);
+            }
+        }
+        if self.posted {
             return;
         }
         self.posted = true;
         let reason = match reason {
-            BoardWaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
-            BoardWaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
-            BoardWaitReason::HostAdmission => "ホストの検証枠を待機中",
+            WaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
+            WaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
+            WaitReason::HostAdmission => "ホストの検証枠を待機中",
+            WaitReason::DiskSpace => "ディスクの空き容量が足りるのを待機中",
         };
         let body = format!(
             "現在の状態: verify.run は admission 待ちです（{}s 経過、上限 {}s）。\n\n\
@@ -647,6 +676,22 @@ impl BoardNotice {
     }
 }
 
+/// A free slot is no use while the disk has no room for the check.
+fn host_wait_reason(
+    budgets: &[gwt_core::index_coordinator::VerificationDiskBudget],
+    free: impl Fn(&Path) -> Option<u64>,
+) -> WaitReason {
+    let short = budgets.iter().any(|budget| {
+        free(&budget.path)
+            .is_some_and(|free| free < budget.floor_bytes.saturating_add(budget.bytes))
+    });
+    if short {
+        WaitReason::DiskSpace
+    } else {
+        WaitReason::HostAdmission
+    }
+}
+
 /// Claim host admission for a `verify.run` in `worktree`, waiting at most
 /// `max_wait`. A wait that outlives the budget answers with a `deferred`
 /// error naming what the host was busy with; the caller reports a granted
@@ -659,7 +704,15 @@ pub(crate) fn admit<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
 ) -> Result<Admission, VerificationError> {
-    admit_inner(env, worktree, command, max_wait, on_host_deferred, None)
+    admit_inner(
+        env,
+        worktree,
+        command,
+        max_wait,
+        on_host_deferred,
+        None,
+        None,
+    )
 }
 
 /// Admit only while this caller-owned attempt remains active. Target and
@@ -672,6 +725,7 @@ pub(crate) fn admit_for_attempt<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
     attempt: &HeavyAttempt<'_>,
+    on_wait: &dyn Fn(WaitReason),
 ) -> Result<Admission, VerificationError> {
     admit_inner(
         env,
@@ -680,6 +734,7 @@ pub(crate) fn admit_for_attempt<E: CliEnv>(
         max_wait,
         on_host_deferred,
         Some(attempt),
+        Some(on_wait),
     )
 }
 
@@ -690,13 +745,17 @@ fn admit_inner<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
     attempt: Option<&HeavyAttempt<'_>>,
+    on_wait: Option<&dyn Fn(WaitReason)>,
 ) -> Result<Admission, VerificationError> {
     check_cancellation(attempt)?;
     let key = verification_lease::verification_key(env)?;
     let coordinator = verification_lease::open_coordinator()?;
     let started = Instant::now();
     let deadline = started + max_wait;
-    let mut notice = BoardNotice::default();
+    let mut notice = BoardNotice {
+        on_wait,
+        ..Default::default()
+    };
     let poll = if attempt.is_some() {
         CANCELLABLE_POLL
     } else {
@@ -795,12 +854,7 @@ fn admit_inner<E: CliEnv>(
                 None,
             ));
         }
-        notice.maybe_post(
-            env,
-            started.elapsed(),
-            max_wait,
-            BoardWaitReason::WorktreeClaim,
-        );
+        notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::WorktreeClaim);
         sleep_until(deadline, poll);
     };
     check_cancellation(attempt)?;
@@ -857,12 +911,7 @@ fn admit_inner<E: CliEnv>(
                             None,
                         ));
                     }
-                    notice.maybe_post(
-                        env,
-                        started.elapsed(),
-                        max_wait,
-                        BoardWaitReason::CargoTarget,
-                    );
+                    notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::CargoTarget);
                     sleep_until(deadline, poll);
                 }
             }
@@ -992,12 +1041,8 @@ fn admit_inner<E: CliEnv>(
                     deferral.queue_position = queue_position;
                     return Err(VerificationError::Deferred(Box::new(deferral)));
                 }
-                notice.maybe_post(
-                    env,
-                    started.elapsed(),
-                    max_wait,
-                    BoardWaitReason::HostAdmission,
-                );
+                let reason = host_wait_reason(&budgets, |path| fs2::available_space(path).ok());
+                notice.maybe_post(env, started.elapsed(), max_wait, reason);
             }
             Err(CoordinatorError::Cancelled { attempt_id }) => {
                 return Err(cancelled(&attempt_id).into())
@@ -1022,14 +1067,8 @@ fn admit_inner<E: CliEnv>(
     lease.record_spawn_host(spawn_host);
     // Reuse the lease's exact runner context so status can distinguish a current
     // exclusive command from an older binary holding the compatibility lock.
-    let resource_reason = if short_slot_gate {
-        "known bounded Node test uses one shared slot; execution limited to 60s"
-    } else if target.is_some() {
-        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
-    } else {
-        "no resolved build directory; exclusive command execution limited to 1200s"
-    };
-    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), resource_reason);
+    let resource_reason = slot_reason(command, target.is_some());
+    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), &resource_reason);
     if let Some(artifacts) = &artifacts {
         lease.record_artifact_lock(&artifacts.lock_path);
     }
@@ -1072,6 +1111,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reason_for_a_place_states_the_limit_that_applies() {
+        let _node = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
+        let node = "node --test scripts/coverage-summary.test.mjs";
+        let limit = verification_lease::short_non_cargo_timeout(node).unwrap();
+        assert!(
+            slot_reason(Some(node), false).ends_with(&format!("limited to {}s", limit.as_secs()))
+        );
+        assert!(!slot_reason(Some("cargo test"), true).contains("limited to"));
+        assert!(slot_reason(None, false).ends_with("limited to 1200s"));
+    }
+
+    #[test]
     fn admission_wait_work_event_omits_host_diagnostics() {
         use gwt_core::workspace_projection::{
             workspace_work_event_from_board_entry, WorkspaceProjection,
@@ -1085,7 +1136,7 @@ mod tests {
             &mut env,
             BOARD_NOTICE_AFTER,
             Duration::from_secs(DEFAULT_MAX_WAIT_SECS),
-            BoardWaitReason::HostAdmission,
+            WaitReason::HostAdmission,
         );
 
         let snapshot = gwt_core::coordination::rebuild_snapshot_from_segments(repo.path()).unwrap();
@@ -1098,6 +1149,63 @@ mod tests {
         assert!(summary.contains("admission 待ち"));
         assert!(summary.contains("\n\n理由: ホストの検証枠を待機中\n\n次:"));
         assert!(summary.contains("issue.monitor.wait"));
+    }
+
+    #[test]
+    fn a_wait_names_the_disk_when_it_has_no_room() {
+        let budgets = [gwt_core::index_coordinator::VerificationDiskBudget {
+            volume: "device:1".into(),
+            path: "/work".into(),
+            bytes: 6,
+            floor_bytes: 20,
+        }];
+        assert_eq!(
+            host_wait_reason(&budgets, |_| Some(25)),
+            WaitReason::DiskSpace
+        );
+        for free in [Some(26), None] {
+            assert_eq!(
+                host_wait_reason(&budgets, |_| free),
+                WaitReason::HostAdmission
+            );
+        }
+        assert_eq!(
+            host_wait_reason(&[], |_| Some(0)),
+            WaitReason::HostAdmission
+        );
+    }
+
+    #[test]
+    fn a_wait_tells_each_change_of_its_reason_once() {
+        let repo = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(repo.path());
+        let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |reason| told.borrow_mut().push(reason);
+        let mut notice = BoardNotice {
+            on_wait: Some(&tell),
+            ..Default::default()
+        };
+        for (elapsed, reason) in [
+            (Duration::ZERO, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER * 2, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER * 3, WaitReason::HostAdmission),
+            (BOARD_NOTICE_AFTER * 4, WaitReason::HostAdmission),
+        ] {
+            notice.maybe_post(&mut env, elapsed, Duration::from_secs(300), reason);
+        }
+        assert_eq!(
+            *told.borrow(),
+            [WaitReason::WorktreeClaim, WaitReason::HostAdmission],
+            "a wait shorter than one poll is not worth telling"
+        );
+        let snapshot = gwt_core::coordination::rebuild_snapshot_from_segments(repo.path()).unwrap();
+        assert_eq!(
+            snapshot.board.entries.len(),
+            1,
+            "the Board still gets one post per admission"
+        );
     }
 
     #[test]
@@ -1159,7 +1267,7 @@ mod tests {
     /// attempt while doing exactly what it was told to.
     #[test]
     fn wait_budget_defaults_and_hard_cap_stay_below_stuck_timeout() {
-        let stuck = crate::issue_monitor::AutonomousTuning::default().stuck_timeout_secs;
+        let stuck = crate::scheduler::AutonomousTuning::default().stuck_timeout_secs;
         assert!(
             MAX_WAIT_SECS < stuck,
             "{MAX_WAIT_SECS} must stay below {stuck}"
@@ -1691,11 +1799,6 @@ mod tests {
         }
     }
 
-    /// How long a released lease may still read as held before the release is
-    /// treated as broken. Sized for a fork/exec window on a saturated CI
-    /// runner, not for a lease that was never released (Issue #3937).
-    const RELEASE_OBSERVATION_BUDGET: Duration = Duration::from_secs(5);
-
     /// Issue #3937: one test's private verification-lease root, plus the
     /// diagnosis a failure owes its reader.
     ///
@@ -1872,7 +1975,8 @@ mod tests {
             context: &str,
             on_contended: impl FnOnce(),
         ) {
-            let deadline = Instant::now() + RELEASE_OBSERVATION_BUDGET;
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: a fork/exec window may hold a released lease a little longer (Issue #3937).
+            let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
             let mut on_contended = Some(on_contended);
             loop {
                 if self.locks_are_free(paths) {
@@ -1885,9 +1989,9 @@ mod tests {
                     continue;
                 }
                 assert!(
+                    // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
                     Instant::now() < deadline,
-                    "{context} — still held {}s after the release; {}",
-                    RELEASE_OBSERVATION_BUDGET.as_secs(),
+                    "{context} — still held after the release; {}",
                     self.describe()
                 );
                 std::thread::sleep(Duration::from_millis(100));
@@ -1977,9 +2081,10 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
-        let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
-        let _node_options = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _home_env = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", home.path());
+        let _node_options = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let _home = ScopedGwtHome::set(home.path());
         std::fs::create_dir_all(home.path().join(".gwt")).unwrap();
         std::fs::write(
@@ -2018,6 +2123,7 @@ mod tests {
             .iter()
             .filter(|slot| slot.status.held)
             .all(|slot| slot.slot.is_some()));
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(admission.command_progress().timeout(), None);
         assert_eq!(
             verification_lease::short_non_cargo_timeout(command),
@@ -2050,10 +2156,12 @@ mod tests {
             .unwrap_or_else(|| original_home.join(".cargo").into_os_string());
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .unwrap_or_else(|| original_home.join(".rustup").into_os_string());
-        let _cargo_home = gwt_core::test_support::ScopedEnvVar::set("CARGO_HOME", cargo_home);
-        let _rustup_home = gwt_core::test_support::ScopedEnvVar::set("RUSTUP_HOME", rustup_home);
-        let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
-        let _profile_env = gwt_core::test_support::ScopedEnvVar::set("USERPROFILE", home.path());
+        let _cargo_home = gwt_core::test_support::ScopedEnvOverride::set("CARGO_HOME", cargo_home);
+        let _rustup_home =
+            gwt_core::test_support::ScopedEnvOverride::set("RUSTUP_HOME", rustup_home);
+        let _home_env = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
+        let _profile_env =
+            gwt_core::test_support::ScopedEnvOverride::set("USERPROFILE", home.path());
         let _home = ScopedGwtHome::set(home.path());
         std::fs::create_dir_all(home.path().join(".gwt")).unwrap();
         std::fs::write(
@@ -2091,7 +2199,7 @@ mod tests {
         let mut second_env = crate::cli::TestEnv::new(second.path().to_path_buf());
         let first_admission = {
             let _session =
-                gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "foreign-session");
+                gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", "foreign-session");
             super::admit(
                 &mut first_env,
                 first.path(),
@@ -2146,6 +2254,7 @@ mod tests {
                 id: "successor",
                 check_cancelled: &check,
             },
+            &|_| {},
         )
         .unwrap_err();
         assert!(error.to_string().contains("Cargo target"), "{error}");
@@ -2200,7 +2309,9 @@ mod tests {
             .unwrap();
         assert_eq!(pool.capacity, 2);
         assert_eq!(pool.used, 2);
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(first_admission.command_progress().timeout(), None);
+        // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
         assert_eq!(second_admission.command_progress().timeout(), None);
         let context = pool
             .slots
@@ -2241,6 +2352,7 @@ mod tests {
 
         let status = lease_root.assert_held("admission must hold the host-wide lease");
         assert_eq!(
+            // test-hygiene: allow-wall-clock-deadline Reads a configured value; nothing waits.
             admission.command_progress().timeout(),
             Some(Duration::from_secs(20 * 60))
         );
@@ -2367,7 +2479,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lease_root = IsolatedLeaseRoot::new();
         let _session =
-            gwt_core::test_support::ScopedEnvVar::set("GWT_SESSION_ID", "self-hold-session");
+            gwt_core::test_support::ScopedEnvOverride::set("GWT_SESSION_ID", "self-hold-session");
         let worktree = tempfile::tempdir().unwrap();
         let other = TargetKey::verification("other-repo", "other-worktree");
         let JobAdmission::Owner(guard) = lease_root
@@ -2413,8 +2525,10 @@ mod tests {
             .unwrap();
         lease.record_artifact_lock(&artifacts.lock_path);
         let unrelated_target = tempfile::tempdir().unwrap();
-        let _target =
-            gwt_core::test_support::ScopedEnvVar::set("CARGO_TARGET_DIR", unrelated_target.path());
+        let _target = gwt_core::test_support::ScopedEnvOverride::set(
+            "CARGO_TARGET_DIR",
+            unrelated_target.path(),
+        );
         assert!(
             self_hold_in_pool(
                 Instant::now(),
@@ -2652,6 +2766,7 @@ mod tests {
                 String::new()
             },
             &attempt,
+            &|_| {},
         );
         assert!(result
             .unwrap_err()

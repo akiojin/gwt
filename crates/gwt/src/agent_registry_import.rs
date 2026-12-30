@@ -161,7 +161,7 @@ pub fn load() -> io::Result<Option<InactiveImports>> {
 
 fn save(stored: &InactiveImports) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(stored).map_err(io::Error::other)?;
-    crate::issue_monitor::durable_atomic_write(&path(), &bytes)
+    crate::scheduler::durable_atomic_write(&path(), &bytes)
 }
 
 pub(crate) fn lock_for_registry() -> io::Result<gwt_core::operation_deadline::NamedFileLock> {
@@ -401,7 +401,7 @@ mod tests {
         let project = gwt_core::paths::gwt_projects_dir().join(key);
         let path = project.join("project-state/issue-monitor.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["agent_roster"] = json!({"schema_version": 1, "revision": 7, "members": [{
             "agent_member_id": MEMBER, "agent_id": "codex", "name": "Midori",
             "enabled": true, "created_at": "2026-10-01T00:00:00Z",

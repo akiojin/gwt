@@ -21,11 +21,14 @@ use crate::{
 /// Unknown models retain passthrough; this is deliberately not a model catalog.
 pub fn codex_reasoning_effort<'a>(model: Option<&str>, effort: Option<&'a str>) -> Option<&'a str> {
     match (model, effort) {
-        (Some("gpt-6-astra"), Some("none" | "minimal")) => Some("low"),
-        (Some("gpt-6-astra"), Some(level @ ("low" | "medium" | "high" | "xhigh" | "max"))) => {
-            Some(level)
-        }
-        (Some("gpt-6-astra"), _) | (_, Some("ultracode")) => None,
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), Some("none" | "minimal")) => Some("low"),
+        // Codex 0.177.3 also lists ultra and persistent for 6.3 Astra.
+        (Some("gpt-6.3-astra"), Some(level @ ("ultra" | "persistent"))) => Some(level),
+        (
+            Some("gpt-6-astra" | "gpt-6.3-astra"),
+            Some(level @ ("low" | "medium" | "high" | "xhigh" | "max")),
+        ) => Some(level),
+        (Some("gpt-6-astra" | "gpt-6.3-astra"), _) | (_, Some("ultracode")) => None,
         (_, level) => level,
     }
 }
@@ -148,7 +151,7 @@ pub struct ResolvedRunner {
     pub base_args: Vec<String>,
 }
 
-fn command_basename(command: &str) -> &str {
+pub(crate) fn command_basename(command: &str) -> &str {
     Path::new(command)
         .file_name()
         .and_then(|name| name.to_str())
@@ -157,7 +160,7 @@ fn command_basename(command: &str) -> &str {
 
 // Legacy Session migration still accepts historical Codex package argv.
 // New built-in launches always use the installed command.
-fn codex_runner_prefix_len(command: &str, args: &[String]) -> Option<usize> {
+pub(crate) fn codex_runner_prefix_len(command: &str, args: &[String]) -> Option<usize> {
     let command = command_basename(command);
     if ["codex", "codex.exe", "codex.cmd"]
         .iter()
@@ -208,6 +211,11 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
             // including with Backend Override's isolated CODEX_HOME. Codex only
             // supports global suppression, so user-enabled feature warnings also disappear.
             "--config=suppress_unstable_features_warning=true".to_string(),
+            // agent-management FR-248: the menu "Update available" takes the
+            // keyboard before the work starts, and nobody may be there to
+            // answer it. The tools are updated under Tools and accounts. Codex
+            // before 0.175 ignores a key it does not know.
+            "--config=check_for_update_on_startup=false".to_string(),
         ],
         // Keep fullscreen coding agents out of the alternate screen so the PTY emits normal
         // scrollback instead of redraw-only fullscreen frames. Matches the
@@ -219,6 +227,9 @@ pub fn canonical_launch_args(agent: &AgentId) -> Vec<String> {
         | AgentId::OpenClaw
         | AgentId::Hermes
         | AgentId::Copilot
+        | AgentId::MuseCode
+        | AgentId::QwenCode
+        | AgentId::ZCode
         | AgentId::Custom(_) => Vec::new(),
     }
 }
@@ -578,6 +589,10 @@ pub struct LaunchConfig {
     /// producing authority, where a restore must never reactivate a terminal
     /// execution generation.
     pub automatic_restore: bool,
+    /// A person chose the place for this work alone (launch-wizard FR-192), so
+    /// a later launch does not run there because of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_once: bool,
     /// Issue #4543: the Permission Mode Decision this launch was materialized
     /// under, already checked against the argv and environment above.
     ///
@@ -622,6 +637,33 @@ pub fn worktree_config_env(
     }
 }
 
+/// Read once by the plugin gwt generates for Hermes Agent
+/// (`.gwt/hermes/plugins/gwt-hook-bridge`).
+pub const HERMES_INITIAL_PROMPT_ENV: &str = "GWT_INITIAL_PROMPT";
+
+/// How each tool takes the first prompt of an interactive session: arguments,
+/// or an environment variable that gwt's own plugin reads.
+fn initial_prompt_transport(
+    agent_id: &AgentId,
+    prompt: String,
+) -> (Vec<String>, Option<(String, String)>) {
+    match agent_id {
+        // A bare argument names the project to open.
+        AgentId::OpenCode => (vec!["--prompt".to_string(), prompt], None),
+        // A bare argument names the session to open.
+        AgentId::OpenClaw => (vec!["--message".to_string(), prompt], None),
+        // `--query` answers once and exits. gwt's plugin gives the session its
+        // first prompt instead.
+        AgentId::Hermes => (
+            Vec::new(),
+            Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
+        ),
+        // A bare positional prompt makes Qwen Code answer once and exit.
+        AgentId::QwenCode => (vec!["--prompt-interactive".to_string(), prompt], None),
+        _ => (vec![prompt], None),
+    }
+}
+
 impl LaunchConfig {
     /// Issue #3910: apply the worktree config env for the resolved
     /// `working_dir`. Keys already present (set by the builder for a known
@@ -638,10 +680,62 @@ impl LaunchConfig {
     /// Append an initial task using the provider's interactive CLI syntax.
     /// File-backed tasks use this same path for their short reading instruction.
     pub fn append_initial_prompt(&mut self, prompt: String) {
-        if self.agent_id == AgentId::Hermes {
-            self.args.push("--query".to_string());
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt);
+        self.args.extend(args);
+        self.env_vars.extend(env);
+    }
+
+    /// Take the prompt that [`Self::append_initial_prompt`] added last, so that
+    /// more can be said in the one prompt a tool takes.
+    pub fn take_appended_prompt(&mut self) -> Option<String> {
+        let (args, env) = initial_prompt_transport(&self.agent_id, String::new());
+        if let Some((key, _)) = env {
+            return self.env_vars.remove(&key);
         }
-        self.args.push(prompt);
+        let prompt = self.args.pop()?;
+        for flag in args.iter().rev().skip(1) {
+            if self.args.last() == Some(flag) {
+                self.args.pop();
+            }
+        }
+        Some(prompt)
+    }
+
+    /// Start a new conversation instead of the one this config opens again. The
+    /// builder has already written the arguments, and with those left in, the
+    /// tool would open the old conversation all the same.
+    pub fn start_over(&mut self) {
+        if let Some(id) = self.resume_session_id.take() {
+            const OPENS: &[&str] = &["--resume", "resume", "--session", "--conversation"];
+            let pair = self
+                .args
+                .windows(2)
+                .position(|pair| OPENS.contains(&pair[0].as_str()) && pair[1] == id);
+            if let Some(at) = pair {
+                self.args.drain(at..at + 2);
+            }
+            let joined = format!("--resume={id}");
+            self.args.retain(|arg| *arg != joined);
+        }
+        self.session_mode = SessionMode::Normal;
+    }
+
+    /// Take back what [`Self::append_initial_prompt`] or
+    /// [`AgentLaunchBuilder::initial_prompt`] added for `prompt`.
+    pub fn remove_initial_prompt(&mut self, prompt: &str) {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        if !args.is_empty() {
+            while let Some(at) = self
+                .args
+                .windows(args.len())
+                .position(|window| window == args)
+            {
+                self.args.drain(at..at + args.len());
+            }
+        }
+        if let Some((key, _)) = env {
+            self.env_vars.remove(&key);
+        }
     }
 
     /// Revalidate captured provenance against the final child environment and cwd.
@@ -696,6 +790,7 @@ pub struct AgentLaunchBuilder {
     session_mode: SessionMode,
     resume_session_id: Option<String>,
     predecessor_session_id: Option<String>,
+    copied_conversation: Option<PathBuf>,
     permission_mode: Option<PermissionMode>,
     env_overrides: HashMap<String, String>,
     /// Env table from a `CustomCodingAgent`. Merged into the spawn env AFTER
@@ -751,6 +846,7 @@ impl AgentLaunchBuilder {
             session_mode: SessionMode::Normal,
             resume_session_id: None,
             predecessor_session_id: None,
+            copied_conversation: None,
             permission_mode: None,
             env_overrides: HashMap::new(),
             custom_agent_env: HashMap::new(),
@@ -889,6 +985,15 @@ impl AgentLaunchBuilder {
         self
     }
 
+    /// Start a new Claude Code conversation as a copy of the one in this
+    /// transcript, also of one another account started. The copy gets an id of
+    /// its own and the original is not changed, so to gwt it is a new launch.
+    #[must_use]
+    pub fn copied_conversation(mut self, transcript: PathBuf) -> Self {
+        self.copied_conversation = Some(transcript);
+        self
+    }
+
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.env_overrides.insert(key.into(), value.into());
         self
@@ -957,6 +1062,14 @@ impl AgentLaunchBuilder {
         self
     }
 
+    /// The first prompt, in the form this tool takes it.
+    pub fn initial_prompt(mut self, prompt: &str) -> Self {
+        let (args, env) = initial_prompt_transport(&self.agent_id, prompt.to_string());
+        self.extra_args.extend(args);
+        self.env_overrides.extend(env);
+        self
+    }
+
     pub fn extra_arg(mut self, arg: impl Into<String>) -> Self {
         self.extra_args.push(arg.into());
         self
@@ -989,7 +1102,10 @@ impl AgentLaunchBuilder {
 
     /// Build the final `LaunchConfig`.
     pub fn build(mut self) -> LaunchConfig {
-        if self.agent_id == AgentId::GrokBuild {
+        if matches!(
+            self.agent_id,
+            AgentId::GrokBuild | AgentId::MuseCode | AgentId::QwenCode
+        ) {
             let normalize = |value: Option<String>| {
                 value.and_then(|value| {
                     let trimmed = value.trim();
@@ -1129,6 +1245,15 @@ impl AgentLaunchBuilder {
             AgentId::Copilot => {
                 self.build_copilot_args(&mut args);
             }
+            AgentId::MuseCode => {
+                self.build_muse_code_args(&mut args);
+            }
+            AgentId::QwenCode => {
+                self.build_qwen_code_args(&mut args);
+            }
+            AgentId::ZCode => {
+                self.build_zcode_args(&mut args);
+            }
             AgentId::Custom(_) => {
                 // No special args for custom agents
             }
@@ -1216,6 +1341,7 @@ impl AgentLaunchBuilder {
             execution_intent: self.execution_intent,
             launch_route: self.launch_route,
             automatic_restore: false,
+            place_once: false,
             permission_decision,
         }
     }
@@ -1333,7 +1459,13 @@ impl AgentLaunchBuilder {
                     args.push(id.clone());
                 }
             }
-            SessionMode::Normal => {}
+            SessionMode::Normal => {
+                if let Some(transcript) = &self.copied_conversation {
+                    args.push("--resume".to_string());
+                    args.push(transcript.to_string_lossy().into_owned());
+                    args.push("--fork-session".to_string());
+                }
+            }
         }
 
         if let Some(ref model) = self.model {
@@ -1642,6 +1774,77 @@ impl AgentLaunchBuilder {
             args.push("--yolo".to_string());
         }
     }
+
+    /// Issue #9054 / SPEC muse-code-agent-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: Muse Code's `--yolo` also turns
+    /// off the sandbox and trusts the workspace, and gwt has no hooks there to
+    /// stand in for them. [`crate::permission_mode`] reports it as unsupported.
+    fn build_muse_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            // `muse resume` opens the session picker. The CLI documents no
+            // "latest session" argument, so Continue also asks which one.
+            // Whether `resume` takes the model flags is undocumented; the
+            // resumed session keeps its own.
+            SessionMode::Continue | SessionMode::Resume => {
+                args.push("resume".to_string());
+                if self.session_mode == SessionMode::Resume {
+                    args.extend(self.resume_session_id.clone());
+                }
+            }
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+                if let Some(effort) = self.reasoning_level.as_deref() {
+                    args.push("--reasoning-effort".to_string());
+                    args.push(effort.to_string());
+                }
+            }
+        }
+    }
+
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
+    ///
+    /// `skip_permissions` is never forwarded: on the command line `--yolo`
+    /// also approves the project's own hooks, and gwt has no hooks there.
+    fn build_qwen_code_args(&self, args: &mut Vec<String>) {
+        match self.session_mode {
+            SessionMode::Continue => args.push("--continue".to_string()),
+            // Without an ID, `--resume` opens the session picker.
+            SessionMode::Resume => {
+                args.push("--resume".to_string());
+                args.extend(self.resume_session_id.clone());
+            }
+            // Qwen Code has no launch argument for reasoning effort.
+            SessionMode::Normal => {
+                if let Some(model) = self.model.as_deref() {
+                    args.push("--model".to_string());
+                    args.push(model.to_string());
+                }
+            }
+        }
+    }
+
+    /// Issue #9072 / SPEC qwen-code-and-zcode-alignment.
+    ///
+    /// ZCode takes neither a model nor an effort at launch. `--mode` and
+    /// `--prompt` are never passed: the first can turn approvals off, and the
+    /// second runs headless in yolo mode by default.
+    fn build_zcode_args(&self, args: &mut Vec<String>) {
+        match (self.session_mode, self.resume_session_id.as_ref()) {
+            (SessionMode::Normal, _) => {}
+            (SessionMode::Resume, Some(id)) => {
+                args.push("--resume".to_string());
+                args.push(id.clone());
+            }
+            // `--resume` needs an ID, so there is only the latest session.
+            (SessionMode::Continue | SessionMode::Resume, _) => {
+                args.push("--continue".to_string());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1744,6 +1947,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
             ],
             "Codex canonical args must cover inline scrollback and Default-mode questions"
         );
@@ -2153,6 +2357,33 @@ mod tests {
     }
 
     #[test]
+    fn codex_astra_63_maps_legacy_efforts_and_accepts_ultra_with_fast() {
+        let model = "gpt-6.3-astra";
+        for effort in ["none", "minimal"] {
+            assert_eq!(
+                codex_reasoning_effort(Some(model), Some(effort)),
+                Some("low")
+            );
+        }
+        let config = AgentLaunchBuilder::new(AgentId::Codex)
+            .model(model)
+            .reasoning_level("ultra")
+            .codex_speed(CodexSpeed::Fast)
+            .build();
+        assert!(config.args.iter().any(|arg| arg == "--model=gpt-6.3-astra"));
+        for value in [
+            "model_reasoning_effort=ultra",
+            "service_tier=fast",
+            "features.fast_mode=true",
+        ] {
+            assert!(config
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == value));
+        }
+    }
+
+    #[test]
     fn codex_astra_fast_mode_omits_service_tier_override() {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
             .model("gpt-6-astra")
@@ -2307,6 +2538,31 @@ mod tests {
         assert!(config.skip_permissions);
     }
 
+    /// multi-account-pool-proxy AC-023: a copy is asked for at launch, so
+    /// nothing has to answer Claude Code's question about the account.
+    #[test]
+    fn claude_starts_from_a_copy_of_another_conversation() {
+        let config = AgentLaunchBuilder::new(AgentId::ClaudeCode)
+            .copied_conversation("/accounts/a/projects/p/conversation.jsonl".into())
+            .skip_permissions(true)
+            .build();
+        assert!(config.args.windows(3).any(|args| args
+            == [
+                "--resume",
+                "/accounts/a/projects/p/conversation.jsonl",
+                "--fork-session"
+            ]));
+        assert!(config
+            .args
+            .contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!config
+            .args
+            .iter()
+            .any(|arg| arg == "--allow-account-switch"));
+        assert_eq!(config.session_mode, SessionMode::Normal);
+        assert_eq!(config.resume_session_id, None);
+    }
+
     #[test]
     fn build_codex_resume_with_id_uses_resume_subcommand() {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
@@ -2356,6 +2612,178 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| pair[0] == "resume" && pair[1] == "--last"));
+    }
+
+    /// Issue #9054 AC-2.
+    #[test]
+    fn build_muse_code_passes_only_documented_arguments() {
+        let normal = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model(" muse-wonder-1.0 ")
+            .reasoning_level("xhigh")
+            .build();
+        assert_eq!(normal.command, "muse");
+        assert_eq!(
+            normal.args,
+            ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"]
+        );
+
+        let defaults = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("  ")
+            .reasoning_level("auto")
+            .build();
+        assert!(defaults.args.is_empty(), "{:?}", defaults.args);
+
+        let resume = AgentLaunchBuilder::new(AgentId::MuseCode)
+            .model("muse-wonder-1.0")
+            .reasoning_level("high")
+            .session_mode(SessionMode::Resume)
+            .resume_session_id("b0c1")
+            .build();
+        assert_eq!(resume.args, ["resume", "b0c1"]);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            let picker = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .session_mode(mode)
+                .build();
+            assert_eq!(picker.args, ["resume"], "{mode:?}");
+        }
+    }
+
+    /// Issue #9054 AC-3: no stored preference turns Muse Code's approvals or
+    /// sandbox off while gwt's hooks cannot stand in for them.
+    #[test]
+    fn build_muse_code_never_weakens_its_approvals_or_sandbox() {
+        for mode in [SessionMode::Normal, SessionMode::Resume] {
+            let config = AgentLaunchBuilder::new(AgentId::MuseCode)
+                .skip_permissions(true)
+                .linked_issue_number(9054)
+                .session_mode(mode)
+                .build();
+            for flag in [
+                "--yolo",
+                "--disable-approval",
+                "--disable-sandbox",
+                "--trust-workspace",
+            ] {
+                assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+            }
+            assert!(!config.permission_decision.effective_skip_permissions);
+        }
+    }
+
+    /// The conversation a launch cannot open again is not named to the tool, for
+    /// any tool, and the first prompt can still be added to.
+    #[test]
+    fn a_launch_that_starts_over_names_no_conversation() {
+        use AgentId::*;
+        for agent in [
+            ClaudeCode,
+            Codex,
+            GrokBuild,
+            Antigravity,
+            OpenCode,
+            OpenClaw,
+            Hermes,
+            MuseCode,
+            QwenCode,
+            ZCode,
+        ] {
+            let build = |mode, id: Option<&str>| {
+                let mut builder = AgentLaunchBuilder::new(agent.clone()).session_mode(mode);
+                if let Some(id) = id {
+                    builder = builder.resume_session_id(id);
+                }
+                builder.build()
+            };
+            let normal = build(SessionMode::Normal, None);
+            let mut config = build(SessionMode::Resume, Some("old-conversation"));
+            assert!(
+                config
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("old-conversation")),
+                "{agent:?}: {:?}",
+                config.args
+            );
+            config.start_over();
+            assert_eq!(config.args, normal.args, "{agent:?}");
+            assert_eq!(config.session_mode, SessionMode::Normal);
+            assert_eq!(config.resume_session_id, None);
+
+            config.append_initial_prompt("the handoff".into());
+            assert_eq!(
+                config.take_appended_prompt().as_deref(),
+                Some("the handoff"),
+                "{agent:?}"
+            );
+            assert_eq!(config.args, normal.args, "{agent:?}");
+        }
+    }
+
+    /// Issue #9072.
+    #[test]
+    fn build_qwen_code_and_zcode_pass_only_documented_arguments() {
+        let build = |agent: &AgentId, mode, id: Option<&str>| {
+            let mut builder = AgentLaunchBuilder::new(agent.clone())
+                .model(" qwen3-coder-plus ")
+                .reasoning_level("high")
+                .session_mode(mode);
+            if let Some(id) = id {
+                builder = builder.resume_session_id(id);
+            }
+            builder.build()
+        };
+        let qwen = AgentId::QwenCode;
+        let normal = build(&qwen, SessionMode::Normal, None);
+        assert_eq!(normal.command, "qwen");
+        assert_eq!(normal.args, ["--model", "qwen3-coder-plus"]);
+        assert!(AgentLaunchBuilder::new(AgentId::QwenCode)
+            .model("  ")
+            .build()
+            .args
+            .is_empty());
+        assert_eq!(
+            build(&qwen, SessionMode::Continue, None).args,
+            ["--continue"]
+        );
+        assert_eq!(build(&qwen, SessionMode::Resume, None).args, ["--resume"]);
+        assert_eq!(
+            build(&qwen, SessionMode::Resume, Some("a1")).args,
+            ["--resume", "a1"]
+        );
+
+        let zcode = AgentId::ZCode;
+        let normal = build(&zcode, SessionMode::Normal, None);
+        assert_eq!(normal.command, "zcode");
+        assert!(normal.args.is_empty(), "{:?}", normal.args);
+        for mode in [SessionMode::Continue, SessionMode::Resume] {
+            assert_eq!(build(&zcode, mode, None).args, ["--continue"], "{mode:?}");
+        }
+        assert_eq!(
+            build(&zcode, SessionMode::Resume, Some("sess_1")).args,
+            ["--resume", "sess_1"]
+        );
+    }
+
+    /// Issue #9072: a stored skip preference never turns their approvals off.
+    #[test]
+    fn build_qwen_code_and_zcode_never_weaken_their_approvals() {
+        for agent in [AgentId::QwenCode, AgentId::ZCode] {
+            for mode in [
+                SessionMode::Normal,
+                SessionMode::Continue,
+                SessionMode::Resume,
+            ] {
+                let config = AgentLaunchBuilder::new(agent.clone())
+                    .skip_permissions(true)
+                    .linked_issue_number(9072)
+                    .session_mode(mode)
+                    .build();
+                for flag in ["--yolo", "--approval-mode", "--mode", "--prompt"] {
+                    assert!(!config.args.iter().any(|arg| arg == flag), "{flag}");
+                }
+                assert!(!config.permission_decision.effective_skip_permissions);
+            }
+        }
     }
 
     #[test]
@@ -2558,6 +2986,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
             ]
         );
         assert!(!args
@@ -2595,6 +3024,7 @@ mod tests {
                 "--no-alt-screen".to_string(),
                 "--config=features.default_mode_request_user_input=true".to_string(),
                 "--config=suppress_unstable_features_warning=true".to_string(),
+                "--config=check_for_update_on_startup=false".to_string(),
                 "resume".to_string(),
                 "sess-123".to_string(),
             ]
@@ -2623,13 +3053,14 @@ mod tests {
             "canonical normalization must be idempotent"
         );
         assert_eq!(
-            &args[..5],
+            &args[..6],
             [
                 "--yes",
                 "@openai/codex@latest",
                 "--no-alt-screen",
                 "--config=features.default_mode_request_user_input=true",
                 "--config=suppress_unstable_features_warning=true",
+                "--config=check_for_update_on_startup=false",
             ],
             "canonical defaults must follow the package runner in stable order"
         );

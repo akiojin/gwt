@@ -9,6 +9,7 @@ pub mod codex_models;
 mod issue_plan;
 mod launch_request;
 mod memory_cache;
+pub(crate) mod model_ranks;
 mod options;
 mod profiles;
 mod quick_start;
@@ -20,7 +21,7 @@ mod view_model;
 use options::*;
 
 pub use memory_cache::LaunchWizardMemoryCache;
-pub(crate) use options::{apply_agent_traits, default_launch_tuning};
+pub(crate) use options::{apply_agent_speed, apply_reasoning, default_launch_tuning};
 
 pub use options::{
     agent_setup_affordance, build_agent_options, build_builtin_agent_options, load_agent_options,
@@ -35,13 +36,6 @@ pub use quick_start::{load_quick_start_entries, load_sessions};
 
 const DEFAULT_NEW_BRANCH_BASE_BRANCH: &str = "develop";
 const BRANCH_TYPE_PREFIXES: [&str; 4] = ["feature/", "bugfix/", "hotfix/", "release/"];
-pub const GWT_SPEC_LABEL: &str = "gwt-spec";
-
-pub fn has_gwt_spec_label(labels: &[String]) -> bool {
-    labels
-        .iter()
-        .any(|label| label.eq_ignore_ascii_case(GWT_SPEC_LABEL))
-}
 
 /// Distinguishes the source bridge so branch names seed as `issue-{n}` vs
 /// `spec-{n}` (kept independent of `linked_issue_number` because Branches-window
@@ -127,7 +121,7 @@ pub enum WizardPhase {
     Confirm,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardOptionView {
     pub value: String,
     pub label: String,
@@ -143,19 +137,19 @@ pub struct LaunchWizardOptionView {
 /// Read-only input assistance for the saved Issues candidate pool.
 /// These choices do not normalize or replace any saved profile fields.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorProfileChoices {
-    pub agents: Vec<IssueMonitorAgentChoices>,
+pub struct SchedulerProfileChoices {
+    pub agents: Vec<SchedulerAgentChoices>,
     pub docker_services: Vec<String>,
     pub default_docker_service: Option<String>,
     pub windows_shell_supported: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorAgentChoices {
+pub struct SchedulerAgentChoices {
     pub id: String,
     pub name: String,
     pub is_custom: bool,
-    pub models: Vec<IssueMonitorModelChoices>,
+    pub models: Vec<SchedulerModelChoices>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
     pub model_suggestions: Vec<String>,
@@ -168,12 +162,23 @@ pub struct IssueMonitorAgentChoices {
     pub session_modes: Vec<gwt_agent::SessionMode>,
 }
 
+/// An account that work uses only when the person chooses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchWizardAccount {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub tools: Vec<&'static str>,
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct IssueMonitorModelChoices {
+pub struct SchedulerModelChoices {
     pub value: String,
     pub label: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
     pub default_reasoning: Option<String>,
+    /// Codex only: why Ultrafast is not offered; `null` when it is available.
+    pub ultrafast_unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -353,7 +358,7 @@ struct AgentUpdateState {
 /// Issue #4079 AC-2: what an Issues Agent Settings save will do to the
 /// candidate pool. Absent for every other wizard.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolImpactView {
+pub struct LaunchWizardSchedulerPoolImpactView {
     /// `replace_head` — the save overwrites candidate index 0. Agent Settings
     /// never appends; adding a candidate is a `profiles.set` operation.
     pub action: String,
@@ -370,10 +375,10 @@ pub struct LaunchWizardIssueMonitorPoolImpactView {
 /// Issue #4911: the Agent Settings sets of Issues settings form, in
 /// launch order. Absent for every other wizard.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolView {
+pub struct LaunchWizardSchedulerPoolView {
     /// The set the form is editing.
     pub active_index: usize,
-    pub sets: Vec<LaunchWizardIssueMonitorPoolSetView>,
+    pub sets: Vec<LaunchWizardSchedulerPoolSetView>,
     /// Why no further set can be added; `None` while `＋` is available.
     pub add_disabled_reason: Option<String>,
     /// Why a set cannot be removed; `None` while `−` is available.
@@ -383,7 +388,7 @@ pub struct LaunchWizardIssueMonitorPoolView {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct LaunchWizardIssueMonitorPoolSetView {
+pub struct LaunchWizardSchedulerPoolSetView {
     pub agent_member_id: Option<String>,
     pub agent_id: String,
     /// Read-only rows for a set the form is not editing.
@@ -420,41 +425,37 @@ pub struct LaunchWizardSkippedEnvironmentView {
     pub reason: String,
 }
 
-/// Issue #7771: a registered agent offered as the assignee of a launch that
-/// starts work on an Issue, with what its sessions start as.
+/// A tool offered for a launch that starts work on an Issue (work-slots
+/// FR-002: nobody registers an agent, so there is none to choose).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaunchWizardAssigneeCandidate {
-    pub agent_member_id: String,
-    pub name: String,
-    pub traits: crate::agent_names::AgentTraits,
-    /// Why this agent cannot take the launch now. `None` when it can.
+pub struct LaunchWizardToolCandidate {
+    /// `None` leaves the choice to gwt.
+    pub tool: Option<String>,
+    /// Why this tool cannot take the launch now. `None` when it can.
     pub unavailable_reason: Option<String>,
-    /// The tool and tuning the agent starts with: its traits on the
-    /// project's execution environment.
+    /// The tool, model and reasoning the Issue's work gets on it.
     pub profile: Option<LaunchWizardPreviousProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct LaunchWizardAssigneeView {
-    pub agent_member_id: String,
+pub struct LaunchWizardToolView {
+    /// `None` leaves the choice to gwt.
+    pub tool: Option<String>,
     pub name: String,
     pub selected: bool,
     pub available: bool,
     pub status: String,
-    pub reasoning: String,
-    pub speed: String,
-    pub personality: Option<String>,
 }
 
 /// Issue #7771 (SPEC #7007 mock v3): the three stages of a launch that
 /// starts work on an Issue.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LaunchWizardIssuePlanView {
-    /// `"assignee"`, `"plan"` or `"confirm"`. `None` while the start method
+    /// `"tool"`, `"plan"` or `"confirm"`. `None` while the start method
     /// is still being chosen.
     pub stage: Option<String>,
     pub issue_number: u64,
-    pub assignees: Vec<LaunchWizardAssigneeView>,
+    pub tools: Vec<LaunchWizardToolView>,
     pub branch: String,
     pub branch_detail: String,
     pub permissions: String,
@@ -486,9 +487,24 @@ pub struct LaunchWizardView {
     pub launch_target_options: Vec<LaunchWizardOptionView>,
     pub selected_launch_target: String,
     pub agent_options: Vec<LaunchWizardOptionView>,
-    pub agent_member_options: Vec<LaunchWizardOptionView>,
+    /// Which place the open settings belong to. The screen names tools only.
+    #[serde(skip_serializing)]
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
+    /// The accounts that are used only when the person chooses them, for the
+    /// selected tool. Without a choice gwt picks the account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_options: Vec<LaunchWizardOptionView>,
+    /// The value of the chosen one, empty when gwt picks.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selected_account: String,
+    /// The model that belongs to the chosen account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_model: Option<String>,
+    /// gwt starts the model and reasoning of the work itself, so the form
+    /// shows the choice and offers none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_is_chosen: bool,
     pub model_options: Vec<LaunchWizardOptionView>,
     pub selected_model: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
@@ -518,6 +534,8 @@ pub struct LaunchWizardView {
     pub show_skip_permissions: bool,
     pub show_fast_mode: bool,
     pub show_codex_speed: bool,
+    /// Why the selected Codex model has no Ultrafast; `null` when it does.
+    pub codex_ultrafast_unavailable_reason: Option<String>,
     /// SPEC-3152: render the Hermes launch-options section (provider / model /
     /// profile / advanced) in the Settings form.
     pub show_hermes_options: bool,
@@ -533,15 +551,21 @@ pub struct LaunchWizardView {
     /// selected built-in (install when no `Installed` / `latest` route exists,
     /// configure when first-time setup is missing). `None` when launchable.
     pub agent_setup: Option<LaunchWizardAgentSetupView>,
+    /// Issue #9054: set when gwt's safety hooks do not run in the selected
+    /// agent, so the operator knows before launching it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_hooks_notice: Option<String>,
     /// Issue #4079 AC-2: filled by the app runtime when this wizard is the
     /// Issues Agent Settings form, so the operator sees which candidate
     /// the save writes before committing it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_monitor_pool_impact: Option<LaunchWizardIssueMonitorPoolImpactView>,
+    #[serde(rename = "issue_monitor_pool_impact")]
+    pub scheduler_pool_impact: Option<LaunchWizardSchedulerPoolImpactView>,
     /// Issue #4911: filled by the app runtime when this wizard is the Issue
     /// Monitor settings form, which edits every Agent Settings set.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_monitor_pool: Option<LaunchWizardIssueMonitorPoolView>,
+    #[serde(rename = "issue_monitor_pool")]
+    pub scheduler_pool: Option<LaunchWizardSchedulerPoolView>,
     /// Issue #7652: filled by the app runtime, which knows the project's
     /// list, for a launch that starts an agent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,6 +604,15 @@ pub struct LaunchWizardView {
     pub runtime_resolution_pending: bool,
     pub runtime_resolution_message: Option<String>,
     pub launch_materialization_pending: bool,
+    /// Actions of the page answered so far. Until its own action is counted
+    /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
+    pub answered_actions: u64,
+    /// It was started from the one sheet, which asks for nothing more
+    /// (launch-wizard FR-192).
+    pub one_go: bool,
+    /// That start is the queue's own work on a task ("Launch now").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_queue: bool,
     pub launch_materialization_message: Option<String>,
     pub primary_action_label: String,
     pub primary_action_enabled: bool,
@@ -931,7 +964,7 @@ impl LaunchWizardLaunchRequest {
     /// route is a fact about how it started, not a setting.
     ///
     /// A no-op for non-agent (shell) launches.
-    pub fn set_issue_monitor_launch_route(&mut self) {
+    pub fn set_scheduler_launch_route(&mut self) {
         if let LaunchWizardLaunchRequest::Agent(config) = self {
             config.launch_route = gwt_agent::LaunchRoute::Autonomous;
         }
@@ -963,7 +996,7 @@ impl LaunchWizardLaunchRequest {
                 config.linked_issue_number.unwrap_or_default()
             );
             config.env_vars.insert(
-                crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV.to_string(),
+                crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV.to_string(),
                 "1".to_string(),
             );
         }
@@ -1026,10 +1059,10 @@ mod autonomous_launch_tests {
     /// monitor-launched window classify itself as human-driven and stall
     /// (#3777, #3697).
     #[test]
-    fn an_issue_monitor_launch_records_the_autonomous_route_regardless_of_the_preference() {
+    fn an_scheduler_launch_records_the_autonomous_route_regardless_of_the_preference() {
         for autonomous_mode in [true, false] {
             let mut request = agent_request(false);
-            request.set_issue_monitor_launch_route();
+            request.set_scheduler_launch_route();
             request.set_autonomous_execution_context(autonomous_mode, 4217);
             match request {
                 LaunchWizardLaunchRequest::Agent(config) => {
@@ -1082,7 +1115,7 @@ mod autonomous_launch_tests {
                 assert_eq!(
                     config
                         .env_vars
-                        .get(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV)
+                        .get(crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV)
                         .map(String::as_str),
                     Some("1")
                 );
@@ -1113,7 +1146,7 @@ mod autonomous_launch_tests {
                 assert!(!config.suppress_execution_control);
                 assert!(!config
                     .env_vars
-                    .contains_key(crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV));
+                    .contains_key(crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV));
             }
             LaunchWizardLaunchRequest::Shell(_) => panic!("expected agent request"),
         }
@@ -1234,6 +1267,10 @@ pub enum LaunchWizardAction {
     SetAgentMember {
         agent_member_id: String,
     },
+    /// The tool a launch on an Issue starts on; `None` lets gwt choose.
+    SetIssueTool {
+        tool: Option<String>,
+    },
     SetModel {
         model: String,
     },
@@ -1270,6 +1307,11 @@ pub enum LaunchWizardAction {
     },
     SetCodexFastMode {
         enabled: bool,
+    },
+    /// Use one of `account_options`, or none so that gwt picks the account.
+    SetAccount {
+        #[serde(default)]
+        account_id: String,
     },
     /// SPEC-3152: set a Hermes free-text launch option by field key
     /// (`provider` | `profile` | `toolsets` | `skills` | `max_turns`).
@@ -1362,6 +1404,10 @@ pub struct LaunchWizardState {
     /// config exists; the wizard then offers only the "use config default"
     /// and free-text "Other" entries.
     pub hermes_choices: gwt_skills::HermesLaunchChoices,
+    /// Local models and keys of other companies, populated by the app runtime
+    /// at wizard open (tools-and-accounts FR-035).
+    pub(crate) accounts: Vec<LaunchWizardAccount>,
+    pub(crate) account_id: String,
     /// SPEC-3864 FR-006: built-in agent ids (command keys) whose first-time
     /// configuration is missing, populated by the app runtime at wizard open
     /// (Hermes credentials, OpenCode provider auth, ...). Drives the
@@ -1372,6 +1418,9 @@ pub struct LaunchWizardState {
     /// SPEC-2359 US-80: optional Start Work intake prompt (always skippable).
     /// Empty string means the step was skipped or left blank.
     pub initial_prompt: String,
+    /// What the user left for the agent that starts on the linked Issue
+    /// (issue-window-sole-work-surface FR-072). It follows the prompt.
+    pub start_note: String,
     pub completion: Option<LaunchWizardCompletion>,
     pub error: Option<String>,
     /// Issue #3962 AC-5: set when a restored model left the agent's catalog and
@@ -1383,6 +1432,9 @@ pub struct LaunchWizardState {
     pub runtime_resolution_pending: bool,
     pub runtime_resolution_message: Option<String>,
     pub launch_materialization_pending: bool,
+    /// Actions of the page answered so far. Until its own action is counted
+    /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
+    pub answered_actions: u64,
     pub launch_materialization_message: Option<String>,
     pub hydration_error: Option<String>,
     pub linked_issue_number: Option<u64>,
@@ -1407,8 +1459,15 @@ pub struct LaunchWizardState {
     /// SPEC-2359 US-83 / FR-444: eligible existing remote branches offered by the
     /// "open existing branch" picker. Set at hydration / Start Work open.
     pub open_branch_candidates: Vec<String>,
-    /// Issue #7771: registered agents offered as the assignee. Non-empty only
-    /// for a launch that plans an Issue's agent in three stages.
-    assignee_candidates: Vec<LaunchWizardAssigneeCandidate>,
-    selected_assignee_id: Option<String>,
+    /// Issue #7771: the tools offered for work on an Issue. Non-empty only
+    /// for a launch that is planned in the three stages.
+    issue_tools: Vec<LaunchWizardToolCandidate>,
+    /// Which of them is chosen.
+    issue_tool: Option<usize>,
+    /// The place that a launch on an Issue takes.
+    issue_place: Option<String>,
+    /// Where a start from the one sheet runs. It is not asked about again
+    /// (launch-wizard FR-192).
+    one_go: Option<gwt_agent::LaunchRuntimeTarget>,
+    from_queue: bool,
 }

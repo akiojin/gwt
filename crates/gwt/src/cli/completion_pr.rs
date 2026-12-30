@@ -1146,6 +1146,7 @@ mod tests {
             repo.path(),
             "build-spec",
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(5034),
@@ -1259,6 +1260,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         prepare(repo.path(), "completion-pr-build");
         let state = gwt_core::skill_state::SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(5034),

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use gwt_core::{GwtError, Result};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use tracing::debug;
 
 /// Parsed devcontainer.json configuration.
@@ -23,10 +23,10 @@ pub struct DevContainerConfig {
     #[serde(default)]
     pub build: Option<BuildConfig>,
     /// Ports to forward from container to host.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_shape")]
     pub forward_ports: Option<Vec<u16>>,
     /// Post-create command.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_shape")]
     pub post_create_command: Option<StringOrArray>,
     /// Reference to a docker-compose file.
     #[serde(default)]
@@ -37,6 +37,18 @@ pub struct DevContainerConfig {
     /// Working directory inside the container.
     #[serde(default)]
     pub workspace_folder: Option<String>,
+}
+
+/// Read a field that no launch depends on. The format allows more shapes than
+/// these types hold (`"db:5432"`, named commands), and one of them must not
+/// cost the service and workspace settings beside it.
+fn known_shape<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Build configuration inside devcontainer.json.
@@ -82,7 +94,7 @@ impl DevContainerConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| GwtError::Docker(format!("failed to read devcontainer.json: {e}")))?;
-        let cleaned = strip_json_comments(&content);
+        let cleaned = strip_trailing_commas(&strip_json_comments(&content));
         let config: Self = serde_json::from_str(&cleaned)
             .map_err(|e| GwtError::Docker(format!("failed to parse devcontainer.json: {e}")))?;
         debug!(
@@ -156,6 +168,31 @@ fn strip_json_comments(input: &str) -> String {
                 }
                 _ => {}
             }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Drop the commas JSONC allows before a closing `]` or `}`. Comments must be
+/// gone already.
+fn strip_trailing_commas(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escape = false;
+    for (index, c) in input.char_indices() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ',' && input[index + 1..].trim_start().starts_with([']', '}']) {
+            continue;
         }
         out.push(c);
     }
@@ -242,6 +279,48 @@ mod tests {
         let cfg = DevContainerConfig::load(&path).unwrap();
         let cmd = cfg.post_create_command.unwrap();
         assert_eq!(cmd.to_vec(), vec!["npm", "install"]);
+    }
+
+    /// Every shape VS Code accepts leaves the settings a launch needs readable.
+    #[test]
+    fn load_keeps_the_service_whatever_shape_the_unused_fields_have() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("devcontainer.json");
+        for unused in [
+            r#""extensions": ["a", "b",]"#,
+            r#""forwardPorts": [3000, "db:5432"]"#,
+            r#""postCreateCommand": { "server": "npm start", "db": ["migrate"] }"#,
+        ] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{
+                        "dockerComposeFile": ["docker-compose.yml",],
+                        "service": "app",
+                        {unused},
+                        "workspaceFolder": "/workspace", // last one
+                    }}"#
+                ),
+            )
+            .unwrap();
+            let cfg =
+                DevContainerConfig::load(&path).unwrap_or_else(|error| panic!("{unused}: {error}"));
+            assert!(cfg.uses_compose(), "{unused}");
+            assert_eq!(cfg.service.as_deref(), Some("app"), "{unused}");
+            assert_eq!(
+                cfg.workspace_folder.as_deref(),
+                Some("/workspace"),
+                "{unused}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_trailing_commas_leaves_strings_alone() {
+        assert_eq!(
+            strip_trailing_commas(r#"{"a": ",]", "b": "\",}", "c": [1, 2 , ], }"#),
+            r#"{"a": ",]", "b": "\",}", "c": [1, 2  ] }"#
+        );
     }
 
     #[test]

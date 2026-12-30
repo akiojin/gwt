@@ -18,7 +18,7 @@ name: Cache Warm
 # a failure.
 #
 # Cache budget (AC-3): three shared keys — linux-workspace, windows-workspace,
-# macos-workspace-v2 — at ~540 MB each, held for the develop and main scopes, is
+# macos-workspace-v3 — at ~540 MB each, held for the develop and main scopes, is
 # ~3.2 GB of the repository's 10 GB ceiling. coverage.yml, nightly.yml and
 # release.yml keep their own job-id keys and fit in the remainder. A fourth
 # shared key has to be argued against that budget; consolidating by OS is the
@@ -135,7 +135,9 @@ jobs:
   warm-macos:
     name: Warm cargo cache (macOS)
     runs-on: macos-15
-    timeout-minutes: 45
+    # Covers the three step budgets on a cold key: the test build measured up to
+    # 18 min and the two checks add the dependency graph twice more.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -153,10 +155,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
+        id: cache
         with:
-          # Only this full build writes the macOS cache. Clippy/check artifacts
-          # alone cannot populate the linked dependencies needed by socket tests.
-          shared-key: macos-workspace-v2
+          # Only this job writes the macOS cache. Clippy/check artifacts alone
+          # cannot populate the linked dependencies needed by socket tests.
+          # An exact key is never rewritten, so changing what the steps below
+          # build means rotating this key here, in build.yml and in lint.yml.
+          shared-key: macos-workspace-v3
+      # Issue #5170. This job is the key's only writer, so an exact hit is the
+      # archive an earlier run of these same steps saved, and rust-cache does
+      # not save over it. Rebuilding on a hit produced nothing: six consecutive
+      # develop runs on 2026-12-10 each spent 630-1075 s of a macOS runner that
+      # way. Restoring is what resets the 7-day eviction clock, so the steps
+      # below run only on a miss.
+      #
       # Issue #4522 added `Clippy (macOS)`, which runs the ubuntu clippy gate
       # verbatim (`--workspace --all-targets --all-features`), so the macOS PR
       # surface is now the whole workspace including test targets — the same
@@ -165,5 +177,20 @@ jobs:
       # artifacts before saving, so this warms dependency builds only, and
       # `--no-run` reaches every one of them without executing the suite.
       - name: Build the macOS dependency graph
+        if: steps.cache.outputs.cache-hit != 'true'
         run: cargo test --workspace --all-features --no-run
         timeout-minutes: 45
+      # Issue #5170. A test build leaves no check-mode artifacts, so `Check
+      # (macOS)` and `Clippy (macOS)` restored an exact hit and still re-checked
+      # ~355 dependencies on every run (86 s and 67 s of jobs 149609410893 and
+      # 149609411423). These are the consumers' own commands: build.yml's
+      # default-feature check, and the all-feature graph clippy shares with
+      # `cargo check` for every crate outside the workspace.
+      - name: Check the default-feature dependency graph
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo check -p gwt-core -p gwt
+        timeout-minutes: 15
+      - name: Check the all-feature dependency graph
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo check --workspace --all-targets --all-features
+        timeout-minutes: 20

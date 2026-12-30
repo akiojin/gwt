@@ -123,7 +123,7 @@ Update the artifact:
 
 ```bash
 gwtd <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","body":"<updated spec body>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"spec","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<updated spec body>"}}
 JSON
 ```
 
@@ -131,9 +131,14 @@ Or for tasks.md:
 
 ```bash
 gwtd <<'JSON'
-{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"tasks","body":"<updated tasks body>"}}
+{"schema_version":1,"operation":"issue.spec.edit","params":{"number":123,"section":"tasks","expected_sha256":"<data.sha256 of issue.spec.section>","body":"<updated tasks body>"}}
 JSON
 ```
+
+`expected_sha256` names the text the edit was made from. Take it from
+`data.sha256` of the `issue.spec.section` read, and leave it out only while the
+section is empty. When the edit is refused because the section changed, read it
+again and redo the change on that text.
 
 ### Step 6: Move to next point
 

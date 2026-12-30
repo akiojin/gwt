@@ -13,7 +13,7 @@ use gwt_agent::{session::GWT_SESSION_ID_ENV, AgentId, Session, GWT_SESSION_RUNTI
 use gwt_core::process::hidden_command;
 use gwt_core::{
     paths::gwt_sessions_dir,
-    test_support::{ScopedEnvVar, ScopedGwtHome},
+    test_support::{ScopedEnvOverride, ScopedGwtHome},
     workspace_projection::{
         save_workspace_projection, WorkspaceAgentAffiliationStatus, WorkspaceAgentSummary,
         WorkspaceProjection, WorkspaceStatusCategory,
@@ -65,6 +65,7 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
     let cases = [
         ("issue.view", json!({}), GovernanceEffect::Observe),
         ("pm.plan.status", json!({}), GovernanceEffect::Observe),
+        ("pm.plan.receipts", json!({}), GovernanceEffect::Observe),
         ("pm.plan.apply", json!({}), GovernanceEffect::Protected),
         (
             "pr.create",
@@ -107,13 +108,8 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
         ),
         (
             "issue.label",
-            json!({"action":"remove","labels":["gwt-spec"]}),
-            GovernanceEffect::Protected,
-        ),
-        (
-            "issue.label",
             json!({"action":"add","labels":["auto-merge"]}),
-            GovernanceEffect::Protected,
+            GovernanceEffect::Reversible,
         ),
         ("issue.label", json!({}), GovernanceEffect::Protected),
         ("execution.continue", json!({}), GovernanceEffect::Protected),
@@ -365,7 +361,7 @@ fn with_temp_home<T>(f: impl FnOnce(&TempDir) -> T) -> T {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("temp home");
     let _home = ScopedGwtHome::set(home.path());
-    let _session_id = ScopedEnvVar::unset(GWT_SESSION_ID_ENV);
+    let _session_id = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
 
     f(&home)
 }
@@ -380,11 +376,11 @@ fn structured_prompt_obligation_still_blocks_stop() {
         let session_id = session.id.clone();
         session.save(&sessions_dir).expect("save session");
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
 
         let prompt = json!({
             "prompt": "バグを修正して、検証してください",
@@ -427,11 +423,11 @@ fn completion_and_history_prose_do_not_block_stop() {
         let session_id = session.id.clone();
         session.save(&sessions_dir).expect("save session");
         let runtime_path = gwt_agent::runtime_state_path(&sessions_dir, &session_id);
-        let _session_id = ScopedEnvVar::set(GWT_SESSION_ID_ENV, &session_id);
-        let _runtime_path = ScopedEnvVar::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
-        let _forward_url = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
-        let _forward_token = ScopedEnvVar::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
-        let _codex_thread_id = ScopedEnvVar::unset("CODEX_THREAD_ID");
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
+        let _runtime_path = ScopedEnvOverride::set(GWT_SESSION_RUNTIME_PATH_ENV, &runtime_path);
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
         let transcript = worktree.path().join("transcript.jsonl");
         std::fs::write(
             &transcript,
@@ -615,7 +611,7 @@ fn allows_cargo_fmt_without_owner() {
 
 #[test]
 fn allows_git_push_without_owner() {
-    let event = event("Bash", json!({ "command": "git push origin main" }));
+    let event = event("Bash", json!({ "command": "git push origin work/issue-1" }));
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(
         decision.is_none(),
@@ -704,7 +700,7 @@ fn allows_json_envelope_discovery_and_linking_without_owner() {
 fn allows_git_push_in_chained_command() {
     let event = event(
         "Bash",
-        json!({ "command": "cargo fmt && git push origin main" }),
+        json!({ "command": "cargo fmt && git push origin work/issue-1" }),
     );
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(
@@ -718,7 +714,7 @@ fn unassigned_agent_without_title_summary_is_not_title_blocked() {
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         projection
             .agents
@@ -749,7 +745,7 @@ fn actionable_unassigned_agent_can_mutate_without_forced_workspace_affiliation()
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = unassigned_workspace_agent(&session_id);
         agent.title_summary = Some("Workspace materialization".to_string());
@@ -781,7 +777,7 @@ fn actionable_unassigned_agent_can_run_workspace_ensure_command() {
     with_temp_home(|home| {
         let repo_path = init_repo(home);
         let session_id = save_session(&repo_path, "work/unassigned", Some(1942));
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = unassigned_workspace_agent(&session_id);
         agent.title_summary = Some("Workspace materialization".to_string());
@@ -826,7 +822,7 @@ fn assigned_agent_without_ensured_container_is_not_bricked_by_title_guard() {
             .trim()
             .to_string();
         let session_id = save_session(&repo_path, &branch, None);
-        std::env::set_var(GWT_SESSION_ID_ENV, &session_id);
+        let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session_id);
         let mut projection = WorkspaceProjection::default_for_project(&repo_path);
         let mut agent = workspace_agent(&session_id, "Implement assigned work", "");
         agent.title_summary = None;
@@ -984,7 +980,7 @@ fn allows_plan_file_write_under_home_claude_plans_without_owner() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = tempfile::tempdir().expect("temp home");
-    let _home_env = gwt_core::test_support::ScopedEnvVar::set("HOME", home.path());
+    let _home_env = gwt_core::test_support::ScopedGwtHome::set(home.path());
     let plan_path = home.path().join(".claude/plans/3267-release.md");
     let event = event(
         "Write",
@@ -1273,7 +1269,7 @@ fn spec_owner_without_plan_or_tasks_implementation_edit_stays_silent() {
 }
 
 /// Issue #4680 (AC-3): the PM registers a new Issue only after it has
-/// established which `gwt-spec` owns the area. #4677 was registered standalone
+/// established which SPEC owns the area. #4677 was registered standalone
 /// while SPEC-1921 owned it, because the contract asked for a keyword search
 /// and a keyword search answers a different question.
 #[test]
@@ -1377,4 +1373,49 @@ fn the_spec_survey_gate_leaves_the_survey_and_other_operations_open() {
             "{operation} must not be gated by the registration survey"
         );
     }
+}
+
+/// The managed Codex hook refuses the direct forms a repository declares, with
+/// no hook of the repository's own (#8670).
+#[test]
+fn codex_tool_calls_follow_the_bans_the_repository_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dunce::canonicalize(dir.path()).unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(repo.join(".codex")).unwrap();
+    assert!(gwt_core::process::hidden_command("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let payload = home.join("payload.json");
+    let run = |command: &str| {
+        let call = serde_json::json!({
+            "session_id": "s", "turn_id": "t", "cwd": repo, "tool_name": "Bash",
+            "tool_input": {"command": command}
+        });
+        std::fs::write(&payload, call.to_string()).unwrap();
+        let output = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"))
+            .args(["hook", "event", "PreToolUse"])
+            .current_dir(&repo)
+            .stdin(std::fs::File::open(&payload).unwrap())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("CODEX_HOME", home.join(".codex"))
+            .env_remove("GWT_SESSION_ID")
+            .env_remove("GWT_SESSION_RUNTIME_PATH")
+            .env_remove("GWT_PROJECT_ROOT")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(!run("git reset --hard").contains("deny"));
+    std::fs::write(
+        repo.join(".codex/gwt-direct-bans.json"),
+        r#"{"bans":["RESET"]}"#,
+    )
+    .unwrap();
+    assert!(run("git reset --hard").contains("gwt DENY-RESET"));
+    assert!(!run("git reset").contains("deny"));
 }

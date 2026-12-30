@@ -8,6 +8,9 @@ module.exports = class HeadedE2eReporter {
     this.result = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "interrupted" };
     this.tests = [];
     this.workerHeaded = new Map();
+    // gwtd writes this marker beside its own copy for local runs, which stay
+    // headless. Without it (CI) only a browser that opened a window counts.
+    this.acceptHeadless = fs.existsSync(path.join(__dirname, "accept-headless"));
     this.attachmentIndex = 0;
   }
 
@@ -95,7 +98,8 @@ module.exports = class HeadedE2eReporter {
     if (launches.length) {
       const completed = new Set(events.filter(event => event.type === "after" && !event.error).map(event => event.callId));
       this.workerHeaded.set(result.workerIndex, launches.every(event =>
-        completed.has(event.callId) && (event.params?.headless === "false" || event.params?.headless === false)));
+        completed.has(event.callId) &&
+          (this.acceptHeadless || event.params?.headless === "false" || event.params?.headless === false)));
     }
     if (result.status !== "passed" || this.workerHeaded.get(result.workerIndex) !== true) return new Set();
     return new Set(headers.filter(header => header.origin === "library" &&
@@ -133,7 +137,7 @@ module.exports = class HeadedE2eReporter {
       if (contexts.length) {
         if (!themes.size) this.diagnostic("trace has no headed launch proof; using measured worker context fallback");
         themes = new Set(contexts.filter(context => context.browserName === "chromium" &&
-          context.headless === false).map(context => context.colorScheme));
+          (this.acceptHeadless || context.headless === false)).map(context => context.colorScheme));
       } else if (!themes.size && test.status === "passed") {
         this.diagnostic("no headed Chromium proof in trace or worker measurement; test not counted");
       }

@@ -20,10 +20,11 @@ and put the following acknowledgement on its own line.
 
 `Agent Visual Check: pass (headed CI <run-id>/<attempt>, <PR-head-SHA>)`
 
-The WebView check waits up to 12 minutes for that exact acknowledgement from
-the PR author. If review times out, use `actions.rerun` for the failed job and
-review the new attempt's artifact. Repair any defect before acknowledging a
-new head. After the check passes, update the PR body to `Agent Visual Check: pass`
+`<attempt>` is the one that produced the artifact. The WebView check waits up to
+an hour for that exact acknowledgement from the PR author. If the review comes
+later, record it for the same artifact and use `actions.rerun` for the failed
+job: only the review job runs again, and the browsers do not. Repair any defect
+before acknowledging a new head. After the check passes, update the PR body to `Agent Visual Check: pass`
 and keep `Headed Evidence: CI` for subsequent pushes.
 
 Check that the relevant tests run in the `Measure headed WebView E2E` step
@@ -56,11 +57,13 @@ For a UI Ready handoff, a prose `Agent Visual Check: pass` alone
 is insufficient. Pass `params.headed_e2e_commands` to `verify.run`, selecting
 exact strings already present in `params.commands`. Use Playwright commands
 or project scripts that forward extra Playwright arguments. gwtd adds
-`--headed`, `--trace=on`, and its embedded reporter, then reads the actual
-browser launch and context settings from Playwright traces to count passing
-Chromium tests for dark and light themes. Both themes must have passing
-executed tests in the same fresh verification record; skipped tests, metadata
-claims, or a headless run cannot satisfy this evidence requirement. The E2E
+`--trace=on` and its embedded reporter, then reads the actual browser launch
+and context settings from Playwright traces to count passing Chromium tests
+for dark and light themes. gwtd adds `--headed` only when `GWT_HEADED_E2E=1`
+is set: by default a local run stays headless so it cannot take the focus of
+the machine, and the window-level proof comes from the WebView CI job. Both themes must have passing executed
+tests in the same fresh verification record; skipped tests or metadata claims
+cannot satisfy this evidence requirement. The E2E
 suite remains responsible for console/page-error checks and behavior assertions.
 
 On Windows, canonical `verify.run` normalizes `pwsh` / `powershell -File`

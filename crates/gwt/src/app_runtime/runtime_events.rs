@@ -242,7 +242,7 @@ mod runtime_hook_stage_timing_tests {
     }
 }
 
-pub(super) use gwt::project_runtime::runtime_events::classify_issue_monitor_failure;
+pub(super) use gwt::project_runtime::runtime_events::classify_scheduler_failure;
 #[cfg(test)]
 pub(super) use gwt::project_runtime::runtime_events::{
     provider_label, provider_usage_limit_failure,
@@ -261,7 +261,7 @@ impl AppRuntime {
         }
         for client in owners.into_values() {
             let accounts = accounts.to_vec();
-            if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
                 let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                     .map_err(|error| error.to_string()).and_then(|runtime| runtime.block_on(client.command(
                         gwt::project_runtime::events::OwnerCommand::ProviderUsageSnapshot { accounts })));
@@ -581,7 +581,7 @@ impl AppRuntime {
         Some((provider, runtime.screen.clone()))
     }
 
-    fn approval_prompt_provider(
+    pub(super) fn approval_prompt_provider(
         &self,
         window_id: &str,
     ) -> gwt::window_state::ApprovalPromptProvider {
@@ -973,7 +973,7 @@ impl AppRuntime {
         // Issue #4908: telemetry cannot override a refusal. A live notice
         // still needs corroboration or the existing settle window below.
         let corroborated = agent_id.as_deref().is_some_and(|agent_id| {
-            gwt::issue_monitor::provider_limit_reached_for_agent(
+            gwt::scheduler::provider_limit_reached_for_agent(
                 agent_id,
                 &self.provider_usage_accounts,
             )
@@ -988,7 +988,7 @@ impl AppRuntime {
         self.provider_quota_candidates.remove(window_id);
         // Millisecond precision so a hold formed right after an operator's
         // clear is ordered after that release instead of sharing its second.
-        let evidence = gwt::IssueMonitorProviderQuotaHoldEvidence::screen_notice(
+        let evidence = gwt::SchedulerProviderQuotaHoldEvidence::screen_notice(
             &now.to_rfc3339_millis(),
             window_id,
             screen.unwrap_or_default(),
@@ -1011,7 +1011,7 @@ impl AppRuntime {
         window_id: &str,
         notice: &gwt_core::usage::ProviderLimitNotice,
         agent_id: Option<&str>,
-        evidence: gwt::IssueMonitorProviderQuotaHoldEvidence,
+        evidence: gwt::SchedulerProviderQuotaHoldEvidence,
     ) -> Vec<OutboundEvent> {
         tracing::warn!(
             window_id = %window_id,
@@ -1084,7 +1084,7 @@ impl AppRuntime {
         let detected = auth_agent
             .map(|agent_id| gwt_core::usage::ProviderApiError {
                 http_status: None,
-                summary: gwt::issue_monitor::provider_reauthentication_required_message(agent_id),
+                summary: gwt::scheduler::provider_reauthentication_required_message(agent_id),
                 transient: false,
             })
             .or_else(|| screen.and_then(gwt_core::usage::detect_provider_api_error));
@@ -1250,6 +1250,7 @@ impl AppRuntime {
                 let mut public = event.clone();
                 public.continuation_readiness_nonce = None;
                 public.native_prompt_id = None;
+                public.turn_failure = None;
                 events.push(OutboundEvent::project(
                     key,
                     BackendEvent::RuntimeHookEvent { event: public },
@@ -1270,7 +1271,7 @@ impl AppRuntime {
                 })
         {
             if let Some(context) = self
-                .issue_monitor_project_root_for_window(&window_id)
+                .scheduler_project_root_for_window(&window_id)
                 .and_then(|root| self.project_context_for_root(&root))
             {
                 if event.gwt_session_id.as_deref().is_some_and(|session| {

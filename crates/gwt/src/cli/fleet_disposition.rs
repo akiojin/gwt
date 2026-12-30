@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, path::Path};
 
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -152,7 +152,7 @@ pub(super) fn run<E: CliEnv>(
                 if !panes_observed { return Err("orphan termination requires a complete current pane observation".into()); }
                 terminate_orphan(row, target)
             } else {
-                Err("Monitor-only rows have no process or pane to close; use issue.monitor lifecycle operations".into())
+                Err("Monitor-only rows have no process or pane to close; use the scheduler lifecycle operations".into())
             }
         })();
         match result {
@@ -316,7 +316,7 @@ fn terminate_orphan(row: &Value, target: &FleetTarget) -> Result<Value, String> 
             "orphan owner identity unavailable; current claim association cannot be disproved",
         )?;
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
-    let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
+    let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
     super::execution_state::with_fleet_cleanup_lease(
         &worktree,
         &sessions_dir,
@@ -329,7 +329,7 @@ fn terminate_orphan(row: &Value, target: &FleetTarget) -> Result<Value, String> 
                 &prefs_path.with_extension("lock"),
                 "fleet orphan termination",
             )?;
-            let prefs = crate::issue_monitor::load_issue_monitor_prefs(&prefs_path)?;
+            let prefs = crate::scheduler::load_scheduler_prefs(&prefs_path)?;
             // An orphan has no pane identity to prove it is a non-holder.
             // Delivery overrides never override uncertainty about authority.
             if prefs.launched_claims.contains_key(&owner)
@@ -461,7 +461,7 @@ fn terminate_orphan_process_tree(row: &Value, target: &FleetTarget) -> Result<Va
 }
 
 fn config_error(message: impl Into<String>) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(message.into()))
+    SpecOpsError::Operation(message.into())
 }
 
 #[cfg(test)]
@@ -653,17 +653,16 @@ fn main() {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temporary.path().join("home"));
         let worktree = temporary.path().join("repo");
         let (mut child, row, target) = selected_orphan(&worktree);
-        crate::issue_monitor::mutate_issue_monitor_prefs(
-            &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree),
+        crate::scheduler::mutate_scheduler_prefs(
+            &crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree),
             |prefs| {
                 prefs.launched_claims.insert(4179, "new-claim".into());
                 prefs.launch_bindings.insert("old-window".into(), 4179);
                 prefs.launch_confirmations.insert(
                     4179,
-                    crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                    crate::scheduler::SchedulerLaunchConfirmation {
                         window_id: "old-window".into(),
                         claim_id: Some("new-claim".into()),
-                        tier: None,
                         delivery_id: None,
                         confirmed_at: "2026-10-23T00:00:00Z".into(),
                     },
@@ -680,8 +679,8 @@ fn main() {
 
         #[cfg(target_os = "macos")]
         {
-            crate::issue_monitor::mutate_issue_monitor_prefs(
-                &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree),
+            crate::scheduler::mutate_scheduler_prefs(
+                &crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree),
                 |prefs| {
                     prefs.launched_claims.clear();
                 },

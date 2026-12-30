@@ -157,7 +157,7 @@ Send one envelope per thread:
 - If checks are still pending after the bounded checks, post JSON operation
   `board.post` with `params.kind:"status"` or `params.kind:"handoff"`, the PR
   number, pending check names, and resume command. For autonomous / Issues
-  launches, declare `issue.monitor.wait` with the explicit owner Issue number
+  launches, declare `scheduler.wait` with the explicit owner Issue number
   in `params.number`, `reason`, and `resume_condition`. Keep the execution Active
   and auto-merge enabled; resume bounded checks when CI progresses and clear
   the wait with `params.clear:true`. Without a Monitor owner, use the notification

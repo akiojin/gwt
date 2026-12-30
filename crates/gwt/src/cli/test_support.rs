@@ -4,9 +4,8 @@
 //! duplicating the substantial fake-binary source.
 //!
 //! Division of labor (SPEC-3016 FR-003): generic, crate-agnostic helpers
-//! (`env_lock`, `ScopedEnvVar`) live in `gwt_core::test_support` and are
-//! re-exported here; gwt-only machinery (fake `gh`, CLI fixtures) stays in
-//! this module.
+//! (`env_lock`, `ScopedEnvOverride`) live in `gwt_core::test_support`;
+//! gwt-only machinery (fake `gh`, CLI fixtures) stays in this module.
 //!
 //! `#[cfg(test)]` only — never compiled into the production library.
 
@@ -224,10 +223,18 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [pr, checks, _, json_flag, fields] if pr == "pr" && checks == "checks" && json_flag == "--json" => {
-            if (mode == "checks-fallback" || mode == "checks-pending-fallback") && !fields.contains("bucket") {
-                eprintln!("unknown JSON field\nAvailable fields:\n  name\n  state\n  bucket\n  link\n  startedAt\n  completedAt\n  workflow");
+            // The fields of the real `gh pr checks`, and an older one that
+            // lacks `workflow`.
+            let mut known = vec!["bucket", "completedAt", "description", "event", "link", "name", "startedAt", "state"];
+            if mode != "checks-fallback" && mode != "checks-pending-fallback" {
+                known.push("workflow");
+            }
+            if let Some(unknown) = fields.split(',').find(|field| !known.contains(field)) {
+                eprintln!("Unknown JSON field: {unknown:?}\nAvailable fields:\n  {}", known.join("\n  "));
                 return ExitCode::from(1);
             }
+            // `isRequired` below is not a field `gh pr checks` has. It stays so
+            // that the required count keeps its coverage.
             if mode == "checks-pending-partial-required" {
                 println!("{}", r#"[{"name":"passed","state":"SUCCESS","bucket":"pass","isRequired":false},{"name":"Build","state":"QUEUED","bucket":"pending"}]"#);
                 return ExitCode::SUCCESS;
@@ -245,19 +252,15 @@ fn main() -> ExitCode {
                 ]"#);
                 return if mode == "checks-pending-fallback" { ExitCode::from(8) } else { ExitCode::SUCCESS };
             }
-            if fields.contains("bucket") {
-                println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"bucket\":\"pass\",\"link\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\",\"workflow\":\"coverage\"}}]");
-            } else {
-                println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\"}}]");
-            }
+            println!("[{{\"name\":\"CI\",\"state\":\"COMPLETED\",\"bucket\":\"pass\",\"link\":\"https://example.test/checks/12\",\"startedAt\":\"2026-04-20T00:00:00Z\",\"completedAt\":\"2026-04-20T00:01:00Z\",\"workflow\":\"coverage\"}}]");
             return ExitCode::SUCCESS;
         }
-        [run, view, run_id, log_flag] if run == "run" && view == "view" && log_flag == "--log" => {
+        [run, view, run_id, log_flag, ..] if run == "run" && view == "view" && log_flag == "--log" => {
             println!("run log {run_id}");
             return ExitCode::SUCCESS;
         }
-        [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews" => {
-            println!("[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]");
+        [api, _, _, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12/reviews?per_page=100" => {
+            println!("[[{{\"id\":42,\"state\":\"APPROVED\",\"body\":\"Looks good\",\"submitted_at\":\"2026-04-20T02:00:00Z\",\"user\":{{\"login\":\"reviewer\"}}}}]]");
             return ExitCode::SUCCESS;
         }
         [api, endpoint] if api == "api" && endpoint == "repos/akiojin/gwt/pulls/12" => {
@@ -429,33 +432,35 @@ pub fn with_fake_gh<T>(mode: &str, test: impl FnOnce(&Path) -> T) -> T {
     let repo_path = temp.path().join("repo");
     fs::create_dir_all(&repo_path).expect("create repo path");
 
-    let existing_path = env::var_os("PATH");
-    let existing_mode = env::var_os("GWT_FAKE_GH_MODE");
-    let existing_state = env::var_os("GWT_FAKE_GH_STATE_FILE");
+    let existing_path = gwt_core::env::var_os("PATH");
+    let existing_mode = gwt_core::env::var_os("GWT_FAKE_GH_MODE");
+    let existing_state = gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE");
     let state_file = temp.path().join("gh-state");
     let joined_path = env::join_paths(
         std::iter::once(PathBuf::from(temp.path()))
             .chain(existing_path.iter().flat_map(env::split_paths)),
     )
     .expect("join PATH");
+    // SPEC #4072: pinned for this thread only. `gh` children receive the
+    // values through `hidden_command`, so process env stays untouched.
     let outcome = {
-        let _path = ScopedEnvVar::set("PATH", joined_path);
-        let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", mode);
-        let _state = ScopedEnvVar::set("GWT_FAKE_GH_STATE_FILE", &state_file);
+        let _path = ScopedEnvOverride::set("PATH", joined_path);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", mode);
+        let _state = ScopedEnvOverride::set("GWT_FAKE_GH_STATE_FILE", &state_file);
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&repo_path)))
     };
     assert_eq!(
-        env::var_os("PATH"),
+        gwt_core::env::var_os("PATH"),
         existing_path,
         "fake gh helper must restore PATH before releasing the environment lock",
     );
     assert_eq!(
-        env::var_os("GWT_FAKE_GH_MODE"),
+        gwt_core::env::var_os("GWT_FAKE_GH_MODE"),
         existing_mode,
         "fake gh helper must restore its mode before releasing the environment lock",
     );
     assert_eq!(
-        env::var_os("GWT_FAKE_GH_STATE_FILE"),
+        gwt_core::env::var_os("GWT_FAKE_GH_STATE_FILE"),
         existing_state,
         "fake gh helper must restore its state path before releasing the environment lock",
     );
@@ -475,8 +480,8 @@ pub fn with_fake_gh<T>(mode: &str, test: impl FnOnce(&Path) -> T) -> T {
 pub fn with_fake_gh_capture<T>(mode: &str, test: impl FnOnce(&Path, &Path) -> T) -> T {
     with_fake_gh(mode, |repo_path| {
         let argv_file = repo_path.join("gh-argv");
-        let _session = ScopedEnvVar::unset("GWT_SESSION_ID");
-        let _argv = ScopedEnvVar::set("GWT_FAKE_GH_ARGV_FILE", &argv_file);
+        let _session = ScopedEnvOverride::unset("GWT_SESSION_ID");
+        let _argv = ScopedEnvOverride::set("GWT_FAKE_GH_ARGV_FILE", &argv_file);
         test(repo_path, &argv_file)
     })
 }
@@ -514,13 +519,14 @@ pub fn sample_issue_snapshot() -> IssueSnapshot {
         number: IssueNumber(42),
         title: "Coverage gate".to_string(),
         body: "Raise the project coverage gate.\n".to_string(),
-        labels: vec!["gwt-spec".to_string(), "coverage".to_string()],
+        labels: vec!["design".to_string(), "coverage".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("2026-04-20T00:00:00Z"),
         comments: vec![CommentSnapshot {
             id: CommentId(7),
             body: "Need more tests.".to_string(),
             updated_at: UpdatedAt::new("2026-04-20T01:00:00Z"),
+            origin: None,
         }],
     }
 }
@@ -541,10 +547,9 @@ pub fn sample_pr_status() -> gwt_git::PrStatus {
     }
 }
 
-// SPEC-3016 FR-003: the env-var guard is shared infrastructure; its
-// canonical home is gwt-core (`test-support` feature). Re-exported so cli
-// tests keep one import path.
-pub use gwt_core::test_support::ScopedEnvVar;
+// SPEC-3016 FR-003: the env guard is shared infrastructure; its canonical
+// home is gwt-core (`test-support` feature).
+use gwt_core::test_support::ScopedEnvOverride;
 
 pub fn commands_for_event<'a>(value: &'a serde_json::Value, event: &str) -> Vec<&'a str> {
     value["hooks"][event]
@@ -569,9 +574,9 @@ pub fn commands_for_event<'a>(value: &'a serde_json::Value, event: &str) -> Vec<
 /// These tests are about the record, the settlement rules, and the PR
 /// lifecycle, not about where verification is hosted; the placement decision
 /// has its own tests in `gwt_core::verification_priority` and
-/// `cli::daemon::verification_host`. Hold [`gwt_core::test_support::env_lock`]
-/// before calling this, like any other environment override.
+/// `cli::daemon::verification_host`. The declaration is pinned for the calling
+/// thread only (SPEC #4072), so it reaches a `verify.run` driven on that thread.
 #[must_use]
-pub fn declare_inherited_spawn_host() -> ScopedEnvVar {
-    ScopedEnvVar::set("GWT_VERIFY_SPAWN_HOST", "inherit")
+pub fn declare_inherited_spawn_host() -> gwt_core::test_support::ScopedEnvOverride {
+    gwt_core::test_support::ScopedEnvOverride::set("GWT_VERIFY_SPAWN_HOST", "inherit")
 }

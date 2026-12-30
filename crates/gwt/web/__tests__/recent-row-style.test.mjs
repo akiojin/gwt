@@ -38,32 +38,3 @@ test(".recent-project-row declares user-select: none", () => {
       + "span-child pattern that would otherwise drag-select and swallow clicks)",
   );
 });
-
-// Issue #2746 follow-up — once meta truncates with ellipsis the user can no
-// longer tell which directory a Recent row points to, so each row's
-// `title` attribute carries the full path for the native hover/focus
-// tooltip. The text we point at is the same `${kind} · ${path}` payload as
-// the meta span, kept identical so tooltip and visible text never disagree.
-// SPEC-3064 Phase 3 (E7): the Recent Projects renderer moved from app.js
-// to project-shell-surface.js; the tooltip pin reads the surface module.
-const projectShellJs = readFileSync(
-  resolve(here, "..", "project-shell-surface.js"),
-  "utf8",
-);
-
-test("renderRecentProjects sets row.title for the hover tooltip", () => {
-  const match = projectShellJs.match(
-    /function\s+renderRecentProjects\s*\([\s\S]*?recentProjectList\.appendChild\(row\);/,
-  );
-  assert.ok(
-    match,
-    "expected to locate renderRecentProjects in project-shell-surface.js",
-  );
-  assert.match(
-    match[0],
-    /row\.title\s*=\s*`\$\{project\.kind\}\s*·\s*\$\{project\.path\}`/,
-    "expected renderRecentProjects to assign "
-      + "`row.title = `${project.kind} · ${project.path}`` for the picker "
-      + "overlay so its Recent rows surface the full path on hover",
-  );
-});

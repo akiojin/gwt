@@ -41,13 +41,6 @@ fn window_start(now: UtcTimestamp) -> UtcTimestamp {
 }
 
 pub(super) fn load_report(repo: &Path, now: UtcTimestamp) -> Value {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return json!({
-            "available": false,
-            "ac_10": "not_evaluated",
-            "error": "Reliability history is available only for the local Board provider; status does not fetch remote history.",
-        });
-    }
     // The provider history API reads segments beyond the 500-entry projection.
     // Its updated_at cutoff is strict, so read across the inclusive boundary.
     match crate::board_provider::load_entries_since(repo, window_start(now) - Duration::seconds(1))
@@ -328,7 +321,7 @@ mod tests {
             ("release deferred", "Other"),
             ("verification lease and execution binding", "Other"),
         ] {
-            let body = format!("事象: hook error\n原因: {cause}\n依頼: lease\n再開条件: CI green");
+            let body = format!("事象: hook error\n原因: {cause}\n依頼: lease\n再開条件: CI green\n待ちの種類: 環境");
             assert_eq!(super::classify(&body), expected, "{cause}");
         }
         assert_eq!(
@@ -391,20 +384,5 @@ mod tests {
         assert_eq!(report["manual_recovery_coverage"], "explicit_records_only");
         assert_eq!(report["ac_10"], "not_evaluated");
         assert_eq!(report["days"][7]["manual_recoveries"], 0);
-    }
-
-    #[test]
-    fn remote_history_is_unavailable_without_fetching_it_from_status() {
-        let repo = tempfile::tempdir().unwrap();
-        let _provider = crate::board_provider::test_provider_override::force(
-            gwt_config::BoardProviderKind::Slack,
-        );
-        let report = super::load_report(repo.path(), now());
-        assert_eq!(report["available"], false);
-        assert_eq!(report["ac_10"], "not_evaluated");
-        assert!(report["error"]
-            .as_str()
-            .unwrap()
-            .contains("does not fetch remote history"));
     }
 }

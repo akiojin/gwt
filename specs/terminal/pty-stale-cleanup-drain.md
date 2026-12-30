@@ -2,7 +2,7 @@
 id: pty-stale-cleanup-drain
 title: macOS の adopt 前 stale cleanup が未 drain の PTY output で child を reap できない
 area: terminal
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -74,9 +74,9 @@ crates/gwt/src/session_finalizer.rs:104-145  kill_and_reap
 - **AC-002**: `continue_work_launch_complete_stale_after_pty_aborts_exact_candidate` が macOS で PASS する。canceled Prepared 候補が restorable のまま残らず、正しく rollback される（検証方法：対象テストの exact 実行）。
 - **AC-003**: `fresh_execution_worker_stale_completion_preserves_activated_generation` が macOS で PASS する。Activated 候補が exact Stopped に落ち、`Unknown` のまま残らない（検証方法：対象テストの exact 実行）。
 - **AC-004**: 同一 ID の replacement が保持される。stale cleanup が replacement の idempotency key を落とさない（検証方法：`continuation_completion_tests.rs` の同一 window ID replacement の保持を固定するテスト）。
-- **AC-005**: 壁時計の待ちを増やす修正は採らない。#5032 AC-2／#5044 AC-2／#5158 AC-4 と同じ規則。deadline の秒数引き上げ・リトライ回数の増加・`#[ignore]`・assertion の緩和は使わない（検証方法：diff で deadline／retry／ignore／assertion の変更がないことを示す）。
+- **AC-005**: **壁時計の待ちを増やす修正は採らない。** `#5032` AC-2 / `#5044` AC-2 / `#5158` AC-4 と同じ規則。deadline の秒数引き上げ・リトライ回数の増加・`#[ignore]`・assertion の緩和は使わない（`kill_and_reap` の 2 秒を伸ばすのは修正ではない）（検証方法：diff で deadline／retry／ignore／assertion の変更がないことを示す）。
 - **AC-006**: macOS 以外のプラットフォームの既存契約が保持される。drain の追加が Windows／Linux の reap 経路の挙動を変えない（検証方法：required CI の Windows／Linux ジョブ）。
-- **AC-007**: `cargo nextest run -p gwt --all-features` を既定並列度で 20 連続実行し、上記2テストが 20 回すべて PASS する。修正前の再現率も併記する（検証方法：full nextest 既定並列 20 回の実測。原典の実測では修正前は対象2テストが 2/2 FAIL、対照測定では修正前 13/20 FAIL・20/20 FAIL → 修正後はいずれも 20/20 PASS）。
+- **AC-007**: `cargo nextest run -p gwt --all-features` を既定並列度で 20 連続実行し、上記 2 テストが 20 回すべて PASS する。修正前の再現率（本日の実測は 2/2 FAIL）も併記する（検証方法：full nextest 既定並列 20 回の実測。原典の実測では修正前は対象2テストが 2/2 FAIL、対照測定では修正前 13/20 FAIL・20/20 FAIL → 修正後はいずれも 20/20 PASS）。
 - **AC-008**: `cargo clippy --workspace --all-targets --all-features -- -D warnings` と `cargo fmt --all -- --check` が PASS する（検証方法：コマンド実行）。
 
 ## 非機能要件
@@ -97,3 +97,4 @@ crates/gwt/src/session_finalizer.rs:104-145  kill_and_reap
 ## 変更履歴
 
 - v1 r1（2026-12-04）: 初版。Issue #5165（本文格納型 SPEC）から転記。FR は原典に ID がなかったため転記時に FR-001〜FR-005 を付番し、原典 AC-1〜AC-8 を AC-001〜AC-008 へ対応づけた。
+- v2 r1（2026-12-08、#8149）：原典（Issue #5165 の本文、spec 節）と箇条単位で照合し、切り詰めになっていた 2 件（AC-005・AC-007）を原典の受け入れ基準の全文へ差し替えた。追加 0 件。

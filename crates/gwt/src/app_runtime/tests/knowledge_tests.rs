@@ -8,7 +8,7 @@ fn app_runtime_issue_cache_reply_precedes_related_work_decode() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let _gate_env = ScopedEnvVar::set("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS", "1");
+    let _gate_env = ScopedEnvOverride::set("GWT_PLAYWRIGHT_ACTIVE_WORK_RENDEZVOUS", "1");
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo(&repo);
@@ -148,9 +148,8 @@ fn app_runtime_knowledge_search_transient_failure_stays_silent_with_retry_direct
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
-    write_fake_project_index_runtime_with_missing_issues_scope(temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
+    write_fake_project_index_runtime_with_missing_issues_scope();
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -265,14 +264,13 @@ fn select_knowledge_bridge_entry_is_cache_backed_detail_only() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
     let gh_marker = temp.path().join("gh-selection-marker.txt");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &gh_marker);
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &gh_marker);
 
     let repo = temp.path().join("repo");
     let issue_worktree = temp.path().join("repo-work-issue-42");
@@ -485,8 +483,7 @@ fn select_knowledge_bridge_entry_snapshot_miss_stays_empty_without_full_scan() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
@@ -567,12 +564,11 @@ fn app_runtime_manual_knowledge_refresh_replies_through_async_dispatch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -643,17 +639,16 @@ fn app_runtime_manual_knowledge_refresh_uses_child_bare_repo_for_workspace_home(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     let workspace_home = temp.path().join("workspace");
     let bare_repo = init_workspace_home_with_child_bare(&workspace_home);
     let expected_cwd = dunce::canonicalize(&bare_repo).expect("canonical bare repo");
-    let _expected = ScopedEnvVar::set("GWT_FAKE_GH_EXPECT_CWD", &expected_cwd);
+    let _expected = ScopedEnvOverride::set("GWT_FAKE_GH_EXPECT_CWD", &expected_cwd);
     let tab = sample_project_tab_with_window_at(
         "tab-1",
         "issue-1",
@@ -720,12 +715,11 @@ fn app_runtime_manual_knowledge_refresh_error_preserves_request_context() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -789,13 +783,12 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
-    let _home = ScopedEnvVar::set("HOME", temp.path());
-    let _userprofile = ScopedEnvVar::set("USERPROFILE", temp.path());
+    let _home = ScopedGwtHome::set(temp.path());
     let fake_gh = write_fake_gh_issue_list(temp.path());
     let _path = prepend_fake_gh_to_path(&fake_gh);
-    let _gh = ScopedEnvVar::set("GWT_TEST_GH", &fake_gh);
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
     let marker = temp.path().join("fake-gh-called");
-    let _marker = ScopedEnvVar::set("GWT_FAKE_GH_MARKER", &marker);
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &marker);
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -815,7 +808,7 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
     runtime.blocking_tasks = blocking_tasks;
     let window_id = combined_window_id("tab-1", "issue-1");
 
-    let mode_guard = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "fail");
+    let mode_guard = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "fail");
     runtime.spawn_knowledge_bridge_refresh(KnowledgeRefreshTask {
         client_id: "client-1".to_string(),
         id: window_id.clone(),
@@ -836,7 +829,7 @@ fn app_runtime_background_knowledge_refresh_silent_paths_do_not_dispatch() {
 
     fs::remove_file(&marker).expect("remove marker");
     drop(mode_guard);
-    let _mode = ScopedEnvVar::set("GWT_FAKE_GH_MODE", "ok");
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
 
     runtime.spawn_knowledge_bridge_refresh(KnowledgeRefreshTask {
         client_id: "client-1".to_string(),
@@ -910,6 +903,173 @@ fn app_runtime_load_profile_replies_with_config_backed_snapshot() {
                     )
             )
     ));
+}
+
+/// SPEC profile-window FR-024 / AC-011: Settings shows the sets in one of its
+/// tabs. It is sent values only after that tab asked for them.
+#[test]
+fn a_settings_window_joins_environment_set_updates_once_its_tab_was_opened() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config_path = temp.path().join("profile-config.toml");
+    let mut settings = Settings::default();
+    settings
+        .profiles
+        .add(Profile::new("dev"))
+        .expect("add profile");
+    write_profile_config(&config_path, &settings);
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let mut persisted = empty_workspace_state();
+    for (id, preset) in [
+        ("profile-1", WindowPreset::Profile),
+        ("settings-1", WindowPreset::Settings),
+    ] {
+        persisted
+            .windows
+            .push(sample_window(id, preset, WindowProcessStatus::Ready));
+    }
+    persisted.next_z_index = 3;
+    let tab = ProjectTabRuntime {
+        id: "tab-1".to_string(),
+        title: "Repo".to_string(),
+        project_root: repo,
+        kind: ProjectKind::Git,
+        workspace: WindowRegistry::from_persisted(persisted),
+        migration_pending: false,
+        main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
+    };
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let settings_id = combined_window_id("tab-1", "settings-1");
+    let activate = |runtime: &mut AppRuntime, profile_name: &str| {
+        runtime
+            .handle_frontend_event(
+                "client-1".to_string(),
+                FrontendEvent::SetActiveProfile {
+                    id: combined_window_id("tab-1", "profile-1"),
+                    profile_name: profile_name.to_string(),
+                },
+            )
+            .into_iter()
+            .filter(|event| {
+                matches!(&event.event, BackendEvent::ProfileSnapshot { id, .. } if *id == settings_id)
+            })
+            .count()
+    };
+
+    assert_eq!(activate(&mut runtime, "dev"), 0, "the tab was never opened");
+    let opened = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::LoadProfile {
+            id: settings_id.clone(),
+        },
+    );
+    assert!(matches!(
+        &opened[..],
+        [OutboundEvent { event: BackendEvent::ProfileSnapshot { id, .. }, .. }] if *id == settings_id
+    ));
+    assert_eq!(activate(&mut runtime, "default"), 1);
+}
+
+/// gui-gwtd-operation-parity AC-010: the PM has no window. It changes the same
+/// sets, hears their names without a variable, and every open window follows.
+#[test]
+fn the_pm_changes_environment_sets_without_a_window_and_reads_no_variable() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config_path = temp.path().join("profile-config.toml");
+    let mut settings = Settings::default();
+    settings
+        .profiles
+        .add(Profile::new("dev").with_env("API_KEY", "private-value"))
+        .expect("add profile");
+    write_profile_config(&config_path, &settings);
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "profile-1",
+        repo,
+        WindowPreset::Profile,
+        WindowProcessStatus::Ready,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let id = gwt::host_operations::NO_WINDOW.to_string();
+    let mut answered = |event: FrontendEvent, windows: usize| {
+        let events = runtime.handle_frontend_event("client-1".to_string(), event);
+        assert_eq!(events.len(), windows + 1, "{events:?}");
+        let OutboundEvent {
+            target: DispatchTarget::Client(client),
+            event: BackendEvent::ProfileSnapshot { id, snapshot },
+            ..
+        } = &events[0]
+        else {
+            panic!("the PM is answered first: {events:?}");
+        };
+        assert_eq!((client.as_str(), id.as_str()), ("client-1", "pm-operation"));
+        let told = serde_json::to_string(snapshot).unwrap();
+        assert!(!told.contains("API_KEY") && !told.contains("private-value"));
+        assert!(snapshot.os_env.is_empty() && snapshot.merged_preview.is_empty());
+        let names: Vec<_> = snapshot
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect();
+        (names.join(" "), snapshot.active_profile.clone())
+    };
+    let is = |names: &str, active: &str| (names.to_string(), active.to_string());
+
+    assert_eq!(
+        answered(FrontendEvent::LoadProfile { id: id.clone() }, 0),
+        is("default dev", "default")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::CreateProfile {
+                id: id.clone(),
+                name: "review".into()
+            },
+            1
+        ),
+        is("default dev review", "default")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::SetActiveProfile {
+                id: id.clone(),
+                profile_name: "review".into()
+            },
+            1
+        ),
+        is("default dev review", "review")
+    );
+    assert_eq!(
+        answered(
+            FrontendEvent::DeleteProfile {
+                id: id.clone(),
+                profile_name: "dev".into()
+            },
+            1
+        ),
+        is("default review", "review")
+    );
+    let refused = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::DeleteProfile {
+            id,
+            profile_name: "default".into(),
+        },
+    );
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent {
+            event: BackendEvent::ProfileError { .. },
+            ..
+        }]
+    ));
+    assert!(!runtime
+        .profile_selections
+        .contains_key(gwt::host_operations::NO_WINDOW));
 }
 
 #[test]
@@ -1045,7 +1205,7 @@ fn app_runtime_logs_profile_save_user_action_without_env_values() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _config_home = ScopedEnvVar::set("GWT_CONFIG_HOME", temp.path());
+    let _config_home = ScopedEnvOverride::set("GWT_CONFIG_HOME", temp.path());
     Settings::default()
         .save(&temp.path().join("config.toml"))
         .expect("save settings");
@@ -1167,8 +1327,8 @@ fn frontend_user_action_logs_project_index_search_without_query_values() {
 }
 
 #[test]
-fn frontend_user_action_logs_issue_monitor_global_profile_configure() {
-    let log = super::super::frontend_user_action_log(&FrontendEvent::IssueMonitorConfigureProfile)
+fn frontend_user_action_logs_scheduler_global_profile_configure() {
+    let log = super::super::frontend_user_action_log(&FrontendEvent::SchedulerConfigureProfile)
         .expect("Issues configure profile user action log");
 
     assert_eq!(log.action, "issue_monitor_configure_profile");
@@ -1177,7 +1337,7 @@ fn frontend_user_action_logs_issue_monitor_global_profile_configure() {
 }
 
 #[test]
-fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
+fn app_runtime_open_scheduler_audits_navigation_without_mutation() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1187,12 +1347,12 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     for root in &roots {
         fs::create_dir_all(root).expect("project root");
     }
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&roots[0]);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&roots[0]);
+    let prefs = gwt::SchedulerPrefs {
         priority_order: vec![3165, 3214],
         ..Default::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed stopped monitor");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed stopped monitor");
     let tabs = roots
         .iter()
         .zip(["first", "other"])
@@ -1203,10 +1363,9 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
         .project_context("first")
         .expect("authenticated project");
     let state = runtime.project_state(&context).expect("project state");
-    *state.issue_monitor_status_cache.borrow_mut() = Some(
-        test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone()).status_view(),
-    );
-    let before_status = serde_json::to_value(&*state.issue_monitor_status_cache.borrow()).unwrap();
+    *state.scheduler_status_cache.borrow_mut() =
+        Some(test_monitor_with_prefs(gwt::SchedulerConfig::default(), prefs.clone()).status_view());
+    let before_status = serde_json::to_value(&*state.scheduler_status_cache.borrow()).unwrap();
     let before_workspace =
         serde_json::to_value(runtime.tab("first").unwrap().workspace.persisted()).unwrap();
     let request: FrontendEvent = serde_json::from_str(r#"{"kind":"open_issue_monitor"}"#)
@@ -1248,7 +1407,7 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     );
     assert_eq!(action.fields.get("mode").map(String::as_str), Some(""));
     assert_eq!(action.fields.get("ui_target").map(String::as_str), Some(""));
-    assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), prefs);
+    assert_eq!(gwt::load_scheduler_prefs(&prefs_path).unwrap(), prefs);
     assert_eq!(
         serde_json::to_value(runtime.tab("first").unwrap().workspace.persisted()).unwrap(),
         before_workspace
@@ -1258,7 +1417,7 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
             &*runtime
                 .project_state(&context)
                 .unwrap()
-                .issue_monitor_status_cache
+                .scheduler_status_cache
                 .borrow()
         )
         .unwrap(),
@@ -1266,30 +1425,21 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     );
     assert_eq!(runtime.active_tab_id.as_deref(), Some("other"));
     assert!(runtime.window_details.is_empty());
-    assert!(runtime.issue_monitor_launch_queue.is_empty());
-    assert!(runtime.issue_monitor_launch_deliveries.is_empty());
+    assert!(runtime.scheduler_launch_queue.is_empty());
+    assert!(runtime.scheduler_launch_deliveries.is_empty());
     assert!(runtime
         .project_state(&context)
         .unwrap()
         .launch_wizard
         .is_none());
 
-    let start = super::super::frontend_user_action_log(&FrontendEvent::SetIssueMonitorEnabled {
+    let start = super::super::frontend_user_action_log(&FrontendEvent::SetSchedulerEnabled {
         enabled: true,
     })
     .expect("existing Start audit");
-    let launch = super::super::frontend_user_action_log(&FrontendEvent::IssueMonitorLaunchNow {
-        issue_number: 3165,
-        linked_issue_kind: None,
-    })
-    .expect("existing Launch now audit");
     assert_eq!(
         (start.action, start.mode.as_str()),
         ("set_issue_monitor_enabled", "on")
-    );
-    assert_eq!(
-        (launch.action, launch.ui_target.as_str()),
-        ("issue_monitor_launch_now", "3165")
     );
 }
 
@@ -1327,6 +1477,7 @@ fn app_runtime_load_logs_replies_with_current_log_snapshot() {
         FrontendEvent::LoadLogs {
             id: window_id.clone(),
             scope: LogScopeSelection::default(),
+            project_key: None,
         },
     );
 
@@ -1443,7 +1594,10 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     fs::create_dir_all(&machine_log_dir).expect("create machine log dir");
     fs::write(
         current_log_file(&machine_log_dir),
-        "{\"timestamp\":\"2026-08-29T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-global\"},\"target\":\"gwt::logging_contract\"}\n",
+        concat!(
+            "{\"timestamp\":\"2026-08-29T00:00:00Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-global\"},\"target\":\"gwt::logging_contract\"}\n",
+            "{\"timestamp\":\"2026-08-29T00:00:01Z\",\"level\":\"INFO\",\"fields\":{\"message\":\"snapshot-old-project\"},\"target\":\"gwt::logging_contract\",\"project_scope\":\"0123456789abcdef\"}\n",
+        ),
     )
     .expect("write global log snapshot before the writer opens it");
 
@@ -1555,6 +1709,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     );
 
     let context_a = runtime.project_context("tab-a").unwrap();
+    gwt_core::update::log_update_event("fail", &[("reason", "no space left")]);
     let global_entries = runtime
         .handle_frontend_event_for_project(
             &context_a,
@@ -1562,6 +1717,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             FrontendEvent::LoadLogs {
                 id: logs_a_id.clone(),
                 scope: LogScopeSelection::Global,
+                project_key: None,
             },
         )
         .into_iter()
@@ -1573,9 +1729,162 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     assert!(global_entries
         .iter()
         .any(|entry| { entry.message == "snapshot-global" && entry.project_scope.is_none() }));
+    assert!(
+        global_entries
+            .iter()
+            .any(|entry| entry.message == "Update fail: no space left"),
+        "what the updater wrote is in gwt's own log"
+    );
     assert!(global_entries.iter().all(|entry| {
         entry.message != "snapshot-project-a" && entry.message != "snapshot-project-b"
     }));
+
+    // logs-window FR-023: the log of another open project, chosen by its key.
+    let mut ask = |event: serde_json::Value| {
+        runtime.handle_frontend_event_for_project(
+            &context_a,
+            "client-1".to_string(),
+            serde_json::from_value(event).expect("frontend event"),
+        )
+    };
+    let mut load = |key: &str| {
+        ask(serde_json::json!({"kind": "load_logs", "id": logs_a_id, "scope": "project", "project_key": key}))
+            .into_iter()
+            .find_map(|event| match event.event {
+                BackendEvent::LogEntries { entries, .. } => Some(Ok(entries)),
+                BackendEvent::LogError { message, .. } => Some(Err(message)),
+                _ => None,
+            })
+            .expect("an answer")
+    };
+    let entries = load(context_b.project_key.as_str()).expect("project B is open");
+    assert_eq!(entries[0].message, "snapshot-project-b");
+    assert_eq!(
+        entries[0].project_scope.as_deref(),
+        Some(context_b.project_key.as_str()),
+        "the page finds the records of a project by its key"
+    );
+    assert_eq!(
+        load(context_a.project_key.as_str()).expect("its own")[0].message,
+        "snapshot-project-a"
+    );
+    assert!(load("0000000000000000").unwrap_err().contains("not open"));
+
+    recorded_events.lock().unwrap().clear();
+    let refused = ask(
+        serde_json::json!({"kind": "export_logs", "id": logs_a_id, "request_id": 4, "project_key": "gone"}),
+    );
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent { event: BackendEvent::LogsExport { request_id: 4, error: Some(_), text, .. }, .. }] if text.is_empty()
+    ));
+    let answered = ask(
+        serde_json::json!({"kind": "export_logs", "id": logs_a_id, "request_id": 5, "project_key": context_b.project_key.as_str()}),
+    );
+    assert!(answered.is_empty(), "the file is made off the event loop");
+    let mut exported = None;
+    gwt_core::test_support::wait_until("the file of the other project's log", || {
+        exported = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::Dispatch(events) => events.iter().find_map(|event| match &event.event {
+                    BackendEvent::LogsExport {
+                        request_id: 5,
+                        text,
+                        records,
+                        error: None,
+                        ..
+                    } => Some((text.clone(), *records)),
+                    _ => None,
+                }),
+                _ => None,
+            });
+        exported.is_some()
+    });
+    let exported = exported.unwrap();
+    assert_eq!(exported.1, 1);
+    assert!(exported.0.contains("snapshot-project-b") && !exported.0.contains("snapshot-global"));
+
+    // What gwt's own commands printed (FR-029): read off the event loop too.
+    let answered =
+        ask(serde_json::json!({"kind": "load_command_output", "id": logs_a_id, "after": 0}));
+    assert!(answered.is_empty());
+    gwt_core::test_support::wait_until("the output of the commands", || {
+        recorded_events.lock().unwrap().iter().any(|event| {
+            matches!(event, UserEvent::Dispatch(events) if events.iter().any(|event| {
+                matches!(&event.event, BackendEvent::CommandOutput { id, after: 0, .. } if *id == logs_a_id)
+            }))
+        })
+    });
+    let refused = ask(serde_json::json!({"kind": "load_command_output", "id": "no-window"}));
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent { event: BackendEvent::LogError { id, .. }, .. }] if id == "no-window"
+    ));
+
+    // logs-window FR-028: the page without a project has no Logs window. It
+    // reads gwt's own log, and nothing that belongs to a project.
+    recorded_events.lock().unwrap().clear();
+    let mut on_hub = |event: serde_json::Value| {
+        runtime.handle_frontend_event_in_scope(
+            "hub-1".to_string(),
+            serde_json::from_value(event).expect("frontend event"),
+            &ClientScope::Hub,
+        )
+    };
+    // Naming the window of a project changes nothing.
+    for asked in [gwt::MACHINE_LOGS_ID, logs_a_id.as_str()] {
+        let loaded =
+            on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "global"}));
+        let [OutboundEvent {
+            event: BackendEvent::LogEntries { id, entries },
+            ..
+        }] = &loaded[..]
+        else {
+            panic!("one list for the page, got {loaded:?}");
+        };
+        assert_eq!(id, gwt::MACHINE_LOGS_ID);
+        for wanted in ["snapshot-global", "Update fail: no space left"] {
+            assert!(entries.iter().any(|entry| entry.message == wanted));
+        }
+        assert!(entries
+            .iter()
+            .all(|entry| entry.project_scope.is_none() && !entry.message.contains("-project")));
+        assert!(matches!(
+            &on_hub(serde_json::json!({"kind": "load_logs", "id": asked, "scope": "project"}))[..],
+            [OutboundEvent {
+                event: BackendEvent::LogError { .. },
+                ..
+            }]
+        ));
+    }
+    assert!(on_hub(
+        serde_json::json!({"kind": "export_logs", "id": gwt::MACHINE_LOGS_ID, "request_id": 6, "scope": "global"}),
+    )
+    .is_empty());
+    let mut file = None;
+    gwt_core::test_support::wait_until("the file of gwt's own log", || {
+        file = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::Dispatch(events) => events.iter().find_map(|event| match &event.event {
+                    BackendEvent::LogsExport {
+                        request_id: 6,
+                        text,
+                        ..
+                    } => Some(text.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            });
+        file.is_some()
+    });
+    let file = file.unwrap();
+    assert!(file.contains("snapshot-global") && !file.contains("snapshot-old-project"));
 
     runtime.select_project_tab_events("tab-a");
     let ui_trace_path = runtime
@@ -1644,6 +1953,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             &FrontendEvent::LoadLogs {
                 id: logs_a_id.clone(),
                 scope: LogScopeSelection::Global,
+                project_key: None,
             }
         )
         .is_none());
@@ -1685,7 +1995,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             "thread-project-a-after-switch",
         ),
         (
-            BlockingTaskSpawner::tokio(worker_runtime.handle().clone()),
+            BlockingTaskSpawner::tokio(worker_runtime.handle().clone(), Arc::default()),
             "tokio-project-a-after-switch",
         ),
     ] {
@@ -1697,9 +2007,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
                 done.send(()).expect("worker completed");
             });
         }
-        finished
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("worker log received");
+        finished.recv().expect("worker log received");
     }
 
     let error_tab = sample_project_tab_with_window_at(
@@ -1815,6 +2123,7 @@ fn app_runtime_load_logs_emits_warning_for_skipped_lines() {
         FrontendEvent::LoadLogs {
             id: window_id.clone(),
             scope: LogScopeSelection::default(),
+            project_key: None,
         },
     );
 

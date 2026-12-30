@@ -110,8 +110,30 @@ fn replace_managed_block_for_targets(
     content: &str,
     targets: &[ManagedAssetTarget],
 ) -> io::Result<String> {
-    let patterns = exclude_patterns_for_targets(targets);
+    // Every worktree of a repository shares this file, and another one may
+    // still hold assets of a provider that this one does not use.
+    let mut targets = targets.to_vec();
+    targets.extend(targets_in_managed_block(content));
+    let patterns = exclude_patterns_for_targets(&targets);
     replace_managed_block_with_patterns(content, &patterns)
+}
+
+/// The targets the current managed block excludes. The legacy block is not
+/// read: its patterns covered every provider, used or not.
+fn targets_in_managed_block(content: &str) -> Vec<ManagedAssetTarget> {
+    content
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != BEGIN_MARKER)
+        .take_while(|line| *line != END_MARKER)
+        .filter_map(|line| match line {
+            ".claude/skills/gwt-*" => Some(ManagedAssetTarget::ClaudeCode),
+            ".codex/skills/gwt-*" => Some(ManagedAssetTarget::Codex),
+            // Any target adds this one; Hermes adds nothing else.
+            ".gwt/*" => Some(ManagedAssetTarget::Hermes),
+            _ => None,
+        })
+        .collect()
 }
 
 fn replace_managed_block_with_patterns(content: &str, patterns: &[String]) -> io::Result<String> {
@@ -204,6 +226,8 @@ fn exclude_patterns_for_targets(targets: &[ManagedAssetTarget]) -> Vec<String> {
     // targets remain there (Issue #2790).
     push_unique(&mut patterns, ".gemini/skills/gwt-*");
     push_unique(&mut patterns, ".gemini/commands/gwt-*");
+    // A Docker launch writes this file whichever agent it starts.
+    push_unique(&mut patterns, "docker-compose.gwt.override.yml");
     if targets.is_empty() {
         return patterns;
     }
@@ -341,6 +365,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The override that gwt writes for Docker names a path of this machine
+    /// and must not look like a change of the agent.
+    #[test]
+    fn excludes_the_generated_docker_override_for_any_target() {
+        for result in [
+            replace_managed_block("").unwrap(),
+            replace_managed_block_for_targets("", &[ManagedAssetTarget::Codex]).unwrap(),
+            replace_managed_block_for_targets("", &[]).unwrap(),
+        ] {
+            assert!(
+                result
+                    .lines()
+                    .any(|line| line == "docker-compose.gwt.override.yml"),
+                "{result}"
+            );
+        }
+    }
+
+    /// The file is shared by all worktrees of a repository: a refresh for one
+    /// provider keeps the exclusions another worktree needs.
+    #[test]
+    fn scoped_refresh_keeps_the_patterns_of_other_providers() {
+        let codex = replace_managed_block_for_targets("", &[ManagedAssetTarget::Codex]).unwrap();
+        let both =
+            replace_managed_block_for_targets(&codex, &[ManagedAssetTarget::ClaudeCode]).unwrap();
+        for pattern in [
+            ".claude/skills/gwt-*",
+            ".claude/commands/gwt-*",
+            ".claude/settings.local.json",
+            ".codex/skills/gwt-*",
+        ] {
+            assert_eq!(
+                both.lines().filter(|line| *line == pattern).count(),
+                1,
+                "{pattern}: {both}"
+            );
+        }
+        let no_provider: &[ManagedAssetTarget] = &[];
+        for targets in [no_provider, &[ManagedAssetTarget::Codex]] {
+            assert_eq!(
+                replace_managed_block_for_targets(&both, targets).unwrap(),
+                both
+            );
+        }
+
+        let hermes = replace_managed_block_for_targets("", &[ManagedAssetTarget::Hermes]).unwrap();
+        assert_eq!(
+            replace_managed_block_for_targets(&hermes, &[]).unwrap(),
+            hermes,
+            "a worktree without a provider must not expose the `.gwt/` of others"
+        );
+    }
+
+    #[test]
+    fn refreshing_one_worktree_keeps_the_assets_of_another_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        git_commit_allow_empty(&repo, "initial commit");
+        let codex = dir.path().join("wt-codex");
+        let claude = dir.path().join("wt-claude");
+        git_add_worktree(&repo, &codex, "feature/codex");
+        git_add_worktree(&repo, &claude, "feature/claude");
+        let skill = codex.join(".codex/skills/gwt-execute/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "managed").unwrap();
+
+        update_git_exclude_for_targets(&codex, &[ManagedAssetTarget::Codex]).unwrap();
+        update_git_exclude_for_targets(&claude, &[ManagedAssetTarget::ClaudeCode]).unwrap();
+
+        let status = hidden_command("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(&codex)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        assert_eq!(String::from_utf8_lossy(&status.stdout), "");
     }
 
     #[test]

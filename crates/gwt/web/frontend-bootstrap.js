@@ -3,6 +3,7 @@
 // Project workspace (no project surfaces), and a Project tab loads only it.
 import { parseFrontendRoute, renderRouteNotFound } from "./frontend-route.js";
 import { mountHubApp } from "./hub-app.js";
+import { loadPageModule, markPageRoute } from "./react/islands.js";
 
 // The Project app is added as a module script element rather than a dynamic
 // import(): an inserted script delays the document `load` event until it has
@@ -12,12 +13,9 @@ const PROJECT_APP_MODULE = "/app.js";
 
 export function bootFrontendRoute({ window: win, document: doc }) {
   const route = parseFrontendRoute(win.location.pathname);
-  doc.documentElement.dataset.route = route.kind;
+  markPageRoute(doc, route.kind);
   if (route.kind === "project") {
-    const script = doc.createElement("script");
-    script.type = "module";
-    script.src = PROJECT_APP_MODULE;
-    doc.head.append(script);
+    loadPageModule(doc, PROJECT_APP_MODULE);
   } else if (route.kind === "hub") {
     mountHubApp({ window: win, document: doc });
   } else {

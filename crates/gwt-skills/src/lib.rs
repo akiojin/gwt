@@ -2,6 +2,7 @@
 
 pub mod asset_io;
 pub mod assets;
+mod codex_config_edit;
 pub mod codex_home;
 pub mod codex_hook_trust;
 pub mod codex_managed_config;
@@ -9,9 +10,20 @@ pub mod coordination_guidance;
 pub mod distribute;
 pub mod git_exclude;
 pub mod git_hooks;
+#[cfg(feature = "test-support")]
+pub mod hook_probe;
+
+/// Observe real hook I/O in a test process, including calls from other crates.
+#[doc(hidden)]
+#[inline]
+pub fn observe_hook_operation(_kind: &'static str, _path: &std::path::Path) {
+    #[cfg(feature = "test-support")]
+    hook_probe::record(_kind, _path);
+}
 mod guidance;
 pub mod hooks;
 pub mod inspection_guidance;
+pub mod overall_pm_guidance;
 pub mod pm_guidance;
 pub mod provider_hooks;
 pub mod registry;
@@ -30,7 +42,8 @@ pub use codex_hook_trust::{
     inspect_codex_managed_hook_trust_for_mode_with_expected_bin, register_codex_managed_hook_trust,
     register_codex_managed_hook_trust_for_mode,
     register_codex_managed_hook_trust_for_mode_with_expected_bin,
-    register_codex_managed_project_trust, revoke_codex_managed_project_trust,
+    register_codex_managed_project_trust, register_codex_project_trust_made_from,
+    reviewed_codex_hooks_in_worktree, revoke_codex_managed_project_trust,
     revoke_codex_managed_project_trust_with_cleanup, CodexHookTrustEntry,
     CodexHookTrustExpectation, CodexHookTrustReport, CodexProjectTrustReport,
 };
@@ -40,8 +53,7 @@ pub use codex_managed_config::{
     CODEX_CONTEXT_MANAGEMENT_EXPERIMENTAL_MODE_KEY, CODEX_FEATURE_TABLE_MIN_VERSION,
 };
 pub use coordination_guidance::{
-    generate_coordination_guidance, generate_coordination_guidance_for_claude,
-    generate_coordination_guidance_for_codex,
+    generate_coordination_guidance, generate_coordination_guidance_for,
 };
 pub use distribute::{
     distribute_to_worktree, distribute_to_worktree_for_targets,
@@ -66,7 +78,7 @@ pub use provider_hooks::{
 };
 pub use registry::{EmbeddedSkill, RegistryError, SkillRegistry};
 pub use settings_local::{
-    build_output_owner_root, codex_hooks_paths_for_codex_discovery,
+    build_output_owner_root, claude_stop_hooks, codex_hooks_paths_for_codex_discovery,
     decode_powershell_encoded_command, generate_codex_hooks, generate_codex_hooks_for_mode,
     generate_settings_local, managed_hook_config_has_user_content,
     managed_hook_config_is_git_tracked, CodexHookDiscoveryMode, CANONICAL_HOOK_BIN,
@@ -761,13 +773,9 @@ mod tests {
         }
     }
 
-    // SPEC #3245 FR-006 / AC-3: the registration template produces
-    // autonomous-eligible Issues by default — a mandatory `- [ ] AC-N:`
-    // checkbox structure plus the `auto-merge` label applied by default with
-    // an explicit opt-out. The `issue.create` operation itself stays neutral
-    // (labels optional, no unconditional default).
+    // Issue #8630: acceptance criteria remain mandatory, queue admission is separate.
     #[test]
-    fn registration_template_defaults_to_autonomous_eligible_issues() {
+    fn registration_template_separates_readiness_from_queue_admission() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
         for relative in [
@@ -800,12 +808,12 @@ mod tests {
                 );
             }
             assert!(
-                issue_skill.contains("\"labels\":[\"auto-merge\"]"),
-                "expected the auto-merge label applied by default at issue.create: {relative}"
+                !issue_skill.contains("\"labels\":[\"auto-merge\"]"),
+                "registration must not authorize unattended work: {relative}"
             );
             assert!(
-                issue_skill.contains("opt-out") || issue_skill.contains("opt out"),
-                "expected an explicit auto-merge opt-out path: {relative}"
+                issue_skill.contains("local launch queue"),
+                "missing queue admission guidance: {relative}"
             );
             assert!(
                 issue_skill.contains("Issues"),
@@ -855,8 +863,7 @@ mod tests {
                 "expected duplicate-search-first guidance in {relative}"
             );
             for required in [
-                "design-required tag",
-                "gwt-spec",
+                "SPEC body header",
                 "issue.spec.create",
                 "issue.spec.edit",
                 "roundtrip",
@@ -1066,7 +1073,7 @@ mod tests {
                 "expected discussion skill to describe optional subagent-based objective review in {relative}"
             );
             assert!(
-                !discussion_skill.contains("gh issue list --label gwt-spec --state open"),
+                !discussion_skill.contains("gh issue list --label"),
                 "unexpected direct gh issue list guidance in {relative}"
             );
             assert!(
@@ -1359,7 +1366,7 @@ mod tests {
             assert!(
                 fix_flow.contains("CI pending/queued --> check at most 3 times")
                     && fix_flow.contains("`params.kind:\"status\"`")
-                    && fix_flow.contains("`issue.monitor.wait`"),
+                    && fix_flow.contains("`scheduler.wait`"),
                 "expected bounded CI wait handoff guidance in {relative}"
             );
             assert!(
@@ -1400,21 +1407,12 @@ mod tests {
             !release_command.contains("gh issue comment"),
             "unexpected direct gh issue comment guidance"
         );
-        assert!(
-            release_command.contains("\"operation\":\"workflow.bypass\"")
-                && release_command.contains("\"mode\":\"release\"")
-                && release_command.contains("\"mode\":\"off\""),
-            "expected release command to arm and disarm the workflow.bypass owner-guard exemption (Issue #3267)"
-        );
+        // The exception was read by no gate, so there is nothing to put in.
+        assert!(!release_command.contains("workflow.bypass"));
         let codex_release_skill =
             read_asset_contract(workspace_root.join(".codex/skills/release/SKILL.md"))
                 .expect("read repository-local release skill");
-        assert!(
-            codex_release_skill.contains("workflow.bypass")
-                && codex_release_skill.contains("\"mode\":\"release\"")
-                && codex_release_skill.contains("\"mode\":\"off\""),
-            "expected codex release skill to mirror the workflow.bypass arm/disarm steps (Issue #3267)"
-        );
+        assert!(!codex_release_skill.contains("workflow.bypass"));
 
         let pr_command = include_str!("../../../.claude/commands/gwt-manage-pr.md");
         assert!(
@@ -1482,6 +1480,139 @@ mod tests {
             execute_mirrors.push(execute);
         }
         assert_eq!(execute_mirrors[0], execute_mirrors[1]);
+    }
+
+    /// Issue #8828 (skill-system-and-hooks AC-911, AC-916): gwt-execute
+    /// carries one behavior-preserving branch shared by all three modes, the
+    /// Codex mirror matches it, and AGENTS.md does not require RED for the
+    /// promised parts.
+    #[test]
+    fn gwt_execute_documents_behavior_preserving_branch() {
+        let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let claude =
+            read_asset_contract(workspace_root.join(".claude/skills/gwt-execute/SKILL.md"))
+                .unwrap();
+        let codex =
+            read_asset_contract(workspace_root.join(".codex/skills/gwt-execute/SKILL.md")).unwrap();
+        assert_eq!(claude, codex, "Claude and Codex gwt-execute must match");
+        assert_eq!(claude.matches("## Behavior-preserving branch").count(), 1);
+        let prose = claude.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            prose
+                .matches("promised behavior through the behavior-preserving branch")
+                .count(),
+            3,
+            "each mode must route promised behavior to the shared branch"
+        );
+        for required in [
+            "What behavior does this change promise not to change?",
+            "Pass the existing tests that observe it on the pre-change version",
+            "same tests with the same expectations",
+            "keep RED → GREEN",
+            "A pass on the pre-change version is not a RED",
+            "Once the diff is settled",
+            // FR-223: the settled-diff review runs for every answer, so a
+            // "no promise" answer skips only the preservation steps.
+            "With no promise, skip steps 2 and 3 only",
+            "Step 5 is required for every answer in every mode",
+            "including when the answer was \"no promise\"",
+        ] {
+            assert!(prose.contains(required), "gwt-execute missing: {required}");
+        }
+        assert_eq!(
+            prose.matches("and always run its step 5 review").count(),
+            3,
+            "each mode must run the settled-diff review even without a promise"
+        );
+        assert!(
+            !prose.contains("skip this branch"),
+            "a \"no promise\" answer must not skip the settled-diff review"
+        );
+        let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md")).unwrap();
+        assert!(
+            agents.contains("変えないと約束した振る舞いの部分は RED を求めず")
+                && agents.contains("behavior-preserving branch"),
+            "AGENTS.md must agree with gwt-execute on promised behavior"
+        );
+    }
+
+    /// #8840 / AC-920: the guidance belongs in steps 1 and 5, even when
+    /// another reference in the packaged skill mentions the same concepts.
+    #[test]
+    fn gwt_execute_documents_scoped_preliminary_research() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let modes = |host: &str| {
+            read_asset_contract(
+                root.join(host)
+                    .join("skills/gwt-execute/references/modes.md"),
+            )
+            .unwrap()
+        };
+        let claude = modes(".claude");
+        assert_eq!(claude, modes(".codex"), "gwt-execute modes.md must match");
+        let branch = claude
+            .split_once("## Behavior-preserving branch\n")
+            .expect("shared branch")
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let mut missing = Vec::new();
+        let mut check_step = |step: u8, required: &[&str]| {
+            let start = format!("\n{step}. ");
+            let end = format!("\n{}. ", step + 1);
+            let prose = branch
+                .split_once(&start)
+                .and_then(|(_, rest)| rest.split_once(&end))
+                .unwrap_or_else(|| panic!("missing boundaries for step {step}"))
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            for phrase in required {
+                if !prose.contains(phrase) {
+                    missing.push(format!("step {step}: {phrase}"));
+                }
+            }
+        };
+        check_step(
+            1,
+            &[
+                "consider prior research and project semantic search via `gwt-search`",
+                "neither running a search nor logging whether you searched is required",
+                "even with no promise",
+                "evidence for the target revision",
+                "no further search or tracing is needed",
+                "for one operation, consider tracing only the unresolved segment",
+                "search misses do not prove absence",
+                "mark unsupported claims as unverified here and in step 5",
+                "process, filesystem, and network boundaries",
+                "safe, authorized, low-cost reads to inspect actual output when available",
+                "defer writes and outbound requests to verification",
+                "distinguish predictions from observations",
+                "do not edit during research",
+                "never automatically rewrite the spec to match the implementation",
+                "handle clear in-scope discrepancies through normal changes and verification",
+                "if authoritative sources disagree on acceptance",
+                "defer only the affected decision to the owner issue",
+                "check existing issues for out-of-scope problems. if none covers the problem",
+                "file a new issue only if tracking is needed and authorized",
+            ],
+        );
+        check_step(
+            5,
+            &[
+                "reuse the evidence from step 1",
+                "output, errors, and side effects of every changed existing path",
+                "including when the answer was \"no promise\"",
+            ],
+        );
+        assert!(
+            missing.is_empty(),
+            "modes.md missing:\n{}",
+            missing.join("\n")
+        );
     }
 
     #[test]
@@ -1590,6 +1721,16 @@ mod tests {
                     "expected gwtd bootstrap contract in {relative}: {required}"
                 );
             }
+            // Work is recorded by the gwtd that the running gwt uses, and only
+            // the verification runs through the checkout's (FR-W-BIN-2).
+            let (records, checkout) = skill
+                .split_once("The verification of the checkout goes through")
+                .unwrap_or_else(|| panic!("{relative}: the two gwtd have no split"));
+            let records = records.rsplit_once("The records of the").unwrap().1;
+            assert!(records.contains("`execution.*`, `workspace.*`, `build.*`"));
+            assert!(checkout
+                .trim_start()
+                .starts_with("`<checkout-root>/target/debug/gwtd`: `verify.*`, and any operation"));
         }
         for pair in [
             (
@@ -1621,6 +1762,8 @@ mod tests {
                 "expected AGENTS.md local verification rule to match canonical guidance: {required}"
             );
         }
+        assert!(agents.contains("`execution.*` / `workspace.*` / `build.*` / `issue.*`"));
+        assert!(agents.contains("`verify.*` \u{3068}\u{3001}checkout"));
     }
 
     #[test]
@@ -1759,10 +1902,10 @@ mod tests {
                     && content.contains("\"operation\":\"pane.list\"")
                     && content.contains("\"operation\":\"pane.read\"")
                     && content.contains("\"operation\":\"pane.close\"")
-                    && content.contains("\"operation\":\"issue.monitor.status\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.move\"")
-                    && content.contains("\"operation\":\"issue.monitor.priority.set\"")
-                    && content.contains("\"operation\":\"issue.monitor.config.set\"")
+                    && content.contains("\"operation\":\"scheduler.status\"")
+                    && content.contains("\"operation\":\"scheduler.priority.move\"")
+                    && content.contains("\"operation\":\"scheduler.priority.set\"")
+                    && content.contains("\"operation\":\"scheduler.config.set\"")
                     && content.contains("enabled=true")
                     && content.contains("autonomous_mode=true")
                     && content.contains("including the registered PM")
@@ -1797,10 +1940,10 @@ mod tests {
             command.contains("Board")
                 && command.contains("\"operation\":\"board.post\"")
                 && command.contains("`pane.list`, `pane.read`, or `pane.close`")
-                && command.contains("issue.monitor.status")
-                && command.contains("issue.monitor.priority.move")
-                && command.contains("issue.monitor.priority.set")
-                && command.contains("issue.monitor.config.set")
+                && command.contains("scheduler.status")
+                && command.contains("scheduler.priority.move")
+                && command.contains("scheduler.priority.set")
+                && command.contains("scheduler.config.set")
                 && !command.contains("[message]")
                 && !command.contains("sending"),
             "expected gwt-agent command to route pane operations through JSON and communication through Board"
@@ -1810,10 +1953,10 @@ mod tests {
             let readme = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for operation in [
-                "issue.monitor.status",
-                "issue.monitor.priority.move",
-                "issue.monitor.priority.set",
-                "issue.monitor.config.set",
+                "scheduler.status",
+                "scheduler.priority.move",
+                "scheduler.priority.set",
+                "scheduler.config.set",
             ] {
                 assert!(
                     readme.contains(operation),
@@ -1902,7 +2045,7 @@ mod tests {
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             assert!(
                 content.contains("current user's language"),
-                "expected gwt-spec language contract in {relative}"
+                "expected SPEC language contract in {relative}"
             );
         }
 
@@ -2870,16 +3013,12 @@ mod tests {
 
         let agents = std::fs::read_to_string(workspace_root.join("AGENTS.md"))
             .unwrap_or_else(|err| panic!("failed to read AGENTS.md: {err}"));
-        // `Ready PR 禁止` used to be required here. That phrase encoded the
-        // retired rule "incomplete work may only be a Draft PR"; keeping it
-        // would pin AGENTS.md to a policy this repository no longer has.
-        // The gate still exists — it moved from "Ready vs Draft" to
-        // "PR vs no PR" — so assert the phrase that carries it now.
         for required in [
             "Ready PR Gate",
-            "Draft PR",
+            "PR は原則 Ready で作成",
+            "作成時に auto-merge を有効化",
+            "マージを止める手段は Draft 化のみ",
             "単独で配信可能",
-            "Draft PR を作成しない",
             "User Verification Result` は任意",
         ] {
             assert!(
@@ -2899,8 +3038,9 @@ mod tests {
                 "Draft PR",
                 "releaseable slice",
                 "Ready for review",
+                "never enable or disable\nauto-merge yourself",
                 "known blockers",
-                "Draft PRs are prohibited",
+                "explicit instruction to resume",
                 "User Verification Result is optional",
             ] {
                 assert!(
@@ -2910,6 +3050,7 @@ mod tests {
             }
             for retired in [
                 "pr.draft",
+                "Draft PRs are prohibited",
                 "Draft PR is the only allowed PR state",
                 "params.draft:true",
                 "Draft PR creation stays available",
@@ -2981,7 +3122,7 @@ mod tests {
                     "Before Ready PR creation or enabling auto-merge",
                     "fresh `verify.run` evidence",
                     "only proven AC checkboxes through `issue.edit`",
-                    "`issue.spec.edit` for a `gwt-spec` owner",
+                    "`issue.spec.edit` for a SPEC owner",
                     "read the owner back",
                     "Leave unproven criteria unchecked",
                     "same launch active through merge and post-merge settlement",
@@ -3019,7 +3160,7 @@ mod tests {
                 for required in [
                     "pending alone never counts",
                     "`params.kind:\"status\"`",
-                    "`issue.monitor.wait`",
+                    "`scheduler.wait`",
                     "owner Issue number",
                     "`params.number`",
                     "`resume_condition`",
@@ -3048,7 +3189,8 @@ mod tests {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for required in [
-                "Draft PRs are prohibited",
+                "A Draft PR is never a delivery outcome",
+                "explicit instruction to resume",
                 "Ready PR Gate",
                 "releaseable slice",
             ] {
@@ -3171,7 +3313,8 @@ mod tests {
                 // Issue #4396: gwtd cannot merge; `pr.ready` hands the PR to
                 // the repository's merge automation, which must exist.
                 "gwtd has no merge operation",
-                "`pr.ready` hands the PR to that automation",
+                "explicit instruction to resume",
+                "before calling `pr.ready`",
                 "Confirm the PR has merge automation",
                 // Merged-state watch surface and completion signal.
                 "pr.view",

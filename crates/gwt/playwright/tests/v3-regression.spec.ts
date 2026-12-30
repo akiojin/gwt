@@ -19,21 +19,18 @@ import { gotoLiveGwt } from './_helpers/live-gwt';
 
 const QUESTIONS = ['Which storage should the queue use?', 'Where should the task list live?', 'Should the release wait?'];
 
-// The project page's surfaces, opened from the rail, and what each shows.
+// The project page's surfaces, opened from the project's tabs, and what each shows.
 const RAIL_SURFACES: [string, RegExp][] = [
-  ['[data-surface="themes"]', /Themes/],
-  ['[data-surface="issues"]', /Issues/i],
-  ['[data-surface="agents"]', /Agent history & plans/],
-  ['[data-surface="board"]', /Board/i],
+  ['[data-surface="issues"]', /Run automatically/],
+  ['[data-surface="agents"]', /Agent history/],
   ['[data-surface="settings"]', /Settings/i],
-  ['[data-cmd="open-logs"]', /Logs/i],
-  ['[data-cmd="open-index"]', /Index/i],
-  ['[data-cmd="open-profile"]', /Environment variables/i],
+  ['[data-surface="branches"]', /Branches/i],
+  ['[data-surface="logs"]', /Logs/i],
+  ['[data-surface="index"]', /Search/i],
 ];
 
-// The shared header (Issue #7740) on every page; its first entry is the PM.
-const appNav = (page: Page) => page.getByRole('navigation', { name: 'App', exact: true });
-const pmEntry = (page: Page) => appNav(page).getByRole('button').first();
+// The PM's entry says how many decisions wait, on every page.
+const pmEntry = (page: Page) => page.locator('[data-destination="pm"]');
 
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
@@ -105,13 +102,14 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       if (mockScreen) {
         await expect(mock.locator(`.screen-pane.on[data-screen="${mockScreen}"]`)).toBeVisible();
       }
-      const canvas = theme === 'light' ? 'rgb(242, 243, 245)' : 'rgb(25, 27, 32)';
+      const canvas = theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)';
       await expect(product.locator('body')).toHaveCSS('background-color', canvas);
       const typography = (view: Page) => view.locator('body').evaluate(body => {
         const style = getComputedStyle(body);
         return [style.fontFamily, style.fontSize, style.lineHeight];
       });
-      expect(await typography(product)).toEqual(await typography(mock));
+      const [fontFamily] = await typography(mock);
+      expect((await typography(product)).slice(0, 2)).toEqual([fontFamily, '14px']);
       expect(await product.locator('body').evaluate(body => [
         getComputedStyle(body, '::before').backgroundImage,
         getComputedStyle(body, '::after').backgroundImage,
@@ -128,7 +126,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
     const openProject = () => gotoLiveGwt(page, target.url, { enableTestBridge: true, projectKey });
     const expectWaiting = async (count: number, view: Page = page) => {
       await expect(pmEntry(view)).toHaveAttribute('aria-label',
-        count ? new RegExp(`: ${count} decisions? waiting$`) : /: no decisions waiting$/, { timeout: 20_000 });
+        count ? new RegExp(`: ${count} (needs|need) you$`) : /: nothing needs you$/, { timeout: 20_000 });
     };
     try {
       const decisions = QUESTIONS.map(question => register(question).decision);
@@ -144,11 +142,17 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expectWaiting(3);
       await expect(page.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 3/, { timeout: 20_000 });
 
-      // The PM entry opens the Decisions view on the page at `/`.
-      await pmEntry(page).click();
-      await expect(page).toHaveURL(/\?view=decisions$/);
-      await expect(page.getByRole('heading', { name: 'Decisions' })).toBeVisible();
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions waiting');
+      // Needs you lists them on the project's own page.
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      for (const question of QUESTIONS) {
+        await expect(page.locator('.split-pane [data-home-topic]').filter({ hasText: question })).toHaveCount(1);
+      }
+      await expect(page).toHaveURL(new RegExp(`/p/${projectKey}`));
+
+      // The Decisions view on the page at `/` holds those of every project.
+      await page.goto(new URL('/?view=decisions', target.url).href);
+      await expect(page.getByRole('heading', { name: 'Needs you' })).toBeVisible();
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('3 decisions need you');
       await compare(page, 'decisions', 'gwt', 'g-decide');
       for (const question of QUESTIONS) {
         await expect(page.locator('[data-home-topic]').filter({ hasText: question })).toHaveCount(1);
@@ -164,11 +168,11 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await page.getByRole('link', { name: 'Back to Home' }).click();
       await expect(page.getByRole('log', { name: 'Conversation with the Project Manager' })).toBeVisible();
       await expect(bundledTopic).toHaveCount(0);
-      await expect(page.locator('[data-home-waitjump]')).toHaveText('2 decisions waiting');
+      await expect(page.locator('[data-home-waitjump]')).toHaveText('2 decisions need you');
       await expect(page.locator('article[data-home-topic]').filter({ hasText: QUESTIONS[2] })).toHaveCount(1);
 
       const waitingBadge = page.locator('.gwt-home__chip--waiting').first();
-      const waitingFill = theme === 'light' ? 'rgb(251, 240, 221)' : 'rgb(71, 56, 32)';
+      const waitingFill = theme === 'light' ? 'rgb(251, 243, 227)' : 'rgb(41, 34, 26)';
       await expect(waitingBadge).toHaveCSS('background-color', waitingFill);
       await compare(page, 'home', 'start');
 
@@ -191,41 +195,35 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
         id: decisions[0].id, status: 'answered', answer: expect.objectContaining({ text: '1. Keep it' }),
       }));
 
-      // Header destinations on the page at `/`.
-      await appNav(page).getByRole('button', { name: 'Projects', exact: true }).click();
+      // The navigation on the page at `/`.
+      await chooseInNavigation(page, '[data-destination="projects"]');
       await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
       await expectWaiting(1);
 
       await compare(page, 'projects', 'projects', 'projects-main');
 
-      // The project opens from the list in its own browser tab (SPEC-3287);
-      // its count followed the answer.
-      const opened = page.context().waitForEvent('page');
+      // The project opens from the list in this browser tab; its count
+      // followed the answer.
       await page.getByRole('region', { name: 'Open' }).getByRole('link').first().click();
-      const project = await opened;
-      watchErrors(project);
+      const project = page;
       await expect(project).toHaveURL(new RegExp(`/p/${projectKey}$`));
       await expect(project.locator('html')).toHaveAttribute('data-theme', theme);
       await expectWaiting(1, project);
       await expect(project.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 1/, { timeout: 20_000 });
       const bodyFont = await project.locator('body').evaluate(body => getComputedStyle(body).fontFamily);
       await expect(project.locator('.op-status-strip')).toHaveCSS('font-family', bodyFont);
-      const surface = await project.locator('.app-head').evaluate(header => getComputedStyle(header).backgroundColor);
-      for (const name of ['Split view', 'Close Project']) {
-        const button = project.getByRole('button', { name, exact: true });
-        await expect(button).toHaveCSS('background-color', surface);
-        await expect(button).toHaveCSS('font-family', bodyFont);
-        await expect(button).toHaveCSS('text-transform', 'none');
-      }
+      // operator-design-system FR-054: the head stands on the page, cards and
+      // buttons on the surface.
+      await expect(project.locator('.app-head')).toHaveCSS('background-color', theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)');
+      const surface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(20, 21, 24)';
+      const closeProject = project.getByRole('button', { name: 'Close Project', exact: true });
+      await expect(closeProject).toHaveCSS('background-color', surface);
+      await expect(closeProject).toHaveCSS('font-family', bodyFont);
+      await expect(closeProject).toHaveCSS('text-transform', 'none');
 
       // Header destinations on the project page.
-      const header = appNav(project);
-      await header.getByRole('button', { name: 'Agents', exact: true }).click();
-      await expect(project.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
-      const registeredMembers = project.getByRole('meter', { name: 'Registered members', exact: true });
-      await expect(registeredMembers).toBeVisible();
-      await compare(project, 'agent-ledger', 'agents', 'agents-ledger');
-      await header.getByRole('button', { name: 'Environments', exact: true }).click();
+      const navigation = project.locator('.workspace-tools');
+      await navigation.getByRole('button', { name: 'Tools and accounts', exact: true }).click();
       await expect(project.getByRole('heading', { name: 'Execution environments', exact: true })).toBeVisible();
       await compare(project, 'environments', 'tools', 'tools-env');
       await project.emulateMedia({ forcedColors: 'active' });
@@ -247,43 +245,34 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(accounts.getByRole('heading', { name: 'Usage by provider' })).toBeVisible();
       await expect(accounts.getByRole('region', { name: /^(Hermes Agent|OpenClaw|OpenCode) accounts$/ })).toHaveCount(0);
       await compare(project, 'accounts', 'tools', 'tools-pool');
-      await accounts.getByRole('button', { name: 'Tool management' }).click();
+      await accounts.getByRole('button', { name: 'Tools section' }).click();
       await expect(project.locator('.surface-area')).toContainText(/Tools/i);
       await compare(project, 'tool-management', 'tools', 'tools-supported');
-      await header.getByRole('button', { name: 'Menu ▾' }).click();
-      await project.getByRole('menuitem', { name: 'Settings' }).click();
+      await navigation.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(project.locator('.surface-area')).toContainText(/Settings/i);
       await project.locator('#op-notifications-button').click();
       await expect(project.locator('#notification-center')).toBeVisible();
       await compare(project, 'notifications', 'notifications', 'notifications-main');
       await project.keyboard.press('Escape');
 
-      // Every surface of the project page, from the rail.
-      const mockScreens = ['g-tasks', 'g-issues', 'g-agents', 'g-board', 'g-settings', 'g-logs', 'g-index', 'profile-main'];
+      // Every surface of the project page, from its tabs.
+      const mockScreens = ['g-issues', '', 'g-agents', 'g-settings', '', 'g-logs', 'g-index', 'profile-main'];
       for (const [index, [selector, content]] of RAIL_SURFACES.entries()) {
-        await project.locator(`.op-rail ${selector}`).click();
+        await chooseInNavigation(project, `.project-screens ${selector}`);
         await expect(project.locator('.surface-area'), selector).toContainText(content);
         const mockScreen = mockScreens[index];
-        if (mockScreen === 'g-board') {
-          await expect(project.locator('.board-root .knowledge-heading')).toHaveCSS('font-size', '20px');
-        }
         if (mockScreen === 'g-settings') {
-          await project.getByRole('tab', { name: 'Issues execution settings' }).click();
-          await expect(project.locator('.settings-heading')).toHaveCSS('font-size', '20px');
-          await expect(project.locator('[data-settings-issues-controls] .settings-section').first())
+          await project.getByRole('tab', { name: 'This project' }).click();
+          await expect(project.locator('.settings-heading')).toHaveCSS('font-size', '16px');
+          await expect(project.locator('[data-settings-issues-controls] .settings-card').first())
             .toHaveCSS('background-color', surface);
         }
-        await compare(project, mockScreen, mockScreen === 'profile-main' ? 'profile' : 'gwt', mockScreen);
+        // The v3 mock has no page of its own for the Monitor and Branches entries.
+        if (mockScreen) await compare(project, mockScreen, mockScreen === 'profile-main' ? 'profile' : 'gwt', mockScreen);
       }
 
-      // The Works screen (design item 137) is folded into Issues: the rail
-      // carries no entry to it (Issue #7880).
-      await expect(project.locator('.op-rail [data-surface="works"]')).toHaveCount(0);
-
       // The PM view (design decision 29) is retired: no PM chat window, no
-      // tab of it, and the rail's PM entry opens the Agents ledger.
-      await project.locator('#op-pm-entry').click();
-      await expect(registeredMembers).toBeVisible();
+      // tab of it.
       await expect(project.locator('.pm-chat')).toHaveCount(0);
       await expect(project.getByRole('tab', { name: /^(Reports|Chat|Log|Progress|Decide)$/ })).toHaveCount(0);
 

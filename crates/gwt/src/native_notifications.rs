@@ -1,4 +1,4 @@
-//! Native desktop delivery for notifications whose browser capability is still valid.
+//! Native desktop delivery for notifications that no open page delivers.
 
 use std::{future::Future, sync::Arc};
 
@@ -8,7 +8,8 @@ use crate::native_notification_permission::{
 
 type DeliveryGuard = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Deliver only with a current native grant and a still-valid browser capability.
+/// Deliver only with a current native grant and a still-valid routing decision.
+/// `consented` is the browser grant this process saw for the project.
 ///
 /// This never requests permission. Suppressed delivery returns `Ok(())`;
 /// native failures return an error without falling back to another channel.
@@ -19,17 +20,23 @@ pub async fn deliver_native_notification(
     body: String,
     on_activate: Arc<dyn Fn() + Send + Sync>,
     can_deliver: Arc<dyn Fn() -> bool + Send + Sync>,
+    consented: bool,
+    silent: bool,
 ) -> Result<(), String> {
     let send_guard = can_deliver.clone();
-    deliver_with_permission(query_native_notification_permission, can_deliver, || {
-        send_native_notification(id, title, body, on_activate, send_guard)
-    })
+    deliver_with_permission(
+        query_native_notification_permission,
+        can_deliver,
+        consented,
+        || send_native_notification(id, title, body, on_activate, send_guard, silent),
+    )
     .await
 }
 
 async fn deliver_with_permission<Q, S, F>(
     query: Q,
     can_deliver: DeliveryGuard,
+    consented: bool,
     send: S,
 ) -> Result<(), String>
 where
@@ -43,8 +50,13 @@ where
     let permission = tokio::task::spawn_blocking(query)
         .await
         .map_err(|error| error.to_string())?;
-    if !permission.can_notify() {
-        tracing::debug!(?permission, "native notification authorization unavailable");
+    if !permission.can_notify(consented) {
+        // FR-042: the reason a notification did not appear must be findable.
+        tracing::info!(
+            ?permission,
+            consented,
+            "native notification not shown: this computer has not allowed it"
+        );
         return Ok(());
     }
     if !can_deliver() {
@@ -60,11 +72,15 @@ async fn send_native_notification(
     body: String,
     on_activate: Arc<dyn Fn() + Send + Sync>,
     can_deliver: DeliveryGuard,
+    silent: bool,
 ) -> Result<(), String> {
-    let notification = mac_usernotifications::Notification::new()
+    let mut notification = mac_usernotifications::Notification::new()
         .id(&id)
         .title(title)
         .message(body);
+    if !silent {
+        notification = notification.default_sound();
+    }
     if !can_deliver() {
         return Ok(());
     }
@@ -86,6 +102,7 @@ async fn send_native_notification(
     body: String,
     on_activate: Arc<dyn Fn() + Send + Sync>,
     can_deliver: DeliveryGuard,
+    silent: bool,
 ) -> Result<(), String> {
     use std::sync::Mutex;
     use windows::{
@@ -112,7 +129,7 @@ async fn send_native_notification(
     let notification = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let document = XmlDocument::new().map_err(|error| error.to_string())?;
         document
-            .LoadXml(&HSTRING::from(notification_xml(&title, &body)))
+            .LoadXml(&HSTRING::from(notification_xml(&title, &body, silent)))
             .map_err(|error| error.to_string())?;
         let notification = ToastNotification::CreateToastNotification(&document)
             .map_err(|error| error.to_string())?;
@@ -185,6 +202,7 @@ async fn send_native_notification(
     _body: String,
     _on_activate: Arc<dyn Fn() + Send + Sync>,
     _can_deliver: DeliveryGuard,
+    _silent: bool,
 ) -> Result<(), String> {
     // Linux has no supported native authorization query, so delivery stays closed.
     Ok(())
@@ -194,7 +212,7 @@ async fn send_native_notification(
 const WINDOWS_APP_ID: &str = "io.github.akiojin.gwt";
 
 #[cfg(any(windows, test))]
-fn notification_xml(title: &str, body: &str) -> String {
+fn notification_xml(title: &str, body: &str, silent: bool) -> String {
     fn escape(text: &str) -> String {
         let mut escaped = String::with_capacity(text.len());
         for character in text.chars() {
@@ -215,7 +233,12 @@ fn notification_xml(title: &str, body: &str) -> String {
         }
         escaped
     }
-    format!("<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>", escape(title), escape(body))
+    let audio = if silent {
+        "<audio silent=\"true\"/>"
+    } else {
+        ""
+    };
+    format!("<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>{audio}</toast>", escape(title), escape(body))
 }
 
 #[cfg(test)]
@@ -231,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn explicit_permission_dispatches_once() {
         let sent = AtomicUsize::new(0);
-        deliver_with_permission(granted, Arc::new(|| true), || async {
+        deliver_with_permission(granted, Arc::new(|| true), false, || async {
             sent.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })
@@ -251,6 +274,7 @@ mod tests {
             deliver_with_permission(
                 move || permission,
                 Arc::new(|| true),
+                true,
                 || async { panic!("an ungranted permission reached native delivery") },
             )
             .await
@@ -271,6 +295,7 @@ mod tests {
                 granted()
             },
             Arc::new(move || delivery_valid.load(Ordering::SeqCst)),
+            true,
             || async { panic!("an invalidated capability reached native delivery") },
         ));
         query_observed.await.unwrap();
@@ -282,9 +307,16 @@ mod tests {
     #[test]
     fn windows_xml_escapes_reserved_characters_and_removes_invalid_xml_characters() {
         assert_eq!(
-            notification_xml("<&>\"'\0", "line\n\t\r\u{1f}🙂"),
+            notification_xml("<&>\"'\0", "line\n\t\r\u{1f}🙂", false),
             "<toast><visual><binding template=\"ToastGeneric\"><text>&lt;&amp;&gt;&quot;&apos;</text><text>line\n\t\r🙂</text></binding></visual></toast>"
         );
+    }
+
+    #[test]
+    fn windows_xml_turns_the_sound_off_only_for_a_silent_notice() {
+        let audio = "<audio silent=\"true\"/></toast>";
+        assert!(notification_xml("t", "b", true).ends_with(audio));
+        assert!(!notification_xml("t", "b", false).contains("audio"));
     }
 
     #[test]

@@ -113,7 +113,27 @@ fn persist_stall(event: &str, elapsed: Duration, started_at: UtcTimestamp) -> st
 #[derive(Default)]
 struct State {
     active: Option<ActiveDispatch>,
+    /// When the worker looks again by itself. `None` while it waits to be woken.
+    next_look: Option<Instant>,
     shutdown: bool,
+}
+
+impl State {
+    /// Make `dispatch` the active one. Returns whether the worker must be woken:
+    /// waking it for each event costs more than most events, and a worker that
+    /// already looks before this dispatch can stall finds it by itself.
+    fn begin(&mut self, dispatch: ActiveDispatch) -> bool {
+        let started = dispatch.started;
+        self.active = Some(dispatch);
+        let must_wake = self
+            .next_look
+            .is_none_or(|next_look| next_look > started + STALL_THRESHOLD);
+        if must_wake {
+            // The next dispatch may start before the worker runs; one wake-up serves both.
+            self.next_look = Some(started);
+        }
+        must_wake
+    }
 }
 
 pub(crate) struct DispatchWatchdog {
@@ -204,8 +224,10 @@ impl DispatchWatchdog {
                         };
                         let remaining =
                             threshold.saturating_sub(now.saturating_duration_since(active.started));
+                        state.next_look = Some(now + remaining);
                         state = wake.wait_timeout(state, remaining).unwrap().0;
                     } else {
+                        state.next_look = None;
                         state = wake.wait(state).unwrap();
                     }
                 }
@@ -220,8 +242,11 @@ impl DispatchWatchdog {
     // The mutable borrow prevents overlapping dispatch guards on this event loop.
     pub(crate) fn enter(&mut self, event: impl Into<String>) -> DispatchGuard<'_> {
         let (lock, wake) = &*self.shared;
-        lock.lock().unwrap().active = Some(ActiveDispatch::new(event.into(), Instant::now()));
-        wake.notify_one();
+        let dispatch = ActiveDispatch::new(event.into(), Instant::now());
+        let must_wake = lock.lock().unwrap().begin(dispatch);
+        if must_wake {
+            wake.notify_one();
+        }
         DispatchGuard { watchdog: self }
     }
 }
@@ -252,9 +277,8 @@ impl DispatchGuard<'_> {
 
 impl Drop for DispatchGuard<'_> {
     fn drop(&mut self) {
-        let (lock, wake) = &*self.watchdog.shared;
-        lock.lock().unwrap().active = None;
-        wake.notify_one();
+        // The worker sees the cleared dispatch when it next looks; there is nothing to report.
+        self.watchdog.shared.0.lock().unwrap().active = None;
     }
 }
 
@@ -308,7 +332,7 @@ mod tests {
             },
         );
         let guard = watchdog.enter("refresh");
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        gwt_core::test_support::recv_event(&entered_rx, "the initial warning is blocked");
         // Observe the long-stall threshold while the initial warning is blocked.
         guard
             .watchdog
@@ -321,14 +345,18 @@ mod tests {
             .unwrap()
             .started -= Duration::from_secs(6);
         guard.watchdog.shared.1.notify_one();
-        let persisted = persisted_rx.recv_timeout(Duration::from_secs(5));
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a report that waits for the held warning.
+        let persisted = persisted_rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
         drop(guard);
         let progressed = thread::scope(|scope| {
             scope.spawn(move || {
                 drop(watchdog);
                 completed_tx.send(()).unwrap();
             });
-            let progressed = completed_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            let progressed = completed_rx
+                // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a shutdown that waits for the held warning.
+                .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
+                .is_ok();
             // Always release the warning before asserting, including the RED case.
             release_tx.send(()).unwrap();
             progressed
@@ -361,7 +389,8 @@ mod tests {
                 ))
                 .unwrap();
             });
-            let result = rx.recv_timeout(Duration::from_secs(10));
+            // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends an append that waits for the held ledger.
+            let result = rx.recv_timeout(gwt_core::deadline_budget::HANG_GUARD);
             // Release our holder before joining, including the unbounded RED case.
             fs2::FileExt::unlock(&holder).unwrap();
             result
@@ -389,15 +418,16 @@ mod tests {
             active.started_at -= time::Duration::seconds(6);
         }
         guard.watchdog.shared.1.notify_one();
-        let deadline = Instant::now() + Duration::from_secs(10);
         let records = loop {
             let records = gwt_core::error_ledger::list_since(None).unwrap();
-            if !records.is_empty() || Instant::now() >= deadline {
+            if !records.is_empty() {
                 break records;
             }
             // Keep a core busy throughout sampling so a cold Windows CPU
             // counter (averaged since boot) cannot masquerade as this interval.
+            // test-hygiene: allow-wall-clock-deadline Burns CPU for a while; the ledger row decides.
             let busy_until = Instant::now() + Duration::from_millis(100);
+            // test-hygiene: allow-wall-clock-deadline As above.
             while Instant::now() < busy_until {
                 std::hint::spin_loop();
             }
@@ -432,7 +462,8 @@ mod tests {
             tx.send((event.to_owned(), elapsed)).unwrap();
         });
         let mut guard = watchdog.enter("refresh");
-        let (event, elapsed) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (event, elapsed) =
+            gwt_core::test_support::recv_event(&rx, "the live handler is reported");
         assert_eq!(event, "refresh");
         assert!(elapsed > STALL_THRESHOLD);
         guard.set_event("completion");
@@ -453,5 +484,32 @@ mod tests {
         assert!(watchdog.shared.0.lock().unwrap().active.is_none());
         drop(watchdog);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_burst_of_short_dispatches_wakes_the_worker_once() {
+        let first = Instant::now();
+        let mut state = State::default();
+        let wakes = (0..2_000)
+            .map(|index| first + STALL_THRESHOLD * index / 2_000)
+            .filter(|started| state.begin(ActiveDispatch::new("output".into(), *started)))
+            .count();
+        assert_eq!(wakes, 1);
+    }
+
+    #[test]
+    fn a_dispatch_wakes_a_worker_that_would_look_too_late_for_it() {
+        let started = Instant::now();
+        let dispatch = || ActiveDispatch::new("second".into(), started);
+        let asleep_until = |next_look| State {
+            next_look,
+            ..State::default()
+        };
+        // Waiting for the five-second threshold of a dispatch it already reported.
+        assert!(asleep_until(Some(started + Duration::from_secs(4))).begin(dispatch()));
+        assert!(asleep_until(None).begin(dispatch()));
+        // Looking in time for the hundred-millisecond threshold of this one.
+        assert!(!asleep_until(Some(started + STALL_THRESHOLD)).begin(dispatch()));
+        assert!(!asleep_until(Some(started)).begin(dispatch()));
     }
 }

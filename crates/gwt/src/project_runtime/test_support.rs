@@ -445,7 +445,7 @@ impl ProjectOwnerHarness {
         // Pin before spawning the actor so cleanup workers inherit the
         // fixture's explicit outcome or deadline-contract budget.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
             control_budget,
         );
         let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
@@ -558,7 +558,7 @@ impl ProjectOwnerHarness {
 
     pub async fn agent_switch_source_exited(
         &self,
-        proof: crate::issue_monitor::IssueMonitorRuntimeStopRequest,
+        proof: crate::scheduler::SchedulerRuntimeStopRequest,
         pty: Arc<gwt_terminal::PtyHandle>,
     ) -> Result<(), String> {
         self.owner.test_agent_switch_source_exited(proof, pty)?;
@@ -613,9 +613,9 @@ impl ProjectOwnerHarness {
             let _home = home
                 .as_ref()
                 .map(gwt_core::test_support::ScopedGwtHome::set);
-            crate::daemon_publisher::publish_durable_issue_monitor_control(
+            crate::daemon_publisher::publish_durable_scheduler_control(
                 &root,
-                crate::runtime_daemon_events::issue_monitor_payload(
+                crate::runtime_daemon_events::scheduler_payload(
                     "control",
                     serde_json::json!({"scan_now":{}}),
                     std::process::id(),
@@ -629,7 +629,7 @@ impl ProjectOwnerHarness {
         Ok(())
     }
 
-    pub fn monitor_snapshot(&self) -> Result<Option<crate::IssueMonitorWindowSnapshot>, String> {
+    pub fn monitor_snapshot(&self) -> Result<Option<crate::SchedulerWindowSnapshot>, String> {
         match self.transport.as_ref() {
             Some(OwnerHarnessTransport::Daemon(daemon)) => {
                 Ok(daemon.monitor_snapshot.borrow().clone())
@@ -642,7 +642,7 @@ impl ProjectOwnerHarness {
     /// without coupling fixture ordering to the GUI client's latency budget.
     pub fn monitor_status(&self) -> Result<Option<serde_json::Value>, String> {
         match self.transport.as_ref() {
-            Some(OwnerHarnessTransport::Daemon(daemon)) => Ok(daemon.hub.issue_monitor_status()),
+            Some(OwnerHarnessTransport::Daemon(daemon)) => Ok(daemon.hub.scheduler_status()),
             _ => Err("the canonical Monitor daemon fixture is required".into()),
         }
     }
@@ -694,7 +694,7 @@ pub fn build_fixture_runtime(
 ) -> Result<tokio::runtime::Runtime, String> {
     build_fixture_runtime_with_budgets(
         builder,
-        crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+        crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET.resolve(),
         fixture_wake_budget(),
     )
 }
@@ -736,7 +736,7 @@ fn build_fixture_runtime_with_budgets(
                 wake_budget,
             );
             let control = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
-                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
                 control_budget,
             );
             let prefs = crate::cli::daemon::server::OwnerDaemonFixture::prefs_budget_pin();
@@ -756,11 +756,17 @@ fn build_fixture_runtime_with_budgets(
 
 pub type OwnerFixtureEnv = Vec<(&'static str, Option<std::ffi::OsString>)>;
 
+/// The thread-local environment an owner fixture carries to its own threads.
+///
+/// SPEC #4740: the hot-path Monitor control budget is in the list because the
+/// owner admits a PM scan request through it on one of these threads. A test
+/// that overrides it would otherwise leave the owner on the production 200ms.
 pub fn capture_owner_fixture_env() -> OwnerFixtureEnv {
     [
         "CODEX_HOME",
         "GROK_HOME",
         "PATH",
+        "GWT_TEST_BUDGET_ISSUE_MONITOR_CONTROL_MS",
         gwt_agent::GWT_SESSION_ID_ENV,
         gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
         gwt_agent::GWT_CONTINUE_WORK_READY_NONCE_ENV,
@@ -847,15 +853,19 @@ impl OwnerRuntimeProbe {
             .capability_token
             .as_ref()
             .expect("captured agent bearer");
-        let _session =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
-        let _url = gwt_core::test_support::ScopedEnvVar::set(
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let _url = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
             self.issuer.hook_forward_url(),
         );
-        let _token =
-            gwt_core::test_support::ScopedEnvVar::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, token);
-        let _runtime = gwt_core::test_support::ScopedEnvVar::set(
+        let _token = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV,
+            token,
+        );
+        let _runtime = gwt_core::test_support::ScopedEnvOverride::set(
             gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV,
             gwt_agent::runtime_state_path(&gwt_core::paths::gwt_sessions_dir(), &session.id),
         );
@@ -1181,4 +1191,34 @@ impl ProjectOwnerHarness {
             .await?;
         Ok(OwnerPolicyRetryPauseGuard(checkpoint))
     }
+}
+
+/// Bind the exact on-disk launch, then let the physical owner's normal close
+/// choose its transport and settle the launch without any GUI callbacks.
+pub fn close_bound_monitor_launch(
+    root: &std::path::Path,
+    id: &str,
+    feedback: super::launch_payload::LaunchFeedbackContext,
+) -> Result<(), String> {
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| error.to_string())?;
+    let monitor = crate::SchedulerState::with_prefs(Default::default(), prefs);
+    let issue_number = monitor.launched_window_issue(id).ok_or("missing launch")?;
+    super::monitor::MonitorLaunch {
+        root: root.into(),
+        id: id.into(),
+        incarnation: 1,
+        session_id: "closed-session".into(),
+        agent_id: "codex".into(),
+        materializer_id: "local".into(),
+        feedback,
+        current: Arc::new(AtomicBool::new(true)),
+        source: Some(
+            crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
+                issue_number,
+                identity: monitor.launch_identity(issue_number),
+            },
+        ),
+    }
+    .closed(None, false)
 }

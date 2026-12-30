@@ -4,6 +4,8 @@
 // This is a measurement driver, not a regression gate. It runs only against an
 // isolated browser-check instance and writes raw samples to
 // GWT_PERF_INVENTORY_OUT. See docs/perf/issue-3820/README.md.
+import { inventory } from "../launch-options.cjs";
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
@@ -12,8 +14,7 @@ import { gotoLiveGwt, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLo
 
 const SAMPLES = Number(process.env.GWT_PERF_INVENTORY_SAMPLES ?? "20");
 // Hidden or occluded headed windows stop animation frames on macOS.
-test.use({ launchOptions: { args: ["--window-position=-32000,-32000", "--disable-backgrounding-occluded-windows",
-  "--disable-renderer-backgrounding", "--disable-background-timer-throttling"] } });
+test.use({ launchOptions: inventory });
 
 test.describe("SPEC #3820 terminal latency inventory", () => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
@@ -43,7 +44,7 @@ test.describe("SPEC #3820 terminal latency inventory", () => {
       expect(key).toMatch(/^[a-f0-9]{16}$/);
       const projectState = join(home!, ".gwt", "projects", key, "project-state");
       await mkdir(projectState, { recursive: true });
-      await writeFile(join(projectState, "pm.json"), '{"settings":{"auto_start":false}}');
+      seedFixturePm(projectState);
       await writeFile(join(projectState, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
 
       const errors: string[] = [];

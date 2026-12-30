@@ -9,6 +9,7 @@ pub mod cache;
 pub mod http;
 pub mod mapping;
 pub mod markdown;
+pub mod markdown_tree;
 pub mod oauth;
 pub mod oauth_session;
 pub mod signin;

@@ -120,7 +120,8 @@ fn handle_is_noop_when_env_var_is_unset() {
     let _env_lock = gwt_core::test_support::env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _runtime_path = gwt_core::test_support::ScopedEnvVar::unset("GWT_SESSION_RUNTIME_PATH");
+    let _runtime_path =
+        gwt_core::test_support::ScopedEnvOverride::unset("GWT_SESSION_RUNTIME_PATH");
 
     let result = runtime_state::handle("PreToolUse");
 

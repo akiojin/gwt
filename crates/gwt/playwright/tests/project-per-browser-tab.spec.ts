@@ -6,7 +6,7 @@
  * - reconnect: a dropped Project socket rebinds from the URL and only that
  *   client receives the full sync.
  * - URL stability: workspace actions and cross-project navigation never
- *   change a Project tab's URL; the Hub and other Projects open new tabs.
+ *   change a Project tab's URL; a Project link opens in the tab it is in.
  * - routing: `/` is the picker, an unknown hash answers not found, and a
  *   known Recent Project auto-opens on direct access.
  *
@@ -26,7 +26,7 @@ import {
   sendLiveGwtEvent,
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openTasks } from "./_helpers/agent-entry";
 
 useManagedBrowserSource(test);
 
@@ -178,7 +178,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         // Hub links open Projects in new browser tabs.
         // Park each A client's auxiliary Shell before removing it; an empty
         // Settings host otherwise requests a replacement Settings window.
-        for (const current of [page, mirror]) await openWorks(current);
+        for (const current of [page, mirror]) await openTasks(current);
         await sendLiveGwtEvent(page, { kind: "close_window", id: aWindow });
         created.shift();
         await expect(mirror.locator(`.workspace-window[data-id="${aWindow}"]`)).toHaveCount(0);
@@ -187,16 +187,13 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         const hubTab = await context.newPage();
         await hubTab.goto(liveGwtProjectsUrl(base!));
         await expect(hubTab.locator("[data-hub]")).toBeVisible();
-        const projectPopup = hubTab.waitForEvent("popup");
-        await hubTab.locator(`[data-hub-list="open"] a[href="/p/${projectB.project_key}"]`).click();
-        const projectTab = await projectPopup;
-        await expect.poll(() => projectTab.url()).toBe(liveGwtProjectUrl(base!, projectB.project_key));
-        await projectTab.close();
+        await hubTab.locator(`[data-hub-list="open"] a.gwt-hub__project[href="/p/${projectB.project_key}"]`).click();
+        await expect.poll(() => hubTab.url()).toBe(liveGwtProjectUrl(base!, projectB.project_key));
         await hubTab.close();
         expect(page.url()).toBe(liveGwtProjectUrl(base!, projectA.project_key));
       } finally {
         for (const current of pages) if (!current.isClosed())
-          await openWorks(current).catch(() => {});
+          await openTasks(current).catch(() => {});
         for (const window of created) {
           await sendLiveGwtEvent(window.page, { kind: "close_window", id: window.id }).catch(() => {});
         }
@@ -216,31 +213,26 @@ test.describe("Project-per-Browser-Tab (live)", () => {
       const recentRoot = await mkdtemp(join(tmpdir(), "gwt-4538-recent-"));
       let recentProjectKey: string | undefined;
       try {
-        // Hub: picker only, path-free new-tab links.
+        // Hub: picker only, path-free links that open in this tab.
         await gotoLiveGwt(page, base!, { hub: true });
         const hub = page.locator("[data-hub]");
         await expect(hub).toBeVisible();
         await expectTheme(page, theme);
         await expect(page).toHaveTitle("gwt — Home");
-        for (const selector of ["#app", "#project-tabs", "#op-rail", ".workspace-window"]) {
+        for (const selector of ["#app", "#project-tabs", ".workspace-window"]) {
           await expect(page.locator(selector)).toHaveCount(0);
         }
-        await expect(page.locator('[data-hub-action="open-folder"]')).toBeVisible();
-        await expect(page.locator('[data-hub-action="clone"]')).toBeVisible();
-        const links = hub.locator('[data-hub-list="open"] a');
+        await expect(page.locator('[data-hub-action="open-project"]')).toBeVisible();
+        const links = hub.locator('[data-hub-list="open"] a.gwt-hub__project');
         await expect(links.first()).toBeVisible();
         for (const link of await links.all()) {
           await expect(link).toHaveAttribute("href", /^\/p\/[0-9a-f]{16}$/);
-          await expect(link).toHaveAttribute("target", "_blank");
-          await expect(link).toHaveAttribute("rel", "noopener");
+          expect(await link.getAttribute("target")).toBeNull();
         }
         await page.screenshot({ path: testInfo.outputPath(`hub-${theme}.png`) });
-        const popup = page.waitForEvent("popup");
         await links.first().click();
-        const opened = await popup;
-        await expect(opened.locator("#close-project-button")).toBeVisible();
-        expect(new URL(opened.url()).pathname).toMatch(/^\/p\/[0-9a-f]{16}$/);
-        await opened.close();
+        await expect(page.locator("#close-project-button")).toBeVisible();
+        expect(new URL(page.url()).pathname).toMatch(/^\/p\/[0-9a-f]{16}$/);
 
         // Invalid hash: HTTP 404, path-free.
         const invalid = await page.request.get(new URL("/p/zzz", base!).toString());

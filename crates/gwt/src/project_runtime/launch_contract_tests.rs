@@ -78,6 +78,7 @@ mod docker_session_persistence_tests {
             remove_env: config.remove_env,
             cwd: config.working_dir,
             resource_policy: None,
+            worktree_hold: None,
         };
         assert_eq!(process_launch.command, runtime.binary());
         let workdir_index = process_launch
@@ -1202,6 +1203,105 @@ mod agent_endpoint_env_tests {
                 .identity
                 .generation_id,
             "the successor must own a new generation, not the holder's"
+        );
+    }
+
+    /// An Issue that ran once and was then promoted to a SPEC keeps its owner
+    /// ledger. The next launch must follow that ledger, not the promoted body.
+    #[test]
+    fn fresh_launch_after_promotion_to_spec_follows_the_recorded_owner_kind() {
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home tempdir");
+        let _home = ScopedGwtHome::set(home.path());
+        let mut launch = persisted_execution_launch(home.path());
+        launch.owner.kind = crate::cli::execution_state::ExecutionOwnerKind::Issue;
+        let issuer = AgentCapabilityIssuer::for_test(
+            "http://127.0.0.1:45123/internal/hook-live",
+            "ws://127.0.0.1:46234/ws",
+            "ws://127.0.0.1:45123/internal/pane-ws",
+        );
+        FinalizedAgentCapabilityLaunch {
+            issuer: Some(&issuer),
+            sessions_dir: &launch.sessions_dir,
+            session: &mut launch.session,
+            project_root: &launch.project,
+            worktree: &launch.project,
+            producing_owner: Some(launch.owner),
+            prepared_continuation: None,
+            rebound_continuation: None,
+            execution_entrypoint: "$gwt-execute #2359",
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            container_runtime: None,
+            permission_decision: None,
+        }
+        .install(&mut HashMap::new())
+        .expect("materialize the Issue generation");
+        let holder_id = launch.session.id.clone();
+        assert!(matches!(
+            crate::cli::execution_state::settle(
+                &launch.project,
+                &holder_id,
+                crate::cli::execution_state::ExecutionSettlement::Completed,
+            )
+            .expect("settle the Issue generation"),
+            crate::cli::execution_state::SettleResult::Settled(_)
+        ));
+        let mut holder =
+            gwt_agent::Session::load(&launch.sessions_dir.join(format!("{holder_id}.toml")))
+                .expect("reload holder Session");
+        holder.update_status(gwt_agent::AgentStatus::Stopped);
+        holder
+            .save(&launch.sessions_dir)
+            .expect("persist stopped holder");
+
+        let entry = crate::issue_cache::issue_cache_root_for_repo_path(&launch.project)
+            .expect("cache root")
+            .join(launch.owner.number.to_string());
+        std::fs::create_dir_all(&entry).expect("create cache entry");
+        std::fs::write(
+            entry.join("body.md"),
+            "<!-- gwt-spec id=2359 version=1 -->\n",
+        )
+        .expect("write the promoted body");
+
+        let mut relaunch = gwt_agent::Session::new(
+            &launch.project,
+            "work/issue-2359",
+            gwt_agent::AgentId::Codex,
+        );
+        relaunch.project_state_root = Some(launch.project.clone());
+        relaunch.linked_issue_number = Some(launch.owner.number);
+        relaunch.update_status(gwt_agent::AgentStatus::Running);
+        FinalizedAgentCapabilityLaunch {
+            issuer: Some(&issuer),
+            sessions_dir: &launch.sessions_dir,
+            session: &mut relaunch,
+            project_root: &launch.project,
+            worktree: &launch.project,
+            producing_owner: Some(crate::cli::execution_state::ExecutionOwnerKey {
+                kind: crate::cli::execution_state::detect_owner_kind(
+                    &launch.project,
+                    launch.owner.number,
+                ),
+                number: launch.owner.number,
+            }),
+            prepared_continuation: None,
+            rebound_continuation: None,
+            execution_entrypoint: "$gwt-execute #2359",
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            container_runtime: None,
+            permission_decision: None,
+        }
+        .install(&mut HashMap::new())
+        .expect("a promoted owner must still launch");
+        assert_eq!(
+            relaunch
+                .execution_binding
+                .as_ref()
+                .map(|binding| binding.owner_kind.as_str()),
+            Some("issue")
         );
     }
 
@@ -3007,6 +3107,122 @@ mod owner_checkpoint_contract_tests {
     use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
     use std::sync::atomic::Ordering;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_accepted_start_work_shells_register_a_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let owner = ProjectOwnerHarness::start(&root).await.unwrap();
+        let client = owner.client();
+        let launch = |raw: &str, terminal_window_only: bool, command: &str, args: &[&str]| {
+            OwnerCommand::LaunchConfiguredShell {
+                id: owner.pane_id(raw),
+                operation_id: raw.into(),
+                terminal_window_only,
+                config: Box::new(crate::launch_wizard::ShellLaunchConfig {
+                    working_dir: Some(root.clone()),
+                    branch: None,
+                    base_branch: None,
+                    display_name: "Shell".into(),
+                    runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                    docker_service: None,
+                    docker_lifecycle_intent: Default::default(),
+                    windows_shell: None,
+                    env_vars: Default::default(),
+                    remove_env: Vec::new(),
+                    command_override: Some(command.into()),
+                    command_args_override: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+                }),
+                cols: 80,
+                rows: 24,
+            }
+        };
+        let (exe, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/d", "/s", "/c", "set /p input="])
+        } else {
+            ("/bin/cat", &[])
+        };
+        let shell_work = |raw: &str| {
+            gwt_core::workspace_projection::load_workspace_projection(&root)
+                .unwrap()
+                .and_then(|p| {
+                    p.agents
+                        .into_iter()
+                        .find(|a| a.session_id == owner.pane_id(raw))
+                })
+        };
+
+        client
+            .command(launch("terminal-restore", true, exe, args))
+            .await
+            .unwrap();
+        assert!(client
+            .command(launch(
+                "failed-work",
+                false,
+                "gwt-missing-shell-command",
+                &[]
+            ))
+            .await
+            .is_err());
+        let cancelled = launch("cancelled-work", false, exe, args);
+        client
+            .command(OwnerCommand::PendingCancelExact {
+                id: owner.pane_id("cancelled-work"),
+                operation_id: "cancelled-work".into(),
+                expected_request: serde_json::to_value(&cancelled).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(client.command(cancelled).await.is_err());
+        client
+            .command(launch("started-work", false, exe, args))
+            .await
+            .unwrap();
+        let registered =
+            shell_work("started-work").expect("registration must precede the launch receipt");
+        // The same canonical command is idempotent, including legacy callers that
+        // serialize no terminal-only flag.
+        let replay = launch("started-work", false, exe, args);
+        assert!(serde_json::to_value(&replay)
+            .unwrap()
+            .get("terminal_window_only")
+            .is_none());
+        client.command(replay).await.unwrap();
+        assert_eq!(
+            shell_work("started-work").unwrap().updated_at,
+            registered.updated_at
+        );
+        assert!(shell_work("terminal-restore").is_none());
+        assert!(shell_work("failed-work").is_none());
+        assert!(shell_work("cancelled-work").is_none());
+
+        // An owner without negotiated support sees the original Work launch and
+        // the exact same cancellation proof, including an arbitrary operation ID.
+        let endpoint_path = gwt_core::daemon::RuntimeScope::from_project_root(
+            &root,
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap()
+        .endpoint_path(&gwt_core::paths::gwt_home());
+        let endpoint = serde_json::from_slice(&std::fs::read(endpoint_path).unwrap()).unwrap();
+        let legacy = crate::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap();
+        let legacy_request = || launch("user-chosen-shell-operation", true, exe, args);
+        legacy.command(legacy_request()).await.unwrap();
+        assert!(shell_work("user-chosen-shell-operation").is_some());
+        let cancelled = legacy
+            .command(OwnerCommand::PendingCancelExact {
+                id: owner.pane_id("user-chosen-shell-operation"),
+                operation_id: "user-chosen-shell-operation".into(),
+                expected_request: serde_json::to_value(legacy_request()).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_ne!(cancelled["request_matches"], false);
+        owner.shutdown().await;
+    }
+
     #[test]
     fn launch_complete_dropped_prepared_handoff_defers_exact_cleanup() {
         let _env = gwt_core::test_support::env_lock()
@@ -3150,4 +3366,204 @@ mod owner_checkpoint_contract_tests {
             owner.shutdown().await;
         });
     }
+}
+
+/// launch-wizard AC-129: such a project has no `origin`, so each of its
+/// worktrees has a project hash of its own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_only_on_this_computer_opens_terminals_on_new_and_kept_branches() {
+    use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "fixture",
+        "--allow-empty",
+    ]);
+    let owner = ProjectOwnerHarness::start(&root).await.unwrap();
+    let client = owner.client();
+    let (exe, args): (&str, &[&str]) = if cfg!(windows) {
+        ("cmd", &["/d", "/s", "/c", "set /p input="])
+    } else {
+        ("/bin/cat", &[])
+    };
+    let terminal = |raw: &str, base: Option<&str>, working_dir: Option<std::path::PathBuf>| {
+        OwnerCommand::LaunchConfiguredShell {
+            id: owner.pane_id(raw),
+            operation_id: raw.into(),
+            terminal_window_only: true,
+            config: Box::new(crate::launch_wizard::ShellLaunchConfig {
+                working_dir,
+                branch: Some("work/20270101-0900".into()),
+                base_branch: base.map(Into::into),
+                display_name: "Shell".into(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                docker_service: None,
+                docker_lifecycle_intent: Default::default(),
+                windows_shell: None,
+                env_vars: Default::default(),
+                remove_env: Vec::new(),
+                command_override: Some(exe.into()),
+                command_args_override: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+            }),
+            cols: 80,
+            rows: 24,
+        }
+    };
+
+    client
+        .command(terminal("new-branch", Some("origin/develop"), None))
+        .await
+        .expect("a new branch starts from what the repository stands on");
+    assert_eq!(
+        git(&["rev-parse", "work/20270101-0900"]),
+        git(&["rev-parse", "main"])
+    );
+    let worktree = gwt_git::worktree::sibling_worktree_path(&root, "work/20270101-0900");
+    assert!(worktree.is_dir());
+    client
+        .command(terminal("kept-branch", None, Some(worktree)))
+        .await
+        .expect("its worktree belongs to the same project");
+
+    owner.shutdown().await;
+}
+
+#[test]
+fn owner_shell_prepares_only_the_resolved_git_target_before_process_setup() {
+    use crate::project_runtime::installation::prepare_owner_shell_launch;
+    use gwt_agent::LaunchRuntimeTarget::{Docker, Host};
+    use std::{
+        fs,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".husky")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(gwt_core::process::hidden_command("git")
+            .current_dir(&repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.hooksPath", ".husky/_"]);
+    fs::write(repo.join(".husky/pre-commit"), "exit 0").unwrap();
+    git(&["add", "-f", ".husky/pre-commit"]);
+    git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    git(&["branch", "fixture-new"]);
+    let current = AtomicBool::new(true);
+    let mut config = crate::launch_wizard::ShellLaunchConfig {
+        working_dir: None,
+        branch: Some("fixture-new".into()),
+        base_branch: None,
+        display_name: "Shell".into(),
+        runtime_target: Host,
+        docker_service: None,
+        docker_lifecycle_intent: Default::default(),
+        windows_shell: None,
+        env_vars: Default::default(),
+        remove_env: vec![],
+        command_override: Some("git".into()),
+        command_args_override: None,
+    };
+    let mut invalid = config.clone();
+    invalid.base_branch = Some("main".into());
+    let (rejected, calls) = gwt_skills::hook_probe::observe(|| {
+        prepare_owner_shell_launch(temp.path(), &mut invalid, &current, |_| {})
+    });
+    assert!(rejected.is_err() && calls.is_empty());
+    let shim = ".husky/_/pre-commit";
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    let target = config.working_dir.clone().unwrap();
+    assert!(!repo.join(shim).exists());
+    assert!(target.join(shim).is_file());
+    assert!(gwt_skills::missing_managed_git_hooks(&target).is_empty());
+    assert!(!target.join(".codex").exists() && !target.join(".claude").exists());
+    let trust = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(trust.parent().unwrap()).unwrap();
+    fs::write(&trust, "# user trust").unwrap();
+    let hooks = target.join(".codex/hooks.json");
+    fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    fs::write(&hooks, "user config").unwrap();
+    fs::remove_file(target.join(shim)).unwrap();
+    config.runtime_target = Docker;
+    let cancelled = prepare_owner_shell_launch(&repo, &mut config, &current, |_| {
+        current.store(false, Ordering::Release)
+    });
+    assert!(cancelled.is_err());
+    assert!(!target.join(shim).exists());
+    current.store(true, Ordering::Release);
+    // Stop at Docker setup. A missing Compose fixture must not require a daemon.
+    let mut reached = false;
+    let _launch = prepare_owner_shell_launch(&repo, &mut config, &current, |stage| {
+        if stage == crate::launch_stage::LaunchStage::DockerCheck {
+            assert!(target.join(shim).is_file());
+            reached = true;
+        }
+    });
+    assert!(reached);
+    config.runtime_target = Host;
+    fs::remove_file(target.join(shim)).unwrap();
+    fs::write(target.join(shim), "foreign").unwrap();
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert_eq!(fs::read(target.join(shim)).unwrap(), b"foreign");
+    assert_eq!(fs::read(&hooks).unwrap(), b"user config");
+    assert_eq!(fs::read(&trust).unwrap(), b"# user trust");
+    assert!(!target.join(".codex/skills").exists());
+    fs::remove_dir_all(target.join(".husky/_")).unwrap();
+    fs::write(target.join(".husky/_"), "obstruction").unwrap();
+    let error = prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap_err();
+    assert!(
+        error.contains(&target.display().to_string()) && error.contains("hook"),
+        "{error}"
+    );
+    config.working_dir = Some(repo.clone());
+    config.branch = None;
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert!(repo.join(shim).is_file());
+    fs::remove_file(repo.join(shim)).unwrap();
+    let outside = temp.path().join("outside");
+    git(&["config", "core.hooksPath", outside.to_str().unwrap()]);
+    prepare_owner_shell_launch(&repo, &mut config, &current, |_| {}).unwrap();
+    assert!(!outside.exists() && !repo.join(shim).exists());
+}
+
+#[test]
+fn launch_errors_hide_every_secret_shaped_variable() {
+    let sanitized = super::sanitize_launch_log_error(
+        "spawn failed: COPILOT_GITHUB_TOKEN=one XAI_API_KEY=two 'MY_SECRET=three' OPENAI_API_KEY=four MODEL=five",
+    );
+    for value in ["one", "two", "three", "four"] {
+        assert!(!sanitized.contains(value), "{sanitized}");
+    }
+    assert!(sanitized.contains("MODEL=five"), "{sanitized}");
 }

@@ -45,8 +45,6 @@ require_code_not_contains() {
 }
 
 require_file "$PRE_PUSH"
-require_contains "$PRE_PUSH" "cargo fmt --all -- --check"
-require_contains "$PRE_PUSH" "bunx --bun markdownlint-cli . --config .markdownlint.json --ignore target --ignore CHANGELOG.md --ignore tasks"
 require_contains "$PRE_PUSH" "bash scripts/validate-skill-frontmatter.sh"
 
 # SPEC #3576: `git push` must never start a heavy Cargo job. Those jobs compile
@@ -65,6 +63,12 @@ require_code_not_contains "$PRE_PUSH" "ensure_coverage_tooling"
 require_code_not_contains "$PRE_PUSH" "check-coverage-threshold.mjs"
 require_code_not_contains "$PRE_PUSH" "cargo test"
 require_code_not_contains "$PRE_PUSH" "cargo build"
+
+# pr-ci-throughput FR-027: formatting and Markdown style stop nothing. A push
+# that checked them would fail on files other changes left unformatted. This
+# also keeps the hook from walking untracked directories (Issue #8687).
+require_code_not_contains "$PRE_PUSH" "cargo fmt"
+require_code_not_contains "$PRE_PUSH" "markdownlint"
 
 require_file "$COMMIT_MSG"
 require_contains "$COMMIT_MSG" 'bunx --package @commitlint/cli commitlint --edit "$1"'

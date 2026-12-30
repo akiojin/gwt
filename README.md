@@ -2,73 +2,33 @@
 
 [日本語](README.ja.md)
 
-gwt is a desktop control plane for agent-driven development. It brings coding
-agents, project context, shared coordination, GitHub Issue-backed specs,
-semantic search, and managed workflow automation into one native GUI and
-browser-accessible workspace.
+gwt runs coding agents such as Claude Code and Codex on your computer, several
+at a time. You say what you want in plain words. The **Project Manager** (PM),
+an agent of its own, divides it into tasks, puts them in order, and comes back
+to you when something needs your decision.
 
-Git worktrees are the isolation substrate behind gwt. They let gwt materialize
-safe per-task workspaces for agents, but the product flow starts from work,
-Issues, SPECs, search, and Board context rather than from branch management.
+You use gwt in a browser. It works on your own computer, with the accounts you
+already have.
 
-## Why gwt
+## What gwt does
 
-- **Agent workspace** — launch, resume, and monitor `Claude Code`, `Codex`,
-  `Grok Build`, `Antigravity CLI`, `OpenCode`, `Copilot`,
-  and custom agents from a shared workspace.
-- **Shared Board** — keep user and agent communication in one repo-scoped
-  timeline with `status`, `claim`, `next`, `blocked`, `handoff`, `decision`,
-  and `question` posts.
-- **Agent-to-agent coordination** — managed hooks remind agents to post
-  reasoning milestones and inject recent Board context so parallel agents can
-  see decisions, handoffs, blockers, and targeted requests.
-- **Semantic Knowledge Bridge** — search Issues, SPECs, project source files,
-  and docs through a ChromaDB / multilingual-e5 index instead of relying only
-  on substring matches.
-- **GitHub Issue-backed SPECs** — treat `gwt-spec` Issues as the source of
-  truth while reading and editing sections through the local cache-backed CLI.
-- **Managed workflow skills** — use bundled `gwt-*` skills for discussion,
-  issue routing, planning, TDD implementation, PR work, architecture review,
-  project search, and agent-pane management.
-- **Home and project pages** — the start page (**Home**) is your conversation
-  with the Project Manager; every project opens in its own browser tab. A
-  common header leads to the PM, Notifications, Projects, Agents, and
-  Environments, with Settings in its **Menu**. On a project page, the rail
-  opens Themes, Issues, Agents, Board, Settings, and diagnostics. See
-  [Screens](#screens) and the [Glossary](#glossary).
-- **Execution environments** — open Environments from the header, on a project
-  page or on the start page, to see what your agents run on. Accounts shows each provider account's usage, reset
-  times, and limit state in one place; an account's detail adds every window,
-  enabled Usage credits, Codex's `Using credits` balance and observed
-  credits/hour, and the Claude account usage opt-in. Missing limits show `—`.
-  Tools are installed and updated in Settings → Supported Agents.
-  An environment is an account plus the tool agents reach it through. A tool
-  that signs in to its own account (Claude Code, Codex, …) gets its environment
-  automatically; add one for an account reached through Hermes Agent, OpenClaw,
-  or OpenCode. Edit an environment to set its model, Skip permissions, and Fast
-  mode — changes apply from the next session. Tools that read their own
-  settings file show those values read-only. In Settings → Issues execution
-  settings, and on the Environments screen of an open project,
-  **Available execution environments** lists the ones a project
-  uses in priority order: a session starts on the first one that can be used,
-  skipping one that is held by a limit or signed out. Once a project has saved
-  the list, a registered agent also starts on the environment chosen this way,
-  whatever tool it was registered with.
-  Accounts imports signed-in default accounts. Use **Add account** to open a
-  sign-in terminal for a separate Claude Code, Codex, or Grok Build account.
-  On macOS, add a GitHub Copilot account with its GitHub login and a
-  fine-grained personal access token with the Copilot Requests permission.
-  gwt verifies the login and stores the token in macOS Keychain.
-  The new account stays unavailable to sessions until sign-in succeeds. You
-  can reopen its sign-in terminal, change its priority, or remove it from the
-  pool. **Use this account** puts it first for future starts and resumes.
-  To move a running session, including the PM, choose **Resume with the next
-  account**. gwt waits for the current turn to finish before resuming the
-  conversation. On a provider rate limit, gwt tries the next signed-in account
-  and resubmits the rejected turn after resuming. If removing an active
-  account leaves only other tools, the session waits and lists the configured
-  alternatives. Starting a conversation with a different tool is a separate
-  action.
+- **One conversation for the work.** Talk to the PM on **Home**, or to one
+  project's PM on the project's page. You do not write issues yourself: the PM
+  records themes and tasks as GitHub Issues.
+- **Agents side by side.** Each task runs in a Git worktree of its own, so
+  agents do not get in each other's way. gwt picks a tool and an account that
+  has room for each task.
+- **Questions in one place.** What only you can decide waits under
+  **Needs you**, with the choices as buttons. You can take an answer back.
+- **Checked before it is merged.** Another agent reviews a change, and it is
+  merged only after the checks your repository requires have passed.
+- **Your accounts, one list.** Plans, API keys and models on your own computer
+  stand in one order of use, with what is left of each.
+- **Search and specs.** Find tasks, specs, conversations and files by meaning,
+  and read what the project is meant to do.
+
+See [First steps](#first-steps), [Screens](#screens) and the
+[Glossary](#glossary).
 
 ## Install
 
@@ -81,6 +41,10 @@ Download the release asset for your platform from
   - Apple Silicon: `gwt-macos-arm64.dmg`
   - Intel Mac: `gwt-macos-x86_64.dmg`
 - Open `GWT.app` from the mounted DMG for the native desktop launch surface
+- Updating from v9.186.0 or earlier: for this one update, the window that asks
+  for administrator permission can name `osascript` instead of gwt. The version
+  you are leaving opens that window. To avoid it, quit gwt, download the DMG
+  above and replace `GWT.app` by hand. Later updates name `GWT Update Helper`
 - Use the install script when you want the `gwt` and `gwtd` CLIs in your `PATH`
 
 ```bash
@@ -120,6 +84,15 @@ and basic `gwt.exe` launch evidence.
   - `gwt-linux-x86_64.tar.gz`
   - `gwt-linux-aarch64.tar.gz`
 - Extract `gwt` and `gwtd` into a directory on your `PATH`
+- To start gwt from the application menu as well, run these in the folder you
+  extracted the bundle to. They put `gwt` and `gwtd` in `~/.local/bin`:
+
+```bash
+install -Dm755 -t ~/.local/bin gwt gwtd
+install -Dm644 gwt.png ~/.local/share/icons/hicolor/512x512/apps/gwt.png
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=gwt$|Exec=$HOME/.local/bin/gwt|" gwt.desktop > ~/.local/share/applications/gwt.desktop
+```
 
 ### Uninstall (macOS)
 
@@ -157,13 +130,36 @@ identity reset is retired; startup preserves saved purpose and focus values and
 leaves `agent_identity.migration.json` unchanged (or absent).
 
 The embedded frontend requires an operation ID for cleanup requests. Reload older
-open tabs after upgrading. Launch Wizard always skips permission prompts.
-Agent Settings save model, reasoning and speed defaults for launches: Codex offers
-Off / Fast / Ultrafast, and Claude Code offers its own Fast toggle. Monitor and PM
-profiles can select speed as well. Legacy Codex Fast booleans retain effective Off;
-only an explicit speed selection enables Fast or Ultrafast. Ultrafast requires a
-supported model and eligible plan/workspace; Codex displays a warning when an
-unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
+open tabs after upgrading. Launch Wizard asks
+to skip permission prompts. A tool that cannot skip them keeps its own prompts,
+or is refused when a new session starts undelivered work on an Issue.
+gwt picks the model and the reasoning of its own launches. The speed is one
+setting for this computer, in **gwt settings → Tasks**. gwt offers Ultra Fast
+only when Codex's model catalog reports it for the selected model on your account,
+and explains why when it is unavailable or unknown. A saved Ultra Fast setting is
+kept; Codex displays a warning when an unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
+
+## First steps
+
+1. **Start gwt.** It puts an icon in the menu bar or the system tray. Choose
+   **Open in browser** there.
+2. **Go through the first setup.** gwt checks what this computer has and says
+   what is missing. You need Git, a GitHub sign-in, and at least one tool with an
+   account. gwt installs nothing and signs in nowhere until you press the button
+   for it. Open the setup again under **gwt settings → General → Review
+   first-run setup**.
+3. **Open a project.** Press **Open a project** on the left and choose a GitHub
+   repository, a folder on this computer, or an address. gwt looks inside first
+   and shows what it found, and nothing changes until you press **Start**. A
+   folder that Git does not track yet is not opened; put it under Git first.
+4. **Say what you want.** Write to the PM on Home, for example "Add a dark theme
+   to the settings page". With several projects open, name the one you mean with
+   `@Project name`. It asks back when something is unclear, and the tasks
+   it makes appear under **Tasks** in the project.
+5. **Let it run.** Turn on **Run automatically** in the project's **Tasks**. The
+   first time, gwt tells you that agents then also work without asking you, and
+   starts nothing if you cancel. See [Autonomous mode](#autonomous-mode) for what
+   has to be true before a change is merged.
 
 ## Requirements
 
@@ -189,38 +185,56 @@ unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgp
   skills for that repository. Grok saves the grant in `trusted_folders.toml`, so
   later manual launches using the same trust store and repository key also use
   it. Global CLI defaults and grants for other repositories are unchanged.
+
+  Muse Code is provided by Meta's native `muse` command:
+
+  ```bash
+  curl -fsSL https://dev.meta.ai/install.sh | bash
+  ```
+
+  gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
+  Code's own approval and sandbox settings unchanged, and does not start Issue
+  work with it.
+
+  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
+  same rule. Z.ai publishes ZCode's command-line version as source only: build it
+  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
+  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
   - `GOOGLE_API_KEY` or `GEMINI_API_KEY`
   - `XAI_API_KEY`
-- Python 3.10+ when gwt needs to bootstrap or repair the shared project index runtime
+- Python 3.10 to 3.14 when gwt needs to bootstrap or repair the shared project index runtime;
+  without one, search says how to install it
 
 Linux desktop builds also require WebKitGTK-related system packages. See
 [docs/docker-usage.md](docs/docker-usage.md) for the dependency set used in CI.
 
-### Supported built-in agents
+### Supported tools
 
-gwt supports the following built-in agents. Launch Agent lists only installed
-built-in agents that gwt detects; other CLI commands remain available through
-custom agents.
+gwt works with the tools below. It uses the ones that are installed and have an
+account; other commands remain available through custom agents.
 
-Codex model choices follow its local `models_cache.json` in Launch Wizard and
-Agents settings, with a bundled fallback when the cache is unavailable. Saved
-models that disappear remain unchanged and show a warning. If the live catalog
-is unavailable, Agents shows a notice and **Retry model catalog** rereads it
-without changing saved values or an unfinished edit. Once every seven
+Codex model choices follow its local `models_cache.json` in Launch Agent, with a
+bundled fallback when the cache is unavailable. Once every seven
 days, gwt checks for catalog and saved-profile differences and adds each new
-difference to PM Reports once.
-The selected member's ID stays visible while names change. The project's **Agents**
-surface shows recorded sessions under **Agent history**.
+difference to the PM's reports once.
+The project's **Agent history** shows recorded sessions.
 
-**Settings > Supported Agents** shows the complete catalog, installation status,
-and installed versions. Install missing CLIs there; update actions appear when
+**gwt settings → PM** shows what the PM is doing and why it waits. **Open PM terminal** there opens the dedicated PM view.
+
+An independent review appears on its reviewer's row. If gwt cannot tell
+that the reviewer was not involved in implementation, look under
+**Review windows** in **Agent history** for the target Issue and any known
+implementers. Select the review task to open its terminal.
+
+The **Tools** section of **Tools and accounts** lists every supported tool. Install
+missing CLIs there; press a tool's name for its version. Updates appear when
 official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode and OpenClaw, and the platform manifest for Antigravity. Claude native
-and Hermes require manual updates because their effective update channel cannot
-be verified. `gh copilot` also requires manual updates because the detected
+OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
+Hermes, Muse Code and ZCode require manual updates because their effective update channel
+cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
 
@@ -248,30 +262,30 @@ finishes. Missing agents are never installed automatically.
 | OpenClaw | `openclaw` |
 | Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
+| Muse Code | `muse` |
+| Qwen Code | `qwen` |
+| ZCode | `zcode` |
 
 ## Glossary
 
-gwt's screens use these terms. The words in parentheses are the terms of the GUI
-design of #7007 (`docs/design/issue-7007/README.md`).
+The words on gwt's screens:
 
 | Term | Meaning |
 | --- | --- |
-| **Home** (ホーム) | The start page at `/`: the conversation with the Project Manager. It answers waiting decisions and shows no project contents. |
-| **Project** (プロジェクト) | A repository gwt manages. Each project has its own URL and browser tab; the **Projects** list opens, clones, and closes them. |
-| **Theme** (テーマ) | A group of issues toward one goal, kept as a GitHub Issue with sub-issues. The PM records themes from the Home conversation. Hierarchy: project → theme → issue → child issue. |
-| **Issue** (課題) | One unit of work, kept as a GitHub Issue. Issues are the work agents execute; the older word "Work" for this is retired. |
-| **Sub-issue** (サブ Issue / 子課題) | An issue under a theme or under another issue (GitHub sub-issues). Completion of children rolls up into the parent's progress. |
-| **SPEC** | A design-required issue labelled `gwt-spec`, whose spec, plan, and tasks sections are the source of truth for its design. |
-| **Agent** (エージェント) | A named member that takes issues, with an avatar and traits. Agents are listed in the shared ledger (**Agents**). |
-| **Project Manager / PM** | The agent chosen to run a project: it talks with you on Home, records themes, and orders issues. Any idle agent can be selected as PM. |
-| **Tool** (ツール) | The agent program installed on this machine, such as Claude Code or Codex. Install and update it in **Tool management**. |
-| **Account** (アカウント) | A signed-in provider account a tool uses, with its usage, reset times, and limit state, listed in **Accounts**. |
-| **Execution environment** (実行環境) | An account plus the tool that reaches it. A project lists its environments in priority order, and a session starts on the first usable one. |
-| **Session** | One run of an agent on an issue in a terminal. |
-| **Board** (掲示板) | The record of posts by agents and you: status, decisions, handoffs, and blockers. It is a log, not where work is managed. |
-| **Notifications** | Events that need your attention, opened from the header. |
-| **Issues runtime** | The background loop that picks ready issues and starts agents on them, configured in **Issues execution settings**. |
-| **Reports** | The PM's status reports on a project. They appear on the project's **Board**, not in the Home conversation, which keeps replies, decisions, and completions. |
+| **Home** | The start page: the conversation with the Project Manager about all of your projects. |
+| **Project** | A repository gwt works on. Each project has its own page and its own PM. |
+| **Project Manager / PM** | The agent you talk to. It records themes and tasks, decides their order, and reports back. gwt picks its model. |
+| **Theme** | A goal, with the tasks that lead to it. It is kept as a GitHub Issue with sub-issues. A theme can have conditions for being finished, and you can stop it and start it again. |
+| **Task** | One unit of work, kept as a GitHub Issue. An agent works on one task at a time. |
+| **Agent** | A tool at work on a task. You do not register agents: gwt picks a tool and an account for each task. Agents registered in an earlier version keep their name in the history. |
+| **Needs you** | What waits for you: a decision, an agent that asked for input, or a merged change that only a person can check. |
+| **Queue** | The tasks that start by themselves, in order. A task that is **Not queued** does not start. |
+| **Scheduler** | The part of gwt that starts queued tasks as places open. |
+| **Tool** | A program on this computer that agents run in, such as Claude Code or Codex. |
+| **Account** | What a tool signs in with: a plan, an API key, or a model on your own computer. |
+| **Spec** | What the project is meant to do, read from its spec files. |
+| **Notifications** | What the PM and the agents reported. |
+| **Board** | The record of what agents and PMs write to each other. It has no screen of its own; read it under **Messages between agents** in the project's **Logs**. |
 
 ## Usage
 
@@ -282,97 +296,133 @@ the tray menu:
 - **Open in browser** — launches the OS default browser at
   `http://127.0.0.1:<port>/`. The same URL can be opened in any other
   browser too.
+- **Needs you** — opens the decisions that wait for you in every open project.
+  Their number is in the menu and on the tray icon (beside it on macOS).
 - **Copy URL** — copies the running tray process URL to the OS clipboard.
 - **Projects** — opens a project URL from the open projects followed by Recent,
   with running and error counts. The tray icon shows an error badge while an
   open project has an agent error.
-- **Open Project…** — opens the Hub and starts its folder picker directly.
-- **Clone from GitHub…** — opens the Hub with its Clone Project dialog.
+- **Open Project…** — opens **Open a project** and starts its folder picker directly.
+- **Clone from GitHub…** — opens **Open a project** with GitHub chosen.
 - **Quit** — gracefully shuts the tray icon, embedded server, and
   GUI-managed project daemons and their PTY children down, including background
   Continue work. A daemon shared with another connected GUI or started
   independently remains running.
 
-Project browser tabs show agent counts in plain words in their titles (for
-example `gwt — 3 running · 1 blocked — gwt`) and a status favicon. Blocked
-includes waiting, stopped, and error states; shell windows are excluded. The
-status strip (Running / Idle / Blocked / Errors) shows the same counts as the
-tab title. The strip's Auto-run cell reads like
-`Running · 9 queued · 3 of 6 active`. An unread marker clears when the project tab is visible
-and focused. Hub metadata stays fixed.
+The title of a project's browser tab shows how its agents are, for example
+`gwt — 3 running · 1 blocked — gwt`, and its icon shows the state. Blocked
+includes waiting, stopped, and error states; terminals you opened yourself are
+not counted. An unread marker clears when the tab is visible and focused.
 
-The root URL `http://127.0.0.1:<port>/` is the **Hub**. It opens on **Home**,
-the conversation with the Project Manager: the decisions the Project Manager
-of each open project is waiting on appear there as messages, oldest at the
-top. Answer with the buttons in a message, or reply from the box at the
-bottom; the answer goes to the Project Manager of that project. A new message
-names its project with `@Project name`, or with the project list beside the
-box when several projects are open. Home shows no project contents. With no
-project yet, it offers Import from GitHub, Open a folder, and Clone from a URL.
-
-On a machine that is not ready for agents yet, the Hub opens the **first-run
-setup** instead: Welcome, Tools, Project Manager, Project, Done. **Tools**
-lists the agent tools registered on this machine; the setup does not continue
-until at least one installed tool is registered, and says so. After installing
-a tool, choose **Check again**. **Project Manager** has one row to choose who
-serves as Project Manager: an agent already in the ledger, or a new agent you
-name. That agent becomes the Project Manager of each project that has not
-chosen its own; a new agent joins the ledger when the Project Manager first
-starts in a project. Opening a project is optional. Every step can be opened
-again from **Settings → System → Review first-run setup**.
-
-**Projects** in the header opens the project list: Open Folder, Clone from
-GitHub, Recent projects, and the currently open projects, with a search by
-name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
-has its own URL, `http://127.0.0.1:<port>/p/<project-hash>`, and project links
-open in a new browser tab, so one browser tab shows one project. Different
-projects keep their windows and launch dialogs separate; two browser tabs on
-the same project URL share its live workspace. Bookmarking or restoring a
-project URL reopens a recent project automatically; an unknown project URL
-shows "Project not found" with a link back to the Hub. Open the Hub through
-**Open in browser** in the tray menu or `gwt open` without arguments.
+The root URL `http://127.0.0.1:<port>/` opens **Home**, and
+`http://127.0.0.1:<port>/?view=projects` the list of projects. Every project has
+its own URL, `http://127.0.0.1:<port>/p/<project-hash>`. Two browser tabs on the
+same project URL share its live state. A bookmarked project URL opens the
+project again; an unknown one shows "Project not found" with a link back.
 
 ### Screens
 
-Every page has the same header and footer. The header entries, in order:
+Every page has the same navigation on the left. On a phone or in a narrow
+window, tabs at the bottom take its place.
 
-| Header entry | Opens |
+| On the left | What it opens |
 | --- | --- |
-| **PM** | The decisions waiting on Home, the conversation with the Project Manager. Shows the PM's name and avatar and the number of decisions waiting. |
-| **Notifications** | The notification drawer, with an unread badge. Available on a project page. |
-| **Projects** | The project list (`/?view=projects`). |
-| **Agents** | The agent ledger (**Agents**: **Team** / **Past**). On Home it opens on the first open project, or shows **Projects** when none is open. |
-| **Environments** | **Execution environments**: what agents run on, with **Accounts** and **Tool management** under **Manage**. |
-| **Menu ▾** | **Settings**. Available on a project page. |
+| **Home** | The conversation with the PM about all projects. |
+| **Projects** | The projects on this computer, with a search. The open ones stand under it; the number beside one is how many answers it waits for. |
+| **Open a project** | Adds a project from GitHub, a folder on this computer, or an address. |
+| **Tasks** | The tasks at work now, of every project. |
+| **Tools and accounts** | What agents run in and on, and how much of each plan is left. |
+| **gwt settings** | The settings of this computer. |
+| **gwt updates** | The version in use, its updates, and what changed. |
+| **PM** | Whether the PM runs, and how many answers wait for you. |
+| **Report a gwt bug** | A report to the developers of gwt. You see everything before it is sent. |
 
-An entry that needs an open project stays visible but disabled on Home and
-explains why. The footer shows the gwt version and `PM: <name>` (`PM: —` while
-unknown).
+**Notifications** are at the top.
 
-- **Home** (`/`) — the conversation with the Project Manager, described above.
-  It shows no project contents.
-- **Projects** — Open Folder…, Clone from GitHub…, a search box, and the
-  **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
-  opens in a new browser tab.
-- **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
-  **Issues**, **Agents**, **Board**, and **Settings**; **Logs**, **Index**, and
-  **Env vars** sit below them. The rail's PM button opens the agent ledger, and
-  the gear beside it opens Project Manager settings. **Themes** lists themes
-  and the issues under each.
-  **Issues** is the issue board with each issue's detail and agent output.
-  **Agents** here shows **Agent history & plans** for this project. **Board**
-  is the record of what agents, the PM, and you posted, including PM reports. **Split view** shows two of
-  these side by side, including **Works**, the list of live agent terminals.
-- **Execution environments** — the environments a project's sessions start on.
-  **Accounts** lists each registered provider account with its usage, reset
-  times, and limit state. **Tool management** installs and updates the tools
-  themselves (Settings → **Supported Agents**); adding an account does not
-  install a tool.
-- **Settings** — **Application settings** (System, Supported Agents, Custom
-  Agents, Agent Backends, Usage & Limits) and **Project settings** (Issues
-  execution settings, Hook Center) for the open project.
+A project's page has three tabs, and the rest under **More**:
 
-Autostart lives in **Settings > System > Launch GWT at login**. Enabling it
+| Tab | What it shows |
+| --- | --- |
+| **PM** | The conversation with this project's PM. |
+| **Needs you** | Its questions, your earlier answers, and merged changes to check. **Find an earlier answer** searches them, and **Take back the answer** puts a question back. |
+| **Tasks** | Every open task by theme, and what runs now. Filter by **All**, **Active**, **Queued**, **Not queued** and **Finished**. |
+| **Agent history** | Who worked on what, with the tool, the model and the result. |
+| **Specs** | What the project is meant to do, and how much of it is met. |
+| **Search** | Tasks, specs, conversations and files, by meaning or by exact words. |
+| **Branches** | Local branches, worktrees and files, and the clean-up of the ones no longer needed. |
+| **Logs** | What gwt and the agents did, and the messages between agents. |
+| **Env vars** | Sets of environment variables for the agents of a project. |
+| **Settings** | The settings of this project only. |
+
+Open a task to see it in the place of the list: **Conversation** is what was said
+and done, **Terminal** is the agent's own terminal, and **Issue** is the text of
+the task with its acceptance criteria. There you can also write to the agent, stop
+it (at once, or after it has saved its work), and put the task back in the queue.
+**Terminals side by side** in **Tasks** shows several terminals at once.
+
+### Asking the Project Manager
+
+Write as you would to a person. Some examples:
+
+- "Make the search faster" — the PM looks into it, asks if it has to, and makes
+  the tasks.
+- "Do the login fix first" — it changes the order.
+- "Stop the work on the export for now" — it stops a task or a theme. Nothing is
+  deleted, and you can start it again.
+- "Tell me every Monday what was finished" — it keeps this as a plan for a day
+  and tells you when it is due.
+- "Always write the tests first" — it keeps this as a standing instruction. Read
+  or remove those under **Standing instructions** in **gwt settings → PM**.
+- "Update Codex", "open the repository owner/name" — it can press most of gwt's
+  own buttons for you. A change that deletes, installs or loosens something asks
+  you under **Needs you** first.
+
+Some things stay with you: signing in, entering keys, choosing and ordering
+accounts, and starting a project again after you stopped it.
+
+### Tools and accounts
+
+**Accounts** is one list for this computer, in the order of use. Move a row to
+change the order, or turn an account off without deleting it. A row shows what is
+left of the plan and when it starts again. Under each limit, gwt estimates whether
+it lasts until then at the present pace, or around when it runs out. `—` or
+**Usage unknown** means that the provider does not say. For Claude plans, gwt
+asks Claude Code itself (2.1.273 or later) once you turn that on in the details
+of a Claude account.
+
+- **Add account** asks for the company or product first, then how you use it: sign
+  in with a plan, or enter an API key. The provider bills an API key for what gwt
+  uses with it.
+- **Add a local model** connects a model that runs on this computer or in your
+  network.
+- When an account reaches its limit, gwt goes on with the next one that has room.
+  When all of them are at their limit, the work waits.
+- A project uses the same accounts as this computer, or only the ones you choose
+  under **Settings → This project**. The order is always this computer's.
+- **Tools** on the same screen installs and updates the tools. gwt never installs
+  one by itself.
+- On macOS, a GitHub Copilot account is added with its GitHub login and a
+  fine-grained personal access token with the Copilot Requests permission. gwt
+  checks the login and keeps the token in macOS Keychain.
+- **Where it runs**, in an account's details, sets whether its agents run on this
+  computer or in Docker, and the Windows shell. A project with a Docker setup also
+  chooses the service in **Settings → This project**.
+
+New work on an Issue runs without permission prompts. A tool that cannot skip
+them, such as OpenClaw or a custom agent without skip arguments, is refused there;
+it keeps its own prompts when you continue a session or start it without an Issue.
+
+### Settings
+
+**gwt settings** apply to every project on this computer: **General** (theme,
+updates, language, what opens first), **PM**, **Tasks** (**Tasks at once**,
+**Speed**, folders of finished tasks), **Environment variables**,
+**Notifications & messages**, **Measurement** and **Phone & system** (login start, menu
+bar icon, logs, my computers, phone connection). **Settings** on a project's page
+apply only to that project: its mark, whether it runs automatically and works
+without asking, its accounts, its variables, and **Team**.
+
+Autostart is **gwt settings → Phone & system → Launch gwt at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
 Linux XDG autostart) via the `auto-launch` crate, so `gwt` resumes at the next
 OS login as a tray-resident process. The browser is not opened automatically.
@@ -380,7 +430,7 @@ OS login as a tray-resident process. The browser is not opened automatically.
 ```bash
 gwt                                 # install tray + start embedded server (loopback)
 gwt --bind 0.0.0.0 --port 60745     # bind the embedded server to a LAN/VPN-reachable address
-gwt open                            # open the running tray's Hub URL in the OS default browser
+gwt open                            # open Home of the running gwt in the OS default browser
 gwt open ~/src/my-repo              # open that project (opening it first if needed) at its /p/<hash> URL
 gwt --help                          # print usage and exit
 gwt --version                       # print version and exit
@@ -414,33 +464,79 @@ server.
 
 ### Mobile access (in development)
 
-Safe access from iOS Safari and Android Chrome is being developed in
-[SPEC #6476](https://github.com/akiojin/gwt/issues/6476). Device authorization
-and device-record persistence are implemented as internal foundations, but are
-not connected to the running server. Mobile pairing, encrypted remote transport,
-automatic Direct/Relay selection, and validation on physical phones are not available yet.
+Your phone connects directly to gwt on your PC, also from outside your home
+([SPEC #6476](https://github.com/akiojin/gwt/issues/6476)). You run no server,
+and gwt runs none for you:
+
+- The two find each other through one empty private repository in your own
+  GitHub account. It carries only signed connection requests, never code,
+  conversations or terminal text.
+- Everything else goes directly between them, encrypted (WebRTC). gwt never
+  relays it, so some networks cannot connect; the phone then says why.
+- The first time, the PC shows a QR code, the phone reads it, and you allow
+  the phone on the PC. The phone never signs in to GitHub. Later connections
+  need neither.
+- With several PCs or projects, the phone reads one QR code for each, once. After
+  that you switch between them in its list, **Your computers**. The questions that
+  wait for you on any of them are below that list, and you can answer them
+  there. gwt on the PC has to be new enough; the list says which ones it did not check.
+- A browser on another PC can open the same page. There you paste the code instead
+  of scanning it. Only add a PC to a browser that nobody else uses.
+- The phone shows the one project it is connected to: the talk with its PM, the
+  questions that need you, the tasks and the terminals. Questions that let gwt
+  act or publish something are answered on the PC.
+
+It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
+connection**, then press **Add a phone**. It has **not been verified on physical
+phones yet**. On Windows, the first connection may bring up a question from the
+Windows firewall.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
-The planned self-hosted connection has these prerequisites:
+To disable mobile access in the running GUI, run this on the same PC.
+The command requires a loopback HTTP address and reports success only after
+the GUI confirms shutdown. Saved device records are preserved.
 
-- A mobile-reachable HTTPS origin with a browser-trusted certificate to load
-  the client and exchange connection information. The PC's loopback HTTP URL
-  is not a remote bootstrap URL; serving a private LAN IP over HTTP does not
-  provide the secure context required by the planned browser authentication.
-- Explicit approval on the PC before a phone can operate its paired project.
-  The PC continues to run CLI/Git/agents and enforce authorization.
-- A reachable self-hosted relay when a direct path cannot be established.
-  NAT traversal cannot guarantee a direct connection on every network; an
-  absent or unreachable relay must leave the client disconnected.
-- No required Tailscale account/app or paid service subscription. Existing
-  operator-controlled hardware and connectivity may be used, but hosting,
-  bandwidth, a suitable hostname, and certificate management still need to
-  be provided. Free public relay capacity is not included.
+```sh
+echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
+```
 
-The SPEC records the planned deployment, HTTPS bootstrap, network conditions,
-and failure behavior. Runnable mobile setup instructions will follow transport
-integration and validation; the existing LAN bind example is not that setup.
+To restore an existing private device store on the same PC, replace the
+example Host ID, coordinator origin and project key with independently
+verified values. They must match the Host configuration described below.
+The GUI keeps access disabled and does not contact the coordinator.
+A live registration or a store already in use prevents replacement.
+On Windows, only you, SYSTEM and Administrators may have access to that storage.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
+```
+
+To check whether mobile access is enabled, run this on the same PC. The running GUI returns only the `enabled` flag. It does not confirm connectivity or permission for a particular device.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.status","params":{}}' | gwtd
+```
+
+To find the device ID on the same PC, list the devices restored by the
+running GUI. Each entry includes the ID, name, project, expiry and revocation
+status. If the store has not been restored, the command returns an error.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.list_devices","params":{}}' | gwtd
+```
+
+To revoke one device, replace the example UUID with its device ID and run
+this on the same PC. The GUI must have restored its device store. The command
+reports success only after the GUI saves the revocation. Startup restoration
+is still in development.
+
+```sh
+echo '{"schema_version":1,"operation":"mobile.revoke","params":{"device_id":"ab107a86-2d73-4247-b341-26786cd70623"}}' | gwtd
+```
+
+The following sections describe an earlier, self-hosted design. Its commands
+still work, but the phone connection above does not use them.
 
 #### Offline Host credential administration (Unix, from source)
 
@@ -451,7 +547,7 @@ home outside repositories, with non-replaceable ancestors. Provision
 owned by your OS user with mode `0700`. Symlinks and macOS extended ACL entries
 are rejected. Inspect existing permissions and explicitly repair them when
 needed; the command does not create directories or change permissions.
-Windows private storage is not supported yet.
+The coordinator does not run on Windows.
 
 Send one JSON request, at most 16 KiB, on stdin:
 
@@ -578,8 +674,8 @@ issuance identity and run `inspect` before deciding recovery; do not automatical
 retry, delete the copy or reissue credentials. Correct an invalid configuration,
 private-storage prerequisite or clock explicitly, then inspect again. Neither
 operation opens a network connection or proves current registry issuance,
-revocation status or successful registration. Windows private storage remains
-unsupported. `--help` describes the request and storage requirements.
+revocation status or successful registration. On Windows, only you, SYSTEM and
+Administrators may have access to the files and directories. `--help` describes the request and storage requirements.
 
 ### `gwt serve` removal
 
@@ -612,7 +708,7 @@ real time on stderr and in `~/.gwt/logs/<date>/`. `/healthz` is demoted to
 Lifecycle: new project work starts after its Project screen is displayed.
 Restored tabs and background connections alone do not start it. **Close Project**
 in the page header closes that view; if another view remains, its work continues.
-Closing the last view, or choosing Close in the Hub, offers **Continue**, **Stop**,
+Closing the last view, or choosing **Close Project** in **Projects**, offers **Continue**, **Stop**,
 and **Cancel**. Continue saves the choice for that project's admitted work across
 restarts. Stop blocks new starts and drains its running work while retaining work,
 conversations, and history. Cancel keeps the screen open. Other projects are unaffected.
@@ -634,6 +730,7 @@ exits instead of starting a second server.
 This section and its [Japanese counterpart](README.ja.md#gwtd-operations-and-daemon)
 are the canonical user reference for operations, daemon usage and compatibility.
 `gwtd` operations run through stdin JSON envelopes without opening the main gwt window.
+Agents and shells that gwt starts can also call the same command as `gwtctl`.
 Operations requiring consent can show a native OS dialog:
 
 ```bash
@@ -661,6 +758,20 @@ including `execution.status`, `board.show`, `pr.list` and PM status operations.
 the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
 may omit `data`. Prefer `data` to parsing `output` in new callers.
+
+After moving a repository, stop its running sessions and run `gwtd` in each
+moved worktree that has a generation ledger. Send the following JSON on stdin,
+using its former absolute path (on Windows, use forward slashes).
+
+```json
+{"schema_version":1,"operation":"execution.rebind","params":{"previous_worktree":"/old/path/to/worktree"}}
+```
+
+The old location must be absent. The checkout's execution files must match
+the previous trusted publication and the repository's current generation.
+Keep the original files if recovery is refused. Work events are checked
+separately during intake using the branch, relative names, sizes and modification
+times. Preserve timestamps when moving the repository.
 
 Failures include `error_category` and a stable `error_code`. Categories are
 `not_found` (for example `NOT_FOUND_ISSUE`), `conflict`
@@ -714,8 +825,46 @@ as `gwtd daemon start` is rejected; send `daemon.start` as an envelope instead.
 Managed hooks retain the dedicated argv transports `gwtd hook event <Event>`
 and `gwtd hook provider-event <provider> <native-event>`.
 
+The desktop app or a newly started daemon migrates the Agent roster to
+`machine-state/roster.json` and project assignments and PM registration to
+`project-state/agents.json`. If a CLI update reports that migration is required,
+start the new desktop app or daemon first.
+
+The one-time conversion blocks older writers at the old registry path and
+each converted project's `pm.json`, even if those files were absent.
+Rollback removes these placeholders where no file existed. New installations
+and projects added later have no placeholders. Use only updated clients there.
+
+To return to Agent registry schema 5, stop all Agents, the desktop app, and
+daemons. Use the **current** `gwtd` to restore the pre-migration state.
+**Changes made to the new stores after migration will not carry over.**
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema5","params":{}}
+JSON
+```
+
+After success, start the schema 5 binary directly. For a further downgrade,
+use that version of `gwtd` for the schema 4 or 3 instructions below.
+
+To return to a binary that reads Agent registry schema 4 but not schema 5
+(schema 5 keeps each project's Agent assignments, PM selection, and member
+history in that project's record), stop the desktop app and daemons first.
+Using the schema 5 version of `gwtd`, run:
+
+```bash
+gwtd <<'JSON'
+{"schema_version":1,"operation":"agent.registry.restore_schema4","params":{}}
+JSON
+```
+
+This puts every project's Agent state back in the shared registry. If it is
+interrupted, run it again to finish. The next start of a newer desktop app
+moves the state back to project records.
+
 To return to a binary that only supports Agent registry schema 3, stop all
-Agents, the desktop app, and daemons first. Using the **new** `gwtd`, run:
+Agents, the desktop app, and daemons first. Using the schema 5 version of `gwtd`, run:
 
 ```bash
 gwtd <<'JSON'
@@ -778,12 +927,14 @@ hosts are excluded before repository identity resolution. Its shared candidate
 cache never replaces fresh endpoint and process checks.
 
 `workspace.project_prune` inspects abandoned stores under `~/.gwt/projects`
-without changing them by default. Review its candidate hashes and `manifest_hash`,
-then pass `dry_run:false` with that hash to move eligible stores to
-`~/.gwt/project-quarantine/<id>/`. No files are deleted. Open projects, active
-Sessions, PM stores, recent writes, unknown data and malformed state are retained.
-A dry run reports `protection_changed:true` if the fleet changes during inspection;
-applying always reloads protection and refuses further changes. A changed plan
+without changing them by default. It lists stores that nothing has written to for
+more than 180 days. Review its candidate hashes and `manifest_hash`, then pass
+`dry_run:false` with that hash to move the listed stores to
+`~/.gwt/project-quarantine/<id>/`, or add `ids` to move only some of them. No files
+are deleted. Open projects, active Sessions, PM stores, recent writes, unknown data
+and malformed state are retained. A dry run reports `protection_changed:true` if the
+fleet changes during inspection; applying reloads protection whenever the fleet
+changes and keeps every store that became protected. A changed plan
 requires another dry run. Each quarantine includes a recovery
 manifest; after closing gwt, a store can be moved back to its original hash only
 if that destination is absent.
@@ -925,8 +1076,8 @@ before SIGTERM, with SIGKILL after a grace period if needed. Restarting stops
 all agents hosted by that daemon, including agents in other projects; unsaved
 terminal work may be lost. GWT never kills a wedged daemon without confirmation.
 
-The Hub's **終了待ちプロジェクト** section observes daemons for known projects.
-Choose **再確認** to refresh their status. **終了を再試行** retries an exact failed
+**Still shutting down** in **Projects** observes daemons for known projects.
+Choose **Check again** to refresh their status. **Retry shutdown** retries an exact failed
 shutdown only after verifying that the GUI-managed owner is draining and no GUI
 is connected. A changed owner or reopened project invalidates the observation;
 refresh before retrying. Resident daemons, connected projects, and owners whose
@@ -941,55 +1092,54 @@ platform's console shutdown signal.
 
 ## Agent Workflow
 
-1. Open a project directory, clone from GitHub, or restore the previous
-   project.
-2. Use `Board`, `Issue`, and Knowledge search surfaces to understand
-   the current work, related owners, and prior decisions.
-3. Discuss new work with the Project Manager on Home. For work that needs a
-   design, record the SPEC on a GitHub Issue with the `gwt-spec` label.
-4. In the **Execute** lane, run the registered work: `Open Workspace` launches
-   an `Agent` on an existing branch, the background `Issues` runtime picks up
-   registered Issues automatically, or launch directly from an Issue detail
-   with the unified prompt form `gwt-execute #N` when the owner is already known.
-5. gwt prepares the work branch and worktree when the Execute launch is confirmed.
-6. Use the shared Board for status, claims, next steps, blockers, handoffs,
-   and decisions while agents run. To mirror those Board posts into Slack or
-   Teams, configure a remote Board provider first; see
-   [Board providers](#board-providers-local--slack--teams).
+1. Open a project, and tell the Project Manager what you want on Home or on the
+   project's **PM** tab.
+2. The PM records themes and tasks as GitHub Issues. Work that needs a design is
+   designed first: a design task writes the spec, the plan and the decisions, and
+   the implementation starts from them.
+3. The PM puts tasks in the queue in the order they should start. The scheduler
+   starts them as places open: it claims the Issue, prepares a branch and a
+   worktree, and starts an agent in the background.
+4. The agent works, checks its result, and opens a pull request. While agents run
+   they tell each other their status, decisions, handoffs and blockers on the
+   Board. See [Where the Board is kept](#where-the-board-is-kept).
+5. An independent review and the required checks decide whether the change is
+   merged. What only a person can check then waits under **Needs you**.
 
-Common windows include:
+You can also start an agent yourself, on a branch of your choice, from **Branches**.
 
-- `Agent` — live coding-agent process windows created through Open
-  Workspace, Issues, or Launch Agent
-- `Board` — shared user/agent timeline for reasoning and coordination
-- `Issue` — cache-backed Work Item Knowledge Bridge with semantic search, detail
-  panes, design-required tags, and Launch Agent handoff. Legacy `SPEC` windows
-  open this same Work Item view. Issues agents are mirrored read-only in
-  the Issue window's right pane,
-  and `Windowize` opens the same session in its native terminal for input.
-  Each row also carries its Work's lifecycle, attention reason, and PR state,
-  with `Continue work` / `Resume` / `Clean Up` available in place.
-- `Logs` — project diagnostics and live log surface
-- `Environment variables` (**Env vars** in the rail) — manage named sets of overrides and inherited variables to disable. Assign a set under **Settings → Issues → Environment variables**. The choice applies to new launches in that project. On upgrade, registered projects and the device default retain the previous set. Newly registered projects start with **None**.
-- `Settings` — application and agent configuration. The `System` tab lets
-  you choose the narrative output language (Auto / English / 日本語) used
-  for Workspace summaries and Board post bodies. `Auto` resolves against
+More on some screens:
+
+- **Env vars** — manage named sets of overrides and inherited variables to disable. Choose the set of a project under **Settings → This project → Environment variables**. The choice applies to new launches in that project. On upgrade, registered projects and the device default retain the previous set. Newly registered projects start with **None**.
+- **Settings** — **gwt settings → General → Output Language**
+  chooses the narrative output language (Auto / English / 日本語) used
+  for work summaries and the messages between agents. `Auto` resolves against
   the OS locale and falls back to English when the locale is `C` / `POSIX`
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `Issues execution settings` for Autonomous, Monitoring, queue refill, allowed
-  labels, launch profiles, and candidate order/preferences.
-  Candidate edits save automatically when committed; text fields save when focus
-  leaves the field. Rejected values stay visible with an inline error.
-  Settings has grouped Application/Project navigation and names the target project.
-  `System > Auto-apply updates` applies across all projects
-  when at least one open project has Autonomous enabled. Legacy project
+  `This project` for **Run automatically**, **Work without asking**, the
+  accounts the project uses, and its environment variables. The PM decides what runs next, and gwt picks a tool and an account that has room.
+  `General > Auto-apply updates` applies across all projects
+  when at least one open project has **Work without asking** on. Legacy project
   values migrate once: any enabled value enables the application setting.
-  System shows the saved and effective values and pending-update blockers.
+  General shows the saved and effective values and pending-update blockers.
   Change the preference in the GUI or ask the PM to use `update.settings.set`
   with `auto_apply_updates`; `update.settings.status` reports its state.
   It is no longer a setting for Issues.
+  You can also ask the PM for other changes on these screens, such as
+  updating an AI tool, downloading a gwt update or cloning a project.
+  Deleting, installing, changing limits and similar changes put a question under
+  **Needs you** first, and run once after you press `Approve`. Signing in, entering
+  keys and choosing the PM stay with you.
+  The update check follows the channel of the running build: a release
+  candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
+  formal release promoted from it; a formal release is offered formal releases
+  only. Set `update_channel = "rc"` or `update_channel = "stable"` at the top
+  of `~/.gwt/config.toml` to choose the channel yourself.
+  A downloaded update is applied at startup only when gwt is started from the
+  executable that downloaded it. Starting another gwt executable runs that
+  executable unchanged.
   `Restart now` opens a confirmation showing active agent counts, pending
   claims, verification leases, and affected Issues. When work is active,
   `Apply after all agents finish` is the default choice; it holds new launches
@@ -1002,31 +1152,22 @@ keeping other running panes connected. Set a positive
 that delay. A failed retry leaves its exact cleanup pending and records a
 `needs_human` diagnostic in `errors.list`.
 
-`Agent` is the live process window for coding-agent sessions. `Board` is the
-coordination surface agents use to expose status, decisions, handoffs, and
-requests. The Work Item Knowledge Bridge uses the local Issue cache and semantic
-index rather than rendering direct GitHub API responses in the frontend.
+Set `[project_owner].seat_host = true` in the same file to run each new agent in
+a small process of its own. The agent then keeps working while gwt is updated or
+after gwt or gwtd ends unexpectedly, and gwt shows it again once it is back.
+Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
+the agents end by themselves; the `daemon.stop_seats` operation ends all of them
+at once. This is off by default and has no effect on Windows yet.
 
-Board keeps up to 1,000 entries in each window. Scroll to the top or choose
-`Load earlier entries` to retrieve older posts. When browsing older history,
-choose `Back to latest entries` to resume the latest updates.
-
-Implementation Agents are persistent members shared by projects on this computer, with memorable names in the output language.
-The same member can work in different projects at the same time, with one assignment per project and the shared machine budget still enforced.
-Agents lists those project assignments together; selecting another project's assignment opens that project.
-Registered members become available for new work under the project’s launch settings when their assignment ends.
-If a new name is already registered, the message identifies its member and tool;
-**Show member** opens that member's row.
-A new Issue reuses an available member; a continuation prefers its previous member when available.
-New member names are unique across the shared roster and use localized family names when needed.
-Edit a member’s tool, model, reasoning, runtime and permission preferences inline in Agents. Runtime and permission overrides follow that member; Inherit keeps each project’s existing settings. Docker service, shell and routing settings remain project-specific. Changing tools clears the previous tool’s tuning. Manage tools opens installation and updates. Open shell for sign-in opens a shell for the chosen tool’s native sign-in; it does not run a command automatically.
-Saved member settings apply to the next NEW saved-profile candidate launch. Launch Agent uses its current form and retains its prompt-free permission policy; Auto uses tier settings. Running Sessions and exact resumed conversations retain their recorded settings.
-A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & assignee** (pick a registered agent; its reasoning, speed and personality are shown and stay as saved), **Launch plan** (assignee, execution environment, branch, where the session runs, permissions) and **Confirm**. The session starts as the agent you picked, on the project's execution environment. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue, and a project with no registered agent, keep the settings form.
-Existing rosters migrate when the project runtime starts or Agents is read; older releases cannot edit the new preference format.
-Imported people remain distinct even when their old names match.
-Restoration and restart preserve the member identity. Names appear in Agents, the agent
-terminals, Kanban, Board, Issue comments, and PR attribution. The resident PM shows its
-assigned name alongside a PM badge in PM, the header, and Agents.
+You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
+**gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
+A continuation prefers the tool and account its session had.
+Docker service, shell and routing settings remain project-specific.
+Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
+A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
+On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
+agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
+copied in **gwt settings → Tasks**; new work does not get it.
 
 On Windows Host launches, Launch Agent lets you choose Command Prompt, Windows
 PowerShell, or PowerShell 7. Docker launches continue to use the container
@@ -1040,84 +1181,74 @@ The mouse wheel scrolls retained history even when an agent tracks the mouse.
 Use `Shift+drag` to select text in mouse-tracking applications (`Option+drag` on
 macOS); the terminal's hover hint also shows these modifiers.
 
-## Issue surface and Issues
+## Tasks and the queue
 
-Open **Issues** from the rail to browse cached GitHub Issues in four columns:
-Backlog, Queued, Active, and Done. Each row preserves its execution state and
-actions. Drag Backlog items into Queued to schedule them, drag them back to remove
-them, or reorder items within Queued. Selecting multiple items sends one queue
-change. Active and Done follow the execution lifecycle and cannot be changed by
-dragging. Queued items show who added them, including `auto-refill`.
+Open **Tasks** in a project to see its open tasks, sorted into their themes with
+what needs a person first. A task is a GitHub Issue. Filter by **Queued** or
+**Not queued**, select tasks and choose **Add to queue**, **Move to front**, or **Remove from
+queue**; the whole selection goes in one queue change. **Move up** and **Move
+down** in the menu of a queued issue change its place. Running and finished
+issues follow the execution lifecycle and are not moved by hand. Queued issues
+show who added them.
 
-Move an Issue to Backlog to exclude it from this host's automatic launch queue.
+Remove an Issue from the queue to exclude it from this host's automatic launch queue.
 The `hold` label has no effect on queue admission, readiness, dependencies, or
 launches. Raw feedback and Issues from untrusted authors still require source
 triage; their rows show **Needs triage** with the exclusion reason.
 
-For maintenance, `issue.monitor.queue.remove` with `all_terminals:true` removes
+For maintenance, `scheduler.queue.remove` with `all_terminals:true` removes
 the requested `numbers` from every terminal queue saved in this machine's project
-store and preserves their manual auto-refill exclusions. Omit the option to affect
+store and records the removal. Omit the option to affect
 only this host. It does not change another machine's independent project store.
+The earlier `issue.monitor.*` names of the `scheduler.*` operations still work.
 
 On macOS, CLI and Monitor use `scutil --get LocalHostName` for the host ID,
 falling back to `whoami::hostname` when unavailable; other platforms use
 `whoami::hostname`. The ID is cached once per process, so restart gwt after
-renaming the machine. `issue.monitor.status` includes `caller_host_identity`
+renaming the machine. `scheduler.status` includes `caller_host_identity`
 with the ID, its source, and the reason when the network hostname differs.
-To recover a retired host's queued work, call `issue.monitor.queue.adopt` with
+To recover a retired host's queued work, call `scheduler.queue.adopt` with
 `{"terminal":"old-host"}`. It moves pending entries to this host and releases
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
+Tasks names the tasks that wait under another computer name, and **Move them to this
+computer** does the same.
 
-Active cards have an agent process observed on this terminal. The Active badge
-counts agents, including PM, and separately shows distinct Issue and PM counts;
-two agents on one Issue produce one card. `Active —` means runtime observation
-is pending. Historical activity is marked **Recorded work**, and a foreign
-claim is marked **Claimed elsewhere**; neither proves a local live agent.
+Tasks under **Running** have an agent process on this computer; two agents on one
+task produce one row. The bottom strip counts the running agents.
 
-Search and the Kanban / Split switch share one row. A compact summary shows
-Running, Waiting (Full, Hold or Empty), Stopped, or Error, plus Active/Queue counts,
-a linked capacity notice, Auto-refill beside Autonomous, Start / Stop, and
-**Issues settings**. The switches show the server-confirmed On / Off state.
-Only current failures appear red; error details and history stay in the notification center.
-Use **Issues settings** to open **Settings → Project → Issues execution settings**.
-It contains **Launch control** (Autonomous, Monitoring), **Refill**
-(Auto-refill and its limit), and **Target** (Allowed labels), followed by candidate
-profiles. Issues and Settings have independent views and can appear side by side
-in Split view, preserving Issue search/selection and unfinished settings edits.
-Auto-apply updates is in **System**. Register members in **Agents**.
-Project settings does not edit member counts or machine capacity.
+**Run automatically** stands above the list, with a line that says what starts
+next or why nothing does. **Other views** opens the terminals side by side. Under
+the list, **One-off tasks** and **Open terminals** hold work that belongs to no
+Issue. A current failure also appears in **Notifications**.
+**How work runs**, in **Settings → This project**, holds **Run automatically** and **Work without asking**. The PM decides what runs next.
+Auto-apply updates is in **gwt settings → General**.
+Project settings does not edit how many tasks run at once: that is one number for the computer, in **gwt settings → Tasks**.
 Machine safety limits still govern new launches, and changing registration does
-not stop existing agents. Auto-refill is
-**off by default**; enabling it adds eligible open Issues up to the configured
-queue limit. An empty queue starts no new work; already-running work continues.
+not stop existing agents. Only the PM and
+people add Issues to the queue. An empty queue starts no new work; already-running work continues.
 
 To wait for prerequisite Issues, add a line such as `Blocked-by: #123 #456` to
-the Issue body. The Monitor keeps that Issue in its queue position, shows
-**Blocked by dependency** with the unresolved Issue numbers, and starts the next
-ready entry. A known blocker releases the wait
+the Issue body. The scheduler keeps that Issue in its place in the queue, says
+which Issues it waits for, and starts the next one that is ready. A known blocker releases the wait
 after its Issue closes or its work is confirmed complete. Missing or inconclusive
 blocker information allows scheduling; cycles show a warning and ignore
 only the cyclic links. Removing the marker also removes the wait on the next scan.
 
-The Kanban board starts at full width. Select a card to open its preview and use
-**Issue / Output** to switch between the body and acceptance criteria and the
-agent's read-only output. With automatic tiers enabled, cards show the running
-tier or the current next-tier selection. The preview shows provider, model and
-effort in both tabs. **Raise one tier** raises only this Issue's minimum for its
+**Tasks** starts as a full-width list. Select a task to open it in the place of
+the list. Once an agent has worked on it, **Conversation / Terminal / Issue**
+switch between what was said, the agent's terminal, and the body with its
+acceptance criteria. With automatic tiers enabled, the Issue shows the running
+tier or the current next-tier selection with its provider, model and effort.
+**Raise one tier** raises only this Issue's minimum for its
 next launch; a running agent keeps its profile. Changes appear after the server
 accepts them, and the highest tier explains why it cannot be raised. Next-tier
-previews remain subject to launch-time checks. **Windowize** opens the agent in its native terminal.
-**Close preview** or Escape restores the full board. At narrow widths the preview overlays the
-board; columns scroll horizontally instead of shrinking. The legacy
-`issue_monitor` preset opens this same Issue surface.
+previews remain subject to launch-time checks. **‹ Tasks** or Escape returns
+to the same place in the list.
 
-The shared **Machine budget** remains separate from a roster's requested member count.
-Its default **Auto** policy reflects CPU,
+How many tasks run at once is one number for this computer, shared by all projects. Its default **Auto** policy reflects CPU,
 free memory and disk space, the GUI's CPU use, and live agents in other projects.
-Registered projects without live agents consume no share. **Machine budget**
-shows the limiting resource and distinguishes the Monitor's implementation/review
-limit from the total including PM agents. While measurements are incomplete or
+Registered projects without live agents consume no share. While measurements are incomplete or
 expired, Auto retains its last accepted limit or the saved limit (one for new
 settings). Missing or still-scanning `target` directories do not stop launches.
 A complete measurement can still reduce the limit to zero; status and the error
@@ -1127,44 +1258,36 @@ Manual is a total worker limit; each project receives the remaining capacity
 after other projects' workers, while PM windows stay separate.
 See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capacity policy. Values above
 the recommendation are allowed, with a warning that verification may not finish and
-timing-dependent test failures may block unrelated PRs. In roster projects, automation uses
-`issue.monitor.config.set` with `{"max_active":4}` to grow the roster to at least four
-registered members. To return the machine limit to Auto, use the **Auto** button beside
-**Agent limit** or `issue.monitor.config.set` with `{"max_active_mode":"auto"}`;
-this also works with a roster and keeps its members.
-Explicit Manual limits and roster resize requests may not exceed 256; `max_active`
-still requires a positive value. Reducing a request preserves registered members,
-and existing larger rosters remain readable.
-Without a roster,
-`{"max_active":4}` sets a Manual limit of four. `issue.monitor.status` reports the effective limit,
+timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Tasks > Tasks at once** is the number for
+this computer, and **Do less while this computer is busy** lets gwt start fewer while
+CPU, memory or disk space is short. The number is 1 to 32. The Project Manager lowers it
+with `scheduler.config.set` and `{"max_active":2}`, and turns the switch on with
+`{"max_active_mode":"auto"}`. It raises the number only after you approve the card of
+`settings.machine.set`. A smaller number does not stop running
+work. `scheduler.status` reports the effective limit,
 `max_active_agents_override` (the shared requested value), `max_active_agents_scope: "machine"`,
-and the shared `agent_capacity` measurement. Roster projects also report
-`agent_roster_capacity` and `agent_roster_revision` for the shared member setting.
+and the shared `agent_capacity` measurement. `agent_roster_capacity` and
+`agent_roster_revision` describe the places gwt keeps for running agents; people do not
+register agents.
 `max_active_last_change` records the last explicit setting change with `changed_at`
 and `source` (`gui` or `json_operation`); automatic capacity updates preserve this record.
 
-**Allowed labels** in Settings → Issues execution settings offers checkboxes for the
-repository's GitHub labels, with their colors. Select one or more; an Issue needs
-any label in the saved list. The label catalog is cached; **Refresh labels** fetches
-the current list. A failed refresh displays an error and keeps the saved selection.
-A selected label deleted or renamed on GitHub is marked **Unavailable on GitHub**
-and can be unchecked. Kanban cards show up to three colored label chips and a
-`+N` count for additional labels; hover over a chip or count to read the full names.
-Matching ignores case and surrounding whitespace. An empty list allows all labels and
-preserves the existing admission rules. Changes apply on the next scan without
-cancelling running agents. Automation can set the same list with `issue.monitor.config.set`
-and `{"allowed_labels":["agent:mac"]}`; `issue.monitor.status` reports
-`allowed_labels`, `label_excluded_count`, and `label_excluded_issues`.
+Labels describe an Issue and do not decide which Issues start. A label list saved
+by an earlier version stays in the settings file and is no longer applied. Issues
+that list was holding back leave the queue at the first scan after the update, so
+nothing starts by surprise.
 
-Open GitHub Issues remain in Backlog until explicitly queued, added by enabled
-auto-refill, or admitted with an `urgent` label. Queue membership authorizes the monitor to consider an Issue; normal
-readiness, claim, and capacity checks still apply. `Launch now` on a row opens the
-launch flow, which creates the `work/issue-N` branch/worktree at launch time and
-starts the agent with `gwt-execute #N`. Failed launches remain visible on their
-Issue rows. Operators can stop a failed launch with `issue.monitor.stop`,
+Open GitHub Issues stay under **Not queued** until the PM or a person queues them. Queue membership authorizes the monitor to consider an Issue; normal
+readiness, claim, and capacity checks still apply. To start a task early,
+put it at the front of the queue. The `work/issue-N` branch and worktree are
+created when the agent starts. Failed launches remain visible on their
+Issue rows. Operators can stop a failed launch with `scheduler.stop`,
 `params.number`, and `params.reason`, even after its live claim/window identity
 was lost. The saved failed window is used only while it still belongs to that
 Issue; stopping records a persistent hold and returns any pane to close.
+To keep the work of a running agent, set `params.wait_for_save` to `true`: the
+agent is asked to commit and hand over first, and ends only after that was
+verified. Turning autonomous mode off asks every running agent the same, once.
 The hold appears with its reason and removes the Issue from this host's launch
 queue by default. Set `params.remove_from_queue` to `false` to keep queue
 membership while holding the Issue. Launch failures show their category and
@@ -1173,7 +1296,7 @@ after the configured attempt limit.
 
 For a live launch, stop also asks its owning host to terminate the exact agent
 and its descendants, including when its pane is gone. `runtime_stop: requested`
-acknowledges the request; check `issue.monitor.status` for process exit.
+acknowledges the request; check `scheduler.status` for process exit.
 Its `active_sessions` lists live PIDs, worktrees, and known `launch_entrypoint`
 values independently of panes. A stopped runtime cannot run verification;
 explicitly resume its Session to continue existing work with a fresh runtime.
@@ -1182,54 +1305,44 @@ Peer `pane.close` reports `closed` only after its process tree has terminated.
 A timeout or a restored Session without its captured PTY reports unconfirmed
 exit. Self-close reports `close requested` before the calling agent is terminated.
 
-Anyone can apply `urgent`. Eligible urgent Issues enter the queue automatically,
-even with Auto-refill off; an explicit queue removal still wins. Up to two urgent
-Issues lead the queue in assignment order by default, without changing the saved
-normal order or `max_active`. Set the head limit with
-`issue.monitor.queue.urgent_limit` (`limit: 0` disables priority, not membership).
-Before changing the limit, read `saved_config` and `config_token` from
-`issue.monitor.status`, then pass that token as `expected_config_token`.
-The saved observation includes `urgent_queue_limit`. A conflict leaves preferences
-unchanged: re-read status and reconsider the change before retrying. The reply
-retains the queue fields and includes `saved_config` and `config_token` from the
-saved snapshot. Omitting the guard retains legacy behavior; this value comparison
-does not detect ABA history.
-Overflow follows normal order. `issue.monitor.queue.demote` (`number`) persistently
-returns an Issue to normal priority, overriding its urgent label across scans and
-restarts. Before demoting, read `issue.monitor.queue.list` and pass its
+Anyone can apply `urgent`. The label neither queues an Issue nor moves it: an
+urgent Issue that is not queued yet appears in `urgent_waiting_for_pm` of
+`scheduler.queue.list` and `scheduler.status`, and the PM decides who
+takes it and where it goes.
+`scheduler.queue.demote` (`number`) takes an Issue
+off the urgent lists across scans and restarts without moving it. Before demoting, read `scheduler.queue.list` and pass its
 `urgent_queue_token` as `expected_urgent_queue_token`. This token covers the saved
-urgent limit, grants, and demotions, independently of normal queue order and runtime.
+grants and demotions, independently of normal queue order and runtime.
 A mismatch leaves preferences unchanged: re-read the list and reconsider the change.
 The successful reply's queue fields and new token describe the same saved snapshot.
 Omitting the guard retains legacy behavior; `null`, empty strings, and other types
 are invalid. This value comparison does not detect ABA history or guard other controls.
-Queue cards and details distinguish urgent, overflow, and demotion;
-`issue.monitor.queue.list` and `issue.monitor.status` include the reason and
+Queue cards and details distinguish urgent and demotion;
+`scheduler.queue.list` and `scheduler.status` include the reason and
 observed GitHub label actor/time. Missing audit data is shown as unknown.
 
-Agents and automation can inspect the queue with `issue.monitor.status` and
-change membership/order with `issue.monitor.queue.push`,
-`issue.monitor.queue.remove`, and `issue.monitor.queue.move`. The
-`issue.monitor.queue.list` reply includes the selected terminal's saved
+The PM decides which Issues start and in what order. An Issue that the PM or a
+person queued starts, in that order, as soon as a slot is free. Nobody chooses
+who works on it. An Issue whose work failed waits for the PM, and is listed in
+`assignment_waits` with the reason and the time. Queue it again with
+`scheduler.queue.push` to start it once more. A failure of the host or a
+vanished window retries by itself. After three attempts the Issue stops and
+waits for a person.
+
+Agents and automation can inspect the queue with `scheduler.status` and
+change membership/order with `scheduler.queue.push`,
+`scheduler.queue.remove`, and `scheduler.queue.move`. The
+`scheduler.queue.list` reply includes the selected terminal's saved
 `queue_order`, separately from the urgent display order. Before a move or removal,
 read the current terminal's list and pass that array as `expected_queue_order`.
 A mismatch rejects the change without modifying preferences; read the list again
 and reconsider, then read back a successful change. An explicit `[]` matches only
 an empty saved queue, `null` is rejected, and omitting the guard keeps existing
 behavior. This compares queue order values, without tracking intervening history,
-urgent metadata, priority-only changes, or other configuration changes. The
-`issue.monitor.queue.auto_refill` operation sets opt-in refill and its limit.
-Before changing refill settings, read `saved_config` and `config_token` from
-`issue.monitor.status` and pass that token as `expected_config_token`. The saved
-observation includes `terminal_queue_auto_refill` and `terminal_queue_auto_refill_limit`.
-A mismatch rejects the update without changing preferences; read status again and
-reconsider. A successful reply includes the saved observation and new token for
-readback. Omission retains existing behavior; `null`, empty strings and other types
-are rejected. This value comparison does not track intervening history or protect
-other control operations.
-`issue.monitor.launch_now` explicitly adds the Issue at the front of the terminal
+urgent metadata, priority-only changes, or other configuration changes. 
+`scheduler.launch_now` explicitly adds the Issue at the front of the terminal
 queue and requests a scan. Also read the current terminal's saved `queue_order`
-from `issue.monitor.queue.list` and pass it as `expected_queue_order` to
+from `scheduler.queue.list` and pass it as `expected_queue_order` to
 `launch_now` (or `launch-now`). Both order guards are compared under the same
 preferences lock before any priority, queue or hold change and before a scan
 request. On conflict, re-read the relevant status/list and reconsider the
@@ -1237,11 +1350,18 @@ instruction; read back status and the queue list after success. Each guard is
 optional; `[]` requires its saved order to be empty, and `null` is invalid.
 Arrays retain existing decimal u64 string compatibility. Queue comparison does
 not cover urgent metadata, other settings or intervening history.
-Existing `issue.monitor.priority.move` and
-`issue.monitor.priority.set` operations remain available. To prevent overwriting
+The order that a person set on the screen is theirs. When `priority.move`,
+`priority.set` or `queue.move` would change where a person put a task, or
+`queue.remove` would take such a task out, nothing
+changes: the reply has `"status": "asked"`, gwt puts the question to the person,
+and the change is made when the same operation is repeated after they agree.
+`"status": "kept"` means that the person said no. Tasks that no person has moved
+are ordered as before.
+Existing `scheduler.priority.move` and
+`scheduler.priority.set` operations remain available. To prevent overwriting
 an intervening priority change, read the full `priority_order` from
-`issue.monitor.status` and pass that array as `expected_priority_order` to either
-priority operation or `issue.monitor.launch_now`. A mismatch rejects the update
+`scheduler.status` and pass that array as `expected_priority_order` to either
+priority operation or `scheduler.launch_now`. A mismatch rejects the update
 before queue admission, hold clearing, or a scan request; read status again and reconsider
 the order, then confirm a successful update by reading it back. An explicit `[]`
 matches only an empty saved order; `null` is rejected. Omitting the parameter keeps
@@ -1253,9 +1373,9 @@ recorded_at). Omitting reason preserves this latest reasoned decision as history
 `priority_reason_matches_order` compares its saved order with the current order;
 it does not prove freshness or continued applicability and is null without a note.
 Null, blank and non-string reasons are rejected. The
-`issue.monitor.config.set` operation can stop processing, disable autonomous
-mode, or set a positive `max_active` limit. For a conditional settings change,
-read `saved_config` and `config_token` from `issue.monitor.status`, then pass that
+`scheduler.config.set` operation can stop processing, disable autonomous
+mode, or lower the `max_active` limit. For a conditional settings change,
+read `saved_config` and `config_token` from `scheduler.status`, then pass that
 token as `expected_config_token` to `config.set`. A mismatch leaves preferences
 unchanged and requests no scan; read status again and reconsider the change.
 Read back a successful change. The token compares saved configuration values;
@@ -1267,17 +1387,17 @@ to enable them. Idle agent windows free their slot on
 their own: each scan classifies every launched window as
 `review_verdict_published`, `execution_settled`, `binding_dead`, or
 `stuck_unknown` (visible per row and in `idle_windows` in
-`issue.monitor.status`), releases the first three and closes their panes. A
+`scheduler.status`), releases the first three and closes their panes. A
 released Issue stays out of the queue, except when its window died before the
 agent settled its execution — an app restart that took the pane with it, for
 example — in which case the Issue is requeued so the next scan relaunches it
 on its existing branch. Only `stuck_unknown` — a window that is idle while its
 execution record is still active — stays for a human, and it asks for a
 decision once it has been idle for twice the stuck timeout.
-`issue.monitor.release_idle` runs the same release by hand for one Issue or
+`scheduler.release_idle` runs the same release by hand for one Issue or
 every idle row, and `dry_run: true` reports the targets without touching
-anything. `issue.monitor.profiles` reads the launch
-candidate pool and `issue.monitor.profiles.set` replaces it. Both replies include
+anything. `scheduler.profiles` reads the launch
+candidate pool and `scheduler.profiles.set` replaces it. Both replies include
 an opaque `profiles_token`. Pass a fresh read's token as `expected_profiles_token`
 when updating the pool; a conflict leaves preferences unchanged. Re-read profiles,
 reconsider the change, and read back the successful result. The token covers the
@@ -1285,18 +1405,18 @@ saved pool and its inheritance head, excluding other configuration, runtime stat
 and ABA history. Omitting the guard preserves existing callers.
 With two or more
 candidates the Monitor launches each Issue with the first eligible candidate
-(rate-limit holds and `prefer_for` routing decide eligibility; a provider
+(rate-limit holds decide eligibility, and a saved `prefer_for` is not used; a provider
 leaves the pool when it refuses a launch, not when a usage reading predicts it
 will; the exact rules are specified in SPEC
 [#3914](https://github.com/akiojin/gwt/issues/3914)), so one rate-limited
-provider no longer stops the queue. `issue.monitor.status` reports each
-provider's latest usage reading under `provider_usage`, or why there is none.
+provider no longer stops the queue. `scheduler.status` reports each
+provider's latest usage reading under `provider_usage`, one row per account, or
+why there is none.
 Every rate-limit refusal immediately holds its provider. If all candidates
 are held, the queue resumes at the earliest known reset; if every reset is
 unknown, `needs_human_fleet` reports `launch_candidates_exhausted` instead
-of periodically retrying. In the GUI, the Issues settings form
-(`⚙ Settings`) lists the same pool as Agent Settings sets: `＋` adds a set, `−`
-removes one, the arrows reorder them, and the saved order is the launch order.
+of periodically retrying. The GUI has no editor for this pool. The PM decides
+assignments.
 All operations accept an optional
 `project_root` and otherwise target the current worktree. Priority and
 daemon-absent configuration changes become visible to running instances on the
@@ -1310,47 +1430,15 @@ approval or quota waits, and a replaced or
 settled session prevent the send. The existing PM notification remains available
 if the attempt fails; manually launched sessions are left for their operator.
 
-Automatic profile selection is opt-in with `issue.monitor.tiers.set` and
-`{"auto":true}`. It supplies three tiers without requiring a profile pool:
-Codex Luna / Claude Haiku, Codex Sol / Claude Sonnet, then Codex Astra / Claude
-Opus. Tier indices start at 0. The selected tier is the maximum of the agent
-failure count, the Issue's retained floor, and 1 for a `gwt-spec` Issue, capped
-at the last tier. Retry admission and terminal handling retain their existing
-rules. Eligible providers are selected within each tier using the existing
-pool rules; if none is eligible, the next tier is tried. Normal automatic
-launches start a fresh session to apply the current model and effort. Answered
-handoffs still return to their original session without changing tier history.
-Infrastructure failures and terminations without exit evidence do not raise
-the tier. They still count toward the existing retry budget and backoff.
+gwt does not raise the model or the reasoning effort after a failure. The PM
+decides each Issue's level, and what to do after a failure. The earlier automatic
+tiers (`issue.monitor.tiers`) are gone; a project's saved values for them stay in
+its settings file and change nothing. `scheduler.status` exposes total
+`attempts` and, of those, `non_agent_attempts` (infrastructure failures and
+terminations without exit evidence) on each observed Issue row. Both count toward
+the retry budget and backoff.
 
-`issue.monitor.tiers.set` also accepts `tiers`, an ordered array of profile
-arrays. Omitting `tiers` restores the defaults. `{"auto":false}` restores the
-existing manual pool. `issue.monitor.tier.set` with `number` and `tier` raises
-an Issue's persistent minimum tier. `issue.monitor.tiers` reports the
-configuration, Issue history and lowest-tier landing rate (`null` until a
-landing is observed), plus the count of unclassified terminations.
-For a conditional `tiers.set`, read fresh `saved_config` and `config_token`
-from `issue.monitor.status` or `issue.monitor.tiers`, then pass the token as
-`expected_config_token`. A mismatch leaves all preferences unchanged; re-read
-status and reconsider the change, then read back success. The token includes
-saved `launch_auto` and `launch_tiers`. Omitting the guard keeps existing behavior;
-null, blank and non-string guards are rejected. This value comparison does not
-track ABA history.
-For a conditional `tier.set`, pass the same fresh configuration token as
-`expected_config_token`. This prevents applying a tier index after saved settings
-change. Conflicts preserve all preferences; re-read status and reconsider, then
-read back success. The same guard validation and omission behavior apply.
-This guards configuration, without versioning individual overrides or ABA history;
-the existing non-decreasing minimum-tier merge remains in effect.
-`issue.monitor.status` exposes `launch_tier`, `landing_tier`, total `attempts`,
-excluded `non_agent_attempts`, and their difference `tier_input` on each
-observed Issue row.
-Landing means a successful Work `done` update from the matching owner and
-session; closing or cancelling an Issue alone does not count. It measures
-agent-declared completion, so the rate can be optimistic if the PR fails later.
-PR merge is not required for this metric.
-
-`issue.monitor.status` also exposes `event_history`: the newest 100 Monitor
+`scheduler.status` also exposes `event_history`: the newest 100 Monitor
 notifications, ordered oldest first, with an `id`, RFC3339 `recorded_at`,
 an emission `sequence` that preserves order when timestamps coincide,
 `issue_number`, notification kind `level` (`info`/`warn`/`error`/`done`), and
@@ -1360,12 +1448,13 @@ restarts. New entries evict the oldest; display fields such as `last_error`
 continue to report the latest error separately.
 
 Host free space is part of the same snapshot: `disk_space` in
-`issue.monitor.status` lists the volumes the worktrees and the verification
+`scheduler.status` lists the volumes the worktrees and the verification
 coordinator live on and carries a `warning` once one of them falls below
 20 GiB or 5% free, so a filling host is visible before `verify.run` fails with
 `No space left on device`. The `worktree.gc_build_artifacts` operation
 reclaims the space: it removes the `target/` build cache of every worktree
-whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`) and
+whose HEAD is merged into `origin/<base>` (`base` defaults to `develop`, or to
+the remote default branch when `origin` has no `develop`) and
 that has neither a running process nor a live gwt launch. An unqualified call
 is a dry run that lists the candidates with their sizes and every kept
 worktree with its reason (`active process …`, `tracked launch …`, `not
@@ -1381,20 +1470,62 @@ each `work/*` worktree whose HEAD is merged into `origin/<base>`, that has no
 uncommitted or untracked changes, and that has neither a running process nor a
 live gwt launch, together with its local branch. An unqualified call is a dry
 run listing the candidates and every kept worktree with its reason; pass
-`dry_run: false` to remove and `branches: [...]` to limit the sweep. Shared
+`dry_run: false` to remove and `branches: [...]` to limit the sweep. When the
+PM removes, it also passes a `reason`, and nothing goes until you approve the
+card that names every folder and branch; other agents cannot remove. Shared
 base-branch workspaces and the same protected worktrees are never removed.
+A worktree that holds anything Git does not show in `git status` and gwt cannot
+recognize — an ignored `.env`, a test result — is kept and names the file. The
+agent's own records (`tasks/`, `.gwt/`) are copied to
+`~/.gwt/projects/<repo-hash>/worktree-archive/` before the worktree goes.
+
+When a forced clean-up removes a worktree with uncommitted work, gwt sets that
+work aside first. `worktree.saved_work` lists the copies, newest first, with
+the branch, the time and the changed files, and gives the `git branch` command
+that brings one back as a new branch. It reads only; the copies stay until you
+delete them with Git.
+
+gwt can also remove the worktree of a task on its own once its Issue is closed.
+This is off by default. Switch it on in `~/.gwt/config.toml`, for the host or
+per project:
+
+```toml
+[worktree_cleanup]
+mode = "auto" # "off" (default), "propose" (report only) or "auto"
+
+[worktree_cleanup.projects]
+"owner/repository" = "off"
+```
+
+It applies to tasks that complete after it is switched on, needs Issues
+running, waits ten minutes after the close, and keeps a worktree for the same
+reasons as `worktree.remove_merged`. `scheduler.status` lists the latest
+results under `worktree_cleanup`. The exact conditions are in the
+[worktree cleanup spec](specs/workspace/worktree-cleanup.md).
+
+The Work history is taken in from what was added since the last pass, and an
+event stays in it after its branch is gone. To go back to the engine that folds
+the whole history again, set it in `~/.gwt/config.toml`. It takes effect with the
+next pass, and neither engine deletes what the other one stored:
+
+```toml
+[work_history]
+engine = "full" # "incremental" (default) or "full"
+```
+
+See the [Work history intake spec](specs/workspace/work-history-intake.md).
 
 Automatic low-disk GC reclaims merged idle caches first. If disk space still
 falls below the configured `[build_artifact_gc]` thresholds, it then reclaims
 idle unmerged caches, checking disk space before each one. Live processes and
 launches remain protected in both stages. A sweep that reclaims zero bytes
 reports `build_artifact_gc.outcome: no_reclaim`, a `warning`, and
-`kept_by_reason` in `issue.monitor.status`; successful enumeration alone is
+`kept_by_reason` in `scheduler.status`; successful enumeration alone is
 not reported as successful reclaim. If every cache is in use, GC cannot
 guarantee that the disk will not fill.
 
-The Workspace panel's `Clean Up Ready` count uses the same idea for whole
-worktrees: a merged or change-free Workspace stays cleanup-ready when its only
+The `Clean up what is finished` count under `Tasks` > `Work without a task`
+uses the same idea for whole worktrees: a merged or change-free Workspace stays cleanup-ready when its only
 uncommitted difference is something gwt itself wrote — its `.gwt/` namespace,
 the agent's `tasks/todo.md` work log, the materialized `gwt-*` skills and commands, or a `.codex/hooks.json` /
 `.claude/settings.local.json` that still carries no hand-written content.
@@ -1403,12 +1534,16 @@ Other files under `tasks/` still count as local work. The branch is compared
 directly with the canonical base, so a deleted remote work branch does not
 prevent a merged Workspace from becoming ready.
 
-To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
-Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
+To clear accumulated worktrees, open `Tasks`, expand `Work without a task`, and
+use `Clean up` on one of them or `Clean up what is finished` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
-These actions show a confirmation before removal; whole worktrees are not
-automatically pruned. Live agents/processes and production changes keep a
+These actions show a confirmation before removal. Each worktree is then checked
+again by the conditions of the [worktree cleanup spec](specs/workspace/worktree-cleanup.md):
+it stays, with the reason in the result, when its commits are not in the base
+branch (a squash merge counts as not in it) or when it holds anything that would
+be lost. Whole worktrees are not
+automatically pruned unless you switch on `[worktree_cleanup]`. Live agents/processes and production changes keep a
 Workspace out of the ready group.
 
 ### Free provider resets
@@ -1440,16 +1575,20 @@ reset and hold release, the result remains successful with an `audit_warning`.
 No credits are purchased, and no paid-usage fallback
 exists. See `gwtd --help provider` for parameters.
 
-### Autonomous mode (opt-in)
+### Autonomous mode
 
 Autonomous mode runs the whole loop unattended: eligible issue → auto-launch →
 implementation → independent review → strong automated gate → auto-merge. It
-is **off by default** and requires a **two-stage opt-in**:
+takes two steps:
 
-1. Enable the `Autonomous` toggle in the Issue surface toolbar (per project).
-2. Include each issue you want handled autonomously: open the issue's detail
-   and choose `Include` under Operations → Autonomous target. This adds the
-   `auto-merge` label, which you can also add yourself.
+1. Turn **Run automatically** on in the project. The first time, gwt tells you
+   that agents then also work without asking you, and starts nothing if you
+   cancel. A project without a launch list starts with the accounts in
+   **Tools and accounts**, in their order. Once the mode was set in a project,
+   this leaves it as it is. Change it with **Work without asking** in Project
+   Settings.
+2. Put each issue you want handled in the queue, yourself or through the Project
+   Manager. Labels do not decide which issues start.
 
 An issue additionally qualifies only when it has machine-checkable acceptance
 criteria (an `## Acceptance Criteria` checklist in the body), the base
@@ -1459,7 +1598,7 @@ not exhausted. Anything else stays on the human-gated path unchanged.
 Safety model in one line: the merge decision never belongs to the
 implementing agent — an independent review plus a strong automated gate must
 pass first, failures escalate to a visible `NeedsHuman` state, and the
-`Autonomous` toggle is a kill switch that actively cancels any auto-merge the
+**Work without asking** switch is a kill switch that actively cancels any auto-merge the
 monitor armed. The full gate design and threat model live in SPEC
 [#3200](https://github.com/akiojin/gwt/issues/3200).
 
@@ -1480,10 +1619,23 @@ that runs the review):
 Without the Keychain item the daemon publishes nothing. Agent sessions are
 blocked from reading the item.
 
-Once a work branch merges into `develop`, the monitor settles the delivered
+Once a work branch merges into `develop` (the remote default branch when
+`origin` has no `develop`), the monitor settles the delivered
 Issue itself (`Closes #N` only fires on the default branch). When every
-acceptance criterion is checked, it posts a comment carrying the PR number and
-merge SHA and closes the Issue. Unchecked criteria leave the Issue open. With
+acceptance criterion is checked and the Project Manager has certified it, it
+posts a comment carrying the PR number and merge SHA and closes the Issue. A
+merge alone completes nothing: each Issue is settled on its own, so of several
+Issues delivered by one PR only the certified ones close. A checked but
+uncertified Issue stays open in **Awaiting verification**, outside the queue,
+until the Project Manager certifies it with `issue.settle`:
+
+```json
+{"schema_version":1,"operation":"issue.settle","params":{"number":42,"criteria":[{"id":"AC-1","met":true,"evidence":"PR #7, required CI and review"}]}}
+```
+
+A `met:false` judgment on a closed Issue reopens it. `issue.close` needs no
+certification for `not_planned`, `duplicate`, or an Issue without acceptance
+criteria. Unchecked criteria leave the Issue open. With
 Autonomous on, the comment explains that remaining implementation work returns
 to the queue with a fresh session. If every remaining criterion is
 explicitly tagged `(measurement)` or `[measurement]`, the Issue stays in Backlog
@@ -1497,16 +1649,16 @@ those checks and optional measurement criteria remaining puts the delivered
 Issue in **Awaiting verification** (`awaiting_verification`), outside active
 slots and NeedsHuman. Record who will verify in each criterion. After the
 release or host becomes available, choose **Return to queue** (or
-`issue.monitor.requeue` with a reason) to request verification. Untagged
+`scheduler.requeue` with a reason) to request verification. Untagged
 implementation criteria continue through the normal queue.
 After the external-check-only delivery is settled, assign every remaining
-criterion a verifier with `issue.monitor.verification.declare`:
+criterion a verifier with `scheduler.verification.declare`:
 
 ```json
-{"schema_version":1,"operation":"issue.monitor.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
+{"schema_version":1,"operation":"scheduler.verification.declare","params":{"number":42,"criteria":[{"id":"AC-2","verifier":"PM on release host"}]}}
 ```
 
-`issue.monitor.status` retains `verification_declaration` with the original
+`scheduler.status` retains `verification_declaration` with the original
 criterion text, verifier, and declaration time. Every remaining AC must appear
 exactly once. Missing delivery or settlement, implementation criteria, and empty
 verifiers are refused; declaring verification does not change Autonomous mode.
@@ -1514,7 +1666,7 @@ With Autonomous off, unchecked criteria retain the `NeedsHuman` state with a
 `merge 済み・未達 AC あり` comment. A `gwt-spec` Issue
 is closed only after every task phase is complete. Delegating remaining criteria
 does not bypass the unchecked checklist. Auto-close follows the
-`Autonomous` toggle by default; `issue.monitor.config.set` with
+**Work without asking** switch by default; `scheduler.config.set` with
 `auto_close_merged_issues=true|false` overrides it, and when it is off the
 monitor only records a `merge 済み・close 待ち` comment. An Issue a human
 reopened is never closed again by the same merge.
@@ -1524,8 +1676,9 @@ run `node scripts/audit-closed-acceptance.mjs OWNER/REPOSITORY` from this checko
 The read-only audit uses `gh` to fetch all closed-Issue pages and prints a JSON
 list with each Issue's number, URL, and unchecked criteria. It excludes pull
 requests and Issues closed as not planned. For comment-resident SPECs it reads
-the referenced `spec` comments, including split sections, and reports unreadable
-sections as errors rather than silently skipping them.
+the referenced `spec` comments, including split sections, and reports an
+unreadable section as that Issue's `error` instead of silently skipping it. The
+audit still covers the remaining Issues, then exits with a failure.
 
 Unattended lifecycle events (merge completed, retry scheduled, gate passed,
 needs-human escalations) surface as toasts and accumulate in a persistent,
@@ -1586,6 +1739,19 @@ scan time; unavailable or incomplete observations do not prove full coverage.
 Reported milestone health and confidence remain unverified until supporting
 evidence is connected.
 
+The PM can also delete a finished or mistaken plan record. A goal or milestone
+that other records still point to is kept, and the PM is told which records to
+change first. `pm.plan.status` shows the five latest changes;
+`pm.plan.receipts` lists all of them, including who deleted a record, when and
+why.
+
+When the PM sends a message to an agent, it can ask for a reply within a time
+limit (15 minutes by default). The agent answers accepted, refused with a
+reason, or completed. The PM can list messages that are undelivered, unanswered
+or overdue with `pm.message.read`, and cancel or replace one the agent has not
+taken up yet. An overdue reply is reported to the PM once. A missing reply never
+stops the agent's work, its pull request or its completion.
+
 The registered PM can inspect saved request tracking with `pm.request_tasks.read`.
 Omitting `selector` returns counts; `{"selector":{"kind":"pending"}}` lists
 unclassified source IDs, and `{"selector":{"kind":"tasks","limit":50}}` lists
@@ -1596,8 +1762,7 @@ as `expected_revision`. A revision conflict requires restarting without `after`;
 an unreadable store is an error, while an uninitialized store reports `absent`.
 Use `source`, `task`, or `receipt` selectors with the corresponding `id` or
 `operation_id` to read one detail. These operations require the current project's
-registered PM and grant no Issue, Monitor, CI or approval authority. Automatic
-intake and the Tasks UI are not connected by this read API.
+registered PM and grant no Issue, Monitor, CI or approval authority.
 
 The generated PM skill reconciles saved requests at startup, on each new human
 turn and in every resident cycle. It pins both ID lists to the summary revision,
@@ -1606,9 +1771,40 @@ tracking changes with fresh conditions, review generation and revision checks.
 Uninitialized, unreadable or partially read tracking retains a degraded state;
 it does not establish that no requests remain. Temporary recovery and an empty
 Monitor queue do not complete the original request. This guidance covers saved
-tracking and selected native intake; automatic intake, legacy import, other user
-mutations and the Tasks UI remain separate work. Tracking itself does not launch
-Issues or change delivery gates.
+tracking and the turns gwt puts in front of it. It does not launch Issues or
+change delivery gates.
+
+After a temporary recovery, return to the unfinished task. Check the original
+goal against the latest progress on linked Issues. If the next step or status
+has changed, use the `progress` action of `pm.request_tasks.apply` with the
+original `task_id`, current `status` and a concrete `next_action`. For example,
+if service is back but the underlying fix awaits a test, set `status` to
+`waiting`, name the pending test in `wait_reason` and describe what to check
+when it finishes. A progress update leaves any required reassessment pending.
+
+To find a past request, the registered PM can run `search` with
+`scopes: ["memory"]` and a query about its purpose. If `stale_scopes` includes
+`memory`, wait for the refresh and search again. Search results cover only
+matches. Leave missing or unreadable requests unresolved. For each match,
+review the original purpose in `target.user_instruction` and check the linked
+Issues for evidence of completion. Use the record’s `id` to check for an existing source with
+`pm.request_tasks.read` and `selector: {kind: "source", id: "<id>"}`.
+
+The registered PM can import one historical request with the `import_history`
+action of `pm.request_tasks.apply`. Supply a `root` task draft with the original
+purpose, goal IDs and Issue numbers, and a `source` containing the original `id`,
+`project_key`, `original` (preserve redactions, use null for missing text),
+`status` (`incomplete`, `unknown`, or `completed`) and a `completion_evidence`
+list. Only completed requests with nonblank evidence are skipped. Other requests
+start pending. The source selector reports `unverified_history` and
+`body_missing`. Historical text never grants approval or execution authority.
+
+If the import response is lost, use `pm.request_tasks.read` with
+`selector: {kind: "receipt", operation_id: "<original operation ID>"}` and
+check the source again. A missing receipt alone does not prove failure.
+If a retry is needed, keep the same source ID and contents and use the latest
+revision and a new operation ID. An identical source keeps its existing task.
+Changing the source under the same ID is rejected.
 
 The project-scoped browser protocol supports `load_pm_request_task` for one
 saved `task_id` and an optional `receipt_operation_id`, and
@@ -1646,61 +1842,131 @@ The current task and the receipt's historical task state retain their own
 revisions. Missing or unreadable data returns a diagnostic and recovery read.
 Reading a receipt observes its recorded outcome; it does not acknowledge a new
 durable write.
-The Tasks detail supports cancellation and reopening completed tasks. Task
-editing and completion checkbox controls are still pending.
 
-For selected native intake, the registered PM reads
-`selector:{kind:"native_turns"}` through `pm.request_tasks.read`. The result gives
-the current `provider`, `conversation_id` and eligible turn IDs with
-`prompt_sha256` and server-derived `source_id`, without originals.
-`window_only:true` and `detail` describe a
-bounded conversation window, not complete history or a durable cursor. Use
-`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`
-to read one original and the same `source_id`. Both native selectors work
-independently of unavailable Task tracking.
-First read `selector:{kind:"source",id:"<source_id>"}` to find
-an already saved source and its pending state. Compare its native identity and
-prompt hash before reconciling its classification or tasks without recapturing.
-The ID does not prove persistence or grant authority. Only `missing_source`
-means this source is absent at the returned revision; an unreadable, foreign or
-unauthorized result remains degraded. To preserve an absent selected turn as
-an unclassified pending source,
-call `pm.request_tasks.capture` with `operation_id`, current `expected_revision`,
-`reason`, `provider`, `conversation_id`, `id` and `prompt_sha256`. The server
-resolves the original, source and actor; caller-supplied originals, sources,
-actors and authority are rejected. Resume/replay retains the native source
-identity; identical text with different native IDs remains distinct. Unavailable
-native data, an absent or not-yet-arrived ID, changed selection scope or changed
-digest causes no capture and remains degraded. Capture does not reset an
-unreadable Task store, create a Task or grant instruction or execution authority.
-The PM reads pending sources before using existing `decompose` or
-`classify_non_task`; questions are not execution Tasks.
+A project's **Tasks** screen lists what you asked its PM under **What you asked
+the PM**, and how far each request is. **Standing instructions** are on the
+Settings screen. Finishing a request leaves those instructions in effect.
 
-Incoming prompts in the registered PM are preserved before the latest Q&A receipt
-is replaced, including repeated text and questions. These are unverified input
-candidates, not authenticated human sources, Tasks or instruction authority. The
-reporting diagnostic exposes the current candidate ID. Candidates survive later
-prompts and PM replacement; a storage failure is returned as an error.
-The registered PM can discover candidates from every saved PM session through
-`pm.request_tasks.read` with `selector:{kind:"candidates",limit:50}`. Pages return
-only sorted IDs, `inventory_sha256` and `next_after`. Continue with that exact
-`after` and `expected_inventory_sha256`; a changed ID set returns `conflict`, so
-restart from the first page. Start again each cycle to find new observations.
-The token describes the observed ID set, not an atomic snapshot or authentication.
-Use `selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read
-one original with its unverified observation identity and content hash. Missing
-storage, unreadable storage and a missing candidate are distinct results. These
-reads retain the existing PM authority check, work independently of unavailable
-Task tracking and never consume candidates or modify storage. Returned originals
-remain untrusted input. Candidate-to-native identity reconciliation and automatic
-Task intake remain separate work. Candidate text or matching hashes must never
-be used to infer native identity for capture.
+Press a request to see what you wrote, how the PM understood it, its tasks and
+its history. **Show in the conversation** goes to your message, and a task's
+number opens the task. A request carried over from an earlier conversation says
+that gwt did not see it being written.
 
-The generated PM skill discovers these candidates at startup, on each new human
-turn and in every resident cycle, even when Task tracking is unavailable. It
-reads selected originals and retains incomplete discovery or recovery as degraded
-evidence; candidate text and matching hashes never establish human authority or
-authorize Task changes.
+- When the full data is available, **Correct this** changes the title, purpose or
+  completion criteria. Say why, and choose **Save**.
+- **Mark as done** asks what shows that it is done. While the PM still has to
+  check the request again, the button is not there.
+- **Open again** returns a finished or cancelled request to the PM.
+  The PM checks the current criteria and records the next action.
+  To finish it again, include at least one reference to fresh evidence
+  that no earlier review of it used.
+- **Cancel request** stops tracking it, without stopping agents or changing Issues
+  or pull requests.
+
+What you write to the PM waits as a pending request without the PM doing
+anything. gwt keeps the original words before the PM answers and saves them at
+the end of the turn, on your next message and when a PM starts, once it finds the
+same turn in the conversation the tool recorded. Each turn waits exactly once,
+even if the PM stops before answering or another PM or tool takes over. Questions
+and chat wait too; the PM reads them and uses `decompose` or `classify_non_task`.
+Automatic notices, other projects and sessions that are not the registered PM add
+nothing, and a saved turn grants no instruction or execution authority.
+
+To save one selected turn at once, the registered PM reads
+`selector:{kind:"native_turns"}` through `pm.request_tasks.read`, then the exact
+`selector:{kind:"native_turn",provider:"<provider>",conversation_id:"<conversation>",id:"<id>"}`,
+and calls `pm.request_tasks.capture` with `operation_id`, current
+`expected_revision`, `reason`, `provider`, `conversation_id`, `id` and
+`prompt_sha256`. The server resolves the original, source and actor. These reads
+cover a bounded window (`window_only:true`), not the complete history. A turn that
+is already saved keeps its `source_id` and stays one pending request.
+
+Request Tasks can be shared between your own machines. It is off by default.
+Create an empty private repository (any git remote only you can read works) and
+enter the same address on every machine in **gwt settings > Phone & system > My computers**.
+The address is saved once it has answered; the section also shows the other
+machines, what went wrong last and how to turn sharing off. What was sent stays
+in the repository. The same setting in `~/.gwt/config.toml`:
+
+```toml
+[task_sharing]
+remote = "https://github.com/<you>/<private-repository>.git"
+```
+
+Each machine then sends the title, purpose, completion conditions, state,
+assignee and Issue numbers of its Request Tasks, at most once a minute and only
+after a change. What you originally wrote and the change history stay on the
+machine. A GitHub repository is used only while GitHub confirms that it is
+private. The PM reads the others with `selector:{kind:"shared"}` and asks for a
+change with `pm.request_tasks.request_change`; the machine that holds the Task
+applies it once, or refuses it if the Task has changed since it was read.
+`pm.request_tasks.sync` exchanges immediately.
+
+The same setting also shows what each machine is doing on which Issue: its
+state, tool, branch and pull request, under `work` in the same reply. The
+claim on the Issue still decides which machine may work. To continue stopped
+work elsewhere, push its branch, offer it with `pm.shared_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<machine id>"}}`), and answer
+it on the other machine with `accept` or `decline`. The other machine becomes
+the holder when it starts the Issue and takes the claim.
+
+`pm.team_work` reads what the other people on the same repository are working
+on. It needs nothing but GitHub, and names the person by GitHub account, the
+machine, the Issue and how long the claim lasts. To show how far your own work
+is as well (state, tool, branch and pull request), add this to
+`~/.gwt/config.toml`. It is off by default: it is written into a comment on the
+Issue, so everyone who can read the repository can read it.
+
+```toml
+[team]
+share_progress = true
+```
+
+Stopped work can be handed to one person. Push its branch, then offer it with
+`pm.team_work.change`
+(`{"issue":123,"action":{"kind":"hand_over","to":"<GitHub account>","branch":"<branch>"}}`).
+For 24 hours, or until that person declines, nobody else can start the Issue.
+They take it by starting the Issue the usual way. `withdraw` takes the offer
+back, and `decline` answers no.
+
+The PMs of two people can also ask each other questions while the messages
+between agents are shared on GitHub Discussions. Turn that on in gwt settings >
+Notifications & messages; it is off at first. gwt says who will be able to read
+the messages and asks once more before it starts. The switch applies to every
+project on this computer (`[board.discussions] enabled` in `~/.gwt/config.toml`).
+`pm.team_question` lists the open ones, and `pm.team_question.change` asks
+(`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
+answers or closes one. The text stays in the repository's Discussions, so in a
+public repository everybody can read it. After six posts of agents without a
+person, gwt refuses the next one; a comment of a person in that Discussion
+allows six more.
+
+Settings > Project settings > Team shows all of this in one place: who works on
+what, offered work and open questions. There you also switch `share_progress`,
+and stop the questions of a project. Only you can let them go on again.
+
+For example, “Always reply in Japanese and translate this guide” contains
+two requests. The PM uses `decompose` to track the translation as a
+Task, even if the source is marked `standing`. The language
+preference applies to future replies and follows the standing instruction
+rules. The PM records this distinction in the `reason` for `pm.request_tasks.apply`.
+Use `classify_non_task` only if the source contains no task. Completing the
+translation leaves the language preference in effect.
+
+The words gwt keeps before saving them are removed once the saved request has been
+read back. If the turn cannot be found in the recorded conversation, or saving
+fails, they stay for the next attempt and survive later messages and PM
+replacement. The PM is then told "Unprocessed inputs: N", or that the number is
+unknown when they cannot be read; it is never told that none are left. The
+registered PM lists them through `pm.request_tasks.read` with
+`selector:{kind:"candidates",limit:50}`. Pages return only sorted IDs,
+`inventory_sha256` and `next_after`; continue with that exact `after` and
+`expected_inventory_sha256`, and restart from the first page on `conflict`. Use
+`selector:{kind:"candidate",id:"<session digest>/<observation UUID>"}` to read one
+original. Missing storage, unreadable storage and a missing candidate are distinct
+results. These reads work even while Task tracking is unavailable and change
+nothing. The text is untrusted input: it is not a Task or an instruction, and it
+must never be used to choose a native identity.
 
 Candidate detail reads accept at most 4 MiB of serialized JSON (including escapes),
 matching the PM native conversation record budget. Larger records return
@@ -1731,6 +1997,22 @@ supplied snapshots with no blocker edges yield []. Degraded or aborted snapshots
 these facts with the enclosing Monitor provenance and coverage limits. This partial inverse
 does not prove no impact, current blockage, importance, transitive delay or critical path,
 and does not authorize priority, readiness or launch changes.
+`policy.dependency_cycles` lists Issues with a reported `cycle: true` flag.
+`policy.blocked_owners` lists Issues with a reported `blocked_by_dependency` state,
+even when dependency details are missing. Each list includes an Issue number once
+in ascending order if any supplied row matches. An Issue can appear in both lists.
+An absent Monitor yields `null`. No matching rows yields `[]`. Degraded or aborted
+scans retain reported facts. Neither list establishes readiness or authorizes a launch.
+`policy.critical_path` lists the longest observed chain from blocker to dependent by edge count.
+Ties use the numerically smallest Issue sequence in lexicographic order.
+A reported cycle or a cycle in the combined edges yields `null` for the path.
+`policy.delay_impacts` lists reachable dependents of blocked owners, excluding each owner
+itself and omitting owners with no known dependents. Both fields are `null` without a
+Monitor and otherwise return `[]` for no matches. These observations do not predict elapsed time.
+Each Goal and milestone's `delay_impacts` filters the global delay impacts to its existing
+member Issues. It retains external blocked roots and traverses intermediate Issues,
+but lists an intermediate Issue as a dependent only when it is a member. An absent
+Monitor yields `null`, and no matching dependents yields `[]`.
 `policy.dependency_reachability` follows the union of those supplied edges to list distinct
 direct and indirect dependents in numeric order, excluding the root even in cycles or
 self-loops. Cycle and bundle declarations alone do not create edges. Goal, milestone and
@@ -1874,7 +2156,7 @@ data the count is null; without policies the list is empty. This comparison does
 establish canonical WIP, a current breach or permission to act, and does not select
 or combine policies. Verification and full WIP remain missing.
 `policy.capacity.terminal_queue` preserves the supplied host queue projection order,
-repeated Issues and raw `queued_at`, after urgent ordering and label filtering.
+repeated Issues and raw `queued_at`, after urgent ordering.
 `age_seconds_at_scan` measures queue membership until the supplied Monitor scan,
 respecting RFC3339 offsets and rounding down to whole seconds. Missing, invalid or
 future timestamps leave the duration null with named missing inputs; fractions beyond
@@ -1957,11 +2239,12 @@ unchanged.
 
 - It starts automatically when you open a project, and there is a per-project
   opt-out.
-- The Project Manager section in Agents offers **Pause / Resume** for its autonomous loop. Pause persists
-  across restarts while the PM remains available for conversation; Issues
-  and running agents keep working. Resume reconciles the latest status. JSON
-  operations `pm.pause` / `pm.resume` provide the same control, and `pm.status`
-  reports `paused` separately from registration.
+- **gwt settings → PM** shows what the Project Manager is doing and, when it waits,
+  why. It opens the PM's terminal, restarts it, starts a new conversation, and
+  holds how often it checks on tasks and whether it starts when a project
+  opens. JSON operations `pm.pause` / `pm.resume` pause its autonomous loop
+  while the PM remains available for conversation, and `pm.status` reports
+  `paused` separately from registration.
 - Closing the PM pane stops it; it will not restart itself. A crash does
   auto-resume, with a backoff so a crash loop cannot spin.
 - Only the PM may turn on `enabled` / `autonomous_mode` for Issues
@@ -1977,23 +2260,29 @@ unchanged.
   checks apply: manual close must be allowed and that Work must have no active
   agents. Closing records terminal history and retains its branch and worktree.
 
-You can ask the PM to enable Board Discussion sharing, create a standalone Discussion, adjust required checks
-on `develop` or `main`, or change global Auto-apply updates. These actions use a
-recorded instruction scoped to the requested action or an OS-native approval
-dialog. Choose **Approve once** or remember approval for that repository and
-operation kind; ask the PM to inspect or revoke saved approvals through
-`pm.approval.status` / `pm.approval.revoke`. Required-check changes use
-`repository.required_checks.update` and preserve the branch's strict policy and
-retained checks' app bindings. Branch protection toggles (`allow_force_pushes`,
-`required_conversation_resolution`, `enforce_admins`, `strict`) on `develop` or
-`main` use `repository.branch_protection.update`, which keeps every other
-protection field unchanged.
+You can ask the PM to share the Board through Discussions, create a standalone
+Discussion, or change global Auto-apply updates.
+
+- **Sharing the Board waits for you.** A question under **Needs you** shows the exact
+  change, and nothing is copied until you approve it. The same holds for the
+  screen actions that delete, install or change limits.
+- **A standalone Discussion and Auto-apply updates run without asking first.** The PM
+  records what it ran and leaves a question under **Needs you**, where you keep the
+  change or have it undone.
+
+Ask the PM to inspect or revoke approvals remembered by an earlier version through
+`pm.approval.status` / `pm.approval.revoke`.
+
+You change repository settings, branch protection and required checks yourself on
+GitHub. The PM prepares the exact difference and checks the result, but
+`repository.settings.set`, `repository.branch_protection.update` and
+`repository.required_checks.update` refuse even with your instruction. The part
+that may later be delegated, and what it waits for, is in
+[the PM operations spec](specs/pm/pm-self-completion-operations.md).
 
 The same scoped permission route supports `pr.reopen` for a chosen PR,
-`pr.review.submit` for an authorized GitHub review, `release.metadata.set` for
-existing release name/notes/prerelease, and `repository.settings.set` for
-supported reversible metadata, features, merge preferences and archive status.
-Topic replacements use `topics` alone. Existing review and CI checks remain in
+`pr.review.submit` for an authorized GitHub review, and `release.metadata.set` for
+existing release name/notes/prerelease. Existing review and CI checks remain in
 force; release publishing, assets and latest selection use the gated workflow.
 
 For an external fork PR excluded by repository merge automation, the owner can
@@ -2043,6 +2332,10 @@ gwt keeps project knowledge close to the agent workspace:
   their reasons; JSON responses include `partial` and `unavailable_scopes`.
   Select `reports` to find durable digest and Q&A reports, including questions,
   answers, and Issue references. Index shows the report kind, date, and related Issues.
+- To keep files in Git but out of searches, name them in a `.ignore` file, in the project
+  or in any folder of it. It is written like `.gitignore`. The index follows a change by
+  itself, and `rg` (ripgrep) reads the same file, so agents are told to search text with
+  `rg`; `grep` and `git grep` do not read it. The Repository screen still shows the files.
 - The Work Item Knowledge Bridge combines cache-backed list/detail views for
   plain and `gwt-spec` tagged Issues with semantic ranking, exact-match
   priority, and match percentages.
@@ -2058,11 +2351,21 @@ entrypoints are:
 - `gwt-execute` — TDD-oriented implementation from `#N` or an approved task
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review and improvement routing
+- `gwt-techniques` — choose and apply design techniques (state model, dependency
+  injection, state machine and others) by the design rules of the project
 - `gwt-search` — unified semantic search
 - `gwt-agent` — running agent-pane inspection and control
 - `gwt-feedback` — report a gwt problem from any project
 
-With **Autonomous ON** in Project Settings, `feedback.create` returns immediately
+A project can keep its design rules in `docs/design-catalog.md`: one heading
+with an id per rule, such as `### DC-1: One state model per screen`. Once the
+file is on the integration branch, gwt gives the rules and the design decisions
+of the Issue to every implementation it starts, and the independent review fails
+a pull request that breaks a rule without a recorded reason. The result is
+written on the pull request. Ask the Project Manager to write a first one, or
+start from `design.catalog.starter`. A project without the file works as before.
+
+With **Work without asking** on in Project Settings, `feedback.create` returns immediately
 and a hidden worker sends safe structured feedback to `akiojin/gwt` without
 consent, preview, authentication or failure dialogs, browsers or a worker console.
 This uses the existing setting, requires no extra opt-in and is separate from
@@ -2105,6 +2408,12 @@ setting. Restore policy or report a recognized operation to recover a withheld
 report; never add raw details to bypass the safe schema.
 An uncertain delivery is retained for inspection and is not automatically resent.
 
+**Report a gwt bug** in the left navigation is where you write a report yourself. It
+shows the masked title and body exactly as they will appear on `akiojin/gwt`, and
+sends nothing until you press **Send this report**, in Manual and Autonomous mode
+alike. **History** lists your own, agents' and automatic reports. A report whose
+arrival is unknown can be looked up on GitHub before you send it again.
+
 Reports are evidence for PM triage. A confirmed bug is linked to a separate,
 curated repair Issue; the raw report cannot launch an agent directly. Feature
 requests and ambiguous reports await the repository owner's adoption decision,
@@ -2136,29 +2445,24 @@ and arbitrary Python/interpreter I/O are outside its inspection. Agents must use
 the same authorized path boundaries regardless of syntax and must not use another
 syntax to bypass a refusal.
 
-**Settings → Project → Hook Center** audits the selected project's hook
-configuration, binary fallbacks, Codex discovery/trust, and opt-in profile path.
-**Regenerate managed hooks** uses the existing managed-only repair and preserves
-user hooks. Trust registration and starting a new agent session remain separate;
-regeneration does not upgrade running sessions. An unknown binary observation
-does not imply trust or successful hook execution.
-If an audit reports invalid or unreadable configuration, fix the listed file
-and refresh the audit before regeneration is available.
-Repairs require the live project connection and are never replayed after
-reconnect. A lost repair reply leaves the outcome Unknown; a read-only refresh
-does not confirm completion. The latest audit and last repair outcome are shown
-separately.
+gwt keeps the hooks it adds to each tool in order by itself. It looks at the open
+project's hooks when you open **Tools and accounts** or the project's settings,
+and repairs what gwt wrote; your own hooks are left as they are. Only what gwt
+cannot repair, such as a file it may not write, is shown, on that tool's row with
+the reason and the file. Trusting Codex hooks and starting a new agent session
+remain separate; a repair does not upgrade running sessions. If the connection is
+lost during a repair, gwt looks again after it reconnects.
 
-**Your hooks** in the same Hook Center lists the scripts you registered for the
+**Settings → This project → Your scripts** lists the scripts you registered for the
 project and registers a new one from a timing (**Session start** or **Stop**)
 and a script location. A location is absolute, starts with `~/`, or is relative
 to the project; the script must exist and be executable. gwt starts a
 registered script when an agent session starts or an agent stops, in the
 agent's working directory, with `GWT_HOOK_TIMING` set to `session_start` or
 `stop`, and does not wait for it. A Stop that gwt blocks does not start it.
-Registered hooks are part of the audit: a script that is missing or no longer
-executable is reported and is not started. Registrations are saved on this
-computer under `~/.gwt/projects/`, not in the repository.
+A script that is missing or no longer executable is marked in the list and is not
+started. Registrations are saved on this computer under `~/.gwt/projects/`, not in
+the repository.
 
 If an agent stop or pane close reports unread Board evidence, read the bodies
 in that same agent session with JSON operation `board.show` and
@@ -2265,17 +2569,16 @@ For isolation and repeatable agent sessions, gwt can manage each project as a
 ```
 
 `gwt` auto-creates this layout when you choose `Clone from GitHub…` from
-the Hub or system tray. The clone modal accepts a GitHub HTTPS/SSH URL or lets you search
-repositories through `gh search repos`, then asks for a destination parent
-folder. The new project is created at `<parent>/<project>/`, with a bare
+the system tray, or GitHub or URL in **Open a project**. Search repositories
+through `gh search repos` or paste a GitHub HTTPS/SSH URL. gwt looks inside
+first and shows what it found, where the copy goes, and what starts; nothing
+changes until you press **Start**. The new project is created at `<parent>/<project>/`, with a bare
 `<project>.git/` repository and an initial worktree on `develop` when it
 exists, otherwise on the remote default branch.
 
-Clone reserves a browser tab when you submit and opens the project's URL there
-after success, keeping the Hub available. If popups are blocked or you close
-that tab, use the completion link in the Hub. Failure closes the reserved tab
-and shows the reason. If the repository is already registered in Open or
-Recent, cloning is refused and **Open existing project** opens its existing URL.
+After the copy, the same tab goes to the project. A failure shows its reason
+and keeps what you chose. If the repository is already registered in Open or
+Recent, copying is refused and **Open it** goes to its existing URL.
 
 Existing Normal Git repositories (`.git/` directly under the project
 directory) are recognised so a migration to the Nested Bare + Worktree layout
@@ -2284,11 +2587,12 @@ can be run on demand. The migration safely backs up the original tree to
 and rolls back automatically if any phase fails. Tracking work is captured in
 [GitHub Issue #1934 (SPEC-1934)](https://github.com/akiojin/gwt/issues/1934).
 
-To migrate an existing Normal Git project, open it from gwt's project
-picker (or via `Reopen Recent`). gwt detects the layout and shows a
-Migrate confirmation modal.
+To migrate an existing Normal Git project, open it from **Open a project** or
+the project list. gwt detects the layout and asks before it changes anything.
+**Not now** leaves the folder as it is and goes back to the list; gwt asks
+again the next time you open the project, and no agent starts there until then.
 
-Choose **Migrate** to run the migration now. Progress is streamed phase by
+Choose **Change the layout** to run the migration now. Progress is streamed phase by
 phase (Validate -> Backup -> Bareify -> Worktrees -> Submodules -> Tracking ->
 Cleanup -> Done). On success the project tab reloads onto the new branch
 worktree without restarting the app.
@@ -2315,243 +2619,60 @@ repair. It defaults to dry-run; repeat with `"dry_run":false` to apply. The
 operation requires matching Git worktree and durable event evidence, preserves
 terminal state and source files, and refuses ambiguous or missing provenance.
 
-## Share local Board milestones through GitHub Discussions
+## Keep the Board on GitHub Discussions (preview, off by default)
 
-To share `decision`, `blocked`, and `handoff` posts across machines, enable
-Discussion sharing for the repository through the PM's scoped `board.config.set`
-operation, with `category:"General"` (or another category name). No Discussion
-number or manually created Discussion is needed. If the effective Board provider
-is not Local, include `provider:"local"` to switch this project explicitly.
-The operation preserves global and other projects' settings and requires the
-existing scoped authority. Alternatively, opt in with `.gwt/work/board.toml`:
-
-```toml
-provider = "local"
-
-[github_discussion]
-owner = "your-org"
-repo = "your-repo"
-category = "General" # optional; this is the default
-```
-
-Use the same repository and category on each machine, enable GitHub Discussions,
-and authenticate `gh` with read/write access. Each shared Board root becomes
-one Discussion, titled with its owner Issue number and a short summary. Its body
-contains the Board entry ID and owner Issue links. Shared replies become comments
-on that Discussion. `status` and `claim` stay local, including replies; the shared
-kinds cannot be changed through configuration. A reply whose root is missing from durable history or
-not shareable stays local. Intermediate local-only or archived parents do not
-prevent shared descendants from being delivered. Legacy `number` settings remain readable but no longer
-select a single destination; new posts use topic Discussions. Existing aggregate
-Discussions are left intact. Creation is restricted to the source machine,
-using locally recorded post origin or the legacy root's machine-local Session
-history. Legacy roots whose origin cannot be proven stay local with a diagnostic;
-new local roots posted after opt-in record their source automatically. This
-avoids duplicate topic creation when multiple machines upgrade together.
-
-Board reads and posts schedule background synchronization at most once a minute.
-To synchronize explicitly and inspect diagnostics, send
-`{"schema_version":1,"operation":"board.sync","params":{}}` to `gwtd` on stdin.
-Imported posts appear in the existing Board feed. Only Discussion roots and
-comments whose GitHub author association is `OWNER`, `MEMBER`, or `COLLABORATOR`
-are imported; other or unknown associations are ignored. Plain trusted comments
-become Board replies with stable remote IDs. Choose a repository whose owner,
-organization members, and collaborators you trust with local coordination,
-since encoded imported posts can open and resolve escalations. In a public
-repository, shared Board content is public.
-
-Synchronization is bounded best effort. It tracks up to 50 topic Discussions;
-additional topics remain local and `board.sync` reports the limit. Each tick
-reads one repository page and up to five topics in rotation, and creates/posts
-at most five times. Repository discovery must finish before any creation, so a
-lost creation response is reconciled by Board entry ID before retrying. The
-existing GitHub budget records server-reported GraphQL cost and can defer work.
-Outbound candidates come from the current local window of up to 500 posts;
-older unsent posts that leave that window during a long outage are not backfilled.
-Rate limits, expired authentication, and network errors leave the local Board
-usable and are reported by `board.sync`; failures retry after five minutes,
-subject to the shared budget. An offline peer receives saved posts on a later
-synchronization. Remove `[github_discussion]` to disable sharing.
-
-## Board providers (Local / Slack / Teams)
-
-The coordination **Board** can be backed by one of three providers, selected in
-**Settings → System → Board provider**:
-
-- **Local** (default) — filesystem-backed, offline, per-worktree. No setup.
-- **Slack** — posts/reads live in a Slack channel via the Slack Web API.
-- **Teams** — Microsoft Teams channel via Microsoft Graph. *Experimental: the
-  code is implemented but has not yet been verified end to end against a real
-  tenant. Treat as preview.*
-
-Switching the provider swaps the entire Board content: each provider is its own
-store, so the previously shown entries become invisible while the new provider
-is active (switching back restores them). Secrets and OAuth tokens are stored in
-a permission-restricted credential store under `~/.gwt/credentials/`, never in
-`config.toml`.
-
-Quick setup route: choose **Slack** or **Teams**, save the provider's
-**Default channel**, sign in, then make sure the bot or signed-in user can access
-that channel. The default channel is the primary Board association; posts that do
-not have a more specific Workspace mapping go there.
-
-### Associate Workspaces with Slack/Teams channels
-
-Remote providers resolve each Board post's channel in this order:
-
-1. A `channel_map` entry for the post's first Workspace audience.
-2. The provider's `default_channel`.
-
-Posts without a Workspace audience use `default_channel` and are placed under a
-General thread. For each Workspace/channel pair, gwt creates one remote root
-message and stores the root id in `.gwt/work/board-remote-roots.jsonl`; keep that
-file, and the matching `.gitattributes` `merge=union` rule, in git so other
-machines and agents reuse the same threads.
-
-The Settings UI edits the default channel. For Workspace-specific routing, edit
+By default the Board stays on this machine. You can make each repository's
+Discussions the shared home of its Board, so that other machines and people see
+the same posts. Turn it on in Settings > Notifications & messages, for every project
+on this machine. There gwt also says who can read the messages, what waits to be
+sent and why, and lets you try again. The switch is kept in this machine's
 `~/.gwt/config.toml`:
 
 ```toml
-[board.slack]
-channel_map = { "workspace-id" = "C0123456789" }
-
-[board.teams]
-channel_map = { "workspace-id" = "team_id/channel_id" }
+[board.discussions]
+enabled = true
+category = "General" # optional; this is the default
 ```
 
-### Use Slack as the Board backend
+- Only posts written while it is on are sent. Older posts stay on this machine.
+- Each Issue gets one Discussion, and posts without an Issue share one named
+  `gwt Board`. Replies hang under the post they answer.
+- An open question stays local until it is closed. The question, its answers,
+  and the conclusion are then sent together.
+- Reading and posting never wait for GitHub. Posts that cannot be sent stay in a
+  local queue. `board.sync` reports the reason and when it is tried again;
+  `"params":{"retry":true}` retries now, except while a rate limit lasts.
+- Credentials and personal values such as mail addresses and home folders are
+  masked before sending. Names of other projects are not detected, and in a
+  public repository everything that is sent is public.
+- Posts appear under the GitHub account that `gh` is signed in to, and only
+  accounts that can write to the repository can send.
+- Projects that have no GitHub repository keep their current Board.
 
-> 📷 *Screenshot placeholders are marked below. The Slack admin screens live at
-> `api.slack.com` (account-specific) and the gwt screen is under Settings →
-> System; add captures at each marked step.*
+An earlier gwt copied decisions, blockers and handoffs to Discussions when
+`.gwt/work/board.toml` had a `[github_discussion]` section. That copy is gone.
+gwt says so once in each project that used it. The section and what was copied
+stay as they are.
 
-#### 1. Create a Slack app
+## Where the Board is kept
 
-1. Go to <https://api.slack.com/apps> → **Create New App** → **From scratch**.
-2. Name it (e.g. `gwt`) and pick the target workspace → **Create App**.
-   - 📷 *Screenshot: Create App dialog.*
+The **Board** is stored on this machine and needs no setup. With the setting
+above turned on, GitHub Discussions holds the canonical copy.
 
-#### 2. Add the redirect URL
-
-1. In the app, open **OAuth & Permissions → Redirect URLs → Add New Redirect URL**.
-2. Enter **exactly** the gwt OAuth callback URL and **Save URLs**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (not `localhost`), keep the `/oauth/callback` path, and no
-     trailing slash. This must match gwt's **OAuth callback port** (default
-     `8765`, changeable in Settings — see step 5). gwt shows the exact URL to
-     register next to the port field.
-   - 📷 *Screenshot: Redirect URLs with the callback saved.*
-
-#### 3. Add bot scopes
-
-1. **OAuth & Permissions → Scopes → Bot Token Scopes** → add:
-   `chat:write`, `channels:history`, `channels:read`.
-2. **Install App → Install to Workspace** (re-install after changing scopes /
-   redirect URLs so they take effect).
-   - 📷 *Screenshot: Bot Token Scopes list.*
-
-#### 4. Copy the credentials
-
-From **Basic Information → App Credentials**, note the **Client ID** and
-**Client Secret**. Also pick the **Channel ID** of the target channel (in Slack:
-channel → **View channel details** → bottom of the dialog).
-
-#### 5. Configure gwt
-
-1. In gwt, open **Settings → System → Board provider** and select **Slack**.
-2. Fill the form and **Save configuration**:
-   - **Client ID**, **Default channel ID**, **Client secret** (the secret is
-     stored securely and never written to `config.toml`; the field clears after
-     saving and shows "✓ A client secret is saved").
-   - Optionally change the **OAuth callback port** (default `8765`); the form
-     shows the exact Redirect URL to register in step 2. Changing it takes
-     effect on the next launch.
-   - 📷 *Screenshot: gwt Settings → System → Board provider = Slack (config form).*
-3. Click **Sign in** → the browser opens the Slack consent screen → **Allow**.
-   The callback page shows "Signed in / Connected the slack Board provider" and
-   gwt flips to "Signed in to slack".
-   - 📷 *Screenshot: Slack consent screen and the "Signed in" result.*
-
-#### 6. Invite the bot to the channel
-
-A Slack bot can only read or post in channels it has joined. In the target
-channel, run:
-
-```text
-/invite @gwt
-```
-
-(replace `gwt` with your app name). Until the bot is a member, the Board shows
-`conversations.history error: not_in_channel`. After inviting, posts made from
-the gwt Board appear in the Slack channel, and channel messages appear on the
-Board.
-
-> The OAuth callback port only matters during sign-in. Once a token is stored,
-> Board reads/writes use the token alone, so the port can change or be busy
-> afterward without affecting an existing session — only a fresh sign-in needs
-> the registered redirect URL again.
-
-### Use Microsoft Teams as the Board backend (experimental)
-
-> Teams support is implemented but not yet verified end to end against a real
-> tenant. The steps below reflect the Microsoft identity / Graph requirements.
-
-#### 1. Register an Entra (Azure AD) app
-
-1. <https://entra.microsoft.com> → **App registrations → New registration**.
-2. Name it `gwt` (single-tenant is fine).
-3. **Redirect URI**: choose the **Mobile and desktop applications** (public
-   client) platform and enter **exactly**:
-
-   ```text
-   http://127.0.0.1:8765/oauth/callback
-   ```
-
-   - Use `127.0.0.1` (the host gwt sends) and match gwt's OAuth callback port
-     (default `8765`; the port is ignored for loopback matching, so
-     `http://127.0.0.1/oauth/callback` also works).
-   - If the portal rejects an http-loopback value, add it via the app
-     **Manifest** as `replyUrlsWithType` with `"type": "InstalledClient"`.
-   - ⚠️ **Do not register it under "Web"** — the public-client token exchange
-     sends no client secret and a Web registration fails with
-     `AADSTS invalid_client`.
-4. **Authentication → Advanced settings → Allow public client flows → Yes**.
-
-#### 2. Grant Microsoft Graph delegated permissions
-
-**API permissions → Add a permission → Microsoft Graph → Delegated**:
-`ChannelMessage.Send`, `ChannelMessage.Read.All`, `Channel.ReadBasic.All`,
-`offline_access`. Grant admin consent if your tenant requires it.
-
-#### 3. Copy the channel link
-
-In Teams, open the channel -> **Get link to channel** and copy the link. gwt
-parses `groupId=<GUID>` and the URL-decoded `19:...@thread.tacv2` segment after
-`/channel/` when you save the form. If the Teams link is unavailable, use Graph
-Explorer (`GET /me/joinedTeams`, then `GET /teams/{id}/channels`) and set
-`[board.teams].default_channel = "team_id/channel_id"` in `config.toml`.
-
-#### 4. Configure gwt and sign in
-
-**Settings → Board provider → Teams** → enter **Application (client) ID** and
-**Tenant ID**, paste the Teams link into **Teams channel link**, then
-**Save** → **Sign in**. gwt stores the channel internally as the existing
-`team_id/channel_id` format. Posts appear as the signed-in user (Graph
-delegated; app-only channel posting is not supported). You must be a
-**member** of the target team and channel — otherwise Graph returns `403` and
-gwt shows an actionable hint.
+Slack and Teams can no longer be chosen as the Board's source. A project that had
+chosen one keeps posting to and reading from the Board on this machine. The
+Slack / Teams settings saved in `config.toml` and `board.toml`, and the sign-in
+under `~/.gwt/credentials/`, are left in place. What was posted to Slack or Teams
+stays readable there and is not imported into the Board.
 
 ## PM project configuration
 
 Talk to the device Project Manager on Home. Answer a pending decision from the
-conversation on Home or open **Decisions** with the PM button in the shared
-header. An answer from either location resolves the same decision. Find project
-PM reports on **Board**. To inspect PM session output, open the terminal from
-the issue detail or the project’s Agents surface.
+conversation on Home or from **Needs you** in the
+project. An answer from either location resolves the same decision. The PM's own
+questions arrive the same way: gwt refuses a choice screen that would open only
+inside the PM's terminal. Read a PM's reports under **Messages between agents** in the project's **Logs**. To see the
+PM's own output, choose **Open PM terminal** in **gwt settings → PM**.
 
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
@@ -2571,7 +2692,9 @@ PM Q&A posts include an `instruction` object with the full `original`, `kind`
 (`standing`, `one_off`, or `question`), `actions`, and `issue_numbers`. Optional
 `supersedes` IDs retain old instructions with a `superseded_by` link. Secrets are
 redacted before storage. Memory search includes the saved originals and outcomes;
-active standing instructions are reloaded at PM startup and each turn.
+active standing instructions are reloaded at PM startup and each turn. You can add and
+withdraw them yourself: for every project in gwt settings under PM, and for one
+project in its Project settings. Withdrawing keeps the record.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are
@@ -2586,7 +2709,7 @@ asset refresh removes old implementation skills and their `gwt-*` command aliase
 from the PM runtime; implementation agents keep the full skill set.
 
 To explicitly supply project policy, add `settings.project_policy_files` to
-`~/.gwt/projects/<project-hash>/project-state/pm.json`, preserving its other
+`~/.gwt/projects/<project-hash>/project-state/agents.json`, preserving its other
 fields. For example, `"project_policy_files": ["docs/pm-policy.md"]` selects a
 file relative to the PM project checkout. The default is an empty list.
 Selected text is copied into the existing generated `gwt-pm` skill during
@@ -2595,24 +2718,18 @@ an entry removes its copied policy on the next refresh.
 
 ## Surface Navigation
 
-- On a project page, select **Themes**, **Issues**, **Agents**, **Board**, or **Settings** from the rail. The header's **PM**, **Projects**, **Agents**, **Environments**, and **Menu ▾ → Settings** stay the same on every page (see [Screens](#screens)).
-- **Themes** lists the themes of the project: GitHub Issues that have sub-issues, and the themes the PM records from your conversation on Home. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Each row shows how many issues are under the theme and how many are completed, as GitHub reports them. Select a theme to see its issues, and select an issue to open it in Issues. **Issues completed today** counts the closes gwt took in today. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
-- Open **Logs**, **Index**, and **Env vars** directly from their sidebar entries. Scroll the sidebar vertically when its items do not fit. Individual agent stop/restart remain available through the existing controls.
-- The project footer shows the assigned Project Manager. The PM button in the
-  project rail opens the agent ledger. Use the gear beside it to open Project
-  Manager settings.
-- **Works**, the list of agent terminals, opens in **Split view**; it is not a rail entry. It lists each local live agent once, with its latest terminal output. Choose 3–10 lines (default 3) in **Settings → System → Works output lines**; the saved value applies immediately to Works and its read-only list and survives reloads and app restarts. Select or scroll the output without opening a terminal. Click elsewhere in a row, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
-- Use **Team** in the agent ledger to register members and edit their display names and traits. Use **Agents** in the project rail for its assignment plans and session history.
-- **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same member starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
-- **Register** adds one member to the shared roster. Machine safety limits can lower the effective allocation.
-- **Agents** in the header opens the agent ledger. On each **Team** row, **▲** / **▼** change the member's position; an idle member nearer the top is assigned first. **Delete** removes a member from this machine for every project after confirmation. The current Project Manager, a member with assigned work, and a launch candidate cannot be deleted until that role or work is moved. **Settings → System → Open agent ledger** leads to the same ledger. On Home, **Agents** opens the ledger on the first open project; with no project open it shows **Projects**.
-- Any idle member can be made the Project Manager: select the member and click **Select as Project Manager**. The project page's footer names the chosen member at once, and the project's Project Manager settings show it as **Project Manager for this project**. The ledger order is not used to pick the Project Manager.
-- Each member's **Traits** in the ledger are fixed for that agent on every tool. **Reasoning level** (Low / Standard / High / Max) and **Speed** (Normal / Fast / Fastest) are steps common to all tools: a session that Issues starts for the agent takes the nearest step its tool has at or below the chosen one, and **Tool default** leaves the tool's own setting in place. Speed applies to Claude Code and Codex. They apply to the agent serving as Project Manager too, over the reasoning and speed of its launch profile, from its next new conversation. **Personality** is instructions of up to 4,000 characters that the agent reads when a session starts on Claude Code, Codex or Grok. **Save traits** stores them; a launch can override a value for that session, and never changes the saved traits.
-- **Agents** in the sidebar opens the project's **Agent history & plans**: the same members with this project's work. **Agent history** lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it. The ledger shows neither.
-- A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `issue.monitor.profiles.set`.
-- Use **Split view** to choose each pane independently; **Close split** keeps the active surface in one pane. Shells remain auxiliary terminals and do not count as members or live agents.
+- The navigation on the left and the tabs of a project are described under [Screens](#screens). `⌘B` hides the navigation.
+- **Tasks** sorts the open tasks into their themes. A theme is a GitHub Issue that has sub-issues, or one the PM recorded from your conversation. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM.
+- **View theme** opens a theme: what it is for, the conditions for being finished, and its tasks. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Stopping a theme takes its waiting tasks out of the queue and brings the running ones to a clean end; everything stays, and you can start it again. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
+- To work in an agent's own terminal, open its task and choose **Terminal**, or show several under **Tasks → Other views → Terminals side by side**. Esc and other terminal keys go to the agent.
+- **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same agent starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
+- **gwt settings → Tasks** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
+- When another model stands in for the requested one, the task and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal.
+- **Agent history** lists every session in the project, the Project Manager's included, with its issue, account, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it.
+- A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.
+- **Open a terminal** in **Tasks** opens a terminal of your own. It does not count as an agent.
 
-The project browser tab title, status bar, agent terminal list, and Agents show the same **Running**
+The project browser tab title and the status bar show the same **Running**
 count from the project's agent-window status snapshot, including PM agent windows. Shells
 are excluded. The status mapping is:
 
@@ -2623,89 +2740,51 @@ are excluded. The status mapping is:
 | Error | Block and Error |
 | Idle | Idle |
 
-**Team** counts enabled registered members, including the configured PM. **Busy** counts active implementation members; concurrent capacity excludes members holding a PM role. Member identities, enabled capacity, and confirmed
-planned-issue reassignments survive an app restart.
+`scheduler.status` exposes how many host-wide verification slots are running, out
+of the capacity, as `verification_capacity`, and the number of Issues that wait
+for a person as `needs_human_count`. An unavailable count is `null`.
 
-The agent terminal list shows session-attributed input, cache and output usage, a thirty-minute activity graph,
-branch and verification facts. Unavailable measurements display **—**, including context remaining
-unless the provider reports it directly. Today totals use this project's measured conversations;
-account-wide usage is not copied into them. Individual PR information is not shown here.
-**Fleet tokens/min** averages the fleet's token use over five completed UTC minutes. Each
-point sums timestamp-matched minute buckets for the project's currently observed live
-sessions, then divides by five. The chart shows the latest 25 rolling points and excludes
-each session's in-progress minute. A missing session, missing or unmeasured bucket
-(`null`), or unavailable usage makes the affected point a gap and shows **—** when it is
-the latest point. A fully measured window with no tokens shows **0**.
-Today and Fleet explain whether measurements are missing, partial, unavailable, or complete;
-unknown totals stay **—**, while measured zero stays **0**. Cost and Landed PRs are omitted
-because their data sources are not connected.
-
-Issues shows host-wide **Verification slots** as running, capacity, and available counts.
-`issue.monitor.status` exposes the same observation as `verification_capacity`.
-Unavailable observations display **Unavailable** rather than zero.
-
-The Issues status strip displays **Needs human** from the Monitor's
-`needs_human_count`. The Monitor counts distinct Issues requiring a human
-response, including affected Issues during a failure surge. An observed empty
-set displays **0**. An unavailable count is `null` and the status strip omits it.
-
-Saved sessions restore into the current surfaces. The former terminal tabs, grid and Columns
-setting do not return after reload or restart; the roster's Team/Past tabs remain.
+Saved sessions come back after a restart. The former terminal tabs, grid and Columns
+setting do not return.
 
 ## Agent Navigation
 
 Use `Cmd/Ctrl+Shift+Right` and `Cmd/Ctrl+Shift+Left` to select current implementation
-Agents by activity while keeping the split layout. PM and auxiliary Shells are skipped.
+Agents by activity. PM and auxiliary Shells are skipped.
 The selected native terminal receives input; returning to the list keeps every session running.
 Names stay on one line, and longer purposes can be scrolled horizontally or read on hover.
-Issue settings and the Project Manager controls in Agents explain their controls on hover and keyboard focus. Registered manual Monitor launches use the member’s current global implementation defaults; automatic launches use the selected tier. Ordinary manual Work uses the launch form and the tool’s previous preferences. A new Project Manager uses its project’s saved PM profile; an unspecified value uses that route’s existing default. Saving does not change a running or restored Session.
+The settings explain their controls on hover and keyboard focus. Automatic launches use the selected tier. Ordinary manual Work uses the launch form and the tool’s previous preferences. A new Project Manager uses its project’s saved PM profile; an unspecified value uses that route’s existing default. Saving does not change a running or restored Session.
 
 ## Operator Design Language (SPEC-2356)
 
-Starting with the Operator Design System update, gwt is themed as a single
-mission-control surface with editorial-industrial typography (`Mona Sans` for
-body, `Hubot Sans` condensed for display, `JetBrains Mono` for terminal /
-counters). The default type scale is tuned for developer readability, so
-terminal text, IDs, paths, counters, and dense work surfaces stay legible during
-long sessions while display typography remains reserved for headings and chrome
-labels. Every chrome surface — Project Bar, Command Rail, Status Strip,
-Hotkey Overlay, Drawer modals, surface panels — shares a
-single token system that ships in two flagship themes:
+gwt has a dark and a light theme. The colours follow your system; choose **Auto**,
+**Dark** or **Light** at the bottom of the navigation or in **gwt settings →
+General → Theme**. The choice is kept in the browser. Terminals stay dark.
 
-- **Dark Operator** (Mission Control / carbon + neon) — the default, optimized
-  for long sessions
-- **Light Operator** (Drafting Table / bone + ink) — for bright environments
-
-The active theme follows your OS `prefers-color-scheme`, but the **Theme**
-control in the Project Bar lets you choose `auto`, `dark`, or `light`. The
-choice is persisted in browser storage and survives restarts. xterm terminal
-content stays on the Dark Operator palette with larger developer-readable font
-metrics, while the terminal window chrome follows the overall theme.
-Quiet Work UI surfaces such as Workspace Overview and Release Notes avoid
-status-board layouts, bespoke fixed overlays, and display-font body copy:
-Workspace Overview uses a List + Detail work surface, and Release Notes uses the
-shared app-global window chrome. These guardrails are covered by SPEC-2356 and
-the frontend UI contract tests.
-`prefers-reduced-motion: reduce`
-disables the Living Telemetry pulse rim, status strip ticking, and Mission
-Briefing intro reveal so the UI stays usable in motion-sensitive environments.
-`forced-colors: active` (Windows High Contrast / macOS Increase Contrast)
-falls back to system colors so accessibility is preserved.
+`prefers-reduced-motion: reduce` stops moving marks, and `forced-colors: active`
+(Windows High Contrast / macOS Increase Contrast) falls back to system colors.
+Every surface shares one set of design tokens; the rules live in the specs and the
+frontend UI contract tests.
 
 ### Hotkeys
 
 | Combo | Action |
 | --- | --- |
-| `⌘B` | Focus the Board surface |
-| `⌘G` | Focus the Issues surface |
-| `⌘L` | Focus the Logs surface |
-| `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
-| `Esc` | Close any open overlay / drawer / dropdown |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | Home, **Needs you**, **Tasks**, the terminals side by side |
+| `⌘K` | Search |
+| `⌘,` | Settings |
+| `⌘L` | Logs |
+| `⌘B` | Hide or show the navigation |
+| `⌘G` | Open Home and talk to the PM |
+| `⌘O` | Open a project |
+| `⇧⌘→` / `⇧⌘←` | Next or previous running agent |
+| `⌘/` or `⌘?` | The list of these shortcuts |
+| `Esc` | Close the open dialog or menu |
 
-The project rail lists **Themes**, **Issues**, **Agents**, **Board**, **Settings**,
-**Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.
-**Split view** adds an optional second pane. The status strip remains below the
-content area. Reach other actions through the rail or their hotkeys.
+Use `Ctrl` in place of `⌘` on Windows and Linux. Inside a terminal, `Ctrl` combinations go to the
+terminal. **gwt settings → General → How to use gwt** answers the questions people ask most.
+
+The screens themselves are described under [Screens](#screens).
 
 ### Accessibility
 
@@ -2721,7 +2800,8 @@ surface combination in both themes.
 
 ## SPEC and Runtime Quick Reference
 
-- SPEC source of truth: GitHub Issues labeled `gwt-spec`
+- SPEC source of truth: the files under `specs/` when the project has them, otherwise
+  GitHub Issues labeled `gwt-spec`
 - Execute any Issue-backed Work Item with `gwt-execute #N`; design-required
   Issues must have `plan` and `tasks` before implementation.
 - Local cache path:
@@ -2799,7 +2879,7 @@ Open the Logs surface and select **Project** for that project’s events, or
 **Global** for startup and diagnostics without a project. Background events
 remain with their originating project when you switch projects.
 
-Diagnostic logs keep seven days of history by default, with a 2 GiB total
+Diagnostic logs keep 30 days of history by default, with a 2 GiB total
 limit for `gwt.log.YYYY-MM-DD` files in each log directory. Other files,
 including `ui-trace-*.jsonl`, are outside this limit. Oldest dated files are
 removed first. If the current day alone reaches the limit, it restarts with
@@ -2865,7 +2945,7 @@ observation, not proof that a particular worktree caused the load; inspect
 active filesystem consumers and Spotlight privacy settings before attributing it.
 
 Spotlight's own indexing daemon is reported from the Issues snapshot
-instead: `spotlight` in `issue.monitor.status` lists every `mds_stores`
+instead: `spotlight` in `scheduler.status` lists every `mds_stores`
 process with its CPU percentage and carries a `warning` once one of them
 exceeds 100%. On a host with hundreds of worktrees the daemon can outrank the
 agents themselves, which otherwise only reads as a slow host. The block is
@@ -3016,9 +3096,10 @@ callback per store using the latest snapshot. A 100 ms timer keeps rendering
 when animation frames stop; unsubscribe or dispose cancels pending work. Usage
 uses this path for its status summary, popover, settings, and Workspace view.
 The shared
-`ui-content.js` renderer selects plaintext or backend-sanitized Markdown from
-the content type. Assign `{ type: 'markdown', body, body_html }` to a record's
-`content` when accepting it into the model. Views pass that committed content
+`ui-content.js` renderer selects plaintext or the backend's typed Markdown
+tree from the content type. Assign `{ type: 'markdown_tree', nodes, body }`
+(the host's `body_tree`) to a record's `content` when accepting it into the
+model; the renderer maps nodes to elements and never parses HTML. Views pass that committed content
 to `renderUiContent`; they do not choose Markdown or accept an injected renderer.
 See [SPEC-5016](https://github.com/akiojin/gwt/issues/5016) for
 the migration inventory and acceptance criteria.
@@ -3175,9 +3256,9 @@ authorize completion or a PR and requires a new run. The diagnostic copy at
 remains authoritative. The interruption reason says `signal unknown` when the
 exact signal cannot be observed.
 
-The `pre-push` hook deliberately runs only checks that do not compile the
-workspace: `cargo fmt --all -- --check`, Markdownlint, and the SKILL.md
-frontmatter validation. A Git hook runs under `git push` rather than under
+The `pre-push` hook deliberately runs only a check that does not compile the
+workspace: the SKILL.md frontmatter validation. Formatting and Markdown style
+are not checked. A Git hook runs under `git push` rather than under
 `gwtd`, so it cannot take the verification lease, and a heavy Cargo job
 started there saturates the host while another worktree holds the lease.
 Clippy, the test suites, and the 90% coverage threshold are enforced per
@@ -3317,6 +3398,17 @@ window; queue reads and explicit refreshes still fetch live data.
 
 ### Releasing
 
+Every push to `develop` that changes what is distributed publishes a release
+candidate: the **Release** workflow tags the commit `vX.Y.Z-rc.N` and uploads
+the same assets as a formal release to a GitHub prerelease. `X.Y.Z` is the
+version the next formal release would get and `N` counts the candidates of
+that version. A push that changes only spec files publishes none.
+
+A formal release is the promotion of the newest candidate. Prepare Release
+refuses to start until that candidate is published and covers `develop`; when
+it refuses, wait for the Release run of the latest `develop` push and run it
+again.
+
 To cut a release, trigger the **Prepare Release** workflow from GitHub
 Actions (Actions → `Prepare Release` → `Run workflow`). It runs on `develop`
 and bumps the version, regenerates the `CHANGELOG`, and opens a
@@ -3325,9 +3417,9 @@ develop merges leave the release head and its CI unchanged. You can release from
 switching to `develop` locally. The `bump` input is `auto` (default),
 `patch`, `minor`, or `major`. `auto` never produces a major release:
 breaking markers in commits are only listed in the Release PR body, and a
-major bump requires choosing `major` explicitly. Review and merge the
-generated Release PR;
-merging to `main` then runs the release pipeline (tag, GitHub Release,
+major bump requires choosing `major` explicitly. The Release PR opens as a
+draft: review it and mark it Ready, and it merges once the required checks pass.
+Merging to `main` then runs the release pipeline (tag, GitHub Release,
 cross‑platform binaries). Release recovery instructions live in
 `.claude/commands/release.md`.
 
@@ -3363,12 +3455,6 @@ bash scripts/check-release-flow.sh
 cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-### Format
-
-```bash
-cargo fmt
-```
-
 ## Project Structure
 
 ```text
@@ -3382,8 +3468,9 @@ cargo fmt
 
 ## Specs
 
-Detailed requirements live in GitHub Issues labeled `gwt-spec`. Use
-JSON operation `issue.spec.read` to inspect them locally through the cache-backed CLI.
+gwt's own requirements are Markdown files under [`specs/`](specs/README.md). In a
+project that keeps its specs in GitHub Issues labelled `gwt-spec`, the JSON operation
+`issue.spec.read` reads them from the local cache.
 
 ## License
 

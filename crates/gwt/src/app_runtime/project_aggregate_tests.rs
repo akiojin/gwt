@@ -1,4 +1,5 @@
 use super::ClientScope;
+use crate::app_runtime::ProjectContext;
 
 #[test]
 fn owner_inventory_only_dispatches_changed_panes() {
@@ -59,6 +60,81 @@ fn owner_inventory_only_dispatches_changed_panes() {
 }
 
 #[test]
+fn a_pointer_over_an_ended_pane_is_not_an_input_failure() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&id).unwrap().exit_confirmed = true;
+    let queued = |runtime: &AppRuntime| {
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture");
+        };
+        tasks.lock().unwrap().len()
+    };
+    let before = queued(&runtime);
+
+    let passing = "\x1b[<35;10;4M";
+    assert!(runtime.terminal_input_events(&id, passing).is_empty());
+    assert_eq!(queued(&runtime), before, "nobody is there to be told");
+    let _ = runtime.terminal_input_events(&id, "typed");
+    assert!(queued(&runtime) > before, "typed text is still tried");
+}
+
+/// Issue #9048: a window that starts and one whose program is gone say
+/// different things, and a key typed too early reaches nobody.
+#[test]
+fn input_to_a_starting_window_says_that_it_still_starts() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    let started = runtime.runtimes.remove(&id).unwrap();
+    let told = |runtime: &mut AppRuntime, data: &str| {
+        runtime
+            .terminal_input_events(&id, data)
+            .into_iter()
+            .map(|event| match event.event {
+                BackendEvent::WindowCommandError { operation, .. } => operation,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&mut runtime, "y"), ["input"], "nothing starts");
+
+    runtime.pending_launch_completions.insert(
+        id.clone(),
+        super::launch::PendingLaunchCompletion {
+            generation: 1,
+            context: None,
+            current: Default::default(),
+            launch_in_flight: true,
+            operation_id: "operation".into(),
+            owner_pane_id: started.owner_pane_id.clone(),
+            client_cell: Default::default(),
+            cancel_ack: Default::default(),
+            pm_restart_resume: false,
+            manual_request: None,
+            manual_wizard: None,
+        },
+    );
+    assert_eq!(told(&mut runtime, "y"), ["input_while_starting"]);
+    assert!(told(&mut runtime, "\x1b[<35;10;4M").is_empty());
+    // A failed launch keeps its row, but nothing starts any more.
+    let pending = runtime.pending_launch_completions.get_mut(&id).unwrap();
+    pending.launch_in_flight = false;
+    assert_eq!(told(&mut runtime, "y"), ["input"]);
+
+    runtime.pending_launch_completions.remove(&id);
+    runtime.runtimes.insert(id.clone(), started);
+    assert!(told(&mut runtime, "y").is_empty(), "sent to the program");
+}
+
+#[test]
 fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     use super::{RemoteRuntimeCommandCompletion, RemoteRuntimeCommandKind};
     use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
@@ -87,7 +163,10 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     let mut wire = Vec::new();
     for (kind, operation) in [
         (
-            RemoteRuntimeCommandKind::Input { reply_client: None, request_id: None },
+            RemoteRuntimeCommandKind::Input {
+                reply_client: None,
+                request_id: None,
+            },
             "input",
         ),
         (RemoteRuntimeCommandKind::Resize, "resize"),
@@ -112,7 +191,9 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     }
     let ack = runtime.handle_remote_runtime_command_complete(completion(
         RemoteRuntimeCommandKind::Input {
-            reply_client: Some("origin".into()), request_id: None },
+            reply_client: Some("origin".into()),
+            request_id: None,
+        },
     ));
     assert!(matches!(&ack[0].target, DispatchTarget::Client(client) if client == "origin"));
     assert!(matches!(
@@ -165,6 +246,7 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
         2,
         Some(identity.clone()),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -256,6 +338,7 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 2,
                 None,
                 ProjectOwnerHealthView {
+                    record_repair: None,
                     recovery_id: None,
                     project_key: context.project_key.to_string(),
                     state: ProjectOwnerHealthState::Degraded,
@@ -263,7 +346,8 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 },
             );
         }
-        let events = runtime.pane_send_input_to_window_events("origin".into(), &id, "recover\n", Some(74));
+        let events =
+            runtime.pane_send_input_to_window_events("origin".into(), &id, "recover\n", Some(74));
         assert!(
             events.is_empty(),
             "owner drift must defer, not refuse: {events:?}"
@@ -273,6 +357,7 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
             3,
             Some(identity),
             ProjectOwnerHealthView {
+                record_repair: None,
                 recovery_id: None,
                 project_key: context.project_key.to_string(),
                 state: ProjectOwnerHealthState::Healthy,
@@ -285,7 +370,11 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 .iter()
                 .filter(|event| matches!(
                     event.event,
-                    BackendEvent::PaneSendResult { ok: true, request_id: Some(74), .. }
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        request_id: Some(74),
+                        ..
+                    }
                 ))
                 .count(),
             1
@@ -317,6 +406,7 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
         2,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -326,19 +416,28 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
     assert!(runtime
         .pane_send_input_to_window_events("origin".into(), &id, "expire\n", None)
         .is_empty());
-    assert!(runtime.queue_remote_runtime_command(
-        &id,
-        gwt::project_runtime::events::OwnerCommand::Resize {
-            id: String::new(),
-            incarnation: runtime.runtimes[&id].incarnation,
-            cols: 90,
-            rows: 30,
-        },
-        RemoteRuntimeCommandKind::Resize,
-    ).is_empty());
+    assert!(runtime
+        .queue_remote_runtime_command(
+            &id,
+            gwt::project_runtime::events::OwnerCommand::Resize {
+                id: String::new(),
+                incarnation: runtime.runtimes[&id].incarnation,
+                cols: 90,
+                rows: 30,
+            },
+            RemoteRuntimeCommandKind::Resize,
+        )
+        .is_empty());
     let start = Instant::now();
     // Commands are queued independently and need not have equal wait times.
-    runtime.runtimes.get_mut(&id).unwrap().pending_owner_commands.front_mut().unwrap().queued_at -= Duration::from_secs(1);
+    runtime
+        .runtimes
+        .get_mut(&id)
+        .unwrap()
+        .pending_owner_commands
+        .front_mut()
+        .unwrap()
+        .queued_at -= Duration::from_secs(1);
     assert!(runtime.next_runtime_output_deadline().is_some());
     // Drive the existing event-loop clock directly; no wall-clock sleep.
     let events = runtime.flush_runtime_output_batches(start + Duration::from_secs(11));
@@ -351,26 +450,49 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
             _ => None,
         })
         .expect("expired command outcome");
-    let resize_error = events.iter().find_map(|event| match &event.event {
-        BackendEvent::WindowCommandError { operation, message, .. } if operation == "resize" => Some(message),
-        _ => None,
-    }).expect("expired resize outcome");
+    let resize_error = events
+        .iter()
+        .find_map(|event| match &event.event {
+            BackendEvent::WindowCommandError {
+                operation, message, ..
+            } if operation == "resize" => Some(message),
+            _ => None,
+        })
+        .expect("expired resize outcome");
     for error in [error, resize_error] {
-        assert!(error.contains("background process connection is interrupted"), "{error}");
-        assert!(error.contains("background process connection changed"), "{error}");
+        assert!(
+            error.contains("background process connection is interrupted"),
+            "{error}"
+        );
+        assert!(
+            error.contains("background process connection changed"),
+            "{error}"
+        );
         assert!(error.contains("target window is unavailable"), "{error}");
-        assert!(!error.contains("Some(") && !error.contains("Degraded"), "{error}");
+        assert!(
+            !error.contains("Some(") && !error.contains("Degraded"),
+            "{error}"
+        );
         assert!(error.contains("not delivered to the window"), "{error}");
-        assert!(error.contains("Reopen the window and check its state"), "{error}");
+        assert!(
+            error.contains("Reopen the window and check its state"),
+            "{error}"
+        );
         assert!(error.contains("Automatic recovery"), "{error}");
         assert!(error.contains("ms") && error.contains("attempt"), "{error}");
-        assert!(!error.contains("Refresh") && !error.contains("try again"), "{error}");
+        assert!(
+            !error.contains("Refresh") && !error.contains("try again"),
+            "{error}"
+        );
     }
     assert!(
         !runtime.pane_has_unsent_user_input(&id),
         "expired input must clear its speculative busy hint"
     );
-    let wire = events.iter().map(|event| serde_json::to_value(&event.event).unwrap()).collect::<Vec<_>>();
+    let wire = events
+        .iter()
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .collect::<Vec<_>>();
     println!("ISSUE7523_EVENTS={}", serde_json::to_string(&wire).unwrap());
 }
 
@@ -528,7 +650,7 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
     );
     assert!(aggregate.unread);
     assert!(runtime.refresh_project_aggregates().is_empty());
-    let tray = runtime.tray_snapshot();
+    let tray = runtime.tray_snapshot_after_aggregate_refresh();
     assert_eq!(
         tray.projects
             .iter()
@@ -537,6 +659,38 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
             .error_count,
         1
     );
+}
+
+#[test]
+fn project_aggregate_status_reader_respects_registered_addresses_and_first_duplicate() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let id = "a::agent";
+    runtime.window_pty_statuses.remove(id);
+    runtime.window_hook_states.remove(id);
+    let tab = runtime.tab_mut("a").unwrap();
+    let mut stored = tab.workspace.persisted().clone();
+    stored.windows.insert(
+        0,
+        sample_window("agent", WindowPreset::Shell, WindowProcessStatus::Error),
+    );
+    tab.workspace = gwt::WindowRegistry::from_persisted(stored);
+
+    let statuses = runtime.project_agent_statuses(&context);
+    assert_eq!(statuses.get(id), Some(&WindowProcessStatus::Error));
+    let address = runtime.window_lookup.get_mut(id).unwrap();
+    address.tab_id = "b".into();
+    address.raw_id = "agent".into();
+    let redirected = runtime.window_status(id).unwrap();
+    assert_ne!(redirected, WindowProcessStatus::Error);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&redirected)
+    );
+    runtime.window_lookup.remove(id);
+    assert!(!runtime.project_agent_statuses(&context).contains_key(id));
 }
 
 #[test]
@@ -559,10 +713,11 @@ fn project_aggregate_is_the_single_definition_of_run_block_idle_error() {
         (
             aggregate.running_count,
             aggregate.block_count,
+            aggregate.waiting_count,
             aggregate.idle_count,
             aggregate.error_count
         ),
-        (2, 4, 1, 1),
+        (2, 4, 1, 1, 1),
         "RUN counts launching agents, BLOCK includes stopped and errored agents, IDLE is waiting for work"
     );
 }
@@ -746,10 +901,10 @@ fn project_notification_monitor_replay_is_suppressed_and_close_revokes_native() 
     );
     let event = OutboundEvent::project(
         context.project_key.clone(),
-        BackendEvent::IssueMonitorToast {
+        BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: Some(
-                gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman,
+                gwt::scheduler::MonitorNotificationTransition::NeedsHuman,
             ),
             notification_transition_id: Some("source-transition".into()),
             level: "error".into(),
@@ -815,6 +970,12 @@ fn project_notification_silent_process_install_does_not_infer_agent_running() {
         Instant::now() + Duration::from_secs(300),
     );
     let intents = runtime.notification_coordinator.drain_intents();
+    runtime.window_lookup.remove(id);
+    assert_eq!(
+        runtime.project_agent_statuses(&context).get(id),
+        Some(&WindowProcessStatus::Starting),
+        "a live runtime remains authoritative while its window address is absent"
+    );
     owner_fixture_block_on(owner.shutdown());
     assert!(intents.is_empty(), "PTY liveness is not Agent Running");
 }
@@ -891,6 +1052,7 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let a = runtime.project_context("a").unwrap();
     let b = runtime.project_context("b").unwrap();
     let health = gwt::protocol::ProjectOwnerHealthView {
+        record_repair: None,
         recovery_id: None,
         project_key: a.project_key.to_string(),
         state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -920,11 +1082,11 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
         .is_none());
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     assert!(runtime
-        .issue_monitor_window_snapshot_for_tab("b", &now)
+        .scheduler_window_snapshot_for_tab("b", &now)
         .is_some());
     assert!(
         runtime
-            .issue_monitor_window_snapshot_for_tab("a", &now)
+            .scheduler_window_snapshot_for_tab("a", &now)
             .is_none(),
         "a native-managed project's GUI must not publish a second physical canvas, even when degraded"
     );
@@ -1033,12 +1195,15 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let timing = capture_tracing_events(|| {
         assert!(runtime.flush_runtime_output_batches(deadline).iter().any(|event| matches!(&event.event, BackendEvent::TerminalPreview { text, .. } if text == "owner screen")));
     });
-    assert!(timing.iter().any(|event| {
-        event.target == "gwt.frontend.timing"
-            && event.fields.get("marker").map(String::as_str)
-                == Some("issue_5379_runtime_output_batch")
-            && event.fields.contains_key("elapsed_ms")
-    }), "authoritative owner batches must remain independently measurable");
+    assert!(
+        timing.iter().any(|event| {
+            event.target == "gwt.frontend.timing"
+                && event.fields.get("marker").map(String::as_str)
+                    == Some("issue_5379_runtime_output_batch")
+                && event.fields.contains_key("elapsed_ms")
+        }),
+        "authoritative owner batches must remain independently measurable"
+    );
     let status = gwt::project_runtime::events::OwnerEvent::Status {
         id: "owner-pane-a".into(),
         incarnation: 7,
@@ -1048,6 +1213,7 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
         exit_confirmed: true,
         exit_code: Some(0),
         hook_status: None,
+        stopped_by: None,
     };
     assert!(!runtime
         .handle_project_owner_event(&a, 2, &identity, status)
@@ -1060,6 +1226,7 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     assert_eq!(runtime.runtimes["a::agent"].exit_code, Some(0));
     let snapshot = super::RemoteRuntimeSnapshot {
         has_unsent_user_input: false,
+        grid: None,
         input_observation: None,
         id: "owner-pane-a".into(),
         incarnation: 7,
@@ -1277,6 +1444,7 @@ fn wedged_owner_restart_requires_current_project_observation_and_confirmation() 
         1,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: Some("current".into()),
             project_key: a.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Wedged,
@@ -1315,5 +1483,294 @@ fn wedged_owner_restart_requires_current_project_observation_and_confirmation() 
         queued.lock().unwrap().len(),
         1,
         "only the exact confirmed project starts recovery"
+    );
+}
+
+/// The person chose the other folder: the project goes on there, the page says
+/// that the record is right, and the folder it leaves is not touched.
+#[test]
+fn a_repaired_record_takes_the_project_to_the_chosen_folder() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+    for place in [&old, &new] {
+        fs::create_dir_all(place.join(".git")).unwrap();
+        fs::write(place.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            place.join(".git/config"),
+            "[remote \"origin\"]\n    url = https://github.com/example/two.git\n",
+        )
+        .unwrap();
+        fs::write(place.join("unsaved"), "not committed").unwrap();
+    }
+    let tab = sample_project_tab_with_window_at(
+        "a",
+        "agent",
+        old.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Exited,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("a"));
+    let (spawner, _queued) = super::BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let context = runtime.project_context("a").unwrap();
+    let refused = gwt::protocol::ProjectOwnerHealthView {
+        record_repair: Some(gwt::agent_registry::RecordRepairView {
+            id: "offer".into(),
+            folders: None,
+            recorded: None,
+            changed_at: None,
+        }),
+        recovery_id: None,
+        project_key: context.project_key.to_string(),
+        state: gwt::protocol::ProjectOwnerHealthState::Degraded,
+        detail: None,
+    };
+    runtime.handle_project_owner_health(&context, 1, None, refused);
+
+    let events = runtime.handle_project_record_repaired(&context, Some(new.clone()));
+
+    let new = dunce::canonicalize(&new).unwrap();
+    assert_eq!(runtime.tab("a").unwrap().project_root, new);
+    let current = runtime.project_context("a").unwrap();
+    assert_eq!(current.project_key, context.project_key);
+    assert_eq!(runtime.recent_projects[0].path, new);
+    let healths: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::ProjectOwnerHealth { health } => Some(health),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(healths[..], [health] if health.record_repair.is_none()),
+        "the notice goes: {healths:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(old.join("unsaved")).unwrap(),
+        "not committed"
+    );
+
+    // Already in the chosen folder, nothing about the project changes.
+    runtime.handle_project_record_repaired(&current, Some(new));
+    assert_eq!(runtime.project_context("a").unwrap(), current);
+}
+
+/// Issue #5016 AC-016: a repair snapshot is captured before the output that
+/// streams while it is in flight. Dropping that output forced a follow-up
+/// full-scrollback snapshot per round trip for as long as the pane kept
+/// writing (about one per second under host load).
+fn remote_repair_fixture(
+    root: &Path,
+) -> (
+    AppRuntime,
+    ProjectContext,
+    gwt::daemon_subscriber::ProjectOwnerIdentity,
+) {
+    let mut runtime = aggregate_test_runtime(root);
+    let a = runtime.project_context("a").unwrap();
+    let identity = gwt::daemon_subscriber::ProjectOwnerIdentity {
+        pid: 42,
+        host_started_at: 100,
+        host_instance_id: "owner-a".into(),
+    };
+    let accepted = runtime.project_state_mut(&a).unwrap();
+    accepted.project_owner_connection_id = 2;
+    accepted.project_owner_identity = Some(identity.clone());
+    let mut endpoint = gwt_core::daemon::DaemonEndpoint::new(
+        gwt_core::daemon::RuntimeScope::new(
+            a.project_key.as_str(),
+            "fixture",
+            a.project_root.clone(),
+            gwt_core::daemon::RuntimeTarget::Host,
+        )
+        .unwrap(),
+        identity.pid,
+        "fixture".into(),
+        "private-fixture".into(),
+        "fixture".into(),
+    );
+    endpoint.project_transport_url = Some("http://127.0.0.1:1".into());
+    runtime.runtimes.insert(
+        "a::agent".into(),
+        WindowRuntime::remote(
+            "owner-pane-a".into(),
+            7,
+            100,
+            gwt::project_runtime::client::ProjectRuntimeClient::new(&endpoint).unwrap(),
+            identity.clone(),
+        ),
+    );
+    runtime.runtimes.get_mut("a::agent").unwrap().output_seq = 4;
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    (runtime, a, identity)
+}
+
+fn repair_output(
+    seq: u64,
+    previous_seq: u64,
+    data: &[u8],
+) -> gwt::project_runtime::events::OwnerEvent {
+    gwt::project_runtime::events::OwnerEvent::Output {
+        id: "owner-pane-a".into(),
+        incarnation: 7,
+        data: data.to_vec(),
+        seq,
+        previous_seq: Some(previous_seq),
+        screen: format!("screen {seq}"),
+        screen_ansi: format!("ansi {seq}").into_bytes(),
+        screen_seq: seq,
+    }
+}
+
+fn repair_snapshot(
+    context: &ProjectContext,
+    identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+    screen_seq: u64,
+) -> super::RemoteOwnerSnapshotCompletion {
+    super::RemoteOwnerSnapshotCompletion {
+        context: context.clone(),
+        connection_id: 2,
+        identity: identity.clone(),
+        id: "a::agent".into(),
+        incarnation: 7,
+        status_revision: 0,
+        client_id: None,
+        result: Ok(super::RemoteRuntimeSnapshot {
+            has_unsent_user_input: false,
+            grid: None,
+            input_observation: None,
+            id: "owner-pane-a".into(),
+            incarnation: 7,
+            screen: format!("snapshot {screen_seq}"),
+            screen_ansi: format!("snapshot ansi {screen_seq}").into_bytes(),
+            screen_seq,
+            child_pid: Some(43),
+            started_at_ms: 100,
+            raw_status: WindowProcessStatus::Running,
+            status: WindowProcessStatus::Running,
+            detail: None,
+            exit_confirmed: false,
+            exit_code: None,
+            session_id: None,
+            pm_registration: None,
+            agent_id: None,
+            agent_name: None,
+            display_name: None,
+            purpose_title: None,
+            branch: None,
+            worktree_path: None,
+            closing: false,
+            runtime_target: None,
+        }),
+    }
+}
+
+fn queued_snapshot_requests(runtime: &AppRuntime) -> usize {
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        unreachable!()
+    };
+    tasks.lock().unwrap().len()
+}
+
+fn forwarded_outputs(events: &[OutboundEvent]) -> Vec<(u64, Vec<u8>)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::TerminalOutput { data_base64, .. } => Some((
+                event.terminal_stream_seq.unwrap(),
+                base64::engine::general_purpose::STANDARD
+                    .decode(data_base64)
+                    .unwrap(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn repair_snapshot_forwards_output_held_while_it_was_in_flight() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    // Output 5 was lost, so 6 starts a repair.
+    let gap = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    assert!(forwarded_outputs(&gap).is_empty());
+    assert_eq!(queued_snapshot_requests(&runtime), 1);
+    // The pane keeps writing while the snapshot (captured at 6) is in flight.
+    for (seq, data) in [(7, &b"seven"[..]), (8, &b"eight"[..])] {
+        let held =
+            runtime.handle_project_owner_event(&a, 2, &identity, repair_output(seq, seq - 1, data));
+        assert!(
+            forwarded_outputs(&held).is_empty(),
+            "output stays behind the pending snapshot"
+        );
+    }
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        1,
+        "one shared repair request"
+    );
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    let snapshot_at = repaired
+        .iter()
+        .position(|event| matches!(event.event, BackendEvent::TerminalSnapshot { .. }))
+        .expect("the snapshot is delivered");
+    assert_eq!(repaired[snapshot_at].terminal_stream_seq, Some(6));
+    let output_at = repaired
+        .iter()
+        .position(|event| matches!(event.event, BackendEvent::TerminalOutput { .. }))
+        .expect("held output follows the snapshot");
+    assert!(
+        snapshot_at < output_at,
+        "held output never overtakes the snapshot"
+    );
+    let forwarded: Vec<u8> = forwarded_outputs(&repaired)
+        .into_iter()
+        .flat_map(|(_, data)| data)
+        .collect();
+    assert_eq!(forwarded, b"seveneight");
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        1,
+        "contiguous held output converges without a follow-up snapshot"
+    );
+    assert_eq!(runtime.runtimes["a::agent"].output_seq, 8);
+    assert!(runtime.runtimes["a::agent"].pending_snapshot.is_none());
+    let next = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(9, 8, b"nine"));
+    assert_eq!(forwarded_outputs(&next), vec![(9, b"nine".to_vec())]);
+}
+
+#[test]
+fn repair_snapshot_still_follows_up_when_held_output_cannot_continue_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    // A held chain with its own gap cannot continue the snapshot.
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(8, 7, b"eight"));
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    assert!(repaired
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::TerminalSnapshot { .. })));
+    assert!(forwarded_outputs(&repaired).is_empty());
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        2,
+        "a broken chain repairs again"
+    );
+
+    // Held output beyond one PTY batch is not retained; the repair follows up.
+    let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(6, 5, b"six"));
+    let large = vec![b'x'; gwt::pane_runtime::OUTPUT_BATCH_MAX_BYTES];
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(7, 6, &large));
+    runtime.handle_project_owner_event(&a, 2, &identity, repair_output(8, 7, b"eight"));
+    let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
+    assert!(forwarded_outputs(&repaired).is_empty());
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        2,
+        "overflow repairs again"
     );
 }

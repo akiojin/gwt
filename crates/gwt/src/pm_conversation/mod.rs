@@ -34,12 +34,25 @@ pub struct PmConversationMessage {
     pub timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_key: Option<String>,
+    /// Who wrote it, when the role does not say. Home alone fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<PmConversationAuthor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmConversationAuthor {
+    /// The owner's words, passed on by the overall PM.
+    OverallPm,
+    /// What gwt wrote to an agent to start its work.
+    Gwt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PmConversationSnapshot {
     pub conversation_id: Option<String>,
     pub availability: PmConversationAvailability,
+    #[serde(serialize_with = "serialize_messages")]
     pub messages: Vec<PmConversationMessage>,
     pub detail: Option<String>,
 }
@@ -49,12 +62,57 @@ pub struct PmConversationSnapshot {
 pub struct HomeConversationPage {
     #[serde(flatten)]
     pub latest: PmConversationSnapshot,
+    #[serde(serialize_with = "serialize_messages")]
     pub older_messages: Vec<PmConversationMessage>,
     pub has_older: bool,
+    /// The folded work between the messages of both pages. Only an agent's
+    /// Session has any; a PM's conversation is words alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<SessionWork>,
 }
 
+impl HomeConversationPage {
+    /// Every message the page has, oldest first.
+    pub(crate) fn messages_mut(&mut self) -> impl Iterator<Item = &mut PmConversationMessage> {
+        self.older_messages
+            .iter_mut()
+            .chain(self.latest.messages.iter_mut())
+    }
+}
+
+// The transcript stays text-only. Project and both Home pages share the
+// same wire projection, with typed Markdown only for assistant replies.
+fn serialize_messages<S: serde::Serializer>(
+    messages: &[PmConversationMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use crate::board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock};
+
+    #[derive(Serialize)]
+    struct WireMessage<'a> {
+        #[serde(flatten)]
+        message: &'a PmConversationMessage,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text_tree: Option<Vec<MarkdownBlock>>,
+    }
+
+    serializer.collect_seq(
+        messages.iter().map(|message| WireMessage {
+            message,
+            text_tree: (message.role == PmConversationRole::Assistant)
+                .then(|| markdown_to_tree(&message.text)),
+        }),
+    )
+}
+
+pub(crate) mod broken_off;
 mod claude;
 mod codex;
+pub(crate) mod recorded;
+mod session;
+pub use session::{
+    SessionStep, SessionStepKind, SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
+};
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 200;
@@ -79,6 +137,8 @@ impl PmConversationSnapshot {
 #[derive(Default)]
 pub struct PmConversationReader {
     cached: Option<CachedConversation>,
+    /// Also reads the work between the words.
+    with_work: bool,
     #[cfg(test)]
     processed_bytes: u64,
 }
@@ -92,11 +152,15 @@ struct ConversationKey {
 }
 
 impl ConversationKey {
-    fn from_session(session: &Session) -> Result<Self, PmConversationSnapshot> {
+    /// `with_work`: for an agent's Session. A PM on Grok Build keeps its
+    /// terminal view, because its requests are taken in from the hooks.
+    fn from_session(session: &Session, with_work: bool) -> Result<Self, PmConversationSnapshot> {
         let id = session.exact_resume_session_id();
-        if !matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
-            || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host
-        {
+        let supported = matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
+            || (with_work && session.agent_id == AgentId::GrokBuild)
+            || (recorded::is_recorded(&session.agent_id)
+                && recorded::directory(&session.worktree_path).is_some());
+        if !supported || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
             return Err(PmConversationSnapshot::empty(
                 id,
                 PmConversationAvailability::Unsupported,
@@ -112,10 +176,7 @@ impl ConversationKey {
         };
         // Locators accept path fragments or filename matches. Only native IDs
         // can select a store; no client-supplied path crosses this boundary.
-        if !id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !recorded::is_plain_id(id) {
             return Err(PmConversationSnapshot::empty(
                 Some(id),
                 PmConversationAvailability::Unavailable,
@@ -123,13 +184,14 @@ impl ConversationKey {
             ));
         }
         let home = match session.agent_id {
-            AgentId::ClaudeCode => gwt_core::usage::claude::claude_home(),
+            AgentId::ClaudeCode => crate::account_homes::claude_session_home(session),
             AgentId::Codex => session
                 .codex_auth_root
                 .as_ref()
                 .map(|root| root.path.clone())
                 .or_else(gwt_core::usage::codex::codex_home),
-            _ => None,
+            AgentId::GrokBuild => crate::account_homes::grok_session_home(session),
+            _ => recorded::directory(&session.worktree_path),
         };
         Ok(Self {
             agent: session.agent_id.clone(),
@@ -144,7 +206,17 @@ impl ConversationKey {
         match self.agent {
             AgentId::ClaudeCode => gwt_core::usage::claude::transcript_for_session(home, &self.id),
             AgentId::Codex => gwt_core::usage::codex::rollout_for_session(home, &self.id),
-            _ => None,
+            // Its summary names the worktree; the records name only the id.
+            AgentId::GrokBuild => {
+                use gwt_core::usage::grok::{
+                    resumable_session_summary, GrokSessionStoreAvailability::Present,
+                };
+                match resumable_session_summary(home, &self.id, &self.cwd) {
+                    Ok(Present(summary)) => Some(summary.with_file_name("updates.jsonl")),
+                    _ => None,
+                }
+            }
+            _ => Some(recorded::file(home, &self.id)).filter(|path| path.is_file()),
         }
     }
 
@@ -271,7 +343,14 @@ struct CachedConversation {
     snapshot: PmConversationSnapshot,
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
+    skipped_records: bool,
+    work: Option<session::WorkLog>,
 }
+
+/// Shown with a conversation that has a record gwt could not read, so that
+/// what is missing is not taken for silence.
+const SKIPPED_RECORDS_DETAIL: &str =
+    "Some conversation records are too large or damaged, so they are not shown.";
 
 impl CachedConversation {
     fn page(&self, limit: usize, before: Option<&str>) -> HomeConversationPage {
@@ -294,8 +373,17 @@ impl CachedConversation {
         if latest > 0 {
             snapshot.detail = Some("Showing the most recent conversation messages.".to_owned());
         }
+        if self.skipped_records {
+            snapshot.detail = Some(SKIPPED_RECORDS_DETAIL.to_owned());
+        }
         HomeConversationPage {
             latest: snapshot,
+            work: self.work.as_ref().map_or_else(Vec::new, |work| {
+                work.entries(
+                    messages,
+                    &[start..end.unwrap_or(start), latest..messages.len()],
+                )
+            }),
             older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
             has_older: start > 0,
         }
@@ -323,10 +411,41 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         latest,
         older_messages: Vec::new(),
         has_older: false,
+        work: Vec::new(),
     }
 }
 
 impl PmConversationReader {
+    /// A reader for agents' Sessions: the words and the folded work.
+    pub fn for_sessions() -> Self {
+        Self {
+            with_work: true,
+            ..Self::default()
+        }
+    }
+
+    /// The steps of one folded entry. None when there is no such entry now.
+    pub fn read_work(
+        &mut self,
+        session: &Session,
+        entry: &str,
+        before: Option<&str>,
+    ) -> Option<SessionWorkPage> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.read_page(session, 1, None);
+        let cached = self.cached.as_ref().filter(|cached| cached.identity_seen)?;
+        let mut file = std::fs::File::open(&cached.path).ok()?;
+        cached
+            .work
+            .as_ref()?
+            .page(&cached.key.agent, entry, before, |at| {
+                let mut record = vec![0; usize::try_from(at.len).ok()?];
+                file.seek(SeekFrom::Start(at.offset)).ok()?;
+                file.read_exact(&mut record).ok()?;
+                serde_json::from_slice(&record).ok()
+            })
+    }
+
     /// Call from a worker. Unchanged stores need only metadata; ordinary
     /// append reads begin at the last complete JSONL record, not at byte zero.
     pub fn read_for_session(&mut self, session: &Session) -> PmConversationSnapshot {
@@ -347,7 +466,7 @@ impl PmConversationReader {
         limit: usize,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        let key = match ConversationKey::from_session(session) {
+        let key = match ConversationKey::from_session(session, self.with_work) {
             Ok(key) => key,
             Err(snapshot) => {
                 self.cached = None;
@@ -437,6 +556,13 @@ impl PmConversationReader {
             offset: 0,
             message_indices: HashMap::new(),
             identity_seen: false,
+            skipped_records: false,
+            work: (self.with_work
+                && matches!(
+                    key.agent,
+                    AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild
+                ))
+            .then(session::WorkLog::default),
         });
         let parsed = file
             .seek(SeekFrom::Start(cached.offset))
@@ -448,6 +574,8 @@ impl PmConversationReader {
                     &mut cached.snapshot,
                     &mut cached.identity_seen,
                     &mut cached.message_indices,
+                    &mut cached.skipped_records,
+                    cached.work.as_mut().map(|work| (work, cached.offset)),
                 )
             });
         match parsed {
@@ -471,6 +599,41 @@ impl PmConversationReader {
 /// One-shot access for callers that do not retain a project reader.
 pub fn read_for_session(session: &Session) -> PmConversationSnapshot {
     PmConversationReader::default().read_for_session(session)
+}
+
+/// Every message of the conversation, for a caller that must find one exact
+/// turn however long ago it was written.
+pub(crate) fn read_whole_for_session(session: &Session) -> PmConversationSnapshot {
+    let mut reader = PmConversationReader::default();
+    let mut snapshot = reader.read_for_session(session);
+    if snapshot.availability == PmConversationAvailability::Ready {
+        if let Some(cached) = reader.cached.take() {
+            snapshot.messages = cached.snapshot.messages;
+        }
+    }
+    snapshot
+}
+
+/// The tracked request behind one native turn. Its source and its intake
+/// identity outlive the gwt Session, so a replacement PM names the same turn.
+pub(crate) fn native_intake_source(
+    project: &Path,
+    provider: &str,
+    conversation: &str,
+    message: &str,
+    prompt_sha256: &str,
+    original: &str,
+) -> Option<gwt_core::pm_request_tasks::IntakeSource> {
+    Some(gwt_core::pm_request_tasks::IntakeSource {
+        id: native_request_source_id(provider, conversation, message),
+        project_key: project.file_name()?.to_str()?.to_owned(),
+        original: original.to_owned(),
+        authority: gwt_core::user_instruction::InstructionAuthority {
+            session_id: serde_json::to_string(&(provider, conversation)).ok()?,
+            turn_id: message.to_owned(),
+            prompt_sha256: prompt_sha256.to_owned(),
+        },
+    })
 }
 
 pub(crate) fn native_request_source_id(
@@ -544,14 +707,18 @@ fn parse_reader(
     let mut snapshot =
         PmConversationSnapshot::empty(Some(id), PmConversationAvailability::Ready, None);
     let mut identity_seen = false;
+    let mut skipped_records = false;
     match scan_records(
         reader,
         &key,
         &mut snapshot,
         &mut identity_seen,
         &mut HashMap::new(),
+        &mut skipped_records,
+        None,
     ) {
         Ok(_) if identity_seen => {
+            snapshot.detail = skipped_records.then(|| SKIPPED_RECORDS_DETAIL.to_owned());
             let start = page_start(&snapshot.messages, MAX_MESSAGES);
             snapshot.messages.drain(..start);
             snapshot
@@ -567,6 +734,8 @@ fn scan_records(
     snapshot: &mut PmConversationSnapshot,
     identity_seen: &mut bool,
     message_indices: &mut HashMap<String, usize>,
+    skipped_records: &mut bool,
+    mut work: Option<(&mut session::WorkLog, u64)>,
 ) -> Result<u64, &'static str> {
     use std::io::{BufRead, Read};
     let mut complete_bytes = 0;
@@ -582,7 +751,25 @@ fn scan_records(
             break;
         }
         if count as u64 > MAX_RECORD_BYTES {
-            return Err("A conversation record exceeds the supported size.");
+            // One record, usually a tool result with a picture in it, must not
+            // hide the conversation around it. Read past it in bounded pieces.
+            let mut record_bytes = count as u64;
+            while buffer.last() != Some(&b'\n') {
+                buffer.clear();
+                let more = reader
+                    .by_ref()
+                    .take(MAX_RECORD_BYTES)
+                    .read_until(b'\n', &mut buffer)
+                    .map_err(|_| "The conversation store is not readable.")?;
+                if more == 0 {
+                    // Still being written: the next read starts at it again.
+                    return Ok(complete_bytes);
+                }
+                record_bytes += more as u64;
+            }
+            complete_bytes += record_bytes;
+            *skipped_records = true;
+            continue;
         }
         // Keep the byte position before a partial final record. A later append
         // re-reads that record, while all earlier complete records stay cached.
@@ -593,8 +780,25 @@ fn scan_records(
         if buffer.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let value: serde_json::Value = serde_json::from_slice(&buffer)
-            .map_err(|_| "The conversation store contains an unsupported record.")?;
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buffer) else {
+            *skipped_records = true;
+            continue;
+        };
+        if let Some((work, start)) = work.as_mut() {
+            let len = count as u64;
+            work.take(
+                &value,
+                key,
+                session::RecordAt {
+                    offset: *start + complete_bytes - len,
+                    len,
+                },
+                identity_seen,
+                &mut snapshot.messages,
+                message_indices,
+            );
+            continue;
+        }
         let message = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;
@@ -613,7 +817,10 @@ fn scan_records(
                 *identity_seen |= codex::validate_identity(&value, &key.id, &key.cwd)?;
                 codex::message(&value)?
             }
-            _ => return Err("This conversation format is unsupported."),
+            _ => {
+                *identity_seen |= value["conversation"] == key.id.as_str();
+                recorded::message(&value, &key.id)?
+            }
         };
         let Some(mut message) = message else {
             continue;
@@ -654,6 +861,18 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
             }
             continue;
         }
+        // A notice of the decision queue spans lines.
+        if let Some(length) = gwt_core::decision_queue::notice_length(remaining) {
+            let rest = &remaining[length..];
+            if !rest.is_empty() && !rest.starts_with(['\r', '\n']) {
+                return false;
+            }
+            remaining = rest.trim_start();
+            if remaining.is_empty() {
+                return true;
+            }
+            continue;
+        }
         // Native providers join text blocks with newlines. Consume only
         // complete notifications; any human text leaves the whole turn human.
         // Task envelopes can span lines; all other generated notifications
@@ -680,10 +899,16 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
     false
 }
 
+/// What Claude Code (seen on 2.1.358) types to itself once a limit has ended.
+/// Nobody said it, so the PM owes no answer to it.
+const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."];
+
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_ESCALATION_PROMPT_PREFIX,
-        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_STEERING_WAKE_CLAUSE,
+        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
+        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
+        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+        PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -702,7 +927,10 @@ fn single_internal_prompt(text: &str) -> bool {
     {
         return true;
     }
-    if text == "$gwt-pm" || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some() {
+    if crate::pm_registry::is_pm_bootstrap_prompt(text)
+        || crate::pm_registry::parse_protected_pm_delivery_prompt(text).is_some()
+        || CLAUDE_GOES_ON.contains(&text)
+    {
         return true;
     }
     let suffix = format!(
@@ -736,8 +964,16 @@ fn single_internal_prompt(text: &str) -> bool {
         return true;
     }
     if let Some(body) = text.strip_suffix(&suffix) {
+        let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
+        let body = body.strip_suffix(&task_suffix).unwrap_or(body);
         // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if let Some(names) = body
+            .strip_prefix(PM_DUE_WAKE_PREFIX)
+            .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))
+        {
+            return !names.is_empty() && !names.contains(['\r', '\n']);
+        }
         if let Some(reasons) = body.strip_prefix("[gwt] Monitor activity while the PM was idle (")
             .and_then(|body| body.strip_suffix("). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).")) {
             return !reasons.is_empty() && !reasons.contains(['\r', '\n']);
@@ -746,5 +982,7 @@ fn single_internal_prompt(text: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;

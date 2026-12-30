@@ -8,8 +8,7 @@
 //!   [`KnowledgeSearchTask`], [`ProjectIndexSearchTask`])
 //! - [`AppRuntime::load_knowledge_bridge_events`] /
 //!   [`AppRuntime::search_knowledge_bridge_events`] /
-//!   [`AppRuntime::search_project_index_events`] /
-//!   [`AppRuntime::update_knowledge_bridge_phase_events`] — Knowledge window
+//!   [`AppRuntime::search_project_index_events`] — Knowledge window
 //!   loaders and the blocking-task spawns backing them
 //! - [`AppRuntime::rebuild_index_cell_events`] /
 //!   [`AppRuntime::refresh_index_status_events`] — Settings.Index per-cell
@@ -28,6 +27,10 @@ use std::{
 use gwt::KnowledgeKind;
 
 type KnowledgeRelatedWorksByNumber = HashMap<u64, Vec<gwt::KnowledgeRelatedWorkView>>;
+
+/// One change to a GitHub Issue, run off the event loop before its detail is
+/// read back.
+type IssueWrite = Box<dyn FnOnce(&Path, &dyn gwt_github::IssueClient) -> Result<(), String> + Send>;
 
 const KNOWLEDGE_RELATED_SNAPSHOT_CAPACITY: usize = 8;
 
@@ -92,6 +95,10 @@ pub(super) fn normalized_snapshot_project_root(project_root: &Path) -> PathBuf {
 
 impl KnowledgeRelatedSnapshotCache {
     pub(crate) fn evict(&mut self, project_root: &Path) {
+        // Every hook of a working seat comes here, mostly with nothing kept.
+        if self.entries.is_empty() {
+            return;
+        }
         let project_root = normalized_snapshot_project_root(project_root);
         self.entries
             .retain(|entry| entry.project_root != project_root);
@@ -181,6 +188,10 @@ impl KnowledgeRelatedSnapshotCache {
 
 impl KnowledgeMonitorSnapshotCache {
     pub(crate) fn evict(&mut self, project_root: &Path) {
+        // Every hook of a working seat comes here, mostly with nothing kept.
+        if self.entries.is_empty() {
+            return;
+        }
         let project_root = normalized_snapshot_project_root(project_root);
         self.entries
             .retain(|entry| entry.project_root != project_root);
@@ -205,14 +216,14 @@ impl KnowledgeMonitorSnapshotCache {
         Some(snapshot)
     }
 
-    fn replace(&mut self, project_root: &Path, items: &[gwt::IssueMonitorInboxItem]) {
+    fn replace(&mut self, project_root: &Path, items: &[gwt::SchedulerInboxItem]) {
         self.replace_normalized(&normalized_snapshot_project_root(project_root), items);
     }
 
     pub(super) fn replace_normalized(
         &mut self,
         project_root: &Path,
-        items: &[gwt::IssueMonitorInboxItem],
+        items: &[gwt::SchedulerInboxItem],
     ) {
         let previous = self
             .normalized_entry_index(project_root)
@@ -265,7 +276,7 @@ impl KnowledgeMonitorSnapshotCache {
     fn replace_queue(
         &mut self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         self.replace_queue_normalized(&normalized_snapshot_project_root(project_root), queue);
     }
@@ -273,7 +284,7 @@ impl KnowledgeMonitorSnapshotCache {
     pub(super) fn replace_queue_normalized(
         &mut self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         if self.normalized_entry_index(project_root).is_none() {
             self.replace_normalized(project_root, &[]);
@@ -376,11 +387,7 @@ mod related_snapshot_cache_tests {
                 related_work_count: 0,
                 related_session_count: 0,
                 match_score: None,
-                phase: None,
-                has_unknown_phase: false,
                 is_spec: false,
-                autonomous_target: false,
-                autonomous_target_label: String::new(),
                 parent_spec: None,
                 monitor_state: None,
                 queue_position: None,
@@ -568,18 +575,22 @@ mod monitor_snapshot_cache_tests {
         number: u64,
         state: gwt::MonitorInboxState,
         exclusion_reason: Option<&str>,
-    ) -> gwt::IssueMonitorInboxItem {
-        gwt::IssueMonitorInboxItem {
+    ) -> gwt::SchedulerInboxItem {
+        gwt::SchedulerInboxItem {
+            stuck: None,
+            own_checks: 0,
+            criteria_change: None,
+            start_waits: Vec::new(),
             dependency: None,
-            issue: gwt::IssueMonitorIssue {
+            issue: gwt::SchedulerIssue {
                 author_login: None,
                 number,
                 title: format!("Issue {number}"),
                 labels: Vec::new(),
-                state: gwt::IssueMonitorIssueState::Open,
+                state: gwt::SchedulerIssueState::Open,
                 body: None,
                 url: None,
-                readiness: gwt::IssueMonitorReadiness::NotApplicable,
+                readiness: gwt::SchedulerReadiness::NotApplicable,
                 updated_at: None,
             },
             state,
@@ -595,17 +606,15 @@ mod monitor_snapshot_cache_tests {
         }
     }
 
-    fn queue_entries(numbers: &[u64]) -> Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> {
+    fn queue_entries(numbers: &[u64]) -> Vec<gwt::scheduler::SchedulerTerminalQueueEntry> {
         numbers
             .iter()
-            .map(
-                |number| gwt::issue_monitor::IssueMonitorTerminalQueueEntry {
-                    number: *number,
-                    queued_at: String::new(),
-                    queued_by: "operator".to_string(),
-                    ..Default::default()
-                },
-            )
+            .map(|number| gwt::scheduler::SchedulerTerminalQueueEntry {
+                number: *number,
+                queued_at: String::new(),
+                queued_by: "operator".to_string(),
+                ..Default::default()
+            })
             .collect()
     }
 
@@ -620,11 +629,7 @@ mod monitor_snapshot_cache_tests {
             related_work_count: 0,
             related_session_count: 0,
             match_score: None,
-            phase: None,
-            has_unknown_phase: false,
             is_spec: false,
-            autonomous_target: false,
-            autonomous_target_label: String::new(),
             parent_spec: None,
             monitor_state: Some(gwt::MonitorInboxState::Launched),
             queue_position: Some(99),
@@ -788,8 +793,9 @@ mod monitor_snapshot_cache_tests {
 use super::{
     knowledge_kind_for_preset, load_knowledge_bridge, normalize_branch_name,
     resume_branch_refs_snapshot, work_session_index, workspace_resume_owner_issue_number,
-    workspace_work_item_view_from_item, AppRuntime, BackendEvent, IssueBranchLinkStore,
-    OutboundEvent, ResumeBranchIndex, UserEvent, WindowPreset,
+    workspace_views::{workspace_work_agent_view_from_ref, workspace_work_status_category},
+    AppRuntime, BackendEvent, IssueBranchLinkStore, OutboundEvent, ResumeBranchIndex, UserEvent,
+    WindowPreset,
 };
 
 pub struct KnowledgeSearchRequest<'a> {
@@ -875,22 +881,6 @@ pub(super) fn knowledge_error_event(
     }
 }
 
-fn knowledge_phase_update_error_event(
-    id: impl Into<String>,
-    request_id: u64,
-    issue_number: u64,
-    message: impl Into<String>,
-) -> BackendEvent {
-    BackendEvent::KnowledgeBridgePhaseUpdated {
-        id: id.into(),
-        request_id,
-        issue_number,
-        result: gwt::protocol::KnowledgePhaseUpdateResult::Error {
-            message: message.into(),
-        },
-    }
-}
-
 fn knowledge_cache_revision(project_root: &Path) -> Option<String> {
     let root = gwt::issue_cache::issue_cache_root_for_repo_path(project_root)?;
     gwt_github::Cache::new(root).revision().ok()
@@ -973,17 +963,15 @@ fn augment_and_publish_knowledge_bridge_related_works(
     related_snapshot: &KnowledgeRelatedSnapshot,
     generation: Option<u64>,
 ) {
-    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load(sessions_dir);
-    let work_items = gwt_core::workspace_projection::load_workspace_work_items(project_root)
+    let sessions = crate::session_ledger_cache::SessionLedgerCache::new().load_shared(sessions_dir);
+    let works = gwt_core::workspace_projection::load_shared_workspace_work_items(project_root)
         .ok()
-        .flatten()
-        .map(|projection| projection.work_items)
-        .unwrap_or_default();
+        .flatten();
     let issue_by_branch = load_issue_branch_links(project_root, issue_link_cache_dir);
     let related_by_number = augment_knowledge_bridge_related_works(
         project_root,
         view,
-        &work_items,
+        works.as_ref().map_or(&[], |works| &works.work_items),
         &sessions,
         &issue_by_branch,
     );
@@ -1051,23 +1039,11 @@ fn apply_knowledge_monitor_projection(
     }
 }
 
-fn apply_latest_knowledge_monitor_projection_to_entry(
-    project_root: &Path,
-    entry: &mut gwt::KnowledgeListItem,
-    monitor_snapshot: &KnowledgeMonitorSnapshot,
-) {
-    let snapshot = monitor_snapshot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(project_root);
-    apply_knowledge_monitor_projection(std::slice::from_mut(entry), snapshot.as_deref());
-}
-
 fn augment_knowledge_bridge_related_works(
     project_root: &Path,
     view: &mut gwt::KnowledgeBridgeView,
     work_items: &[gwt_core::workspace_projection::WorkItem],
-    sessions: &[gwt_agent::Session],
+    sessions: &[Arc<gwt_agent::Session>],
     issue_by_branch: &HashMap<String, u64>,
 ) -> HashMap<u64, Vec<gwt::KnowledgeRelatedWorkView>> {
     let relevant_numbers = view
@@ -1080,7 +1056,7 @@ fn augment_knowledge_bridge_related_works(
         return HashMap::new();
     }
 
-    let session_index = work_session_index(sessions);
+    let session_index = work_session_index(sessions.iter().map(Arc::as_ref));
     // Issue #3611: the Knowledge augmentation runs on a blocking task, so one
     // bulk ref snapshot is affordable — a per-Session Git probe inside the
     // Work loop is not, at any repository size.
@@ -1097,7 +1073,7 @@ fn augment_knowledge_bridge_related_works(
         if !relevant_numbers.contains(&issue_number) {
             continue;
         }
-        let work_view = workspace_work_item_view_from_item(item, &session_index, resume_branches);
+        let work_view = knowledge_related_work_from_item(item, &session_index, resume_branches);
         represented_sessions_by_number
             .entry(issue_number)
             .or_default()
@@ -1110,7 +1086,7 @@ fn augment_knowledge_bridge_related_works(
         related_by_number
             .entry(issue_number)
             .or_default()
-            .push(knowledge_related_work_from_workspace_history(work_view));
+            .push(work_view);
     }
 
     for session in sessions {
@@ -1259,8 +1235,10 @@ pub(crate) fn load_issue_branch_links(
         .unwrap_or_default()
 }
 
-fn knowledge_related_work_from_workspace_history(
-    work: gwt::WorkspaceHistoryView,
+fn knowledge_related_work_from_item(
+    work: &gwt_core::workspace_projection::WorkItem,
+    session_index: &HashMap<&str, &gwt_agent::Session>,
+    resume_branches: ResumeBranchIndex<'_>,
 ) -> gwt::KnowledgeRelatedWorkView {
     let branch = work
         .execution_containers
@@ -1269,18 +1247,25 @@ fn knowledge_related_work_from_workspace_history(
     let worktree_path = work
         .execution_containers
         .iter()
-        .find_map(|container| container.worktree_path.clone());
+        .find_map(|container| container.worktree_path.as_deref())
+        .map(|path| path.display().to_string());
     gwt::KnowledgeRelatedWorkView {
-        id: work.id,
-        title: work.title,
-        status_category: work.status_category,
+        id: work.id.clone(),
+        title: work.title.clone(),
+        status_category: workspace_work_status_category(work).into(),
         branch,
         worktree_path,
-        updated_at: work.updated_at,
+        updated_at: work.updated_at.to_rfc3339_seconds(),
         agents: work
             .agents
-            .into_iter()
-            .map(knowledge_related_agent_from_workspace_history)
+            .iter()
+            .map(|agent| {
+                knowledge_related_agent_from_workspace_history(workspace_work_agent_view_from_ref(
+                    agent,
+                    session_index,
+                    resume_branches,
+                ))
+            })
             .collect(),
     }
 }
@@ -1590,7 +1575,7 @@ impl AppRuntime {
         let project_root = context.project_root.clone();
         let client = client_id.to_string();
         let proxy = self.proxy.for_project(context.clone());
-        if let Err(error) = self.blocking_tasks.try_spawn(move || {
+        if let Err(error) = self.blocking_tasks.try_spawn_reading(move || {
             let snapshot = gwt::issue_cache::load_repository_labels(&project_root, refresh);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client,
@@ -1650,7 +1635,7 @@ impl AppRuntime {
     pub(crate) fn replace_knowledge_terminal_queue(
         &self,
         project_root: &Path,
-        queue: &[gwt::issue_monitor::IssueMonitorTerminalQueueEntry],
+        queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
     ) {
         self.knowledge_monitor_snapshot
             .lock()
@@ -1661,9 +1646,9 @@ impl AppRuntime {
     pub(crate) fn replace_knowledge_monitor_snapshot(
         &self,
         project_root: &Path,
-        items: &[gwt::IssueMonitorInboxItem],
+        items: &[gwt::SchedulerInboxItem],
     ) {
-        self.remember_issue_monitor_inbox(project_root, items);
+        self.remember_scheduler_inbox(project_root, items);
         self.knowledge_monitor_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1693,7 +1678,7 @@ impl AppRuntime {
         let client_id = client_id.to_string();
         let id = id.to_string();
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // A fresh tick must read only the marker. The fingerprint-based
             // sync wrapper scans the corpus even when its TTL has not expired.
             if let Some(root) = gwt::issue_cache::issue_cache_root_for_repo_path(&project_root) {
@@ -1798,7 +1783,7 @@ impl AppRuntime {
             tracing::info!(target: "gwt::knowledge_load", stage = "queue", status = "started",
                 elapsed_ms = 0.0, "Issue cache load phase");
         });
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let _span = span.enter();
             let queue_ms = queued_at.elapsed().as_secs_f64() * 1000.0;
             tracing::info!(target: "gwt::knowledge_load", stage = "queue", status = "completed",
@@ -1929,7 +1914,7 @@ impl AppRuntime {
         let related_snapshot_generation =
             reserve_related_snapshot_generation(&related_snapshot, &project_root, kind);
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let refreshed = match gwt::refresh_knowledge_bridge_cache(&project_root, force) {
                 Ok(refreshed) => refreshed,
                 Err(error) => {
@@ -2002,7 +1987,32 @@ impl AppRuntime {
             KnowledgeKind::Issue,
             Some(request_id),
             number,
-            Some(change),
+            Some(Box::new(move |project_root, client| {
+                gwt::knowledge_bridge::edit_issue_subtask(project_root, client, number, &change)
+            })),
+        )
+    }
+
+    pub(crate) fn issue_edit_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        number: u64,
+        change: gwt::issue_edit::IssueEdit,
+    ) -> Vec<OutboundEvent> {
+        self.knowledge_detail_events(
+            client_id,
+            id,
+            KnowledgeKind::Issue,
+            Some(request_id),
+            number,
+            Some(Box::new(move |project_root, client| {
+                let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path(project_root)
+                    .ok_or("Issues are available only for Git projects.")?;
+                let cache = gwt_github::Cache::new(cache_root);
+                gwt::issue_edit::edit_issue(project_root, &cache, client, number, &change)
+            })),
         )
     }
 
@@ -2013,7 +2023,7 @@ impl AppRuntime {
         kind: KnowledgeKind,
         request_id: Option<u64>,
         number: u64,
-        subtask_change: Option<gwt::knowledge_bridge::IssueSubtaskChange>,
+        edit: Option<IssueWrite>,
     ) -> Vec<OutboundEvent> {
         let Some(address) = self.window_lookup.get(id) else {
             return vec![OutboundEvent::reply(
@@ -2054,18 +2064,24 @@ impl AppRuntime {
         let client_factory = Arc::clone(&self.issue_client_factory);
         self.blocking_tasks.spawn(move || {
             let detail = (|| {
-                if let Some(change) = subtask_change {
+                let connect = || {
                     let (owner, repo) =
-                        gwt::issue_monitor_worker::github_remote_owner_and_repo(&project_root)
+                        gwt::scheduler_worker::github_remote_owner_and_repo(&project_root)
                             .map_err(|error| error.to_string())?;
-                    let client =
-                        client_factory(&owner, &repo).map_err(|error| error.to_string())?;
-                    gwt::knowledge_bridge::edit_issue_subtask(
+                    client_factory(&owner, &repo).map_err(|error| error.to_string())
+                };
+                if let Some(edit) = edit {
+                    edit(&project_root, connect()?.as_ref())?;
+                }
+                if kind == KnowledgeKind::Issue
+                    && project_root.is_dir()
+                    && !gwt::knowledge_bridge::issue_is_cached(&project_root, number)
+                {
+                    return gwt::knowledge_bridge::fetch_uncached_issue_detail(
                         &project_root,
-                        client.as_ref(),
+                        connect()?.as_ref(),
                         number,
-                        &change,
-                    )?;
+                    );
                 }
                 gwt::load_knowledge_bridge_detail(&project_root, kind, number)
             })();
@@ -2079,6 +2095,10 @@ impl AppRuntime {
                     if let Some(related) = related {
                         detail.related_works = related;
                     }
+                    let prefs = gwt::scheduler_prefs_path_for_repo_path(&project_root);
+                    detail.work = gwt::load_scheduler_prefs(&prefs)
+                        .ok()
+                        .map(|prefs| prefs.issue_work_view(number));
                     BackendEvent::KnowledgeDetail {
                         id,
                         knowledge_kind: kind,
@@ -2176,7 +2196,7 @@ impl AppRuntime {
         let related_snapshot = self.knowledge_related_snapshot.clone();
         let monitor_snapshot = self.knowledge_monitor_snapshot.clone();
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // SPEC #3170 FR-098: semantic degradation is a normal completion
             // (cache rows + optional typed retry directive). Only
             // non-semantic failures (cache read, window lookup) still use the
@@ -2199,20 +2219,25 @@ impl AppRuntime {
                         &mut view,
                         &monitor_snapshot,
                     );
-                    OutboundEvent::reply_with_knowledge_semantic_retry(
-                        client_id,
-                        BackendEvent::KnowledgeSearchResults {
-                            id: id.clone(),
-                            knowledge_kind: kind,
-                            query: query.clone(),
-                            request_id,
-                            entries: view.entries,
-                            selected_number: view.selected_number,
-                            empty_message: view.empty_message,
-                            refresh_enabled: view.refresh_enabled,
-                        },
-                        outcome.semantic_retry,
-                    )
+                    let event = BackendEvent::KnowledgeSearchResults {
+                        id: id.clone(),
+                        knowledge_kind: kind,
+                        query: query.clone(),
+                        request_id,
+                        entries: view.entries,
+                        selected_number: view.selected_number,
+                        empty_message: view.empty_message,
+                        refresh_enabled: view.refresh_enabled,
+                    };
+                    if outcome.semantic_unavailable {
+                        OutboundEvent::reply_with_knowledge_semantic_unavailable(client_id, event)
+                    } else {
+                        OutboundEvent::reply_with_knowledge_semantic_retry(
+                            client_id,
+                            event,
+                            outcome.semantic_retry,
+                        )
+                    }
                 }
                 Err(error) => OutboundEvent::reply_with_nonsemantic_knowledge_error(
                     client_id,
@@ -2237,6 +2262,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2248,6 +2274,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Project tab not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2259,6 +2286,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window not found".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         };
@@ -2270,6 +2298,7 @@ impl AppRuntime {
                     query: request.query.to_string(),
                     request_id: request.request_id,
                     message: "Window is not an Index surface".to_string(),
+                    unavailable_scopes: Vec::new(),
                 },
             )];
         }
@@ -2321,7 +2350,7 @@ impl AppRuntime {
             request_id,
         } = task;
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             // Advisory never blocks the launch: an error yields an empty
             // advisory (SPEC-2359 FR-415), never a surfaced failure.
             let results = gwt::work_advisory(&project_root, &query).unwrap_or_default();
@@ -2349,7 +2378,7 @@ impl AppRuntime {
             match_mode,
         } = task;
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = match gwt::search_project_index(
                 &project_root,
                 &query,
@@ -2365,155 +2394,27 @@ impl AppRuntime {
                     request_id,
                     results: outcome.results,
                     suggestions: outcome.suggestions,
+                    unavailable_scopes: outcome
+                        .unavailable_scopes
+                        .into_iter()
+                        .map(|entry| entry.scope)
+                        .collect(),
                 },
                 Err(error) => BackendEvent::ProjectIndexSearchError {
                     id: id.clone(),
                     query: query.clone(),
                     request_id,
                     message: error.to_string(),
+                    unavailable_scopes: match error {
+                        gwt::IndexSearchError::NotReady(not_ready) => not_ready.affected_scopes,
+                        _ => Vec::new(),
+                    },
                 },
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,
             )]));
         });
-    }
-
-    /// SPEC-2017 US-8 — Apply a Kanban phase change to the owning
-    /// GitHub Issue. Validates that the target window is a knowledge
-    /// bridge surface and dispatches a blocking task that calls
-    /// `gwt::update_knowledge_phase`. The result is delivered as
-    /// [`BackendEvent::KnowledgeBridgePhaseUpdated`] so the optimistic
-    /// frontend UI can either confirm or rollback.
-    pub(crate) fn update_knowledge_bridge_phase_events(
-        &self,
-        client_id: &str,
-        id: &str,
-        request_id: u64,
-        issue_number: u64,
-        target_phase: Option<&str>,
-    ) -> Vec<OutboundEvent> {
-        let target_phase = target_phase.map(str::to_string);
-        self.knowledge_label_update_events(
-            client_id,
-            id,
-            request_id,
-            issue_number,
-            move |project_root| {
-                gwt::update_knowledge_phase(project_root, issue_number, target_phase.as_deref())
-            },
-        )
-    }
-
-    /// Issue #7729 AC-1: include an Issue in, or exclude it from, autonomous
-    /// runs. The reply is the same fresh-entry event a phase change sends, so
-    /// the surface replaces its row from one authoritative shape.
-    pub(crate) fn set_issue_autonomous_target_events(
-        &self,
-        client_id: &str,
-        id: &str,
-        request_id: u64,
-        issue_number: u64,
-        enabled: bool,
-    ) -> Vec<OutboundEvent> {
-        self.knowledge_label_update_events(
-            client_id,
-            id,
-            request_id,
-            issue_number,
-            move |project_root| {
-                gwt::set_knowledge_autonomous_target(project_root, issue_number, enabled)
-            },
-        )
-    }
-
-    fn knowledge_label_update_events(
-        &self,
-        client_id: &str,
-        id: &str,
-        request_id: u64,
-        issue_number: u64,
-        update: impl FnOnce(&Path) -> Result<gwt::KnowledgeListItem, String> + Send + 'static,
-    ) -> Vec<OutboundEvent> {
-        let Some(address) = self.window_lookup.get(id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window not found",
-                ),
-            )];
-        };
-        let Some(tab) = self.tab(&address.tab_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Project tab not found",
-                ),
-            )];
-        };
-        let Some(window) = tab.workspace.window(&address.raw_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window not found",
-                ),
-            )];
-        };
-        if knowledge_kind_for_preset(window.preset).is_none() {
-            return vec![OutboundEvent::reply(
-                client_id,
-                knowledge_phase_update_error_event(
-                    id,
-                    request_id,
-                    issue_number,
-                    "Window is not a knowledge bridge",
-                ),
-            )];
-        }
-
-        let proxy = self.proxy.clone();
-        let client_id = client_id.to_string();
-        let id_owned = id.to_string();
-        let project_root = tab.project_root.clone();
-        let monitor_snapshot = self.knowledge_monitor_snapshot.clone();
-        self.blocking_tasks.spawn(move || {
-            let event = match update(&project_root) {
-                Ok(mut fresh_entry) => {
-                    apply_latest_knowledge_monitor_projection_to_entry(
-                        &project_root,
-                        &mut fresh_entry,
-                        &monitor_snapshot,
-                    );
-                    BackendEvent::KnowledgeBridgePhaseUpdated {
-                        id: id_owned,
-                        request_id,
-                        issue_number,
-                        result: gwt::protocol::KnowledgePhaseUpdateResult::Ok {
-                            fresh_entry: Box::new(fresh_entry),
-                        },
-                    }
-                }
-                Err(error) => BackendEvent::KnowledgeBridgePhaseUpdated {
-                    id: id_owned,
-                    request_id,
-                    issue_number,
-                    result: gwt::protocol::KnowledgePhaseUpdateResult::Error { message: error },
-                },
-            };
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &client_id, event,
-            )]));
-        });
-        Vec::new()
     }
 
     /// SPEC-1939 US-5 / T-IDX-102: handle a per-cell rebuild request from the

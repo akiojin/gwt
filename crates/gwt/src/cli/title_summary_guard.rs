@@ -52,7 +52,8 @@ pub(crate) fn validate_title_summary_work_name(
 ///   grow a new head ("browser check timeout bug") stay valid;
 /// - Japanese labels reject as the whole value or as the head-final suffix
 ///   ("ヘッドレスブラウザチェック", "ブラウザで動作確認") on a separator-free
-///   normal form ("ブラウザ・チェック", "ブラウザ チェック").
+///   normal form ("ブラウザ・チェック", "ブラウザ チェック"); 検証 and マージ
+///   reject only as the whole value ("復旧手順の検証" is a work name).
 fn title_summary_is_transient_activity(value: &str) -> bool {
     let folded = fold_fullwidth_ascii(value);
     let normalized = trim_title_edge_symbols(&folded);
@@ -142,15 +143,16 @@ fn title_summary_is_transient_activity(value: &str) -> bool {
         "視覚確認",
         "目視確認",
         "動作確認",
-        "検証",
-        "マージ",
         "サーバー起動",
         "サーバ起動",
         "ビルド確認",
     ];
     japanese_activity_labels
         .iter()
-        .any(|label| compact == *label || compact.ends_with(label))
+        .any(|label| compact.ends_with(label))
+        // Alone these name a phase. After other words they name what is
+        // verified or merged, like the English "verification" and "merge".
+        || matches!(compact.as_str(), "検証" | "マージ")
 }
 
 fn title_summary_has_status_marker(value: &str) -> bool {
@@ -269,6 +271,8 @@ mod tests {
             "ブラウザで動作確認",
             "ブラウザ・チェック",
             "ブラウザ チェック",
+            "検証",
+            "マージ。",
         ] {
             assert!(title_summary_is_transient_activity(value), "{value}");
         }
@@ -285,6 +289,8 @@ mod tests {
             "Shell",
             "エージェントタイトル目的化",
             "ブラウザチェック改善",
+            "復旧手順の検証",
+            "PRの自動マージ",
             "Issue #3184 title guard",
         ] {
             assert!(!title_summary_is_transient_activity(value), "{value}");

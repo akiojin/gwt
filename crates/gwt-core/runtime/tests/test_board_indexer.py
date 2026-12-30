@@ -25,13 +25,16 @@ class BoardIndexerTests(unittest.TestCase):
             self._write_board_history(home)
             db_root = home / "index"
             with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
-                with mock.patch.object(runner, "_pending_higher_priority", return_value=True):
+                # The refresh quantum has ended. Without saying so, the host
+                # takes the yield for a rival claimant and starts again at once.
+                with mock.patch.dict(os.environ, {"GWT_INDEX_REFRESH_YIELD_AT_MS": "1"}):
                     partial = runner.action_index_board_v2(
                         self.REPO_HASH, None, mode="incremental", db_root=db_root,
                         qos="background",
                     )
                 self.assertTrue(partial["yielded"], partial)
                 self.assertTrue(partial["resumable"], partial)
+                self.assertTrue(partial["budget_exhausted"], partial)
                 self.assertEqual(partial["indexed"], 1)
                 db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())
@@ -97,6 +100,17 @@ class BoardIndexerTests(unittest.TestCase):
                 self.assertFalse(runner.active_pointer_path(db_path).exists())
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())
                 self.assertEqual(runner._read_scope_meta(self.REPO_HASH, None, "board", db_root), {})
+
+    def test_post_title_is_searchable_and_leaves_untitled_records_as_they_were(self):
+        entry = {"id": "board-1", "kind": "status", "author": "Codex", "body": "Body text"}
+        [untitled] = runner._build_board_records([entry])
+        self.assertNotIn("title", untitled["metadata"])
+        self.assertEqual(untitled["document"], "status\nBody text\nCodex")
+
+        [titled] = runner._build_board_records([{**entry, "title": "Release notes"}])
+        self.assertIn("Release notes", titled["document"])
+        [result] = runner._format_board_results([{**titled, "distance": 0.1}])
+        self.assertEqual(result["title"], "Release notes")
 
     def _write_board_history(self, home: Path) -> None:
         coordination = home / ".gwt" / "projects" / self.REPO_HASH / "coordination"

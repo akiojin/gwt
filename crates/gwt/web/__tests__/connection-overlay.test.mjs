@@ -14,6 +14,7 @@ import { parseHTML } from "linkedom";
 import {
   createConnectionOverlay,
   CONNECTION_OVERLAY_GRACE_MS,
+  whileDisconnected,
 } from "../connection-overlay.js";
 
 function createFakeTimers() {
@@ -44,7 +45,7 @@ function createFakeTimers() {
 }
 
 function createFixture() {
-  const { document } = parseHTML("<body></body>");
+  const { document } = parseHTML("<html><body></body></html>");
   return { document };
 }
 
@@ -56,6 +57,7 @@ test("dispose cancels pending or visible overlays and prevents later reconnect U
     overlay.setConnected(false);
     if (visible) timers.fireAll();
     overlay.dispose();
+    assert.equal(document.querySelector(".react-island"), null);
     assert.equal(timers.size(), 0);
     assert.equal(document.querySelector('.connection-overlay'), null);
     overlay.setConnected(false);
@@ -85,6 +87,8 @@ test("disconnect shows the overlay only after the grace period", () => {
 
   const node = fixture.document.querySelector(".connection-overlay");
   assert.ok(node, "overlay appears once the grace period elapses");
+  assert.ok(node.closest(".react-island"));
+  assert.equal(node.getAttribute("role"), "alert");
   assert.match(node.textContent, /Reconnecting/);
 });
 
@@ -121,6 +125,28 @@ test("reconnect removes a visible overlay", () => {
 
   overlay.setConnected(true);
   assert.equal(fixture.document.querySelector(".connection-overlay"), null);
+});
+
+// gui-full-refresh FR-016: a long outage does not stay at "Reconnecting...".
+test("an outage that lasts says since when and what to do, until it is back", () => {
+  const { document } = createFixture();
+  const timers = createFakeTimers();
+  const lostAt = new Date(2026, 0, 1, 12, 34).getTime();
+  const overlay = createConnectionOverlay({ document, ...timers, now: () => lostAt });
+  const text = () => document.querySelector(".connection-overlay")?.textContent ?? "";
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.match(text(), /^Reconnecting\.\.\./);
+  assert.equal(timers.lastDelay(), 60_000);
+  timers.fireAll();
+  assert.match(text(), /^gwt is still not connectedReconnecting by itself since .*34.*\. gwt may have stopped\./);
+  assert.match(text(), /quit gwt and open it again/);
+  assert.equal(timers.size(), 0, "nothing goes on counting");
+  overlay.setConnected(true);
+  assert.equal(text(), "");
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.match(text(), /^Reconnecting\.\.\./, "the next outage starts anew");
 });
 
 test("repeated disconnect notifications do not stack overlays or timers", () => {
@@ -162,4 +188,23 @@ test("discarded input is reported immediately and again after reconnect, indepen
   overlay.setConnected(false);
   overlay.setConnected(true);
   assert.deepEqual(notices, [false, true], "a later outage without input adds no reminder");
+});
+
+test("the overlay leaves the chat alone, which tells of the outage itself", () => {
+  const { document } = createFixture();
+  const timers = createFakeTimers();
+  const overlay = createConnectionOverlay({ document, ...timers });
+  overlay.setQuiet(true);
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.equal(document.querySelector(".connection-overlay"), null);
+  overlay.setQuiet(false);
+  assert.ok(document.querySelector(".connection-overlay"), "another screen still sends what is pressed");
+  overlay.setConnected(true);
+  assert.equal(document.querySelector(".connection-overlay"), null);
+});
+
+test("a press that replaces a record is not sent later, on what the person has not seen", () => {
+  assert.equal(whileDisconnected({ kind: "restore_workspace_state_copy", copy_from: 1 }), "refuse-aloud");
+  assert.equal(whileDisconnected({ kind: "retry_workspace_state_load" }), "wait");
 });

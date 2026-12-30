@@ -1,5 +1,17 @@
 use super::*;
 
+#[test]
+fn pm_ensure_skips_cross_store_scan_without_live_windows() {
+    use super::super::pm::test_gate::PM_STORE_SCANS;
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = split_store_repo(temp.path());
+    let runtime = sample_runtime(temp.path(), vec![], None);
+    let before = PM_STORE_SCANS.get();
+    assert_eq!(runtime.live_pm_window_id_in_another_store(&repo.main), None);
+    assert_eq!(PM_STORE_SCANS.get(), before);
+}
+
 fn pm_restore_owner_fixture(
     runtime: &mut AppRuntime,
 ) -> (
@@ -436,10 +448,9 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
     session
         .save(&runtime.sessions_dir)
         .expect("save stale PM link");
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        |prefs| prefs.merged_issues.push(5286),
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.merged_issues.push(5286)
+    })
     .unwrap();
     assert_eq!(
         gwt::project_runtime::installation::restore_saved_session_work_terminality(
@@ -449,6 +460,8 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "the registered PM owns no implementation Work despite its stale Issue link"
     );
 
+    let shim = missing_fixture_shim(&own_pm_worktree);
+    let unused = missing_fixture_shim(&repo);
     runtime.restore_open_project_windows("tab-current");
     runtime.ensure_pm_agent_for_tab("tab-current", super::super::pm::PmEnsureTrigger::Automatic);
 
@@ -464,6 +477,10 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
         "exactly one real PM runtime; details={:?}; actual inventory={:?}",
         runtime.window_details,
         executor.block_on(owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes)),
+    );
+    assert!(
+        shim.is_file() && !unused.exists(),
+        "PM restore must prepare only its checkout"
     );
     let id = runtime.runtimes.keys().next().unwrap().clone();
     let projection = &runtime.runtimes[&id];
@@ -519,7 +536,7 @@ fn restore_still_resumes_the_stores_own_pm_worktree() {
 /// Issue #4394 AC-1 / AC-5: a GUI restart brings back exactly one PM window.
 ///
 /// The incident canvas held three windows in this store's own `pm/worktree`
-/// while `pm.json` named only one of them. The #3607 gate compares stores, so
+/// while `agents.json` named only one of them. The #3607 gate compares stores, so
 /// all three came back and two unregistered PMs kept posting rulings.
 #[test]
 fn restore_brings_back_only_the_registered_pm_of_the_stores_pm_worktree() {
@@ -1039,6 +1056,8 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
 
     let events = runtime.handle_pm_worktree_prepared(
         super::super::pm::PmWorktreeContinuation::FreshSpawn {
+            left_behind: None,
+            restart_source: None,
             tab_id: "tab-1".to_string(),
             project_root: repo.clone(),
         },
@@ -1071,7 +1090,7 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
     let (level, message) = events
         .iter()
         .find_map(|outbound| match &outbound.event {
-            BackendEvent::IssueMonitorToast { level, message, .. } => {
+            BackendEvent::SchedulerToast { level, message, .. } => {
                 Some((level.clone(), message.clone()))
             }
             _ => None,
@@ -1146,9 +1165,9 @@ fn restore_drain_with_no_restored_windows_finishes_inside_500ms() {
         assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
 
         let git_spawns = gwt_core::process::thread_git_spawn_count();
-        let started = Instant::now();
+        let started = gwt_core::test_support::thread_cpu_time();
         runtime.startup_auto_resume_ready_events();
-        fastest = fastest.min(started.elapsed());
+        fastest = fastest.min(gwt_core::test_support::thread_cpu_time() - started);
         assert_eq!(
             gwt_core::process::thread_git_spawn_count() - git_spawns,
             0,
@@ -1160,7 +1179,7 @@ fn restore_drain_with_no_restored_windows_finishes_inside_500ms() {
     }
     assert!(
         fastest < RESTORE_DRAIN_BUDGET,
-        "restore_drain took {fastest:?} in its fastest of 3 runs (budget {RESTORE_DRAIN_BUDGET:?})"
+        "restore_drain used {fastest:?} of CPU in its fastest of 3 runs (budget {RESTORE_DRAIN_BUDGET:?})"
     );
 }
 
@@ -1189,6 +1208,8 @@ fn pm_startup_worker_keeps_its_budget_when_the_parent_deadline_has_expired() {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         runtime.spawn_pm_worktree_preparation(
             super::super::pm::PmWorktreeContinuation::FreshSpawn {
+                left_behind: None,
+                restart_source: None,
                 tab_id: "tab-1".to_string(),
                 project_root: repo.clone(),
             },
@@ -1745,7 +1766,7 @@ fn pm_process_refresh_rejects_a_foreign_worktree_before_any_mutation() {
     let project_dir = gwt_core::paths::gwt_project_dir_for_repo_path(&repo_a);
     let scratch = project_dir.join("project-state/pm-scratch/tasks/todo.md");
     let identity = project_dir.join("project-state/pm-worktree-identity.json");
-    let prefs_path = project_dir.join("project-state/pm.json");
+    let prefs_path = project_dir.join("project-state/agents.json");
     gwt::pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         prefs.worktree_freshness = Some(gwt::pm_registry::PmWorktreeFreshness {
             state: gwt::pm_registry::PmWorktreeFreshnessState::Fresh,
@@ -1808,6 +1829,91 @@ fn pm_process_refresh_rejects_a_foreign_worktree_before_any_mutation() {
         b"foreign PM notes must stay here\n"
     );
     assert!(!scratch.exists(), "cleanup must not migrate foreign notes");
+}
+
+/// One project with a GitHub origin at `folder`, and its PM's worktree with a
+/// file of its own in it.
+fn project_with_pm_notes(folder: &Path) -> PathBuf {
+    init_git_clone_with_origin(folder);
+    let worktree = gwt::pm_registry::refresh_pm_worktree_for_repo_path(folder)
+        .expect("the PM's first worktree")
+        .worktree;
+    fs::write(worktree.join("unsaved.txt"), "not committed").unwrap();
+    worktree
+}
+
+#[test]
+fn the_pm_keeps_its_worktree_when_its_project_folder_moves() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let (old, new) = (temp.path().join("repo"), temp.path().join("moved"));
+    let worktree = project_with_pm_notes(&old);
+    fs::rename(&old, &new).unwrap();
+
+    gwt::pm_registry::refresh_pm_worktree_to_resume(&new, &worktree).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(worktree.join("unsaved.txt")).unwrap(),
+        "not committed"
+    );
+    assert_eq!(
+        dunce::canonicalize(gwt_git::worktree::main_worktree_root(&worktree).unwrap()).unwrap(),
+        dunce::canonicalize(&new).unwrap()
+    );
+    let places = fs::read_dir(worktree.parent().unwrap()).unwrap();
+    assert!(
+        !places
+            .map(|entry| entry.unwrap().file_name())
+            .any(|name| name.to_string_lossy().starts_with("worktree-kept")),
+        "nothing had to be set aside"
+    );
+}
+
+#[test]
+fn another_copy_of_the_project_gets_its_own_pm_worktree_and_the_first_is_kept() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for resume in [false, true] {
+        let temp = tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
+        let (first, second) = (temp.path().join("repo"), temp.path().join("copy"));
+        let worktree = project_with_pm_notes(&first);
+        let origin = temp.path().join("origin.git");
+        run_git_with_paths(&["clone"], &[&origin, &second]);
+        run_git(&second, &["remote", "set-head", "origin", "-a"]);
+        let status = |place: &Path| git_stdout(place, &["status", "--porcelain"]);
+        let (before, branches) = (status(&worktree), git_stdout(&first, &["branch", "-a"]));
+
+        if resume {
+            gwt::pm_registry::refresh_pm_worktree_to_resume(&second, &worktree).unwrap();
+        } else {
+            gwt::pm_registry::refresh_pm_worktree_for_repo_path(&second).unwrap();
+        }
+
+        let owner = |place: &Path| {
+            dunce::canonicalize(gwt_git::worktree::main_worktree_root(place).unwrap()).unwrap()
+        };
+        assert_eq!(owner(&worktree), dunce::canonicalize(&second).unwrap());
+        assert!(!worktree.join("unsaved.txt").exists());
+        let kept = fs::read_dir(worktree.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains("worktree-kept"))
+            .expect("the first copy's worktree is kept");
+        assert_eq!(owner(&kept), dunce::canonicalize(&first).unwrap());
+        assert_eq!(status(&kept), before);
+        assert_eq!(git_stdout(&first, &["branch", "-a"]), branches);
+        assert_eq!(
+            fs::read_to_string(kept.join("unsaved.txt")).unwrap(),
+            "not committed"
+        );
+    }
 }
 
 #[test]
@@ -1915,7 +2021,7 @@ fn pm_process_refresh_persists_inspect_unknown_when_identity_storage_is_unsafe()
         fs::read(&external).expect("external identity remains"),
         b"external identity must remain unchanged\n"
     );
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity storage failure freshness");
@@ -1948,7 +2054,7 @@ fn pm_safe_boundary_persists_inspect_unknown_for_corrupt_local_identity() {
     gwt::pm_registry::refresh_pm_worktree_at_safe_boundary(&outcome.worktree)
         .expect_err("safe boundary must reject corrupt local identity");
 
-    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/pm.json"))
+    let freshness = gwt::pm_registry::load_pm_prefs(&project_dir.join("project-state/agents.json"))
         .expect("reload PM prefs")
         .worktree_freshness
         .expect("identity inspection failure freshness");

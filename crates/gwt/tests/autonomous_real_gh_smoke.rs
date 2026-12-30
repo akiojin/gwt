@@ -17,8 +17,8 @@
 
 use std::path::PathBuf;
 
-use gwt::issue_monitor_authz::merged_sha_matches_reviewed;
-use gwt::issue_monitor_gate::{
+use gwt::scheduler_authz::merged_sha_matches_reviewed;
+use gwt::scheduler_gate::{
     classify_acceptance_criteria, classify_ci_rollup, evaluate_autonomous_gate,
     route_autonomous_gate, GateAction, GateDecision,
 };
@@ -73,21 +73,20 @@ fn live_autonomous_merge_against_real_github() {
     println!("ci = {ci:?}");
 
     // 4) Strong gate with real inputs ⇒ Pass / Deliver.
-    let mut monitor = gwt::IssueMonitorState::with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::IssueMonitorPrefs {
+    let mut monitor = gwt::SchedulerState::with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::SchedulerPrefs {
             autonomous_mode: true,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     );
     monitor.capture_acceptance_snapshot(pr, classify_acceptance_criteria(body).snapshot());
     monitor.begin_review(pr, pr, &reviewed);
     monitor.record_review_verdict(pr, true);
-    let mergeability = gwt_git::pr_status::try_fetch_pr_merge_readback(&repo, pr)
-        .expect("PR mergeability")
-        .mergeability;
+    let merge =
+        gwt_git::pr_status::try_fetch_pr_merge_readback(&repo, pr).expect("PR mergeability");
     let inputs = monitor
-        .autonomous_gate_inputs(pr, protection, &rollup, &head, body, mergeability)
+        .autonomous_gate_inputs(pr, protection, &rollup, &head, body, &merge)
         .expect("gate ready");
     assert_eq!(
         evaluate_autonomous_gate(&inputs),

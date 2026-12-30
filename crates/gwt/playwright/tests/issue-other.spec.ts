@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { openWorks } from "./_helpers/works-entry";
+import { expectTraceNotice } from "./_helpers/notices";
+import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
 // A browser-check Project URL uses the isolated binary's assets; without one the
@@ -35,7 +36,7 @@ async function boot(page: Page, preset = "issue") {
   await expect(page.locator(".issue-bridge-root")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme",
     test.info().project.name.includes("light") ? "light" : "dark");
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (2)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (2)");
 }
 
 const row = (page: Page, id: string) => page.locator(
@@ -51,6 +52,7 @@ test("Work detail preserves all six managed hook states and pending metadata", a
   await boot(page);
   await page.locator(".issue-other-summary").click();
   await row(page, "other-paused").click();
+  await page.locator('.workspace-overview-detail-pane details[data-section="records"] > summary').click();
   const section = page.locator('.workspace-overview-detail-pane [data-section="managed-hooks"]');
   await expect(section).toHaveCount(0);
   for (const [status, label] of [
@@ -88,15 +90,12 @@ test("Work detail preserves all six managed hook states and pending metadata", a
 test("Work projection snapshots and patches update Other while retaining session history", async ({ page }, info) => {
   await boot(page);
   const blockCell = page.locator(".op-status-strip__cell--waiting");
-  const worksBlock = page.locator('.works-counts [data-count="block"]');
-  const worksBlockCell = worksBlock.locator("..");
   await page.evaluate(() => (window as any).__otherEmit({ kind: "project_agent_aggregate", aggregate: {
     revision: 100, running_count: 3, block_count: 7, idle_count: 0, error_count: 0, unread: false,
   } }));
   await expect(page.locator("#op-strip-waiting")).toHaveText("7");
-  await expect(worksBlock).toHaveText("7");
   const other = page.locator("details.issue-other-group");
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   await row(page, "other-paused").click();
   await page.evaluate(() => {
     const fixture = window as any;
@@ -109,12 +108,11 @@ test("Work projection snapshots and patches update Other while retaining session
   });
   await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "needs_attention");
   await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveText("Await token");
-  const linkedReason = page.locator('[data-issue-number="4556"] .knowledge-row-secondary-item[data-kind="reason"]');
+  const linkedReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   await expect(linkedReason).toHaveText("Await token");
-  const attention = "Workspaces needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
+  const attention = "Work needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
   await expect(blockCell).toHaveAttribute("title", attention);
-  await expect(worksBlockCell).toHaveAttribute("title", attention);
-  // The agent aggregate is unchanged: a new reason must still reach both views.
+  // The agent aggregate is unchanged: a new reason must still reach the strip.
   await page.evaluate(() => {
     const fixture = window as any;
     for (const id of ["other-paused", "linked-visible"]) {
@@ -123,13 +121,9 @@ test("Work projection snapshots and patches update Other while retaining session
     fixture.__otherEmit({ kind: "active_work_projection_patch", projection: fixture.__otherProjection });
   });
   await expect(blockCell).toHaveAttribute("title", attention.replaceAll("Await token", "Await review"));
-  await expect(worksBlockCell).toHaveAttribute("title", attention.replaceAll("Await token", "Await review"));
   await expect(page.locator("#op-strip-waiting")).toHaveText("7");
-  await expect(worksBlock).toHaveText("7");
-  await openWorks(page);
-  await expect(page.locator(".works-heading")).toBeVisible();
   await page.screenshot({ path: info.outputPath("workspace-attention-shared-state.png"), fullPage: true });
-  await page.locator('[data-surface="issues"]').click();
+  await page.locator('.project-screens [data-surface="issues"]').click();
   await page.evaluate(() => {
     const fixture = window as any;
     const projection = structuredClone(fixture.__otherProjection);
@@ -144,8 +138,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "paused");
   await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveCount(0);
   await expect(linkedReason).toHaveCount(0);
-  await expect(blockCell).toHaveAttribute("title", "Workspaces needing attention 0");
-  await expect(worksBlockCell).toHaveAttribute("title", "Workspaces needing attention 0");
+  await expect(blockCell).toHaveAttribute("title", "Work needing attention 0");
   await expect(other.locator('[data-action="resume-session"]')).toBeVisible();
   await page.evaluate(() => {
     const fixture = window as any;
@@ -171,26 +164,24 @@ test("Work projection snapshots and patches update Other while retaining session
   await page.screenshot({ path: info.outputPath("work-projection-patch.png") });
   await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection_patch",
     projection: { id: "projection-other" } }));
-  await expect(blockCell).toHaveAttribute("title", "");
-  await expect(worksBlockCell).toHaveAttribute("title", "");
+  await expect(blockCell).not.toHaveAttribute("title", /./);
   await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection", projection: null }));
   await expect(row(page, "other-paused")).toHaveCount(0);
   await expect(other.locator('[data-action="resume-session"]')).toHaveCount(0);
 });
 
-test("Status bridge shares canonical Issue state with the Issues strip", async ({ page }, info) => {
+test("Status bridge shares canonical Issue state with the bottom strip", async ({ page }, info) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   const search = page.locator(".knowledge-search");
   await search.focus();
   const otherNode = await other.elementHandle();
   for (const enabled of [true, false]) {
-    await page.evaluate(enabled => (window as any).__operatorShell.applyIssueMonitorStatus({
+    await page.evaluate(enabled => (window as any).__operatorShell.applySchedulerStatus({
       enabled, autonomous_mode: enabled, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 2,
     }), enabled);
-    await expect(page.locator('[data-role="monitor-state"]')).toHaveText(enabled ? "Assigning" : "Not assigning");
-    await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", String(enabled));
+    await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveText("Tasks at once: 2");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(enabled ? "Idle · 0 queued · 0 of 2 active" : "Off");
     await expect(search).toBeFocused();
     await expect(other).toHaveAttribute("open");
@@ -199,20 +190,13 @@ test("Status bridge shares canonical Issue state with the Issues strip", async (
   await page.evaluate(() => (window as any).__otherEmit({ kind: "issue_monitor_status", status: {
     enabled: true, autonomous_mode: true, state: "active", queue_len: 3, active_count: 1, max_active_agents: 2,
   } }));
-  await expect(page.locator('[data-role="monitor-state"]')).toHaveText("Assigning");
-  await expect(page.locator('[data-action="monitor-autonomous"]')).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 3 queued · 1 of 2 active");
-  await expect(page.locator('[data-metric="queue"]')).toHaveText("Queue 3");
-  await expect(page.locator('[data-metric="capacity"]')).toHaveText("1 of 2");
   for (const [status, queue] of [
     [{ queue_len: 0, active_count: 0, max_active_agents: 0 }, 0],
     [{ queue_len: 4 }, 4],
   ] as const) {
     await page.evaluate(status => (window as any).__otherEmit({ kind: "issue_monitor_status", status }), status);
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText(`Running · ${queue} queued · 0 of 0 active`);
-    await expect(page.locator('[data-metric="queue"]')).toHaveText(`Queue ${queue}`);
-    await expect(page.locator('[data-metric="capacity"]')).toHaveText("0 of 0");
-    await expect(page.locator('[data-metric="active"]')).toHaveAttribute("aria-description", /Issues agent capacity: 0\/0/);
     await expect(search).toBeFocused();
     await expect(other).toHaveAttribute("open");
     expect(await other.evaluate((node, original) => node === original, otherNode)).toBe(true);
@@ -225,9 +209,10 @@ test("Status bridge shares canonical Issue state with the Issues strip", async (
     fixture.__stripObserver.observe(document.getElementById("op-strip-issue-monitor"), {
       subtree: true, attributes: true, childList: true, characterData: true,
     });
-    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73, allowed_labels: ["ready"] } });
+    fixture.__otherEmit({ kind: "issue_monitor_status", status: { total_candidates: 73,
+      launch_profile_source: "saved", launch_profile_summary: "codex / host" } });
   });
-  await expect(page.locator('[data-metric="queue"]')).toHaveAttribute("title", "Total 73");
+  await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveAttribute("title", "Agent settings Saved: codex / host");
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(await page.evaluate(() => {
     const fixture = window as any;
@@ -244,7 +229,7 @@ test("Status bridge shares canonical Issue state with the Issues strip", async (
 
 test("needs_human snapshot shares counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (state: string, reason?: string) => page.evaluate(({ state, reason }) => {
     const item = (number: number, state: string, error_message?: string, issueState = "open") => ({
       issue: { number, title: `Issue ${number}`, state: issueState }, state, error_message,
@@ -255,24 +240,20 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
       item(4558, "needs_human", "Completed", "closed"),
     ] });
   }, { state, reason });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit("needs_human", "Choose credentials");
-  await expect(pill).toHaveAttribute("title", /Needs human 1/);
   await expect(strip).toHaveAttribute("title", /Needs human 1/);
-  // SPEC #5016 AC-HS1/HS2: both views read the one combined attention value.
-  await expect(pill).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
+  // SPEC #5016 AC-HS1/HS2: the strip reads the one combined attention value.
   await expect(strip).toHaveAttribute("title", /Awaiting attention 1 \| Needs human 1/);
   await expect(rowReason).toHaveText("Choose credentials");
   await expect(detailReason).toHaveText("Choose credentials");
   await emit("needs_human");
-  await expect(rowReason).toHaveText("Human decision required");
-  await expect(detailReason).toHaveText("Human decision required");
+  await expect(rowReason).toHaveText("gwt recorded no reason.");
+  await expect(detailReason).toHaveText("gwt recorded no reason.");
   await page.screenshot({ path: info.outputPath("needs-human-shared-state.png"), fullPage: true });
   await emit("queued");
-  await expect(pill).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
   await expect(strip).toHaveAttribute("title", /Awaiting attention 0 \| Needs human 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
@@ -280,7 +261,7 @@ test("needs_human snapshot shares counts and reasons across Issue views", async 
 
 test("review holds share counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (held: boolean, closed = false) => page.evaluate(({ held, closed }) => {
     const fixture = window as any;
     fixture.__otherEmit({ kind: "issue_monitor_inbox", items: [{
@@ -294,23 +275,19 @@ test("review holds share counts and reasons across Issue views", async ({ page }
       }] : [],
     } });
   }, { held, closed });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit(true);
-  await expect(pill).toHaveAttribute("title", /Review holds 1/);
   await expect(strip).toHaveAttribute("title", /Review holds 1/);
   await expect(rowReason).toHaveText("max_active reached (2/2)");
   await expect(detailReason).toHaveText("max_active reached (2/2)");
   await page.screenshot({ path: info.outputPath("review-holds-shared-state.png"), fullPage: true });
   await emit(false);
-  await expect(pill).toHaveAttribute("title", /Review holds 0/);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
-  await expect(rowReason).toHaveCount(0);
+  await expect(page.locator('.knowledge-row[data-issue-number="4556"]')).not.toContainText("max_active reached");
   await expect(detailReason).toHaveCount(0);
   await emit(true, true);
-  await expect(pill).toHaveAttribute("title", /Review holds 0/);
   await expect(strip).toHaveAttribute("title", /Review holds 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
@@ -318,7 +295,7 @@ test("review holds share counts and reasons across Issue views", async ({ page }
 
 test("PM steering shares counts and reasons across Issue views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const emit = (steering: boolean, closed = false, failure = "") => page.evaluate(({ steering, closed, failure }) => {
     const fixture = window as any;
     fixture.__otherEmit({ kind: "issue_monitor_status", status: {
@@ -333,27 +310,23 @@ test("PM steering shares counts and reasons across Issue views", async ({ page }
       state: failure ? "launch_failed" : "queued", error_message: failure || null,
     }] });
   }, { steering, closed, failure });
-  const pill = page.locator(".knowledge-monitor-pill");
   const strip = page.locator("#op-strip-issue-monitor");
   const rowReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   const detailReason = page.locator('.issue-detail-status [data-key="reason"]');
   await emit(true);
-  await expect(pill).toHaveAttribute("title", /PM steering 1/);
   await expect(strip).toHaveAttribute("title", /PM steering 1/);
   await expect(rowReason).toHaveText("Retry budget needs PM steering");
   await expect(detailReason).toHaveText("Retry budget needs PM steering");
   await page.screenshot({ path: info.outputPath("pm-steering-shared-state.png"), fullPage: true });
   await emit(true, false, "Latest launch failure");
-  await expect(pill).toHaveAttribute("title", /PM steering 1/);
+  await expect(strip).toHaveAttribute("title", /PM steering 1/);
   await expect(rowReason).toHaveText("Latest launch failure");
   await expect(detailReason).toHaveText("Latest launch failure");
   await emit(false);
-  await expect(pill).toHaveAttribute("title", /PM steering 0/);
   await expect(strip).toHaveAttribute("title", /PM steering 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
   await emit(true, true);
-  await expect(pill).toHaveAttribute("title", /PM steering 0/);
   await expect(strip).toHaveAttribute("title", /PM steering 0/);
   await expect(rowReason).toHaveCount(0);
   await expect(detailReason).toHaveCount(0);
@@ -361,7 +334,6 @@ test("PM steering shares counts and reasons across Issue views", async ({ page }
 
 test("Issue list snapshots refresh a queued query through shared views", async ({ page }, info) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
   await page.locator(".issue-other-summary").click();
   const other = page.locator("details.issue-other-group");
   await other.evaluate(node => { (window as any).__klistOther = node; });
@@ -384,7 +356,6 @@ test("Issue list snapshots refresh a queued query through shared views", async (
     await emitList(title);
     await expect(entry.locator(".knowledge-row-title")).toHaveText(title);
     await expect(search).toBeFocused();
-    await expect(entry.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(other).toHaveAttribute("open");
     expect(await other.evaluate(node => node === (window as any).__klistOther)).toBe(true);
   }
@@ -394,13 +365,10 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await emitList("Integrate other window", { id: "closed-issue-window" });
   await emitList("Integrate wrong kind", { knowledge_kind: "board" });
   // A later message on the same FIFO proves all rejected replies were consumed.
-  const processed = page.waitForEvent("dialog");
   await page.evaluate(() => (window as any).__otherEmit({
     kind: "ui_trace_error", message: "Issue list snapshots processed",
   }));
-  const dialog = await processed;
-  expect(dialog.message()).toBe("UI trace error: Issue list snapshots processed");
-  await dialog.dismiss();
+  await expectTraceNotice(page, "Issue list snapshots processed");
   await expect(entry.locator(".knowledge-row-title")).toHaveText(latest);
   expect(await entry.evaluate(node => node === (window as any).__klistRow)).toBe(true);
   await expect(entry.locator("img, script")).toHaveCount(0);
@@ -412,14 +380,14 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await page.screenshot({ path: info.outputPath("issue-list-shared-snapshot.png") });
 });
 
-test("Other stays authoritative under search and queue columns, with no Workspace surface", async ({ page }) => {
+test("Other holds only work without a task, and steps aside for a search", async ({ page }) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");
   await expect(other).not.toHaveAttribute("open");
   await expect(row(page, "other-paused")).toBeHidden();
-  await expect(page.locator("#op-workspace-overview-entry")).toHaveAccessibleName("Issues");
+  await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAccessibleName("Tasks");
   await expect(page.locator(".workspace-window.surface-work")).toHaveCount(0);
-  await other.locator("summary").click();
+  await other.locator(".issue-other-summary").click();
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "linked-visible")).toHaveCount(0);
   await expect(row(page, "linked-uncached")).toHaveCount(0);
@@ -427,26 +395,40 @@ test("Other stays authoritative under search and queue columns, with no Workspac
   await expect(row(page, "remote-start:feature/remote")).toBeVisible();
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
+  // What can be done with the work is on top; gwt's own records stay folded.
+  await row(page, "other-paused").click();
+  const detail = page.locator(".workspace-overview-detail-pane");
+  await expect(detail.locator('[data-action="continue-work"]')).toBeVisible();
+  await expect(detail.locator('details[data-section="records"]')).not.toHaveAttribute("open");
+  await expect(other).not.toContainText(/Workspace|Launch Agent/);
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await detail.locator('[data-action="continue-work"]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath(`work-without-task-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1600, height: 1100 });
 
+  // A search looks at the tasks, so work without one steps aside until it is cleared.
   await page.locator(".knowledge-search").fill("no matching issue");
   await expect.poll(() => messages(page, "search_knowledge_bridge")).not.toHaveLength(0);
   await expect(page.locator(".knowledge-row")).toHaveCount(0);
+  await expect(page.locator(".issue-list-empty h2")).toHaveText("No tasks match");
+  await expect(other).toBeHidden();
+  await page.locator('[data-action="issue-list-search"]').click();
+  await expect(page.locator(".knowledge-search")).toBeFocused();
   await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "linked-visible")).toHaveCount(0);
-  await expect(page.locator("[data-issue-filter], [data-issue-lane-filter]")).toHaveCount(0);
-  await expect(page.locator("[data-queue-column]")).toHaveCount(4);
   await expect(row(page, "linked-uncached")).toHaveCount(0);
-  await expect(row(page, "other-paused")).toBeVisible();
   await expect(row(page, "remote-start:feature/remote")).toBeVisible();
 });
 
 test("Other disclosure survives a cache refresh between pointerdown and pointerup", async ({ page }) => {
   await boot(page);
   await page.evaluate(() => { (window as any).__otherHoldEntries = true; });
-  await page.locator('[data-action="refresh-knowledge"]').click();
+  await chooseInViewsMenu(page.locator(".surface-knowledge"), '[data-action="refresh-knowledge"]');
   await expect.poll(() => page.evaluate(() => (window as any).__otherPendingRefresh)).toBe(true);
   const other = page.locator("details.issue-other-group");
-  const summary = other.locator("summary");
+  const summary = other.locator(".issue-other-summary");
   await summary.scrollIntoViewIfNeeded();
   await other.evaluate(node => { (window as any).__otherBeforeRefresh = node; });
   const bounds = await summary.boundingBox();
@@ -463,16 +445,13 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await boot(page);
   await page.locator(".issue-other-summary").click();
   const emitBranches = async (id: string, branches: string[]) => {
-    const processed = page.waitForEvent("dialog");
     await page.evaluate(({ id, branches }) => {
       const fixture = window as any;
       fixture.__otherEmit({ kind: "remote_start_work_branches", id, branches });
       // Observe completion on the same receive FIFO before negative assertions.
       fixture.__otherEmit({ kind: "ui_trace_error", message: "Remote snapshot processed" });
     }, { id, branches });
-    const dialog = await processed;
-    expect(dialog.message()).toBe("UI trace error: Remote snapshot processed");
-    await dialog.dismiss();
+    await expectTraceNotice(page, "Remote snapshot processed");
   };
   await emitBranches("closed-issue-window", ["origin/feature/ignored"]);
   await expect(row(page, "remote-start:feature/ignored")).toHaveCount(0);
@@ -485,7 +464,7 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await expect(row(page, "remote-start:feature/remote")).toHaveCount(0);
   await expect(row(page, "remote-start:feature/other")).toHaveCount(0);
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (2)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (2)");
   const replacement = row(page, "remote-start:feature/replacement");
   await expect(replacement).toHaveCount(1);
   await expect(replacement.locator(".workspace-overview-remote")).toHaveText("Remote");
@@ -493,13 +472,14 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await expect(replacement).toHaveAttribute("aria-selected", "true");
   await page.screenshot({ path: info.outputPath("remote-branch-snapshot.png") });
   await replacement.locator('[data-action="launch-workspace-row"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/replacement" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/replacement");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await emitBranches("tab-other::issue-1", []);
   await expect(replacement).toHaveCount(0);
   await expect(row(page, "other-paused")).toBeVisible();
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (1)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (1)");
 });
 
 test("Other keeps branch launch, conversation resume and backend-approved cleanup reachable", async ({ page }) => {
@@ -508,9 +488,10 @@ test("Other keeps branch launch, conversation resume and backend-approved cleanu
   await row(page, "other-paused").click();
   const other = page.locator(".issue-other-group");
   await other.locator('[data-action="launch-workspace"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/other" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/other");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await other.locator('[data-action="resume-session"]').click();
   await expect.poll(() => messages(page, "resume_workspace_agent")).toEqual([
     expect.objectContaining({ session_id: "ledger-other", agent_session_id: "conversation-other" }),
@@ -570,14 +551,14 @@ test("a persisted work preset restores the Issue list with collapsed Other", asy
 
 test("restored Issue work stays visible and permits close only for the exact orphan Work", async ({ page }) => {
   await boot(page);
-  await page.locator(".knowledge-row[data-issue-number='4556'] .knowledge-row-select").click();
+  await openTaskIssue(page.locator(".surface-knowledge"), 4556);
   const cards = page.locator(".knowledge-related-work");
   await expect(cards).toHaveCount(3);
   await expect(cards.nth(0)).toContainText("Recovered Issue work");
   await expect(cards.nth(0).getByRole("button", { name: "Done", exact: true })).toBeEnabled();
   await expect(cards.nth(0).getByRole("button", { name: "Discard", exact: true })).toBeEnabled();
-  await expect(cards.nth(1).getByRole("button", { name: "Done unavailable: live_agent", exact: true })).toBeDisabled();
-  await expect(cards.nth(1).getByRole("button", { name: "Discard unavailable: live_agent", exact: true })).toBeDisabled();
+  await expect(cards.nth(1).getByRole("button", { name: "Done unavailable: An agent still works on it. Stop the agent first.", exact: true })).toBeDisabled();
+  await expect(cards.nth(1).getByRole("button", { name: "Discard unavailable: An agent still works on it. Stop the agent first.", exact: true })).toBeDisabled();
   await expect(cards.nth(2).locator(".workspace-detail-work-actions")).toHaveCount(0);
   await expect.poll(() => messages(page, "close_work")).toEqual([]);
 
@@ -700,6 +681,10 @@ async function installBackend(page: Page, preset: string) {
             work.lifecycle_state = message.close_kind;
             work.manual_close_allowed = false;
             this.emit({ kind: "active_work_projection", projection });
+            this.emit({ kind: "work_close_result", work_id: message.work_id, close_kind: message.close_kind, ok: true, retryable: false, error: null });
+          } else {
+            this.emit({ kind: "work_close_result", work_id: message.work_id, close_kind: message.close_kind, ok: false, retryable: true,
+              error: "Its agent is still running. Stop the agent first." });
           }
         }
       }
@@ -708,3 +693,36 @@ async function installBackend(page: Page, preset: string) {
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureSocket });
   }, { preset, projectKey });
 }
+
+test("news of a work keeps the row, the focus, what was opened and the place in the list", async ({ page }) => {
+  await boot(page);
+  const other = page.locator("details.issue-other-group");
+  await other.locator(".issue-other-summary").click();
+  await row(page, "other-paused").click();
+  await expect(row(page, "other-paused")).toHaveAttribute("aria-selected", "true");
+  const search = page.locator(".knowledge-search");
+  const resume = other.locator('[data-action="resume-session"]');
+  await resume.focus();
+  await page.evaluate(() => {
+    const list = document.querySelector("details.issue-other-group")!.closest(".knowledge-list")! as HTMLElement;
+    list.style.maxHeight = "160px"; list.style.overflowY = "auto";
+    list.scrollTop = 40;
+    (window as any).__otherBefore = { list, top: list.scrollTop, row: document.querySelector('[data-workspace-id="other-paused"]'), focused: document.activeElement };
+  });
+  await page.evaluate(() => {
+    const fixture = window as any, projection = structuredClone(fixture.__otherProjection);
+    projection.active_works.find((work: any) => work.id === "other-paused").title = "Renamed while open";
+    fixture.__otherEmit({ kind: "active_work_projection", projection });
+  });
+  await expect(row(page, "other-paused")).toContainText("Renamed while open");
+  expect(await page.evaluate(() => {
+    const before = (window as any).__otherBefore;
+    return {
+      row: before.row === document.querySelector('[data-workspace-id="other-paused"]'),
+      focus: before.focused === document.activeElement && before.focused !== document.body,
+      top: before.list.scrollTop === before.top,
+    };
+  })).toEqual({ row: true, focus: true, top: true });
+  await expect(row(page, "other-paused")).toHaveAttribute("aria-selected", "true");
+  await expect(search).toHaveValue("");
+});

@@ -26,13 +26,26 @@ export function comboMatches(combo, event) {
   return eventKey === combo.key;
 }
 
-export function createHotkeyManager() {
+// Whether this computer's shortcuts use ⌘. Elsewhere they use Ctrl.
+export function usesCommandKey(view = globalThis.navigator) {
+  return /mac|iphone|ipad/i.test(view?.userAgentData?.platform || view?.platform || view?.userAgent || "");
+}
+
+export function createHotkeyManager({ commandKey = usesCommandKey() } = {}) {
   const bindings = new Map();
 
-  function register(combo, handler) {
+  // ⌘ types nothing, so it works from any field. Ctrl belongs to a terminal's
+  // program, and on a Mac to the field's own editing keys.
+  function worksWhileTyping(event) {
+    if (event.metaKey) return true;
+    return !commandKey && !event.target?.closest?.(".xterm");
+  }
+
+  // `whileTyping` lets a key that goes somewhere work from a text field too.
+  function register(combo, handler, { whileTyping = false } = {}) {
     const key = canonical(combo);
     if (bindings.has(key)) throw new Error(`hotkey "${combo}" already registered`);
-    bindings.set(key, { combo: parseCombo(combo), handler });
+    bindings.set(key, { combo: parseCombo(combo), handler, whileTyping });
   }
 
   function unregister(combo) {
@@ -40,8 +53,10 @@ export function createHotkeyManager() {
   }
 
   function dispatch(event) {
-    if (isEditableTarget(event.target)) return false;
-    for (const { combo, handler } of bindings.values()) {
+    if (event.isComposing) return false;
+    const typing = isEditableTarget(event.target);
+    for (const { combo, handler, whileTyping } of bindings.values()) {
+      if (typing && !(whileTyping && worksWhileTyping(event))) continue;
       if (comboMatches(combo, event)) {
         const consumed = handler(event);
         if (consumed) {

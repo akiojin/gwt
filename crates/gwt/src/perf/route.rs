@@ -92,8 +92,8 @@ pub const DEFAULT_WORK_HOOK_HEALTH_BUDGET_MS: f64 = 5_000.0;
 /// being published to the GUI.
 ///
 /// The scan is only ever started as the ingest's event-loop continuation, so
-/// it is recorded beside that route. #3700 defines no budget for it, so it is
-/// an unbudgeted phase rather than a route of its own.
+/// it is recorded beside that route. Its ceiling is in
+/// [`super::path_budget::PATH_BUDGETS`].
 pub const WORK_MERGE_STATUS_PHASE: &str = "merge_status";
 
 const TARGET_PREFIX: &str = "route:";
@@ -166,7 +166,7 @@ impl PerfRoute {
     /// The perf-log `target` field for one named phase of this route.
     ///
     /// Phases attribute a route's total to its dominant step; they carry no
-    /// budget of their own, so `from_target` never resolves one.
+    /// route budget, so `from_target` never resolves one.
     pub fn phase_target(self, phase: &str) -> String {
         format!("{PHASE_TARGET_PREFIX}{}.{phase}", self.name())
     }

@@ -35,6 +35,7 @@ const HOOK_SESSION_METADATA_LEASE_WAIT: Duration = Duration::from_millis(25);
 const PROMPT_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_millis(150);
 // PR dispatch can hold the Session lease across GitHub I/O. Give tool hooks
 // time to publish their lifetime after the observed 2.131s hold (Issue #7605).
+// A lost Stop is worse than a lost tool event, because nothing follows it.
 const TOOL_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_secs(5);
 const OWNED_RUNTIME_SESSION_LEASE_WAIT: Duration = Duration::from_secs(2);
 // Native startup identity is a mandatory durable commit, so use the normal
@@ -209,12 +210,36 @@ fn write_state_under_runtime_leases(
     tool_use_id: Option<&str>,
     observation: Option<&gwt_agent::session::CurrentHookEventObservation>,
 ) -> Result<(), HookError> {
+    write_state_with_left_work(
+        path,
+        event,
+        status,
+        pending_discussion,
+        (tool_use_id, None),
+        observation,
+    )
+}
+
+fn write_state_with_left_work(
+    path: &Path,
+    event: &str,
+    status: &str,
+    pending_discussion: Option<PendingDiscussionResume>,
+    (tool_use_id, left_work_going): (Option<&str>, Option<bool>),
+    observation: Option<&gwt_agent::session::CurrentHookEventObservation>,
+) -> Result<(), HookError> {
     let previous = SessionRuntimeState::load(path).ok();
+    // Only the end of a turn says it, and it holds until the next one.
+    let left_work_going = match event {
+        "SessionStart" => None,
+        "Stop" if left_work_going.is_some() => left_work_going,
+        _ => previous.as_ref().and_then(|state| state.left_work_going),
+    };
     let mut active_tool_calls = previous
         .as_ref()
         .and_then(|state| state.active_tool_calls.clone());
     match (event, tool_use_id) {
-        ("SessionStart" | "Stop", _) => active_tool_calls = Some(Default::default()),
+        ("SessionStart" | "Stop" | "Interrupt", _) => active_tool_calls = Some(Default::default()),
         ("PreToolUse", Some(id)) => {
             active_tool_calls
                 .get_or_insert_with(Default::default)
@@ -253,6 +278,9 @@ fn write_state_under_runtime_leases(
             "active_tool_calls".to_string(),
             serde_json::to_value(calls)?,
         );
+    }
+    if let Some(left) = left_work_going {
+        object.insert("left_work_going".to_string(), left.into());
     }
     if let Some(previous) = previous {
         if let Some(identity) = previous.execution_identity {
@@ -315,6 +343,8 @@ pub(crate) struct HookCompletionContext {
     exact: Option<CurrentHookContext>,
     native: Option<NativeHookCompletionContext>,
     observation: Option<gwt_agent::session::CurrentHookEventObservation>,
+    /// What the sidecar named when this Stop arrived, for a second try.
+    before: Option<gwt_agent::session::CurrentHookEventObservation>,
     pending_bound: Cell<bool>,
     begin_succeeded: Cell<bool>,
     runtime_published: Cell<bool>,
@@ -384,7 +414,7 @@ fn native_hook_completion_context(
         return None;
     }
     let store = worktree.parent()?.parent()?;
-    let registration = crate::pm_registry::load_pm_prefs(&store.join("project-state/pm.json"))
+    let registration = crate::pm_registry::load_pm_prefs(&store.join("project-state/agents.json"))
         .ok()?
         .registration?;
     if registration.session_id != session_id
@@ -480,6 +510,7 @@ fn capture_hook_source(worktree: &Path, ordinary_unbound: bool) -> Option<HookCo
         exact,
         native,
         observation: None,
+        before: None,
         pending_bound: Cell::new(false),
         begin_succeeded: Cell::new(false),
         runtime_published: Cell::new(false),
@@ -491,7 +522,7 @@ fn capture_hook_source(worktree: &Path, ordinary_unbound: bool) -> Option<HookCo
 
 /// Bind one valid aggregate event before policy runs, without starting a tool
 /// lifetime or changing Session metadata. A failed begin is never retried by
-/// the later runtime step.
+/// the later runtime step; only a Stop may [`HookCompletionContext::begin_again`].
 pub(crate) fn begin_hook_event(
     worktree: &Path,
     event: &str,
@@ -501,36 +532,64 @@ pub(crate) fn begin_hook_event(
     let observation = gwt_agent::session::CurrentHookEventObservation::pending(event)?;
     let mut context = capture_hook_source(worktree, true)?;
     context.observation = Some(observation);
-    let published = context.with_current_runtime(false, |_, runtime| {
-        let Some(_) = runtime else {
-            return Ok(false);
-        };
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&context.runtime_path)?)?;
-        value["current_hook_event"] = serde_json::to_value(&context.observation)?;
-        gwt_github::cache::write_atomic_with_durability(
-            &context.runtime_path,
-            &serde_json::to_vec_pretty(&value)?,
-            gwt_github::cache::Durability::RenameOnly,
-        )?;
-        Ok(true)
-    });
-    match published {
-        Ok(Some(pending_bound)) => {
-            context.begin_succeeded.set(true);
-            context.pending_bound.set(pending_bound);
-        }
-        Err(error) => {
-            if let Some(id) = GwtSessionId::from_env() {
-                log_session_metadata_error("observe hook for session metadata", &id, &error);
-            }
-        }
-        Ok(None) => {}
+    if event == "Stop" {
+        context.before = context.published_event();
     }
+    context.begin(|_| true);
     Some(context)
 }
 
 impl HookCompletionContext {
+    /// The event the sidecar names now. Writers replace the file whole, so it
+    /// is read without their lease.
+    fn published_event(&self) -> Option<gwt_agent::session::CurrentHookEventObservation> {
+        SessionRuntimeState::load(&self.runtime_path)
+            .ok()?
+            .current_hook_event
+    }
+
+    fn begin(&self, may_begin: impl FnOnce(&SessionRuntimeState) -> bool) {
+        let published = self.with_current_runtime(false, |_, runtime| {
+            let Some(runtime) = runtime else {
+                return Ok(Some(false));
+            };
+            if !may_begin(runtime) {
+                return Ok(None);
+            }
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&self.runtime_path)?)?;
+            value["current_hook_event"] = serde_json::to_value(&self.observation)?;
+            gwt_github::cache::write_atomic_with_durability(
+                &self.runtime_path,
+                &serde_json::to_vec_pretty(&value)?,
+                gwt_github::cache::Durability::RenameOnly,
+            )?;
+            Ok(Some(true))
+        });
+        match published {
+            Ok(Some(Some(pending_bound))) => {
+                self.begin_succeeded.set(true);
+                self.pending_bound.set(pending_bound);
+            }
+            Err(error) => {
+                if let Some(id) = GwtSessionId::from_env() {
+                    log_session_metadata_error("observe hook for session metadata", &id, &error);
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+
+    pub(crate) fn began(&self) -> bool {
+        self.begin_succeeded.get()
+    }
+
+    /// Try the begin of a Stop once more after its lock was busy. An event that
+    /// arrived in the meantime is newer than this Stop and stays.
+    pub(crate) fn begin_again(&self) {
+        self.begin(|runtime| runtime.current_hook_event == self.before);
+    }
+
     fn with_current_runtime<T>(
         &self,
         require_pending: bool,
@@ -545,7 +604,7 @@ impl HookCompletionContext {
             .map_or("completion", |observation| observation.event.as_str());
         let wait = match event {
             "UserPromptSubmit" => PROMPT_RUNTIME_SESSION_LEASE_WAIT,
-            "PreToolUse" | "PostToolUse" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
+            "PreToolUse" | "PostToolUse" | "Stop" | "Interrupt" => TOOL_RUNTIME_SESSION_LEASE_WAIT,
             _ => OWNED_RUNTIME_SESSION_LEASE_WAIT,
         };
         let deadline = operation_deadline::now() + wait;
@@ -829,10 +888,10 @@ fn current_session_for_id(sessions_dir: &Path, gwt_session_id: &GwtSessionId) ->
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook runtime-state: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -896,17 +955,17 @@ fn log_missing_codex_hook_session_id(
         .and_then(gwt_agent::Session::exact_resume_session_id)
         .unwrap_or("-");
     let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook runtime-state: missing Codex hook session_id event={event} gwt_session_id={} persisted_agent_session_id={persisted_agent_session_id} tool_name={tool_name}",
         gwt_session_id.as_str()
-    );
+    ));
 }
 
 fn log_session_metadata_error(action: &str, gwt_session_id: &GwtSessionId, error: &io::Error) {
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook runtime-state: failed to {action} session metadata gwt_session_id={}: {error}",
         gwt_session_id.as_str()
-    );
+    ));
 }
 
 #[cfg(test)]
@@ -967,6 +1026,13 @@ pub(crate) fn handle_with_input_owned(
         }
         Ok(session)
     }
+}
+
+/// The tool call an event is about, and what goes on after a turn.
+fn said_by_hook(event: Option<&RawHookEvent>) -> (Option<&str>, Option<bool>) {
+    event.map_or((None, None), |event| {
+        (event.tool_use_id(), event.left_work_going())
+    })
 }
 
 fn handle_with_input_inner(
@@ -1036,12 +1102,12 @@ fn handle_with_input_inner(
                 let pending = load_pending_resume(&prepared.worktree_path).ok().flatten();
                 let status = status_for_event(event)
                     .ok_or_else(|| io::Error::other(format!("invalid hook event: {event}")))?;
-                write_state_under_runtime_leases(
+                write_state_with_left_work(
                     &runtime_path,
                     event,
                     status,
                     pending,
-                    hook_event.as_ref().and_then(RawHookEvent::tool_use_id),
+                    said_by_hook(hook_event.as_ref()),
                     completion.observation.as_ref(),
                 )
                 .map_err(io::Error::other)?;
@@ -1087,12 +1153,15 @@ fn handle_with_input_inner(
     timed_substage(event, "runtime-state/state-write", || {
         let status =
             status_for_event(event).ok_or_else(|| HookError::InvalidEvent(event.to_string()))?;
-        write_state_with_status(
+        let _writer = gwt_agent::session::runtime_writer_lease(&runtime_path)?;
+        let _publication = gwt_agent::session::runtime_publication_lease(&runtime_path)?;
+        write_state_with_left_work(
             &runtime_path,
             event,
             status,
             pending_discussion,
-            hook_event.as_ref().and_then(RawHookEvent::tool_use_id),
+            said_by_hook(hook_event.as_ref()),
+            None,
         )
     })
     .map(|_| session)
@@ -1305,12 +1374,10 @@ mod tests {
             tx.send(()).expect("send lock acquired");
         });
 
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("env lock probe thread started");
+        gwt_core::test_support::recv_event(&started_rx, "the env lock probe thread starting");
         assert!(
-            // test-hygiene: allow-short-duration Negative observation window while this thread holds the lock; the probe cannot acquire it, so a longer window only slows the test.
-            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            // test-hygiene: allow-wall-clock-deadline Observes that the probe has not acquired the lock this thread holds; a slow probe only lengthens the absence, so load cannot fail it.
+            rx.recv_timeout(Duration::from_millis(50)).is_err(), // test-hygiene: allow-short-duration Negative observation window; a longer window only slows the test.
             "runtime_state tests must wait on the crate-wide env lock"
         );
         drop(global);
@@ -1942,6 +2009,7 @@ mod tests {
                 exact: None,
                 native: None,
                 observation: Some(observation),
+                before: None,
                 pending_bound: Cell::new(true),
                 begin_succeeded: Cell::new(true),
                 runtime_published: Cell::new(false),
@@ -2216,6 +2284,52 @@ mod tests {
         assert_eq!(status_for_event("Stop"), Some("Idle"));
     }
 
+    /// A Stop that lost the race for the lock used to leave the pane Running.
+    #[test]
+    fn a_stop_that_waited_in_vain_can_begin_again_unless_something_newer_came() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let worktree = dir.path().join("repo");
+        std::fs::create_dir(&worktree).unwrap();
+        let session = Session::new(&worktree, "feature/demo", AgentId::ClaudeCode);
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        session.save(&sessions).unwrap();
+        let path = gwt_agent::runtime_state_path(&sessions, &session.id);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let run = |event: &str| {
+            let context = begin_hook_event(&worktree, event, "{}").unwrap();
+            handle_with_input_owned(event, "{}", Some(&context)).unwrap();
+        };
+        let blocked_stop = || {
+            let _held = gwt_agent::session::runtime_writer_lease(&path).unwrap();
+            // test-hygiene: allow-wall-clock-deadline Already expired, so the held lease is refused at once.
+            let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                std::time::Instant::now(),
+            );
+            begin_hook_event(&worktree, "Stop", "{}").unwrap()
+        };
+        let status = || SessionRuntimeState::load(&path).unwrap().status;
+
+        run("UserPromptSubmit");
+        let stop = blocked_stop();
+        assert!(!stop.began());
+        stop.begin_again();
+        assert!(stop.began());
+        handle_with_input_owned("Stop", "{}", Some(&stop)).unwrap();
+        assert_eq!(status(), AgentStatus::Idle);
+
+        run("UserPromptSubmit");
+        let stale = blocked_stop();
+        run("PreToolUse");
+        stale.begin_again();
+        assert!(!stale.began());
+        handle_with_input_owned("Stop", "{}", Some(&stale)).unwrap();
+        assert_eq!(status(), AgentStatus::Running);
+    }
+
     #[test]
     fn unbound_native_hook_completion_is_fenced_without_execution_authority() {
         let _lock = env_lock();
@@ -2254,7 +2368,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("project-state/pm.json");
+            .join("project-state/agents.json");
         crate::pm_registry::try_register_pm(
             &prefs_path,
             crate::pm_registry::PmRegistration {
@@ -2337,6 +2451,44 @@ mod tests {
                 expected,
                 "{event} {input}"
             );
+        }
+    }
+
+    /// agent-seat-and-conversation FR-039: a turn that ended while a command
+    /// of its own runs, or that comes back at a time, left work.
+    #[test]
+    fn the_end_of_a_turn_records_what_goes_on_without_it() {
+        let _lock = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime-state.json");
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "left-work");
+        let _runtime =
+            ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, path.as_os_str());
+        let captured =
+            include_str!("../../../tests/fixtures/hook_payloads/claude/2.1.332/Stop.json");
+        let stop = |tasks: serde_json::Value, timers: serde_json::Value| {
+            let mut payload: serde_json::Value = serde_json::from_str(captured).unwrap();
+            // The captured conversation is not the one of this test's Session.
+            payload.as_object_mut().unwrap().remove("session_id");
+            payload["background_tasks"] = tasks;
+            payload["session_crons"] = timers;
+            payload.to_string()
+        };
+        let one = serde_json::json!([{"id": "a"}]);
+        let none = serde_json::json!([]);
+        for (event, input, expected) in [
+            ("SessionStart", "{}".to_string(), None),
+            ("Stop", stop(none.clone(), none.clone()), Some(false)),
+            ("Stop", stop(one.clone(), none.clone()), Some(true)),
+            ("PostToolUse", "{}".to_string(), Some(true)),
+            ("Stop", stop(none.clone(), one.clone()), Some(true)),
+            ("Stop", stop(none.clone(), none.clone()), Some(false)),
+            ("SessionStart", "{}".to_string(), None),
+            ("Stop", "{}".to_string(), None),
+        ] {
+            handle_with_input(event, &input).unwrap();
+            let state = SessionRuntimeState::load(&path).unwrap();
+            assert_eq!(state.left_work_going, expected, "{event} {input}");
         }
     }
 
