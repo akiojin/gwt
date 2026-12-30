@@ -1525,7 +1525,11 @@ impl PtyHandle {
             LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
             LeftBehind::Mixed => return words_wait(),
-            LeftBehind::Other(length) => length,
+            LeftBehind::Wake => {
+                self.ensure_not_for_a_menu(b"\r")?;
+                None
+            }
+            LeftBehind::Other(length) => Some(length),
         };
         {
             let mut writer = self
@@ -1537,11 +1541,19 @@ impl PtyHandle {
             let Some(writer) = writer.as_mut() else {
                 return Ok(false);
             };
-            PtyHandle::write_with_locked_writer(&mut **writer, &vec![0x7f; length], 0)?;
+            let keys = length.map_or(vec![b'\r'], |length| vec![0x7f; length]);
+            if length.is_none() {
+                self.note_typed(&keys);
+            }
+            PtyHandle::write_with_locked_writer(&mut **writer, &keys, 0)?;
         }
+        let is_gone = || match length {
+            Some(_) => left_behind() == LeftBehind::Nothing,
+            None => self.typed_text.lock().is_ok_and(|typed| typed.is_over()),
+        };
         let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
         while std::time::Instant::now() < until {
-            if left_behind() == LeftBehind::Nothing {
+            if is_gone() {
                 return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(20));

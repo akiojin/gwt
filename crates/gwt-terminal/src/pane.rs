@@ -1781,6 +1781,29 @@ mod tests {
             pane.process_bytes(menu.as_bytes());
             assert!(reservation.write_input(b"\r").is_err());
         }
+
+        // FR-089: of a long wake the input line shows only a part. It goes out
+        // first, by itself, and what comes after it goes next.
+        pane.process_bytes(draw(&input_line("")).as_bytes());
+        let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
+        let part = draw(&input_line(&wake[..78]));
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        wanted += &wake;
+        until(&wanted);
+        pane.process_bytes(part.as_bytes());
+        std::thread::scope(|scope| {
+            let typing = scope.spawn(|| reservation.write_input("last".as_bytes()));
+            wanted += "\r";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            typing.join().unwrap().unwrap();
+        });
+        wanted += "last";
+        until(&wanted);
+        drop(reservation);
         let _ = pane.kill();
     }
 

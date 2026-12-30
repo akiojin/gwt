@@ -26,6 +26,8 @@ pub(crate) struct TypedText {
     whole: String,
     /// Claude Code shows `!` in place of its pointer, and runs the rest.
     is_command: bool,
+    /// gwt wrote it to wake the Project Manager.
+    is_wake: bool,
     /// The screen was read since the text was typed.
     seen: bool,
     /// Which pointer stands at the text, counted from the lowest.
@@ -56,9 +58,15 @@ pub(crate) enum LeftBehind {
     Same,
     /// It goes first, with this many keys.
     Other(usize),
+    /// A wake of gwt that the screen does not show whole, so gwt does not take it
+    /// away. It is for the agent, and goes first with Enter.
+    Wake,
     /// Something else stands there with it.
     Mixed,
 }
+
+/// What every wake of the Project Manager ends with.
+const WAKE_MARK: &str = " [gwt-delivery:";
 
 /// Why gwt types nothing behind words that wait in the input line.
 pub(crate) const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
@@ -72,6 +80,7 @@ impl TypedText {
             text: shape(text),
             whole: text.into(),
             is_command: text.starts_with('!'),
+            is_wake: text.trim_end().ends_with(']') && text.contains(WAKE_MARK),
             ..Self::default()
         }
     }
@@ -85,8 +94,14 @@ impl TypedText {
         let waits = is_there && (!self.entered || (recalled && self.in_full));
         if !(waits || recalled || (!self.entered && self.has_words && wrote)) {
             LeftBehind::Nothing
-        } else if wrote || !waits || !self.alone {
+        } else if wrote || !waits {
             LeftBehind::Mixed
+        } else if !self.alone {
+            if self.is_wake && !self.entered && !recalled && !self.behind_words {
+                LeftBehind::Wake
+            } else {
+                LeftBehind::Mixed
+            }
         } else if self.whole == Self::new(next).whole {
             LeftBehind::Same
         } else {
@@ -592,6 +607,25 @@ mod tests {
         ] {
             assert_eq!(left("Go on.", screen), LeftBehind::Nothing, "{screen}");
         }
+        // A long wake can have more lines than its room. It is sent, not deleted,
+        // where nobody typed since. Any other text of gwt stays.
+        let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
+        let part = format!("❯ {}\n────", &wake[..78]);
+        let waits = typed(&wake, &[&part]);
+        assert_eq!(waits.left_behind(b"next", false, false), LeftBehind::Wake);
+        for (wrote, recalled) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                waits.left_behind(b"next", wrote, recalled),
+                LeftBehind::Mixed
+            );
+        }
+        let whole = format!("❯ {wake}\n────");
+        let length = wake.chars().count();
+        assert_eq!(left(&wake, &whole), LeftBehind::Other(length));
+        let behind = format!("❯ mine {wake}\n────");
+        assert_eq!(left(&wake, &behind), LeftBehind::Mixed);
+        let other = wake.replace(" [gwt-delivery:1:2]", "");
+        assert_eq!(left(&other, &part), LeftBehind::Mixed);
         // A person typed since, and the screen may not show it yet.
         for (screen, means) in [
             ("❯ Go on.\n────", LeftBehind::Mixed),
