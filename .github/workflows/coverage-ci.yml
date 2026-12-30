@@ -1,32 +1,20 @@
 name: Coverage
 
+# It stops a change before the merge. A pull request to main and a develop push
+# do not run it: `Test (Rust)` runs the same tests there, and coverage held
+# neither back (pr-ci-throughput FR-030). coverage-cache.yml builds what a pull
+# request restores.
 on:
-  push:
-    branches: [develop]
   pull_request:
-    branches: [develop, main]
+    branches: [develop]
   merge_group:
     types: [checks_requested]
 
 # Coverage remains required independently of the Lint workflow's wall time.
-# Issue #5170: develop pushes share one group per workflow and never cancel the
-# run in progress, so GitHub keeps the tree under test plus the newest pending
-# tree and drops the pending ones between them (71 of 136 queued runs were
-# per-commit push runs on 2026-12-09). The newest tree contains every push it
-# replaced, and a merge stream cannot starve post-merge detection.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && 'push' || 'pr' }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   coverage:
     uses: ./.github/workflows/coverage.yml
-
-  report-post-merge-failure:
-    needs: coverage
-    if: ${{ github.event_name == 'push' && failure() }}
-    permissions:
-      issues: write
-    uses: ./.github/workflows/post-merge-ci.yml
-    with:
-      check: Coverage

@@ -355,9 +355,10 @@ A project's page has three tabs, and the rest under **More**:
 | **Settings** | The settings of this project only. |
 
 Open a task to see it in the place of the list: **Conversation** is what was said
-and done, **Terminal** is the agent's own terminal, and **Issue** is the text of
-the task with its acceptance criteria. There you can also write to the agent, stop
-it (at once, or after it has saved its work), and put the task back in the queue.
+and done, **Terminal** is the agent's own terminal, and **Details** shows its
+theme, its spec, when it is finished and its text. There you can also write to the
+agent, stop it (at once, or after it has saved its work), and put the task back in
+the queue.
 **Terminals side by side** in **Tasks** shows several terminals at once.
 
 ### Asking the Project Manager
@@ -2674,6 +2675,22 @@ questions arrive the same way: gwt refuses a choice screen that would open only
 inside the PM's terminal. Read a PM's reports under **Messages between agents** in the project's **Logs**. To see the
 PM's own output, choose **Open PM terminal** in **gwt settings → PM**.
 
+`pm.evaluation.read` counts, from the records of the last 7 days, how the PM did:
+what you decided otherwise, the questions that reached you, how long others waited
+for it, whether the chosen level was enough, and how fast it replied. It gives no
+score, and names what the records do not say.
+
+Once a day, and before a release, another tool you use reads what the PM decided, did
+and said, and points out what went wrong, with the records it rests on. It gets a
+copy of the records, runs once in a form that can change nothing, and never reads the
+conversation. For now Claude Code and Codex can do it; with only the PM's own tool
+there, that one does it in a new conversation. No check starts without something new,
+with less than 20% of a limit left, or on an account that costs extra. The PM reads
+the findings with `pm.audit.read` and answers each one with `pm.audit.reply`; when it
+does not agree, gwt asks you who is right. Nobody can edit the record. See both under
+**gwt settings → PM → How the Project Managers did**, where you also turn the check off,
+start one, or mark a question you need not have been asked.
+
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
 revisions, typed material state, `summary`, full `details`, and `refs`.
@@ -2720,7 +2737,7 @@ an entry removes its copied policy on the next refresh.
 
 - The navigation on the left and the tabs of a project are described under [Screens](#screens). `⌘B` hides the navigation.
 - **Tasks** sorts the open tasks into their themes. A theme is a GitHub Issue that has sub-issues, or one the PM recorded from your conversation. When you ask for something or decide something, the PM records it as a theme (a GitHub Issue labelled `gwt-theme`) or adds it to an existing one, with no extra step from you; tell the PM when something should not become a theme. When the PM registers a unit of work as an Issue, it goes under its theme in the same step. To put an existing Issue under a theme, or to move one that sits under the wrong theme, tell the PM.
-- **View theme** opens a theme: what it is for, the conditions for being finished, and its tasks. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Stopping a theme takes its waiting tasks out of the queue and brings the running ones to a clean end; everything stays, and you can start it again. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
+- **Open theme** opens a theme: what it is for, the conditions for being finished, and its tasks. A theme the PM recorded says from which day's conversation, and **Show it** opens the PM on that message. Stopping a theme takes its waiting tasks out of the queue and brings the running ones to a clean end; everything stays, and you can start it again. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - To work in an agent's own terminal, open its task and choose **Terminal**, or show several under **Tasks → Other views → Terminals side by side**. Esc and other terminal keys go to the agent.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same agent starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
 - **gwt settings → Tasks** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.

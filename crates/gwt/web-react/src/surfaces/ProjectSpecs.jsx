@@ -9,6 +9,9 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 // the other. Read-only: changing a spec starts with this project's PM.
 const selectView = state => state;
 
+// Opened from a task, the spec is read there: no list, and the way back on top.
+const inTask = view => view.fromIssue != null;
+
 // Every string this surface shows.
 const COPY = {
   title: "Specs",
@@ -16,7 +19,6 @@ const COPY = {
   refresh: "Refresh",
   loading: "Loading specs…",
   retry: "Try again",
-  backToIssue: number => `Back to #${number}`,
   search: "Find a spec",
   searchPlaceholder: "Title, ID or purpose",
   areas: "Filter specs by area",
@@ -36,8 +38,8 @@ const COPY = {
   chooseBody: "Its purpose, requirements and acceptance criteria open here.",
   back: "Back to specs",
   version: (version, revision) => `Version ${version} (r${revision})`,
-  issues: "From",
-  openIssue: number => `Open Issue #${number}`,
+  issues: "Tasks",
+  openIssue: number => `Open task #${number}`,
   ask: "Tell the PM what to change",
   github: "Open on GitHub",
   detailLoading: "Loading this spec…",
@@ -62,19 +64,19 @@ const COPY = {
   notes: "Notes",
   rest: "The rest of this spec",
   progress: "Progress of the criteria",
-  noProgress: "No Issue takes on this spec's criteria yet.",
+  noProgress: "No task takes on this spec's criteria yet.",
   states: {
     met: "Met",
     not_met: "Not met",
     open: "In progress",
     closed_without_evidence: "Closed, not certified",
-    unassigned: "No Issue",
-    conflict: "More than one Issue",
+    unassigned: "No task",
+    conflict: "More than one task",
     ambiguous: "Number used twice",
   },
   evidence: "Evidence",
   certified: "Certified",
-  completed: "The Issue was completed with every criterion certified.",
+  completed: "The task was completed with every criterion certified.",
 };
 
 // Best first, so the line above the sections reads as how far the spec is.
@@ -125,11 +127,6 @@ function SpecList({ view, actions }) {
 
   return (
     <div className="project-specs__list" data-specs-list>
-      {view.fromIssue != null ? (
-        <button type="button" className="wizard-button is-compact project-specs__origin" data-spec-back-issue onClick={actions.backToIssue}>
-          {`← ${COPY.backToIssue(view.fromIssue)}`}
-        </button>
-      ) : null}
       <header className="project-specs__head">
         <h1>{COPY.title}</h1>
         <button type="button" className="wizard-button is-compact" data-specs-refresh disabled={view.loading} onClick={actions.reload}>
@@ -213,12 +210,12 @@ function ProgressSummary({ sections }) {
   );
 }
 
-function CriterionProgress({ progress, onOpenIssue }) {
+function CriterionProgress({ progress, onOpenIssue, fromIssue }) {
   const { state, issues, evidence } = progress;
   return (
     <div className="project-specs__criterion">
       <span className="project-specs__state" data-state={state}>{COPY.states[state] || state}</span>
-      {issues.map(issue => (
+      {issues.map(issue => issue.number === fromIssue ? <span key={issue.number} className="project-specs__own">This task</span> : (
         <button type="button" key={issue.number} className="project-specs__link" title={issue.title} aria-label={`${COPY.openIssue(issue.number)}: ${issue.title}`} data-criterion-issue={issue.number} onClick={() => onOpenIssue(issue.number)}>{`#${issue.number}`}</button>
       ))}
       {evidence ? (
@@ -232,22 +229,22 @@ function CriterionProgress({ progress, onOpenIssue }) {
   );
 }
 
-function Entries({ entries, showUnassigned, onOpenIssue }) {
+function Entries({ entries, showUnassigned, onOpenIssue, fromIssue }) {
   return entries.length ? entries.map((entry, index) => (entry.id ? (
-    <div key={index} className="project-specs__item" data-spec-item={entry.id}>
+    <div key={index} className="project-specs__item" data-spec-item={entry.id} data-own={entry.progress?.issues.some(issue => issue.number === fromIssue) || undefined}>
       <span className="project-specs__mono project-specs__item-id">{entry.id}</span>
       <div>
         <MarkdownTree nodes={entry.nodes} />
         {entry.progress && (showUnassigned || entry.progress.state !== "unassigned")
-          ? <CriterionProgress progress={entry.progress} onOpenIssue={onOpenIssue} /> : null}
+          ? <CriterionProgress progress={entry.progress} onOpenIssue={onOpenIssue} fromIssue={fromIssue} /> : null}
       </div>
     </div>
   ) : <MarkdownTree key={index} nodes={entry.nodes} className="project-specs__text" />))
     : <p className="project-specs__hint">{COPY.noText}</p>;
 }
 
-function Sections({ sections, onOpenIssue, dependencies }) {
-  // "No Issue" on every row says nothing until some row has one.
+function Sections({ sections, onOpenIssue, dependencies, fromIssue }) {
+  // "No task" on every row says nothing until some row has one.
   const showUnassigned = progressOf(sections).some(progress => progress.issues.length);
   const main = sections.filter(section => section.kind !== "other");
   const rest = sections.filter(section => section.kind === "other");
@@ -262,7 +259,7 @@ function Sections({ sections, onOpenIssue, dependencies }) {
               {COPY.sections[section.kind]}
               {numbered ? <span className="project-specs__count">{` ${numbered}`}</span> : null}
             </h3>
-            <Entries entries={section.entries} showUnassigned={showUnassigned} onOpenIssue={onOpenIssue} />
+            <Entries entries={section.entries} showUnassigned={showUnassigned} onOpenIssue={onOpenIssue} fromIssue={fromIssue} />
           </section>
         );
       })}
@@ -303,7 +300,8 @@ function SpecDetail({ view, spec, actions, headingRef }) {
   ) : null;
   return (
     <>
-      <button type="button" className="project-specs__back" data-specs-back onClick={actions.showList}>{`← ${COPY.back}`}</button>
+      {inTask(view) ? <span className="theme-kind">Spec</span>
+        : <button type="button" className="project-specs__back" data-specs-back onClick={actions.showList}>{`← ${COPY.back}`}</button>}
       <h2 tabIndex={-1} ref={headingRef}>{shown.title}</h2>
       <div className="project-specs__meta">
         <span className="project-specs__mono">{shown.id}</span>
@@ -331,7 +329,7 @@ function SpecDetail({ view, spec, actions, headingRef }) {
         </div>
       ) : null}
       {detail ? <ProgressSummary sections={detail.sections} /> : null}
-      {detail ? <Sections sections={detail.sections} onOpenIssue={actions.openIssue} dependencies={dependencies} /> : null}
+      {detail ? <Sections sections={detail.sections} onOpenIssue={actions.openIssue} dependencies={dependencies} fromIssue={view.fromIssue} /> : null}
     </>
   );
 }
@@ -360,17 +358,18 @@ export function ProjectSpecs({ store, actions }) {
   }, [showing, view.selected, Boolean(spec)]);
 
   return (
-    <section className="project-specs" aria-label={COPY.title} ref={rootRef} data-specs-view={showing ? "detail" : "list"}>
+    <section className="project-specs" aria-label={COPY.title} ref={rootRef} data-specs-view={inTask(view) ? "task" : showing ? "detail" : "list"}>
       <div className="project-specs__layout">
         <SpecList view={view} actions={actions} />
+        {inTask(view) ? <button type="button" className="project-specs__task text-button" data-spec-back-issue onClick={actions.backToIssue}>{`‹ ${view.fromTitle || `Task #${view.fromIssue}`}`}</button> : null}
         {/* A new key puts each spec at its top. */}
         <div className="project-specs__detail" key={view.selected ?? ""} data-specs-detail>
           {spec ? <SpecDetail view={view} spec={spec} actions={actions} headingRef={headingRef} /> : view.selected ? (
             <>
-              <button type="button" className="project-specs__back" data-specs-back onClick={actions.showList}>{`← ${COPY.back}`}</button>
+              {inTask(view) ? null : <button type="button" className="project-specs__back" data-specs-back onClick={actions.showList}>{`← ${COPY.back}`}</button>}
               <p className={view.detailError ? "project-specs__error" : "project-specs__status"} role={view.detailError ? "alert" : "status"}>{view.detailError || COPY.detailLoading}</p>
             </>
-          ) : (
+          ) : inTask(view) ? <p className="project-specs__status" role="status">{view.notice}</p> : (
             <div className="project-specs__empty" data-specs-choose>
               <h2>{COPY.chooseTitle}</h2>
               <p>{COPY.chooseBody}</p>

@@ -166,6 +166,9 @@ pub struct SpawnOptions {
     pub forward_output: bool,
     /// Whether a descendant may leave the deadline-bounded process tree.
     pub allow_resident_descendant: bool,
+    /// A file the child reads as its standard input, which is empty without
+    /// one. For text that is too long for an argument.
+    pub stdin_file: Option<PathBuf>,
 }
 
 impl SpawnOptions {
@@ -182,6 +185,7 @@ impl SpawnOptions {
             capture_stderr: true,
             forward_output: true,
             allow_resident_descendant: false,
+            stdin_file: None,
         }
     }
 
@@ -243,6 +247,11 @@ impl SpawnOptions {
 
     pub fn inherit_env(mut self, inherit: bool) -> Self {
         self.inherit_env = inherit;
+        self
+    }
+
+    pub fn stdin_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.stdin_file = Some(path.into());
         self
     }
 
@@ -602,10 +611,20 @@ async fn spawn_logged_inner(
     for key in &options.remove_env {
         request = request.env_remove(key);
     }
-    let mut command = match crate::process::resolved_tokio_command(request) {
-        Ok(command) => command,
+    let stdin = options
+        .stdin_file
+        .as_ref()
+        .map_or(Ok(Stdio::null()), |path| {
+            std::fs::File::open(path).map(Stdio::from)
+        });
+    let resolved = stdin.and_then(|stdin| {
+        crate::process::resolved_tokio_command(request)
+            .map(|command| (command, stdin))
+            .map_err(process_resolution_io_error)
+    });
+    let (mut command, stdin) = match resolved {
+        Ok(resolved) => resolved,
         Err(error) => {
-            let error = process_resolution_io_error(error);
             finish_failed_launch(
                 hub,
                 kind,
@@ -618,7 +637,7 @@ async fn spawn_logged_inner(
             return Err(error);
         }
     };
-    command.stdin(Stdio::null());
+    command.stdin(stdin);
     command.stdout(if options.capture_stdout {
         Stdio::piped()
     } else {
@@ -2418,6 +2437,27 @@ mod tests {
         .expect("command before deadline");
         assert!(out.success());
         assert!(out.stdout.contains("hello world"));
+    }
+
+    #[test]
+    fn a_child_reads_the_file_it_is_given_as_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.txt");
+        std::fs::write(&path, "one long text\n").unwrap();
+        let run = |options: SpawnOptions| {
+            spawn_logged_blocking(
+                &ProcessConsoleHub::new(),
+                ProcessKind::Git,
+                "git",
+                &["stripspace"],
+                options.forward_output(false),
+            )
+        };
+        let given = run(SpawnOptions::new("git stripspace").stdin_file(&path)).unwrap();
+        assert_eq!(given.stdout.trim(), "one long text");
+        assert_eq!(run(SpawnOptions::new("git stripspace")).unwrap().stdout, "");
+        let missing = SpawnOptions::new("git stripspace").stdin_file(dir.path().join("none"));
+        assert!(run(missing).is_err());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
-    spec_assignments::CriterionProgress,
+    spec_assignments::{CriterionProgress, SpecClaims},
 };
 
 const SPECS_DIRECTORY: &str = "specs/";
@@ -125,6 +125,21 @@ pub struct SpecEntry {
     /// How far a criterion has come (SPEC spec-progress-view); `None` for
     /// everything that is not a criterion.
     pub progress: Option<CriterionProgress>,
+}
+
+/// A spec an Issue takes criteria on from, with only those criteria.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedSpec {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub rules: Vec<ClaimedRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedRule {
+    pub id: String,
+    pub nodes: Vec<MarkdownBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +269,50 @@ pub fn load_criteria(
         .filter_map(|(file, content)| {
             let (_, body) = parse_spec(file, content).ok()?;
             Some((file.entry.path.clone(), criteria(body)))
+        })
+        .collect())
+}
+
+/// The criteria `claims` names, as the specs on the integration branch word
+/// them and in their order. What a spec does not have is left out.
+pub fn load_claimed_specs(
+    project_root: &Path,
+    claims: &SpecClaims,
+) -> Result<Vec<ClaimedSpec>, SpecsRefusal> {
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let point = read_point(project_root)?;
+    let files: Vec<SpecFile> = spec_files(&point)?
+        .into_iter()
+        .filter(|file| claims.contains_key(&file.entry.path))
+        .collect();
+    let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
+    let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
+    Ok(files
+        .iter()
+        .zip(&contents)
+        .filter_map(|(file, content)| {
+            let (spec, body) = parse_spec(file, content).ok()?;
+            let claimed = &claims[&file.entry.path];
+            let rules = sections(body)
+                .into_iter()
+                .filter(|(heading, _)| {
+                    heading.is_some_and(|heading| SpecSectionKind::of(heading).holds_criteria())
+                })
+                .flat_map(|(_, text)| entries(text))
+                .filter_map(|entry| {
+                    let id = entry.id.filter(|id| claimed.contains(id))?;
+                    let nodes = markdown_to_tree(&entry.text);
+                    Some(ClaimedRule { id, nodes })
+                })
+                .collect();
+            Some(ClaimedSpec {
+                id: spec.id,
+                title: spec.title,
+                status: spec.status,
+                rules,
+            })
         })
         .collect())
 }
@@ -665,6 +724,37 @@ mod tests {
             load_spec_detail(repo, "beta", None, |_, _| BTreeMap::new()),
             Err(SpecsRefusal::Missing(message)) if message.contains("no longer in develop")
         ));
+    }
+
+    #[test]
+    fn an_issue_reads_only_the_rules_it_takes_care_of() {
+        let temp = repository();
+        let repo = temp.path();
+        write(repo, "specs/core/alpha.md", &spec("alpha", "Alpha", BODY));
+        write(repo, "specs/gui/beta.md", &spec("beta", "Beta", BODY));
+        commit(repo);
+        let read = |body: &str| {
+            load_claimed_specs(repo, &crate::spec_assignments::spec_claims(body)).unwrap()
+        };
+        let specs = read(
+            "Spec: `specs/core/alpha.md` AC-001, FR-002, FR-001, FR-404 · `specs/gone.md` FR-001",
+        );
+        let [alpha] = specs.as_slice() else {
+            panic!("only the spec that is named and there: {specs:?}");
+        };
+        assert_eq!(
+            (alpha.id.as_str(), alpha.title.as_str()),
+            ("alpha", "Alpha")
+        );
+        let rules: Vec<&str> = alpha.rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(rules, ["FR-001", "FR-002", "AC-001"], "in the spec's order");
+        assert_eq!(alpha.rules[2].nodes, markdown_to_tree("passes"));
+        // An Issue without the line asks Git nothing.
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load_claimed_specs(plain.path(), &SpecClaims::new()),
+            Ok(Vec::new())
+        );
     }
 
     #[test]
