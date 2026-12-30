@@ -73,6 +73,8 @@ pub(super) struct AccountSwitchState {
     replay: Option<String>,
     /// gwt wrote the replay, to wake the Project Manager.
     replay_wakes: bool,
+    /// A wake was thrown away for a question, so the PM never saw what it was for.
+    wake_made_room: bool,
     /// What the person asked last, where the replay holds more than one question.
     replay_ends_with: Option<String>,
     replay_incarnation: Option<u64>,
@@ -140,8 +142,7 @@ impl AccountSwitchState {
                 }
             }
         } else {
-            self.input.observe(bytes);
-            submits = bytes.contains(&b'\r');
+            submits = self.input.observe(bytes);
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
@@ -169,9 +170,17 @@ impl AccountSwitchState {
         }
     }
 
+    /// The PM was told of some of its work once, and still has to look.
+    fn look_again(&mut self, root: &std::path::Path) {
+        if std::mem::take(&mut self.wake_made_room) {
+            crate::pm_quiet::missed(root);
+        }
+    }
+
     /// The person asked more while what they asked before still waits. Both go
     /// to the next account, in their order. A wake makes room: behind its words
-    /// the question would read as one of gwt, and gwt wakes it again anyway.
+    /// the question would read as one of gwt. gwt wakes it again, once
+    /// `wake_made_room` was told of.
     fn hold_what_was_asked_next(&mut self) {
         let (Some(waits), Some(next)) = (self.replay.as_mut(), self.input.submitted.as_deref())
         else {
@@ -179,6 +188,7 @@ impl AccountSwitchState {
         };
         if self.replay_wakes && !self.input.by_gwt {
             *waits = next.into();
+            self.wake_made_room = true;
             self.replay_wakes = false;
             self.replay_ends_with = None;
             return;
@@ -336,7 +346,9 @@ struct SubmittedInput {
 }
 
 impl SubmittedInput {
-    fn observe(&mut self, mut bytes: &[u8]) {
+    /// Whether something was submitted: Enter alone is no question.
+    fn observe(&mut self, mut bytes: &[u8]) -> bool {
+        let mut submits = false;
         while !bytes.is_empty() {
             let marker = if self.pasting {
                 b"\x1b[201~"
@@ -358,6 +370,7 @@ impl SubmittedInput {
             match byte {
                 b'\r' | b'\n' => {
                     if self.ambiguous || !self.draft.is_empty() {
+                        submits = true;
                         self.submitted = (!self.ambiguous)
                             .then(|| String::from_utf8(std::mem::take(&mut self.draft)).ok())
                             .flatten()
@@ -377,6 +390,7 @@ impl SubmittedInput {
                 _ => self.ambiguous = true,
             }
         }
+        submits
     }
 }
 
@@ -514,6 +528,7 @@ impl OwnerState {
             };
         } else {
             state.hold_what_was_asked_next();
+            state.look_again(&self.root);
         }
         true
     }
@@ -547,10 +562,9 @@ impl OwnerState {
         if !live_account && !retiring_account {
             return;
         }
-        self.account_switches
-            .entry(id.into())
-            .or_default()
-            .record_input(incarnation, bytes, by, started);
+        let state = self.account_switches.entry(id.into()).or_default();
+        state.record_input(incarnation, bytes, by, started);
+        state.look_again(&self.root);
     }
 
     /// The write of an input ended, whoever asked for it.
@@ -2945,6 +2959,70 @@ mod tests {
             assert_eq!(is("one?", false, None), ("one?".into(), false));
             assert_eq!(is("one?", false, asked), ("one?\n\ntwo?".into(), false));
         }
+    }
+
+    /// Enter alone submits nothing, so the words before it stay those of gwt.
+    #[test]
+    fn enter_alone_does_not_make_a_wake_a_question() {
+        let mut state = AccountSwitchState::default();
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        state.record_input(1, b"\r", InputBy::Keys, Instant::now());
+        assert!(state.input.by_gwt);
+        // And while the wake waits for an account.
+        let mut state = limited(None);
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        state.record_input(1, b"\r", InputBy::Keys, Instant::now());
+        state.record_input(1, b"one?\r", InputBy::Text, Instant::now());
+        assert_eq!(state.replay.as_deref(), Some("one?"));
+    }
+
+    /// A project tells its Project Manager of a change or of due work once.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_that_made_room_comes_again() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let (snapshot, pane) = unbound_fixture(root.path());
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        // The wake named planned work, which is told of once for each date.
+        let seen = gwt_core::paths::gwt_project_dir_for_repo_path(&state.root)
+            .join("project-state/pm-quiet.json");
+        std::fs::create_dir_all(seen.parent().unwrap()).unwrap();
+        let told = r#"{"snapshot":"a","told":["weekly@1"],"telling":["weekly@1"]}"#;
+        std::fs::write(&seen, told).unwrap();
+        let mut waits = limited(Some("wake"));
+        waits.replay_wakes = true;
+        waits.request = limited(None).request;
+        state.account_switches.insert("pane".into(), waits);
+        // The pane still waits, so what is typed there counts.
+        state
+            .account_switches
+            .get_mut("pane")
+            .unwrap()
+            .waiting_window = Some(crate::SchedulerWindowObservation {
+            monitor_owned: false,
+            window_id: "pane".into(),
+            issue_number: None,
+            status: crate::WindowProcessStatus::Waiting,
+            review_dispatch: false,
+            hold_reason: None,
+            last_output_at: None,
+            session_id: None,
+        });
+        state.remember_account_input("pane", 1, b"one?\r", InputBy::Text, Instant::now());
+        assert_eq!(
+            state.account_switches["pane"].replay.as_deref(),
+            Some("one?")
+        );
+        let seen = std::fs::read_to_string(seen).unwrap();
+        assert!(!seen.contains("weekly@1"), "it is told of again: {seen}");
     }
 
     /// The terminal takes both before the refusal of the turn is heard.

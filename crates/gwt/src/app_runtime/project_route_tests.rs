@@ -94,6 +94,21 @@ fn project_route_for_a_known_recent_project_auto_opens_it_for_the_bound_client()
         .all(|event| !matches!(event.event, BackendEvent::ProjectNotFound { .. })));
 }
 
+/// mobile-remote-access FR-049: a project is opened on the computer only. The
+/// screens of a phone connect again by themselves, also after it was closed.
+#[test]
+fn a_phones_screen_does_not_open_a_closed_project() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let recent = temp.path().join("recent-project");
+    fs::create_dir_all(&recent).expect("recent project");
+    let key = gwt_core::paths::resolve_project_scope(&recent).hash;
+    let (runtime, _, _) = route_test_runtime(temp.path(), &[recent.as_path()]);
+    let ask = FrontendEvent::FrontendReady;
+    let passed = runtime.carry_out_screen(&key, "phone-screen-1".into(), ask, || true);
+    assert!(passed.is_none(), "{passed:?}");
+}
+
 /// project-list-screen FR-014: a closed project says that its folder is not
 /// there any more before anybody opens it.
 #[test]
