@@ -7,14 +7,19 @@
 //! This is asked again right before each boosted start, not only when the
 //! person says yes: they may turn on paid use at any time in between.
 
+use std::path::{Path, PathBuf};
+
 use gwt_agent::{resolve_agent_id, AgentId};
 use gwt_core::{
     boost::{BoostReading, LIMIT_NEAR_PERCENT, READING_FRESH},
     timestamp::UtcTimestamp,
-    usage::ProviderUsage,
+    usage::{claude, codex, ProviderUsage},
 };
 
-use crate::{account_homes::is_billed_by_api_key, execution_environments::Store};
+use crate::{
+    account_homes::{is_billed_by_api_key, usual_home},
+    execution_environments::Store,
+};
 
 /// Why a boost leaves an account alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +30,8 @@ pub enum NotForBoost {
     OtherTool,
     /// Each use is billed: an API key or a cloud provider.
     Billed,
+    /// Its tool may do the work with something else than the plan.
+    NotByPlan,
     /// Its usage, its reset or who is signed in cannot be read now.
     NotRead,
     /// It goes on with paid use after its limit.
@@ -42,6 +49,7 @@ impl NotForBoost {
             Self::NotUsed => "This project does not use this account",
             Self::OtherTool => "gwt cannot tell whether this tool goes on for money at its limit",
             Self::Billed => "Each use of this account is billed",
+            Self::NotByPlan => "gwt cannot tell that this account works with its plan",
             Self::NotRead => "gwt cannot read the usage of this account now",
             Self::PaidUseOn => "This account goes on with paid use at its limit",
             Self::PaidUseUnknown => {
@@ -76,6 +84,19 @@ pub fn may_boost(
     if is_billed_by_api_key(account) {
         return Err(NotForBoost::Billed);
     }
+    let home = account.credential_home.as_deref().map(PathBuf::from);
+    let home = home
+        .or_else(|| usual_home(&account.tool))
+        .ok_or(NotForBoost::NotRead)?;
+    if !works_with_its_plan(claude, &home) {
+        return Err(NotForBoost::NotByPlan);
+    }
+    // The usage may still be that of who was signed in a moment ago.
+    let signed_in = if claude {
+        claude::read_profile_account_identity(&home)
+    } else {
+        codex::read_auth_account_identity(&home)
+    };
     let row = rows
         .iter()
         .find(|row| {
@@ -84,15 +105,18 @@ pub fn may_boost(
         .ok_or(NotForBoost::NotRead)?;
     // What the person changed since an older reading is not in it.
     let reading = BoostReading::of(row)
-        .filter(|reading| reading.identity.is_some())
+        .filter(|reading| reading.identity.is_some() && reading.identity == signed_in)
         .filter(|reading| now.signed_duration_since(reading.at).abs() <= READING_FRESH)
         .filter(|reading| reading.week_resets_at > now)
         .ok_or(NotForBoost::NotRead)?;
     let paid_use = if claude {
         row.extra_usage.as_ref().map(|extra| extra.is_enabled)
     } else {
-        let paid =
-            |credits: &gwt_core::usage::CodexCredits| credits.has_credits || credits.unlimited;
+        let paid = |credits: &gwt_core::usage::CodexCredits| {
+            credits.has_credits
+                || credits.unlimited
+                || credits.balance.is_some_and(|left| left > 0.0)
+        };
         row.credits.as_ref().map(paid)
     };
     match paid_use {
@@ -104,6 +128,57 @@ pub fn may_boost(
         return Err(NotForBoost::NearLimit);
     }
     Ok(reading)
+}
+
+/// Whether nothing leads the tool away from the plan it is signed in to. Its
+/// usage can be read all the same then, so that says nothing.
+fn works_with_its_plan(claude: bool, home: &Path) -> bool {
+    /// What Claude Code takes before its sign-in, beside what
+    /// `is_billed_by_api_key` knows.
+    const CLAUDE: [&str; 6] = [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_PROFILE",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    ];
+    const CODEX: [&str; 2] = ["CODEX_API_KEY", "OPENAI_BASE_URL"];
+    let names: &[&str] = if claude { &CLAUDE } else { &CODEX };
+    // The shell that runs the tests is not part of them.
+    let in_env = |name: &&str| gwt_core::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    if !cfg!(test) && names.iter().any(in_env) {
+        return false;
+    }
+    let file = home.join(if claude {
+        "settings.json"
+    } else {
+        "config.toml"
+    });
+    let settings = match std::fs::read_to_string(file) {
+        Ok(settings) => settings,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if claude {
+        let Ok(settings) = serde_json::from_str::<serde_json::Value>(&settings) else {
+            return false;
+        };
+        let empty = |value: &serde_json::Value| {
+            value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty())
+        };
+        return names.iter().all(|name| empty(&settings["env"][name]));
+    }
+    let Ok(config) = toml::from_str::<toml::Table>(&settings) else {
+        return false;
+    };
+    let is = |name: &str, usual: &str| {
+        (config.get(name)).is_none_or(|value| value.as_str() == Some(usual))
+    };
+    is("model_provider", "openai")
+        && is("forced_login_method", "chatgpt")
+        && ["openai_base_url", "chatgpt_base_url", "profile"]
+            .iter()
+            .all(|name| !config.contains_key(*name))
 }
 
 #[cfg(test)]
@@ -140,8 +215,11 @@ mod tests {
             }
         };
         let claude = serde_json::json!({"claudeAiOauth": {"accessToken": "sample"}});
-        let codex =
-            serde_json::json!({"auth_mode": "chatgpt", "tokens": {"access_token": "sample"}});
+        let codex = serde_json::json!({"auth_mode": "chatgpt",
+            "tokens": {"access_token": "sample", "account_id": "a"}});
+        let profile = serde_json::json!({"oauthAccount": {
+            "accountUuid": "a", "organizationUuid": "a"}});
+        sign_in("claude", ".claude.json", profile);
         let mut store = Store::default();
         store.accounts = vec![
             sign_in("claude", ".credentials.json", claude),
@@ -155,10 +233,16 @@ mod tests {
     }
 
     /// Both read a minute ago, half of the week used, and no paid use.
-    fn rows() -> Vec<ProviderUsage> {
+    fn rows(home: &Path) -> Vec<ProviderUsage> {
+        let of = |provider| match provider {
+            UsageProvider::ClaudeCode => {
+                claude::read_profile_account_identity(&home.join("claude"))
+            }
+            _ => codex::read_auth_account_identity(&home.join("codex")),
+        };
         let row = |provider: UsageProvider| ProviderUsage {
             pool_account_id: Some(provider.agent_command().into()),
-            account_id: Some("fingerprint-a".into()),
+            account_id: of(provider),
             windows: vec![
                 UsageWindow::new(WindowKind::FiveHour, 20.0, Some(t(HOUR))),
                 UsageWindow::new(WindowKind::Weekly, 50.0, Some(t(9 * HOUR))),
@@ -186,8 +270,8 @@ mod tests {
     fn a_plan_without_paid_use_is_let_through() {
         let home = tempfile::tempdir().unwrap();
         let store = on_plans(home.path());
-        assert_eq!(both(&store, &rows()), [None, None]);
-        let reading = may_boost(&store, "codex", &rows(), t(0)).unwrap();
+        assert_eq!(both(&store, &rows(home.path())), [None, None]);
+        let reading = may_boost(&store, "codex", &rows(home.path()), t(0)).unwrap();
         assert_eq!((reading.week_percent, reading.at), (50.0, t(-MINUTE)));
     }
 
@@ -198,7 +282,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = on_plans(home.path());
         type Change = fn(&mut ProviderUsage);
-        let cases: [(&str, Change, [Option<NotForBoost>; 2]); 15] = [
+        let cases: [(&str, Change, [Option<NotForBoost>; 2]); 16] = [
             (
                 "paid use on",
                 |row| {
@@ -216,6 +300,15 @@ mod tests {
                 |row| {
                     if let Some(credits) = &mut row.credits {
                         credits.unlimited = true;
+                    }
+                },
+                [None, Some(PaidUseOn)],
+            ),
+            (
+                "a balance alone",
+                |row| {
+                    if let Some(credits) = &mut row.credits {
+                        credits.balance = Some(1.0);
                     }
                 },
                 [None, Some(PaidUseOn)],
@@ -298,13 +391,68 @@ mod tests {
             ),
         ];
         for (name, change, expected) in cases {
-            let mut rows = rows();
+            let mut rows = rows(home.path());
             rows.iter_mut().for_each(change);
             assert_eq!(both(&store, &rows), expected, "{name}");
         }
         assert_eq!(both(&store, &[]), [Some(NotRead), Some(NotRead)]);
-        assert_eq!(may_boost(&store, "grok", &rows(), t(0)), Err(OtherTool));
-        assert_eq!(may_boost(&store, "claude-9", &rows(), t(0)), Err(NotUsed));
+        assert_eq!(
+            may_boost(&store, "grok", &rows(home.path()), t(0)),
+            Err(OtherTool)
+        );
+        assert_eq!(
+            may_boost(&store, "claude-9", &rows(home.path()), t(0)),
+            Err(NotUsed)
+        );
+    }
+
+    /// The usage was read before somebody else signed in.
+    #[test]
+    fn whoever_signed_in_since_the_reading_is_kept_out() {
+        let home = tempfile::tempdir().unwrap();
+        let store = on_plans(home.path());
+        let read = rows(home.path());
+        assert_eq!(both(&store, &read), [None, None]);
+        let profile = r#"{"oauthAccount": {"accountUuid": "b", "organizationUuid": "b"}}"#;
+        std::fs::write(home.path().join("claude/.claude.json"), profile).unwrap();
+        let auth =
+            r#"{"auth_mode": "chatgpt", "tokens": {"access_token": "sample", "account_id": "b"}}"#;
+        std::fs::write(home.path().join("codex/auth.json"), auth).unwrap();
+        assert_eq!(both(&store, &read), [Some(NotForBoost::NotRead); 2]);
+    }
+
+    /// The sign-in and its usage stay as they are, and the work goes elsewhere.
+    #[test]
+    fn a_tool_that_works_with_another_service_is_kept_out() {
+        let home = tempfile::tempdir().unwrap();
+        let store = on_plans(home.path());
+        let claude = [
+            r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "sample"}}"#,
+            r#"{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}"#,
+            r#"{"env": {"CLAUDE_CODE_USE_ANTHROPIC_AWS": 1}}"#,
+            "not settings",
+        ];
+        let codex = [
+            "model_provider = \"azure\"",
+            "openai_base_url = \"https://gateway.example\"",
+            "forced_login_method = \"api\"",
+            "not settings",
+        ];
+        for (claude, codex) in claude.into_iter().zip(codex) {
+            std::fs::write(home.path().join("claude/settings.json"), claude).unwrap();
+            std::fs::write(home.path().join("codex/config.toml"), codex).unwrap();
+            let kept_out = both(&store, &rows(home.path()));
+            assert_eq!(
+                kept_out,
+                [Some(NotForBoost::NotByPlan); 2],
+                "{claude} {codex}"
+            );
+        }
+        let usual = r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "", "OTHER": "x"}, "model": "opus"}"#;
+        std::fs::write(home.path().join("claude/settings.json"), usual).unwrap();
+        let usual = "model = \"gpt\"\nmodel_provider = \"openai\"";
+        std::fs::write(home.path().join("codex/config.toml"), usual).unwrap();
+        assert_eq!(both(&store, &rows(home.path())), [None, None]);
     }
 
     /// The usage of a plan stays on the screen after somebody put a key in.
@@ -323,12 +471,15 @@ mod tests {
         )
         .unwrap();
         for id in ["claude", "codex"] {
-            assert!(may_boost(&store, id, &rows(), t(0)).is_err(), "{id}");
+            assert!(
+                may_boost(&store, id, &rows(home.path()), t(0)).is_err(),
+                "{id}"
+            );
         }
         store = on_plans(home.path());
         store.accounts[1].api_key_end = Some("ple".into());
         assert_eq!(
-            may_boost(&store, "codex", &rows(), t(0)),
+            may_boost(&store, "codex", &rows(home.path()), t(0)),
             Err(NotForBoost::Billed)
         );
     }
