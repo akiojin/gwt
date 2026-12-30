@@ -1743,6 +1743,9 @@ mod tests {
     ) {
         let local = socket.local_addr().unwrap();
         let mut buf = vec![0; 2048];
+        // The Host's side can be open first. As the phone's page, this one sends
+        // nothing before its own is: there is no channel yet to write to.
+        let mut open = false;
         loop {
             let deadline = loop {
                 match rtc.poll_output() {
@@ -1751,6 +1754,7 @@ mod tests {
                     }
                     Ok(Output::Timeout(deadline)) => break deadline,
                     Ok(Output::Event(Event::ChannelOpen(_, _))) => {
+                        open = true;
                         let _ = events.send(BrowserEvent::Open);
                     }
                     Ok(Output::Event(Event::ChannelData(data))) => {
@@ -1792,7 +1796,7 @@ mod tests {
                         return;
                     }
                 }
-                command = commands.recv() => match command {
+                command = commands.recv(), if open => match command {
                     Some(BrowserCommand::Write(frame)) => {
                         // None once the Host ended the connection.
                         if let Some(mut channel) = rtc.channel(channel) {

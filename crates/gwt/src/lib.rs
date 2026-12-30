@@ -30,6 +30,7 @@ pub mod board_discussions;
 pub mod board_provider;
 pub mod board_read_receipts;
 pub mod board_remote;
+pub mod boost_account;
 pub mod branch_cleanup;
 pub mod branch_list;
 pub mod cli;

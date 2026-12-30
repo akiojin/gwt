@@ -1793,10 +1793,10 @@ impl AppRuntime {
     }
 
     pub(super) fn startup_auto_resume_ready_events(&mut self) -> Vec<OutboundEvent> {
-        if self.agent_maintenance.busy {
-            self.agent_maintenance.deferred_startup_ready = true;
+        if self.every_start_waits_for_agent_updates() {
             return Vec::new();
         }
+        self.requeue_held_pms();
         gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::SurfaceReady);
         // The restore drain phase closes in the drain's tail: startup
         // terminal tracking stops at that boundary, and the admitted restores
@@ -1834,7 +1834,8 @@ impl AppRuntime {
         pending.retain(|item| {
             let waits = self
                 .project_context(&item.tab_id)
-                .is_some_and(|context| self.waits_for_running_seats(&context));
+                .is_some_and(|context| self.waits_for_running_seats(&context))
+                || self.start_waits_for_agent_update(Some(item.session.agent_id.command()));
             if waits {
                 self.pending_startup_auto_resume_sessions.push(item.clone());
             }
@@ -1903,15 +1904,23 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         self.startup_admission_session_ids.clear();
         let ready_pending = std::mem::take(&mut self.startup_auto_resume_ready_pending);
-        if self.agent_maintenance.busy {
-            // Maintenance started while the worker ran; the deferred
-            // surface-ready drain evaluates the queue again afterwards.
-            self.pending_startup_auto_resume_sessions
-                .extend(prepared.sessions.into_iter().map(|(pending, _)| pending));
-            self.agent_maintenance.deferred_startup_ready = true;
+        // Maintenance may have started while the worker ran; the deferred
+        // surface-ready drain evaluates these again afterwards.
+        let all_wait = self.every_start_waits_for_agent_updates();
+        let mut ready = Vec::new();
+        for (pending, admitted) in prepared.sessions {
+            if all_wait
+                || self.start_waits_for_agent_update(Some(pending.session.agent_id.command()))
+            {
+                self.pending_startup_auto_resume_sessions.push(pending);
+            } else {
+                ready.push((pending, admitted));
+            }
+        }
+        if all_wait {
             return Vec::new();
         }
-        let mut events = self.startup_auto_resume_admitted_events(prepared.sessions);
+        let mut events = self.startup_auto_resume_admitted_events(ready);
         if ready_pending && !self.pending_startup_auto_resume_sessions.is_empty() {
             events.extend(self.startup_auto_resume_ready_events());
         }
@@ -1943,7 +1952,9 @@ impl AppRuntime {
         {
             return false;
         }
-        let starting = opening || self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id);
+        let starting = opening
+            || self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id)
+            || self.pm_waits_for_agent_update(tab_id);
         let state = self.project_state_mut(&context).expect("current project");
         if !starting && state.startup_pm_wait_until.is_none() {
             return false;
@@ -2168,7 +2179,7 @@ impl AppRuntime {
                 continue;
             }
             budget.record();
-            if self.start_pm_after_seat_wait(&tab_id) {
+            if self.start_pm_after_seat_wait(&tab_id) || self.pm_start_waits_for_update(&tab_id) {
                 continue;
             }
             processed = true;
@@ -2546,11 +2557,16 @@ impl AppRuntime {
         let seat_wait = context
             .as_ref()
             .is_some_and(|context| self.waits_for_running_seats(context));
-        if self.agent_maintenance.busy || seat_wait {
+        let all_wait = self.every_start_waits_for_agent_updates() || seat_wait;
+        let (held, restores): (Vec<_>, Vec<_>) = restores
+            .into_iter()
+            .partition(|restore| all_wait || self.restore_waits_for_agent_update(tab_id, restore));
+        if !held.is_empty() {
             if let Some(state) = context.and_then(|context| self.project_state_mut(&context)) {
-                state.project_views.deferred_restores.extend(restores);
+                state.project_views.deferred_restores.extend(held);
             }
-            self.agent_maintenance.deferred_startup_ready |= self.agent_maintenance.busy;
+        }
+        if all_wait {
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -2647,6 +2663,27 @@ impl AppRuntime {
             admission,
         ));
         events
+    }
+
+    fn restore_waits_for_agent_update(
+        &mut self,
+        tab_id: &str,
+        restore: &PreparedProjectWindowRestore,
+    ) -> bool {
+        let agent = match restore {
+            PreparedProjectWindowRestore::Agent { session, .. } => {
+                Some(session.agent_id.command().to_string())
+            }
+            PreparedProjectWindowRestore::Process { preset, .. } if !preset.is_agent_terminal() => {
+                return false;
+            }
+            PreparedProjectWindowRestore::Process { window_id, preset } => self
+                .tab(tab_id)
+                .and_then(|tab| tab.workspace.window(window_id))
+                .and_then(|window| window.agent_id.clone())
+                .or_else(|| preset.command_name().map(str::to_string)),
+        };
+        self.start_waits_for_agent_update(agent.as_deref())
     }
 
     /// Find the tab holding a persisted, paused (`Stopped`) agent placeholder

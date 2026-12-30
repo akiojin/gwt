@@ -18,6 +18,18 @@ pub(crate) struct InputCapture {
     pub began: bool,
 }
 
+/// Words that met a menu on usage credits, of which nothing was typed. A limit
+/// opens that menu a moment before the tool tells of the limit.
+pub(super) struct WordsAtAMenu {
+    input: InputCapture,
+    reply: oneshot::Sender<super::super::events::OwnerReply>,
+    refused: String,
+    until: Instant,
+}
+
+/// How long such words wait for the limit to be told.
+const LIMIT_IS_TOLD_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// What an agent that was moved for its limit goes on with.
 const GO_ON: &str = "Please continue the work.\r";
 const REPLAY_IN_DOUBT: &str = "After the usage limit, gwt could not finish typing what the agent \
@@ -476,12 +488,18 @@ impl OwnerState {
         let Ok(store) = crate::execution_environments::load_for_project(&self.root) else {
             return false;
         };
-        // One that waits for the person's yes takes no work over.
+        // One that waits for the person's yes takes no work over. While its tool
+        // still has to say what its file is, the look at the accounts decides:
+        // it asks first.
         let waiting = store.accounts_that_wait_for_a_yes();
+        let may_take = |account: &Account| {
+            !waiting.contains(&account.id) || crate::account_homes::claude_file_is_unasked(account)
+        };
         let no_other_account = account_id.as_ref().is_none_or(|current| {
-            !store.accounts.iter().any(|account| {
-                account.tool == tool && account.id != *current && !waiting.contains(&account.id)
-            })
+            !store
+                .accounts
+                .iter()
+                .any(|account| account.tool == tool && account.id != *current && may_take(account))
         });
         // Only the scheduler can go on with another tool, and an exited pane
         // reaches it with its end.
@@ -530,6 +548,7 @@ impl OwnerState {
             state.hold_what_was_asked_next();
             state.look_again(&self.root);
         }
+        self.settle_words_at_a_menu(Instant::now());
         true
     }
 
@@ -595,6 +614,92 @@ impl OwnerState {
             );
         }
         self.account_input_finished(&input.id);
+    }
+
+    /// Whether this pane is left for its limit, now or once an account is free.
+    fn goes_on_after_its_limit(&self, id: &str, incarnation: u64) -> bool {
+        self.account_switches
+            .get(id)
+            .and_then(|state| state.request.as_ref())
+            .is_some_and(|request| {
+                request.incarnation == incarnation
+                    && request.reason == AccountSwitchReason::RateLimit
+                    && !request.no_other_account
+            })
+    }
+
+    /// Keep what a person sent into the menu that a limit opens. An agent that
+    /// goes on with another account gets it there. Any other menu is theirs to
+    /// answer, and their words stay refused. Gives back what is not kept.
+    pub(super) fn keep_words_at_a_menu(
+        &mut self,
+        reply: oneshot::Sender<super::super::events::OwnerReply>,
+        refused: &str,
+        input: InputCapture,
+    ) -> Option<(
+        oneshot::Sender<super::super::events::OwnerReply>,
+        InputCapture,
+    )> {
+        use super::super::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
+        let at_credits = refused.contains(gwt_terminal::pty::CREDITS_ARE_ASKED_FOR);
+        let at_a_menu = at_credits
+            || refused.contains(gwt_terminal::pty::A_CHOICE_IS_OPEN)
+            || [QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&refused);
+        let submits = std::str::from_utf8(&input.bytes).is_ok_and(|text| {
+            let (body, submit) = super::super::agent_dispatch::split_pane_submit(text);
+            submit.is_some() && !body.trim().is_empty()
+        });
+        let has_account = self.runtimes.get(&input.id).is_some_and(|runtime| {
+            runtime.incarnation == input.incarnation
+                && (at_credits
+                    || runtime.pty.asks_for_usage_credits()
+                    || self.goes_on_after_its_limit(&input.id, input.incarnation))
+                && runtime
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| agent.snapshot.execution_account.is_some())
+        });
+        // What gwt itself types again has its own way to wait.
+        let is_replay = self
+            .account_switches
+            .get(&input.id)
+            .is_some_and(|state| state.replay_sent.is_some());
+        if !at_a_menu || !submits || !has_account || is_replay || !input.typed || input.began {
+            return Some((reply, input));
+        }
+        let now = Instant::now();
+        self.words_at_a_menu.push(WordsAtAMenu {
+            input,
+            reply,
+            refused: refused.into(),
+            until: now + LIMIT_IS_TOLD_WITHIN,
+        });
+        self.settle_words_at_a_menu(now);
+        None
+    }
+
+    fn settle_words_at_a_menu(&mut self, now: Instant) {
+        for words in std::mem::take(&mut self.words_at_a_menu) {
+            let (id, incarnation) = (&words.input.id, words.input.incarnation);
+            if self.goes_on_after_its_limit(id, incarnation) {
+                // These words take the place of gwt's own.
+                if let Some(state) = self.account_switches.get_mut(id) {
+                    state.replay.take_if(|replay| replay.as_str() == GO_ON);
+                }
+                let bytes = &words.input.bytes;
+                self.remember_account_input(id, incarnation, bytes, InputBy::Text, now);
+                let _ = words.reply.send(Ok(serde_json::json!({ "ok": true })));
+            } else if now >= words.until
+                || self
+                    .runtimes
+                    .get(id)
+                    .is_none_or(|runtime| runtime.incarnation != incarnation)
+            {
+                let _ = words.reply.send(Err(words.refused));
+            } else {
+                self.words_at_a_menu.push(words);
+            }
+        }
     }
 
     pub(super) fn complete_account_turn(&mut self, id: &str, now: UtcTimestamp) {
@@ -689,10 +794,12 @@ impl OwnerState {
                     .flatten()
                     .filter(|due| *due > now),
             )
+            .chain(self.words_at_a_menu.iter().map(|words| words.until))
             .min()
     }
 
     pub(super) fn drive_account_switches(&mut self, now: UtcTimestamp) {
+        self.settle_words_at_a_menu(Instant::now());
         let due: Vec<_> = self
             .account_switches
             .iter()
@@ -2385,6 +2492,72 @@ mod tests {
         assert!(!file.exists(), "nothing stays behind");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_whose_file_was_written_again_is_another_account_at_a_limit() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut plans = Vec::new();
+        crate::execution_environments::mutate(|store| {
+            for _ in 0..2 {
+                plans.push(store.add_pool_account("claude").unwrap());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let plan = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        let sign_in = |of: &crate::execution_environments::Account, file: &str| {
+            let home = std::path::PathBuf::from(of.credential_home.as_deref().unwrap());
+            std::fs::write(home.join(".credentials.json"), file).unwrap();
+            // A key saved beside the plan, like one in the environment.
+            let state = r#"{"oauthAccount":{},"primaryApiKey":"fixture"}"#;
+            std::fs::write(home.join(".claude.json"), state).unwrap();
+            home
+        };
+        for account in &plans {
+            crate::account_homes::claude_said(&sign_in(account, "one"), plan);
+        }
+        let order = [plans[0].id.clone(), plans[1].id.clone()];
+        crate::execution_environments::set_account_order(&order).unwrap();
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plans[0].id.clone(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: plans[0].credential_home.clone(),
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "claude".into();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "claude".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        let no_other = |state: &mut super::OwnerState| {
+            state.account_switches.clear();
+            let _ = state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now());
+            let request = state.account_switches["pane"].request.as_ref().unwrap();
+            request.no_other_account
+        };
+        assert!(!no_other(&mut state), "both are plans");
+        // Claude Code renewed the sign-in of the other one.
+        let home = sign_in(&plans[1], "written again");
+        assert!(!no_other(&mut state), "the look that follows asks first");
+        // Once it is known to be billed by use, it is no other account.
+        crate::account_homes::claude_said(
+            &home,
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"/login managed key"}"#,
+        );
+        assert!(no_other(&mut state));
+    }
+
     /// launch-resolver FR-024: a sign-in that waits for the person's yes is no
     /// account to wait for.
     #[cfg(unix)]
@@ -2450,6 +2623,131 @@ mod tests {
         assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
         let replay = state.account_switches["pane"].replay.as_deref();
         assert_eq!(replay, Some("Please continue the work.\r"));
+    }
+
+    /// agent-interruption-lifecycle FR-084: a limit opens its menu a moment
+    /// before the tool tells of it. What a person sends right then goes to the
+    /// next account, and never into the menu.
+    #[cfg(unix)]
+    #[test]
+    fn words_sent_into_the_menu_of_a_limit_go_to_the_next_account() {
+        use super::super::super::events::{OwnerReply, QUESTION_ON_SCREEN};
+        use super::super::tests::unbound_fixture;
+        use super::{InputCapture, Instant, UtcTimestamp, GO_ON};
+        use gwt_terminal::pty::CREDITS_ARE_ASKED_FOR;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let codex = root.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let tokens = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        std::fs::write(codex.join("auth.json"), tokens).unwrap();
+        let (_, plan) = crate::execution_environments::mutate(|store| {
+            store.register_account("codex").unwrap();
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let home = plan.credential_home.clone();
+        let signed_in = std::path::Path::new(home.as_deref().unwrap()).join("auth.json");
+        std::fs::write(signed_in, tokens).unwrap();
+        crate::execution_environments::set_account_used("codex", true).unwrap();
+
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plan.id.clone(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: home,
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "codex".into();
+        agent.feedback = None;
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "codex".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        // As the terminal refuses it, once the write was on its way.
+        let refuse = |state: &mut super::OwnerState, text: &str, error: &str| {
+            let (reply, answer) = tokio::sync::oneshot::channel::<OwnerReply>();
+            state.account_input_started("pane", 1);
+            let input = InputCapture {
+                id: "pane".into(),
+                incarnation: 1,
+                bytes: text.as_bytes().to_vec(),
+                typed: true,
+                started: Instant::now(),
+                began: false,
+            };
+            state.finish_input(reply, Err(error.into()), Some(input));
+            answer
+        };
+
+        // The words come first and the limit right after: nobody is told that
+        // they were refused, and nothing holds the move back.
+        let mut first = refuse(&mut state, "How far is it?\r", CREDITS_ARE_ASKED_FOR);
+        assert!(first.try_recv().is_err(), "it waits for the limit");
+        assert!(state
+            .next_account_switch_deadline(Instant::now(), UtcTimestamp::now())
+            .is_some());
+        assert!(state
+            .account_switches
+            .get("pane")
+            .is_none_or(|switch| switch.input_writes == 0));
+        assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
+        assert_eq!(first.try_recv().unwrap().unwrap()["ok"], true);
+        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
+        assert_eq!(replay(&state).as_deref(), Some("How far is it?"));
+
+        // The limit is known by now, and any menu is the one of it.
+        let mut second = refuse(&mut state, "And the tests?\r", QUESTION_ON_SCREEN);
+        assert_eq!(second.try_recv().unwrap().unwrap()["ok"], true);
+        assert_eq!(
+            replay(&state).as_deref(),
+            Some("How far is it?\n\nAnd the tests?")
+        );
+
+        // What gwt itself goes on with gives way to the words of a person.
+        state.account_switches.get_mut("pane").unwrap().replay = Some(GO_ON.into());
+        let mut third = refuse(&mut state, "Stop here.\r", CREDITS_ARE_ASKED_FOR);
+        assert_eq!(third.try_recv().unwrap().unwrap()["ok"], true);
+        assert_eq!(replay(&state).as_deref(), Some("Stop here."));
+
+        // Without a submit nothing was asked, so it is refused as before.
+        let mut draft = refuse(&mut state, "a draft", CREDITS_ARE_ASKED_FOR);
+        assert!(draft.try_recv().unwrap().is_err());
+
+        // No other account can go on: the menu is the person's to answer.
+        let request = state.account_switches.get_mut("pane").unwrap();
+        request.request.as_mut().unwrap().no_other_account = true;
+        let mut alone = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
+        assert!(alone.try_recv().is_err());
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until);
+        assert_eq!(
+            alone.try_recv().unwrap().unwrap_err(),
+            CREDITS_ARE_ASKED_FOR
+        );
+
+        // A menu that no limit follows, and a question of another kind.
+        state.account_switches.clear();
+        let mut menu = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until - std::time::Duration::from_secs(1));
+        assert!(menu.try_recv().is_err());
+        state.settle_words_at_a_menu(until);
+        assert!(menu.try_recv().unwrap().is_err());
+        let mut question = refuse(&mut state, "Go on.\r", QUESTION_ON_SCREEN);
+        assert_eq!(
+            question.try_recv().unwrap().unwrap_err(),
+            QUESTION_ON_SCREEN
+        );
+        assert!(state.words_at_a_menu.is_empty());
     }
 
     /// launch-resolver FR-024, on the second account: the pane that goes on
