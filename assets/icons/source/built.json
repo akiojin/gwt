@@ -3,7 +3,7 @@
     "assets/icons/source/icon.svg": "4353d702a991b3b9eb59c2658c5d86a7cdebe99ebb3e54408531e2bf550bbaf5",
     "assets/icons/source/icon-small.svg": "c612688239889b4aa67d9c202a97a2e7f873bc4db07393dfc2562d3c662d27f9",
     "assets/icons/source/menubar.svg": "f02bc433fdbe8e69737ea2d6e005cf72591fe206ed7343fbaac8e166bda6a912",
-    "scripts/build-icons.py": "f7e99cd7be7d44dded0a67692806447afa3f5f7f7d30c2577d46d87f6ee73342"
+    "scripts/build-icons.py": "5035fe8c9a614efec0e94e8fd974cebd8f7513e6c978214272c0fd8b680e5095"
   },
   "files": {
     "assets/icons/icon.png": "e81cb7f93f9f3d6c26572001e7b629291e6042f1d1a120bb28588e0e23cac253",
@@ -15,7 +15,7 @@
     "assets/tray/menubar-template.png": "96c51d848602f2e9c3020b63a1bbea55cd8ee15428bcedee5e3ec2255c404152",
     "assets/tray/menubar-template-error.png": "a3c5d1d2b6cbd6bb2f3bd2990afc98411c0a80252966207e53cb2c1064adaec3",
     "assets/icons/gwt.icon/Assets/line.svg": "58e092a8147eed15f5f8579a6701879f50cd24b1f7830a6c3957a83fb8a9e142",
-    "assets/icons/gwt.icon/Assets/branch.svg": "ecd78125f09efe131592760dd999617516a40d88f622b5de601fb1addefa9317",
+    "assets/icons/gwt.icon/Assets/branch.svg": "cd1a5769ae112efa7ab66634fbedd6f16c21a643330a541cedabb87b5f8813d3",
     "assets/icons/gwt.icon/icon.json": "d577104bbbec15220867a9f6b13f8f6374380208f60158fcbe8eb54a304fd83f"
   }
 }

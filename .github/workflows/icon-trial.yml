@@ -1,6 +1,6 @@
 # Taken out again before the pull request is opened: compiles the icon on a Mac
 # and draws it in every appearance.
-name: Icon trial (never merged)
+name: Icon trial, outlines (never merged)
 on:
   push:
     branches: [claude/project-thread-yit3sc]

@@ -213,7 +213,7 @@ def layered(icon):
     start, y, end, line = map(float, re.search(r'id="line" d="M(\d+) (\d+)H(\d+)"[^>]* stroke-width="(\d+)"', icon).groups())
     shapes = {
         "line": f'<rect x="{start - line / 2:g}" y="{y - line / 2:g}" width="{end - start + line:g}" height="{line:g}" rx="{line / 2:g}"/>',
-        "branch": "".join(f'<path d="{outlined(path, width)}"/>' for path in re.findall(r'd="([^"]*)"', branch))
+        "branch": "".join(f'<path d="{outlined(path, width)}"/>' for path in re.findall(r' d="([^"]*)"', branch))
         + "".join(re.findall(r"<circle[^>]*/>", branch)),
     }
     files, layers = {}, []
