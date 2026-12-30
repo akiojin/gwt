@@ -252,7 +252,7 @@ fn an_older_gwt_is_named_before_anything_is_said() {
     let (fixture, laptop) = connected();
     let older = |machine: &str| -> Vec<bool> {
         fixture.on(machine, |project| {
-            let request = super::super::own_machines::Request::Refresh;
+            let request = super::super::own_machines::Request::Status;
             let shown = super::super::own_machines::answer(project, &request);
             shown.computers.iter().map(|it| it.older_gwt).collect()
         })
@@ -265,6 +265,7 @@ fn an_older_gwt_is_named_before_anything_is_said() {
         let git = |args: &[&str]| {
             let repository = root().join("mailbox.git");
             let output = gwt_core::test_support::fixture_git_command(&repository)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
                 .args(args)
                 .output()
                 .unwrap();

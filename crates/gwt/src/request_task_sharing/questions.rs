@@ -10,6 +10,7 @@
 //! wrote in the thread.
 
 use std::{
+    cell::OnceCell,
     io,
     path::{Path, PathBuf},
 };
@@ -97,6 +98,7 @@ impl QuestionsView {
                 question.replies.clear();
                 question.waits_for_this_side = false;
             }
+            question.replies.retain(|reply| !reply.held);
         }
         self
     }
@@ -150,6 +152,10 @@ pub struct ReplyView {
     pub by_person: bool,
     pub at: UtcTimestamp,
     pub text: String,
+    /// The PM may not read it: neither of the two sides wrote it, and the
+    /// person has not agreed to talk with who did.
+    #[serde(skip)]
+    pub held: bool,
 }
 
 fn stop_file(root: &Path) -> PathBuf {
@@ -264,7 +270,8 @@ pub fn waiting_for_the_pm(root: &Path) -> Vec<String> {
         .map(|question| {
             let last = question
                 .replies
-                .last()
+                .iter()
+                .rfind(|reply| !reply.held)
                 .map_or(&question.id, |last| &last.id);
             format!("question:{}:{last}", question.id)
         })
@@ -282,6 +289,7 @@ pub(crate) fn ask_about_new_people(root: &Path, me: impl FnOnce() -> Option<Stri
         store.open_questions().any(|question| {
             question.person.is_some()
                 && account(&question.entry_id)
+                    .filter(|from| is_account(from))
                     .is_some_and(|from| people::talk(root, &from) == Talk::NotAgreed)
         })
     });
@@ -300,6 +308,7 @@ fn ask_about(root: &Path, questions: &[QuestionView]) -> io::Result<()> {
         .iter()
         .filter(|question| question.held == Some(Held::NotAgreed) && is_account(&question.to))
         .filter_map(|question| question.from.as_deref())
+        .filter(|account| is_account(account))
         .collect();
     accounts.sort_unstable();
     accounts.dedup();
@@ -323,28 +332,101 @@ fn ask_about(root: &Path, questions: &[QuestionView]) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the agents of this machine may not read `entry` for now: it belongs
-/// to a question of somebody the person has not agreed to talk with.
-pub(crate) fn is_held(root: &Path, entry: &BoardEntry) -> bool {
-    let Some(part) = &entry.person_question else {
-        return false;
-    };
+/// Tells of each post whether the agents of this machine may not read it for
+/// now: it stands in a question thread, and the person has not agreed to talk
+/// with whoever wrote it or asked there. What this side asked lets the one it
+/// is put to answer. Every way an agent reads the Board goes through here.
+pub(crate) fn holds(root: &Path) -> impl Fn(&BoardEntry) -> bool + '_ {
     let account = board_discussions::accounts(root);
-    let from = account(&part.question_id);
-    from.is_some_and(|from| {
-        !is_me(&from, people::me(root).as_deref()) && people::talk(root, &from) != Talk::Agreed
+    let me = people::me(root);
+    let threads = OnceCell::new();
+    move |entry| {
+        // Most posts end here, and a prompt has no time to look further. No
+        // session leaves its machine with a post.
+        if entry.origin_session_id.is_some()
+            || (entry.person_question.is_none() && entry.parent_id.is_none())
+        {
+            return false;
+        }
+        let threads: &Vec<BoardQuestion> = threads.get_or_init(|| {
+            coordination::load_discussion_store(root)
+                .inspect_err(|error| tracing::warn!(%error, "the questions could not be read"))
+                .map(|store| store.person_questions().cloned().collect())
+                .unwrap_or_default()
+        });
+        let Some((question, to)) = thread_of(root, entry, threads) else {
+            return false;
+        };
+        let by = account(&entry.id);
+        if is_own(by.as_deref(), me.as_deref()) {
+            return false;
+        }
+        let from = account(&question);
+        let asked = to.filter(|_| is_own(from.as_deref(), me.as_deref()));
+        !(may_read(root, from.as_deref(), None, me.as_deref())
+            && may_read(root, by.as_deref(), asked.as_deref(), me.as_deref()))
+    }
+}
+
+/// The question to a person that `entry` stands in, and whom it is put to.
+/// Whoever types on GitHub names no question, only stands under one.
+fn thread_of(
+    root: &Path,
+    entry: &BoardEntry,
+    threads: &[BoardQuestion],
+) -> Option<(String, Option<String>)> {
+    let named = entry.person_question.as_ref().map(|part| &part.question_id);
+    let known = threads.iter().find_map(|question| {
+        let thread = question.person.as_ref()?;
+        let here = match named {
+            Some(id) => id == &question.entry_id,
+            None => entry.parent_id.as_ref().is_some_and(|parent| {
+                parent == &question.entry_id || thread.replies.contains(parent)
+            }),
+        };
+        here.then(|| (question.entry_id.clone(), Some(thread.to.clone())))
+    });
+    // A question that closed long ago is only on the Board itself.
+    known.or_else(|| {
+        let above = load(root, named.or(entry.parent_id.as_ref())?)
+            .ok()
+            .flatten();
+        let part = above
+            .as_ref()
+            .and_then(|above| above.person_question.as_ref());
+        match (named, part) {
+            (Some(id), part) => Some((id.clone(), part.and_then(|part| part.to.clone()))),
+            (None, Some(part)) => Some((part.question_id.clone(), part.to.clone())),
+            (None, None) => None,
+        }
     })
+}
+
+/// Whether the agents may read what `by` wrote. `asked` is whom this side put
+/// the question to: their answer needs no agreement, only no stop.
+fn may_read(root: &Path, by: Option<&str>, asked: Option<&str>, me: Option<&str>) -> bool {
+    let Some(account) = by.filter(|_| !is_own(by, me)) else {
+        return true;
+    };
+    match people::talk(root, account) {
+        Talk::Agreed => true,
+        Talk::Stopped => false,
+        Talk::Asked | Talk::NotAgreed => is_me(account, asked),
+    }
 }
 
 /// Put a note in place of the text of each entry that is held, before an agent
 /// reads them. Gives back what stood there, with its position.
 pub(crate) fn hide_held(root: &Path, entries: &mut [BoardEntry]) -> Vec<(usize, BoardEntry)> {
+    let holds = holds(root);
     let mut hidden = Vec::new();
     for (index, entry) in entries.iter_mut().enumerate() {
-        if is_held(root, entry) {
+        if holds(entry) {
             let note = BoardEntry {
                 title: None,
                 title_summary: None,
+                state: None,
+                related_topics: Vec::new(),
                 body: HELD_NOTE.into(),
                 ..entry.clone()
             };
@@ -398,7 +480,7 @@ pub(super) fn people(root: &Path, questions: &[QuestionView]) -> Vec<PersonView>
             _ => question.to.clone(),
         })
         .chain(people::decided(root))
-        .filter(|account| !is_me(account, me.as_deref()))
+        .filter(|account| is_account(account) && !is_me(account, me.as_deref()))
         .collect();
     accounts.sort_by_key(|account| account.to_ascii_lowercase());
     accounts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -462,7 +544,9 @@ fn open_questions(
                 if !by_person && !of_the_two {
                     continue;
                 }
+                let agreed = || by.as_deref().is_some_and(|by| talk(by) == Talk::Agreed);
                 replies.push(ReplyView {
+                    held: !of_the_two && !agreed(),
                     from: by,
                     by_person,
                     at: reply.created_at,
@@ -472,7 +556,8 @@ fn open_questions(
             }
         }
         let last = replies
-            .last()
+            .iter()
+            .rfind(|reply| !reply.held)
             .map_or(from.as_deref(), |reply| reply.from.as_deref());
         shown.push(QuestionView {
             spent: spent.get(&asked.id).copied(),

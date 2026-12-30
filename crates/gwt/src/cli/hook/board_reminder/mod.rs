@@ -726,9 +726,9 @@ pub fn compute_plan(
                 status_since: history_since,
             },
         )?;
-        read.recent_entries.retain(|entry| {
-            !crate::request_task_sharing::questions::is_held(&load_worktree, entry)
-        });
+        let holds = crate::request_task_sharing::questions::holds(&load_worktree);
+        read.recent_entries.retain(|entry| !holds(entry));
+        drop(holds);
         Ok(read)
     };
     let outcome = if intent_event == IntentBoundaryEvent::UserPromptSubmit {

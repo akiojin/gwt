@@ -142,7 +142,8 @@ fn agreed(card: &DecisionItem) -> bool {
         && card.picked_option() == Some(TALK)
 }
 
-/// What cannot be read lets nobody talk.
+/// What cannot be read counts as stopped: it lets nobody in, and nothing goes
+/// out to somebody the person may have stopped.
 pub(super) fn talk(root: &Path, account: &str) -> Talk {
     let read = || -> io::Result<Talk> {
         let said = load(root)?
@@ -161,7 +162,7 @@ pub(super) fn talk(root: &Path, account: &str) -> Talk {
     };
     read().unwrap_or_else(|error| {
         tracing::warn!(%error, "whose PMs may talk could not be read");
-        Talk::NotAgreed
+        Talk::Stopped
     })
 }
 

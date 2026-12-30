@@ -130,6 +130,7 @@ pub(super) fn read(project_root: &Path) -> Result<(Vec<QuestionView>, Vec<String
                     by_person: false,
                     at: line.at,
                     text: line.text.clone(),
+                    held: false,
                 })
                 .collect(),
             agent_replies_left: thread.replies_left(),

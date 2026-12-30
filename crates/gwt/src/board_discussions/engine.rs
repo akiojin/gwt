@@ -37,6 +37,8 @@ const MAX_ATTEMPTS: u32 = 3;
 /// GitHub's activity order can miss a reply, so topics that moved this
 /// recently are also revisited in turn, one per round.
 const WATCH_DAYS: i64 = 14;
+/// What GitHub shows in place of an account that is gone.
+const DELETED_ACCOUNT: &str = "ghost";
 
 pub trait Remote {
     fn probe(&self, after: Option<&str>) -> Result<BoardProbe, ApiError>;
@@ -373,9 +375,13 @@ impl<R: Remote> Engine<'_, R> {
         let mut entries: Vec<BoardEntry> = Vec::new();
         let mut shared: Vec<Shared> = Vec::new();
         for Arrival { comment, thread } in arrivals {
-            if ledger.entry_of(&comment.id).is_some() {
+            let known = ledger
+                .entry_of(&comment.id)
+                .and_then(|entry| ledger.get(entry));
+            if known.is_some_and(|known| known.account.is_none()) {
                 continue;
             }
+            let recorded = known.is_some();
             let parent = (comment.id != thread)
                 .then(|| {
                     shared
@@ -389,12 +395,22 @@ impl<R: Remote> Engine<'_, R> {
             let Some(entry) = wire::decode(&comment, key, parent.as_deref(), now) else {
                 continue;
             };
+            if recorded {
+                // A round that ended early may not have put it on the Board,
+                // which takes a post only once.
+                entries.push(entry);
+                continue;
+            }
             shared.push(Shared {
                 entry: entry.id.clone(),
                 topic: topic.to_string(),
                 thread,
                 comment: comment.id,
-                account: Some(comment.author).filter(|account| !account.is_empty()),
+                // GitHub names nobody for a deleted account. Without a name
+                // the post would pass for one of this machine.
+                account: Some(comment.author)
+                    .filter(|account| !account.is_empty())
+                    .or_else(|| Some(DELETED_ACCOUNT.to_string())),
             });
             if ledger.get(&entry.id).is_none() {
                 entries.push(entry);
@@ -407,15 +423,20 @@ impl<R: Remote> Engine<'_, R> {
             .map(|item| item.entry.id)
             .collect();
         entries.retain(|entry| !waiting.contains(&entry.id));
-        let received = coordination::import_remote_entries(self.root, entries)
-            .map_err(|error| Failure::new(Reason::LocalError, error))?
-            .len();
         let settled: Vec<_> = shared
             .iter()
             .map(|item| item.entry.clone())
             .filter(|id| waiting.contains(id))
             .collect();
+        // One that waited here is ours, whatever account GitHub names.
+        for item in shared.iter_mut().filter(|it| waiting.contains(&it.entry)) {
+            item.account = None;
+        }
+        // Who wrote a post is known before anybody can read it.
         ledger.record(shared)?;
+        let received = coordination::import_remote_entries(self.root, entries)
+            .map_err(|error| Failure::new(Reason::LocalError, error))?
+            .len();
         for id in settled {
             self.outbox.remove(&id)?;
         }
@@ -474,7 +495,7 @@ impl<R: Remote> Engine<'_, R> {
         round: &mut Round,
     ) -> Result<(), Failure> {
         let mut items = self.outbox.load();
-        let account = |id: &str| ledger.get(id)?.account.clone();
+        let account = |id: &str| super::account_of(self.root, ledger, self.outbox, id);
         items.retain(|item| {
             !crate::request_task_sharing::questions::may_not_leave(self.root, &item.entry, &account)
         });
