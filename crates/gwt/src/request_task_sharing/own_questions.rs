@@ -18,7 +18,7 @@ use gwt_core::{
 };
 
 use super::{
-    configured_remote, load, lock,
+    configured_remote, load, lock, older_machines,
     questions::{self, QuestionAction, QuestionView, ReplyView},
     record::{Act, Entry, Role},
     root, save, State,
@@ -267,6 +267,23 @@ fn say(project_root: &Path, action: &QuestionAction) -> Result<String, String> {
                     }
                 ));
             };
+            // The first line to anybody makes this computer unreadable for
+            // each of them. One that said nothing for long may be gone.
+            let lately = now - time::Duration::days(KEPT_DAYS);
+            let older = older_machines(&remote).map_err(|error| error.to_string())?;
+            let behind: Vec<&str> = state
+                .others
+                .iter()
+                .filter(|known| known.machine == other.machine || known.at > lately)
+                .filter(|known| older.contains(&known.machine))
+                .map(|known| known.machine_name.as_str())
+                .collect();
+            if !behind.is_empty() {
+                return Err(format!(
+                    "gwt on {} is older and cannot read this; ask the person to update gwt there, then ask again",
+                    behind.join(", ")
+                ));
+            }
             let own = threads.iter().filter(|thread| thread.mine);
             let open = own
                 .clone()
@@ -336,9 +353,16 @@ pub(super) fn tell(state: &mut State, me: &MachineId, stopped: bool, document: &
     };
     state.lines.retain(|line| !over.contains(&line.id));
     let sent = state.published.as_ref().map(|before| &before.lines);
+    // Nobody answered, so nothing has to be told of it any more.
+    let taken_back: Vec<&str> = threads(state, me)
+        .iter()
+        .filter(|thread| thread.mine && thread.replies.is_empty() && thread.closing.is_some())
+        .map(|thread| thread.asked.id.as_str())
+        .collect();
     document.lines = state
         .lines
         .iter()
+        .filter(|line| !taken_back.contains(&line.question.as_str()))
         .filter(|line| !stopped || sent.is_some_and(|sent| sent.contains(line)))
         .cloned()
         .collect();

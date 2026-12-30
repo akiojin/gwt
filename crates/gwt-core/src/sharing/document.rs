@@ -12,7 +12,7 @@ use super::item::{Actor, Answer, MachineId, Record, Version};
 use crate::{coordination::QuestionEnding, timestamp::UtcTimestamp};
 
 /// A document without lines. A gwt that knows nothing of lines reads it.
-const WITHOUT_LINES: u32 = 2;
+pub const WITHOUT_LINES: u32 = 2;
 pub const SCHEMA_VERSION: u32 = 3;
 
 /// Documents of one purpose are never read for another.

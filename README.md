@@ -1950,7 +1950,9 @@ can be open, and ten can leave a computer in 24 hours.
 The PMs of your own computers can ask each other too, once the computers are
 connected in Settings > System under My computers. The questions travel through
 your private repository, so nobody else reads them, and you need not agree
-first. `pm.team_question` names the computers, and
+first. Keep gwt at the same version on all of them: an older one cannot read
+these questions, and My computers names the one to update. `pm.team_question`
+names the computers, and
 `{"action":{"kind":"ask_computer","computer":"<name>","text":"..."}}` asks one.
 
 Settings > Project settings > Team shows all of this in one place: who works on

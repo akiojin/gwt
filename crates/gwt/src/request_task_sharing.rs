@@ -24,7 +24,7 @@ pub mod record;
 pub mod team;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -38,7 +38,7 @@ use gwt_core::{
         TaskStore,
     },
     sharing::{
-        document::{ChangeOutcome, Line},
+        document::{ChangeOutcome, Line, SCHEMA_VERSION},
         git_mailbox::{self, GitMailbox},
         item::{Answer, Basis},
         Actor, ChangeRequest, ChangeResult, Copies, Document, Link, MachineId, Purpose, Received,
@@ -203,6 +203,18 @@ fn configured_remote() -> Option<String> {
         .task_sharing
         .remote()
         .map(str::to_string)
+}
+
+/// The other machines whose gwt cannot read what the PMs say to each other.
+/// Nor can it read the rest of a machine that says such things.
+fn older_machines(remote: &str) -> Result<BTreeSet<MachineId>, SharingError> {
+    let me = git_mailbox::machine_id(&root())?;
+    let versions = GitMailbox::new(root(), remote, me).read_versions()?;
+    Ok(versions
+        .into_iter()
+        .filter(|(_, reads)| *reads < SCHEMA_VERSION)
+        .map(|(machine, _)| machine)
+        .collect())
 }
 
 fn load(project_root: &Path, remote: &str) -> Result<State, SharingError> {

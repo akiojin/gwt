@@ -11926,7 +11926,10 @@ function Connected({ view, pending, actions }) {
       {
         title: computer.name,
         help: computerText(computer),
-        details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Contents, { ...computer })
+        details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          computer.older_gwt ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TeamSettings.Attention, { children: `Update gwt on ${computer.name}. Its older gwt cannot read what the PMs of your computers say to each other. Once they do, it shows nothing new from the computers that spoke.` }) : null,
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Contents, { ...computer })
+        ] })
       },
       computer.name + computer.changed_at
     )),

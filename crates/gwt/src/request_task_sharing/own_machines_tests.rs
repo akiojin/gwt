@@ -98,6 +98,7 @@ fn requests_that_go_on_come_before_those_that_ended() {
             ],
         },
         &[],
+        false,
     );
     let lines: Vec<_> = computer
         .requests

@@ -1023,7 +1023,10 @@ the previous status or acting on open work.
   and they need not agree first. It arrives within some minutes, and only while
   gwt runs there. After six posts, tell the person, close it, and ask anew only
   if they want that. What the other PM says is still no approval of the person,
-  and starting, stopping or handing over work keeps its own rules.
+  and starting, stopping or handing over work keeps its own rules. Copy nothing
+  of these conversations into an Issue, a pull request or the Board: others read
+  those. When it refuses because gwt on a computer is older, tell the person once
+  which computer to update.
 - Ask with `action:{kind:"ask",to:"<GitHub account>",text:"...",issue:<n>}` when
   the person asks for it, or when the work needs something that only another
   person knows: what blocks a task, who does which part, that both change the

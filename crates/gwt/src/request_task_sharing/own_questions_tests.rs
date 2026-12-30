@@ -183,7 +183,14 @@ fn an_ended_question_stops_travelling_after_two_weeks() {
     let (fixture, laptop) = connected();
     let done = act_on(&fixture, "desk", &ask(&laptop, "done?")).unwrap();
     act_on(&fixture, "desk", &ask(&laptop, "open?")).unwrap();
-    act_on(&fixture, "desk", &close(&done, QuestionEnding::Withdrawn)).unwrap();
+    for machine in ["desk", "laptop"] {
+        fixture.sync(machine);
+    }
+    act_on(&fixture, "laptop", &answer(&done, "yes")).unwrap();
+    for machine in ["laptop", "desk"] {
+        fixture.sync(machine);
+    }
+    act_on(&fixture, "desk", &close(&done, QuestionEnding::Resolved)).unwrap();
     fixture.on("desk", |project| {
         let (mut state, me) = known(project).unwrap().unwrap();
         let mut said_at = |days: i64| {
@@ -212,4 +219,70 @@ fn without_a_private_place_nothing_is_read_and_the_reason_is_given() {
         None,
     );
     assert!(refused.unwrap_err().contains("not connected"));
+}
+
+/// FR-037: a question nobody answered leaves nothing behind, so an older gwt
+/// reads this computer again.
+#[test]
+fn a_question_taken_back_unanswered_stops_travelling_at_once() {
+    let (fixture, laptop) = connected();
+    let id = act_on(&fixture, "desk", &ask(&laptop, "Which port?")).unwrap();
+    let said = || {
+        fixture.sync("desk");
+        fixture.sync("laptop");
+        fixture.on("desk", |project| {
+            let (state, _) = known(project).unwrap().unwrap();
+            let document = state.published.unwrap();
+            (document.lines.len(), document.schema_version)
+        })
+    };
+    assert_eq!(said(), (1, 3));
+    assert_eq!(wakes(&fixture, "laptop"), 1);
+    act_on(&fixture, "desk", &close(&id, QuestionEnding::Withdrawn)).unwrap();
+    assert_eq!(said(), (0, 2));
+    assert!(read_on(&fixture, "laptop").questions.is_empty());
+    let kept = fixture.on("desk", |project| record(project).unwrap().len());
+    assert_eq!(kept, 2, "the record here still says what was asked");
+}
+
+/// FR-039, AC-022: nothing goes out that would stop the sharing with a
+/// computer whose gwt cannot read it, and the person sees which one that is.
+#[test]
+fn an_older_gwt_is_named_before_anything_is_said() {
+    let (fixture, laptop) = connected();
+    let older = |machine: &str| -> Vec<bool> {
+        fixture.on(machine, |project| {
+            let request = super::super::own_machines::Request::Refresh;
+            let shown = super::super::own_machines::answer(project, &request);
+            shown.computers.iter().map(|it| it.older_gwt).collect()
+        })
+    };
+    assert_eq!(older("desk"), [false]);
+    // As the versions before lines wrote it.
+    fixture.on("desk", |project| {
+        let (state, _) = known(project).unwrap().unwrap();
+        let copy = format!("refs/copies/machines/{}", state.others[0].machine);
+        let git = |args: &[&str]| {
+            let repository = root().join("mailbox.git");
+            let output = gwt_core::test_support::fixture_git_command(&repository)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        let tree = format!("{copy}^{{tree}}");
+        let commit = git(&["commit-tree", &tree, "-m", "gwt shared state"]);
+        git(&["update-ref", &copy, &commit]);
+    });
+    assert_eq!(older("desk"), [true]);
+    let refused = act_on(&fixture, "desk", &ask(&laptop, "Which port?")).unwrap_err();
+    assert!(
+        refused.contains(&laptop) && refused.contains("update gwt there"),
+        "{refused}"
+    );
+    // Once it is updated.
+    fixture.sync("desk");
+    assert_eq!(older("desk"), [false]);
+    act_on(&fixture, "desk", &ask(&laptop, "Which port?")).unwrap();
 }
