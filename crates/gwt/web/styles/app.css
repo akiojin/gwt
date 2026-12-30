@@ -259,7 +259,7 @@ body {
   min-height: 30px;
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
@@ -846,7 +846,7 @@ body {
   width: 24px;
   height: 24px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: var(--color-surface-elevated);
   color: var(--color-text);
   line-height: 1;
@@ -1042,7 +1042,7 @@ body {
   height: 28px;
   padding: 0 9px 0 7px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--color-text);
   font-size: var(--type-xs);
   white-space: nowrap;
@@ -1076,7 +1076,7 @@ body {
   min-height: 28px;
   padding: 3px 10px 3px 8px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text);
   font: inherit;
@@ -1660,7 +1660,7 @@ body {
 .knowledge-row-secondary-item[data-kind="chip"] {
   padding: 1px 6px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   white-space: nowrap;
 }
 
@@ -2321,6 +2321,7 @@ body {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .settings-card + * {
@@ -2929,30 +2930,41 @@ a.wizard-button:not([hidden]) {
 
 .settings-segment {
   display: flex;
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-elevated);
 }
 
 .settings-segment button {
-  min-height: 24px;
+  position: relative;
+  z-index: 0;
+  min-height: 22px;
   padding: 0 var(--space-3);
   border: 0;
-  background: var(--color-surface);
+  border-radius: var(--radius-control);
+  background: transparent;
   color: var(--color-text-muted);
   font-family: var(--font-body);
   font-size: var(--type-xs);
   cursor: pointer;
 }
 
-.settings-segment button + button {
-  border-left: 1px solid var(--color-border);
+.settings-segment button[aria-pressed="true"] {
+  color: var(--color-text-strong);
+  font-weight: 500;
 }
 
-.settings-segment button[aria-pressed="true"] {
-  background: var(--color-surface-elevated);
-  color: var(--color-text-strong);
-  font-weight: 400;
+/* The thumb slides from the choice before (useSlidingMark.js). */
+.settings-segment button[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-1);
 }
 
 .settings-segment button:focus-visible {
@@ -2975,8 +2987,10 @@ a.wizard-button:not([hidden]) {
 /* The checkbox is the whole target; its track and thumb are drawn inside. */
 :root[data-theme] .settings-switch {
   position: relative;
+  --switch-knob: 16px;
+  --switch-run: 16px;
   flex: 0 0 auto;
-  width: 30px;
+  width: 36px;
   height: 24px;
   margin: 0;
   border-radius: var(--radius-pill);
@@ -2988,23 +3002,28 @@ a.wizard-button:not([hidden]) {
 .settings-switch::before,
 .settings-switch::after {
   position: absolute;
-  top: 50%;
   border-radius: var(--radius-pill);
   content: "";
-  transform: translateY(-50%);
 }
 
 .settings-switch::before {
-  inset-inline: 0;
-  height: 18px;
+  inset: calc(50% - var(--switch-knob) / 2 - 2px) 0;
   background: var(--color-text-disabled);
+  transition: background-color var(--motion-medium) var(--motion-curve);
 }
 
 .settings-switch::after {
+  top: calc(50% - var(--switch-knob) / 2);
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: var(--switch-knob);
+  height: var(--switch-knob);
   background: var(--color-surface);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--motion-medium) var(--motion-spring), width var(--motion-fast) var(--motion-curve);
+}
+
+.settings-switch:active:enabled::after {
+  width: calc(var(--switch-knob) + 4px);
 }
 
 .settings-switch:checked::before {
@@ -3012,8 +3031,11 @@ a.wizard-button:not([hidden]) {
 }
 
 .settings-switch:checked::after {
-  right: 2px;
-  left: auto;
+  transform: translateX(var(--switch-run));
+}
+
+.settings-switch:checked:active:enabled::after {
+  transform: translateX(calc(var(--switch-run) - 4px));
 }
 
 .settings-switch:disabled {
@@ -3385,19 +3407,12 @@ summary.profile-group-title:focus-visible {
 
   /* Rounded corners take no taps, so the whole square stays the target. */
   :root[data-theme] .settings-switch {
+    --switch-knob: 20px;
+    --switch-run: 20px;
     width: 44px;
     height: 44px;
     min-height: 44px;
     border-radius: 0;
-  }
-
-  .settings-switch::before {
-    height: 24px;
-  }
-
-  .settings-switch::after {
-    width: 18px;
-    height: 18px;
   }
 
   .window-body > .react-island > .profile-root {
@@ -3962,7 +3977,7 @@ summary.profile-group-title:focus-visible {
   min-height: var(--space-8);
   padding: 0 var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--color-text);
   background: var(--color-surface);
   font: inherit;
@@ -4223,7 +4238,7 @@ summary.profile-group-title:focus-visible {
 .logs-choice button {
   padding: 5px 9px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-muted);
   font-family: var(--font-body);
@@ -4817,7 +4832,7 @@ summary.profile-group-title:focus-visible {
 .text-button {
   min-height: 24px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
@@ -5805,7 +5820,7 @@ summary.profile-group-title:focus-visible {
    .gwt-updates__button and the buttons of .repo-screen take the same measures. */
 .wizard-button {
   padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface);
   color: var(--color-text);
@@ -6228,7 +6243,7 @@ body.route-body {
 .gwt-hub__row .text-button {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
 }
@@ -6525,9 +6540,9 @@ a.gwt-hub__project:hover,
 .project-specs__search { box-sizing: border-box; display: block; width: calc(100% - 2 * var(--space-2)); min-height: 30px; margin: var(--space-3) var(--space-2) var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-field); color: var(--color-text); font: inherit; }
 .project-specs__search::placeholder { color: var(--color-text-muted); }
 .project-specs__areas { display: flex; flex-wrap: wrap; gap: var(--space-0-5); padding: 0 var(--space-2) var(--space-1); }
-.project-specs__area { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); font: inherit; font-size: var(--type-xs); white-space: nowrap; cursor: pointer; }
+.project-specs__area { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--color-text); font: inherit; font-size: var(--type-xs); white-space: nowrap; cursor: pointer; }
 .project-specs__area:hover { background: var(--color-surface-elevated); }
-.project-specs__area[aria-pressed="true"] { border-color: var(--color-border-strong); background: var(--color-surface-elevated); color: var(--color-text); }
+.project-specs__area[aria-pressed="true"] { border-color: var(--color-border-strong); background: var(--color-surface); box-shadow: var(--shadow-1); color: var(--color-text); }
 .project-specs__mono { color: var(--color-text-faint); font-family: var(--font-mono); font-size: var(--type-xs); }
 .project-specs__group h2 { padding: var(--space-3) var(--space-2) var(--space-1); color: var(--color-text-faint); font-size: var(--type-xs); font-weight: 600; }
 .project-specs__row { box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-0-5) var(--space-2); width: 100%; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); font: inherit; text-align: left; cursor: pointer; }
@@ -6958,7 +6973,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-env__top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .gwt-env__top .exec-env__header { flex: 1 1 320px; }
 .gwt-env__moves summary { color: var(--color-text-muted); font-size: var(--type-xs); cursor: pointer; }
-.gwt-env__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.gwt-env__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card); list-style: none; }
 .gwt-account { display: grid; grid-template-columns: 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; align-items: center; gap: var(--space-3); padding: 10px 14px; background: var(--color-surface); }
 .gwt-env__list[data-several] > .gwt-account { grid-template-columns: 14px 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; }
 .gwt-account:first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
@@ -6969,8 +6984,10 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .op-usage-win__forecast, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
 .gwt-account[data-off] .op-usage-bar { opacity: 0.55; }
 .gwt-account[data-moved] { background: var(--color-accent-soft); }
-.gwt-account[data-dragging] { position: relative; z-index: 1; border-radius: var(--radius-md); box-shadow: var(--shadow-2); }
-.gwt-account:not([data-dragging]) { transition: transform 160ms, background-color 400ms; }
+/* Lifted off the list, a little askew: `rotate` leaves the place to `transform`. */
+.gwt-account[data-dragging] { position: relative; z-index: 1; rotate: -0.6deg; scale: 1.01; border-radius: var(--radius-lg); box-shadow: var(--shadow-2); }
+.gwt-account { transition: rotate var(--motion-medium) var(--motion-spring), scale var(--motion-medium) var(--motion-spring), box-shadow var(--motion-medium); }
+.gwt-account:not([data-dragging]) { transition: transform var(--motion-medium) var(--motion-curve), rotate var(--motion-medium) var(--motion-spring), scale var(--motion-medium) var(--motion-spring), background-color 400ms; }
 .gwt-account__grip { align-self: stretch; min-height: 32px; background: radial-gradient(circle, var(--color-text-muted) 1.2px, transparent 1.6px) center / 7px 7px; clip-path: inset(calc(50% - 10.5px) 0); cursor: grab; touch-action: none; }
 .gwt-account[data-dragging] .gwt-account__grip { cursor: grabbing; }
 .gwt-account__maker { color: var(--color-text-muted); font-size: var(--type-base); }
@@ -7767,7 +7784,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   min-height: 30px;
   max-width: 100%;
   padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   font: 500 var(--type-caption) var(--font-body);
   letter-spacing: var(--tracking-normal);
   text-transform: none;
@@ -7874,7 +7891,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   height: 30px;
   margin-inline-start: auto;
   padding: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
 }
 
 @media (pointer: coarse) {
@@ -8514,7 +8531,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates a { color: var(--color-link); }
 .gwt-updates__page { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: 920px; padding: var(--space-6) var(--space-10) var(--space-16); }
 .gwt-updates__meta { color: var(--color-text-faint); font-size: var(--type-xs); }
-.gwt-updates__card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
+.gwt-updates__card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); }
 .gwt-updates__summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: 14px; }
 .gwt-updates__logo { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--color-text-strong); color: var(--color-surface); font-size: var(--type-md); font-weight: 600; }
 .gwt-updates__facts { flex: 1 1 240px; min-width: 0; }
@@ -8528,13 +8545,15 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates__tag { padding: 0 6px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); font-size: var(--type-xs); font-weight: 500; line-height: 1.5; white-space: nowrap; }
 .gwt-updates__tag[data-tone="accent"] { border-color: color-mix(in oklab, var(--color-accent) 40%, transparent); background: var(--color-accent-soft); }
 .gwt-updates__auto { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-.gwt-updates__switch { position: relative; flex: none; width: 30px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-text-disabled); cursor: pointer; transition: background-color var(--motion-fast) var(--motion-curve); }
-.gwt-updates__switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-surface); transition: transform var(--motion-fast) var(--motion-curve); }
+.gwt-updates__switch { position: relative; flex: none; width: 36px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-pill); background: var(--color-text-disabled); cursor: pointer; transition: background-color var(--motion-medium) var(--motion-curve); }
+.gwt-updates__switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: var(--radius-pill); background: var(--color-surface); box-shadow: var(--shadow-1); transition: transform var(--motion-medium) var(--motion-spring), width var(--motion-fast) var(--motion-curve); }
+.gwt-updates__switch:active:enabled::after { width: 20px; }
 .gwt-updates__switch[aria-checked="true"] { background: var(--color-button-bg); }
-.gwt-updates__switch[aria-checked="true"]::after { transform: translateX(12px); }
+.gwt-updates__switch[aria-checked="true"]::after { transform: translateX(16px); }
+.gwt-updates__switch[aria-checked="true"]:active:enabled::after { transform: translateX(12px); }
 .gwt-updates__switch:disabled { opacity: 0.45; cursor: default; }
 .gwt-updates__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.gwt-updates__button { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
+.gwt-updates__button { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 30px; padding: var(--space-1) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
 .gwt-updates__button:hover:not(:disabled) { background: var(--color-surface-elevated); }
 .gwt-updates__button.is-primary { border-color: var(--color-button-bg); background: var(--color-button-bg); color: var(--color-button-fg); }
 .gwt-updates__button.is-primary:hover:not(:disabled) { border-color: var(--color-button-bg-hover); background: var(--color-button-bg-hover); }
@@ -8613,7 +8632,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report :is(button, a, summary, textarea, input, pre):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .bug-report__head { display: flex; flex: none; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .bug-report__tabs { display: inline-flex; flex: none; margin-left: auto; gap: var(--space-1); padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
-.bug-report__tabs button { min-height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
+.bug-report__tabs button { min-height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--color-text-muted); font: inherit; cursor: pointer; }
 .bug-report__tabs button[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text); font-weight: 600; box-shadow: 0 0 0 1px var(--color-border-strong); }
 .bug-report__count { margin-left: var(--space-2); font-variant-numeric: tabular-nums; }
 .bug-report__body { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-4); min-height: 0; padding: var(--space-4); overflow: auto; }
@@ -8679,7 +8698,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen h1 { font: var(--font-section-heading); }
 .repo-screen h2 { font-size: var(--type-sm); font-weight: 600; color: var(--color-text-strong); }
 .repo-screen :is(h3, h4) { font-size: var(--type-caption); font-weight: 600; color: var(--color-text-strong); }
-.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 30px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
+.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 30px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
 .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .repo-screen__primary):hover:enabled { background: var(--color-surface-elevated); }
 :root[data-theme] :is(.repo-screen, .exec-env) select { appearance: none; padding-right: var(--space-8); background: linear-gradient(45deg, transparent 50%, currentColor 50%) calc(100% - 14px) 50% / 5px 5px no-repeat, linear-gradient(135deg, currentColor 50%, transparent 50%) calc(100% - 9px) 50% / 5px 5px no-repeat, var(--color-surface); }
 .repo-screen :is(button:disabled, button[aria-disabled="true"], select:disabled) { color: var(--color-text-disabled); cursor: not-allowed; }

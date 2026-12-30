@@ -1,4 +1,5 @@
 import { dateAndClock } from "../../../web/time-format.js";
+import { RollingNumber } from "../components/RollingNumber.jsx";
 import { forecastText } from "./usage-forecast.js";
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
@@ -95,7 +96,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
           <div className="op-usage-bar__fill" style={{ width: `${Math.round(width)}%` }} data-severity={severity} />
         </div>
       )}
-      <span className="op-usage-win__pct">{percent == null ? "—" : `${Math.round(percent)}%`}</span>
+      <span className="op-usage-win__pct">{percent == null ? "—" : <><RollingNumber value={Math.round(percent)} />%</>}</span>
       <span className="op-usage-win__reset">{detail}</span>
       {ahead ? <span className="op-usage-win__forecast" data-forecast={forecast.kind}>{ahead}</span> : null}
     </div>
