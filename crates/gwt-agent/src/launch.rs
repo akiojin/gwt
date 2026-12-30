@@ -666,8 +666,11 @@ fn initial_prompt_transport(
             Vec::new(),
             Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
         ),
-        // A bare positional prompt makes Qwen Code answer once and exit.
-        AgentId::QwenCode => (vec!["--prompt-interactive".to_string(), prompt], None),
+        // A bare positional prompt makes Qwen Code answer once and exit, and
+        // Antigravity CLI takes none.
+        AgentId::QwenCode | AgentId::Antigravity => {
+            (vec!["--prompt-interactive".to_string(), prompt], None)
+        }
         _ => (vec![prompt], None),
     }
 }
@@ -1653,6 +1656,9 @@ impl AgentLaunchBuilder {
     }
 
     fn build_antigravity_args(&self, args: &mut Vec<String>) {
+        // The server that sessions share would run gwt's hooks without the
+        // environment that names this one.
+        args.push("--no-server".to_string());
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
             SessionMode::Resume => {
@@ -1666,7 +1672,7 @@ impl AgentLaunchBuilder {
 
         if let Some(ref model) = self.model {
             args.push("--model".to_string());
-            args.push(crate::antigravity_models::antigravity_model_arg(
+            args.push(crate::antigravity::antigravity_model_arg(
                 model,
                 self.reasoning_level.as_deref(),
             ));
@@ -2831,19 +2837,25 @@ mod tests {
     fn build_antigravity_maps_model_skip_permissions_and_resume_id() {
         let agent_id = crate::types::resolve_agent_id("agy").expect("Antigravity must resolve");
         let config = AgentLaunchBuilder::new(agent_id)
-            .model("Gemini 3.1 Pro")
-            .reasoning_level("low")
+            .model("gemini-4-neon-low")
+            .initial_prompt("start here")
             .skip_permissions(true)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-123")
             .build();
 
         assert_eq!(config.command, "agy");
-        // Issue #7778: agy takes the `agy models` label, reasoning included.
+        // `--model` takes the name `agy models` lists first on a line.
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "--model" && pair[1] == "Gemini 3.1 Pro (Low)"));
+            .any(|pair| pair[0] == "--model" && pair[1] == "gemini-4-neon-low"));
+        assert!(config
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--prompt-interactive" && pair[1] == "start here"));
+        // The hooks have to run under this process, which names the session.
+        assert!(config.args.contains(&"--no-server".to_string()));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));

@@ -3886,7 +3886,7 @@ impl AppRuntime {
         ) {
             Ok(config) => config,
             Err(error) => {
-                if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     Self::record_pm_start_block(
                         project_root,
                         pm_registry::PmStartBlockKind::LaunchFailed,
@@ -4110,7 +4110,7 @@ impl AppRuntime {
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "error".to_string(),
-                message: if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                message: if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     format!("The Project Manager waits. {error}")
                 } else {
                     format!(

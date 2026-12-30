@@ -9,7 +9,7 @@ import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
 import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
-import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
+import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
 
 // The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
 // column in the order of use, one row each; what is left of its plan and its
@@ -221,7 +221,7 @@ function Detail({ model, row, headingRef, actions }) {
         {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.`}</p> : null}
         {account ? (
           <div className="exec-env__actions">
-            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
+            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
             {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? "See its cost" : "Open the plan's page"}</a> : null}
           </div>
         ) : null}
@@ -325,13 +325,14 @@ export function ExecutionEnvironments({
   useEffect(() => { if (login) setDialog(null); }, [login]);
   // A dialog or a session names an account as the list does.
   const titles = new Map((model.column || []).map(item => [item.id, item.title]));
-  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
+  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name, who: (model.column || []).find(place => place.id === item.id)?.who }));
   const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
   const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.server) : null;
   const target = rows.find(item => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   // Copilot has no sign-in command to run here; it takes a token instead.
-  const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
+  const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id })
+    : item.account?.replacesSignIn ? setDialog({ kind: "replace", id: item.id }) : onSignInPoolAccount(item.id);
   return (
     <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
       <ToolNavigation current={inTools ? "tools" : "envs"} attention={(model.tools || []).filter(needsAttention).length} detail={!["environments", "tools"].includes(view.name)}
@@ -368,6 +369,9 @@ export function ExecutionEnvironments({
       ) : target && dialog.kind === "copilot" ? (
         <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
           onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />
+      ) : target && dialog.kind === "replace" ? (
+        <ReplaceSignIn row={target} sessions={(model.activeSessions || []).filter(item => item.execution_account?.account_id === target.id).map(item => item.title)}
+          onDismiss={closeDialog} onSignIn={() => { closeDialog(); onSignInPoolAccount(target.id); }} />
       ) : target ? (
         <DeleteRow row={target} onlyIn={onlyIn(model.projectAccounts, target.id)} onDismiss={closeDialog} onDelete={() => {
           closeDialog();

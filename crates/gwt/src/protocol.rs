@@ -3798,6 +3798,10 @@ pub struct PoolAccountProviderView {
     pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The tool keeps one account and it is signed in, so a new sign-in takes
+    /// its place (tools-and-accounts FR-048).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_account_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -4115,6 +4119,9 @@ pub struct ExecutionEnvironmentsView {
     pub accounts_found_on_a_key: std::collections::BTreeMap<String, String>,
     /// The ones that new work uses and running work does not move to.
     pub accounts_only_new_work_takes: std::collections::BTreeSet<String>,
+    /// The sign-ins that gwt only found (tools-and-accounts FR-051), which
+    /// wait for that yes too.
+    pub accounts_found: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.

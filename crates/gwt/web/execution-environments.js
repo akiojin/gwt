@@ -199,7 +199,9 @@ export function providerRows(snapshot, now = Date.now()) {
 export function accountPools(view, usage) {
   const pools = [];
   const registered = Array.isArray(view?.pool_providers);
-  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason).map(option => option.tool));
+  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason || option.one_account_here).map(option => option.tool));
+  // A sign-in there replaces the one that is here (tools-and-accounts FR-048).
+  const replaced = new Set((view?.pool_providers || []).filter(option => option.one_account_here).map(option => option.tool));
   for (const account of view?.accounts || []) {
     let pool = pools.find(candidate => candidate.tool === account.tool);
     if (!pool) {
@@ -219,6 +221,7 @@ export function accountPools(view, usage) {
       signInIdentity: account.sign_in_identity,
       registered,
       signedIn,
+      replacesSignIn: signedIn && replaced.has(account.tool),
       managed: account.id !== account.tool,
       canSignIn: !account.sign_in_blocked_reason && availableTools.has(account.tool),
       deleteBlockedReason: account.delete_blocked_reason,
@@ -356,6 +359,8 @@ const PLAN_PAGES = {
 // Until the person turns it off and on, work that is running does not move to
 // a key that was on before running work did (tools-and-accounts FR-053).
 const ONLY_NEW_WORK = "Only new work uses it. Turn it off and on to let running work move here at a limit";
+// One that somebody signed in to outside gwt (tools-and-accounts FR-051).
+const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
 
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
@@ -367,6 +372,8 @@ export function accountColumn(view, rows, usage = []) {
   const off = new Set(view?.accounts_off || []);
   const found = view?.accounts_found_on_a_key || {};
   const onlyNew = new Set(view?.accounts_only_new_work_takes || []);
+  const outside = new Set(view?.accounts_found || []);
+  const note = id => outside.has(id) && off.has(id) ? FOUND_TEXT : onlyNew.has(id) ? ONLY_NEW_WORK : "";
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
@@ -383,8 +390,8 @@ export function accountColumn(view, rows, usage = []) {
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
-      detail: named ? who : "",
-      note: onlyNew.has(id) ? ONLY_NEW_WORK : "",
+      detail: [named ? who : "", outside.has(id) ? note(id) : ""].filter(Boolean).join(" · "),
+      note: note(id),
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
       planPage: found[id] != null ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,

@@ -40,20 +40,23 @@ pub enum ManagedAssetTarget {
     OpenCode,
     OpenClaw,
     Hermes,
+    Antigravity,
 }
 
 impl ManagedAssetTarget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::OpenCode,
         Self::OpenClaw,
         Self::Hermes,
+        Self::Antigravity,
     ];
 
     /// Where this tool finds gwt's skills, relative to the worktree. OpenCode
     /// and Hermes look below the config home that gwt gives them; OpenClaw is
-    /// told the directory in its generated config.
+    /// told the directory in its generated config. Antigravity finds them in
+    /// gwt's plugin.
     pub const fn skills_root(self) -> &'static str {
         match self {
             Self::ClaudeCode => ".claude/skills",
@@ -61,15 +64,17 @@ impl ManagedAssetTarget {
             Self::OpenCode => ".gwt/opencode/skills",
             Self::OpenClaw => ".gwt/openclaw/skills",
             Self::Hermes => ".gwt/hermes/skills",
+            Self::Antigravity => ".agents/plugins/gwt/skills",
         }
     }
 }
 
-/// Tools whose skills live in the config home that gwt writes for them.
-const PROVIDER_HOME_TARGETS: [ManagedAssetTarget; 3] = [
+/// Tools whose skills live in a folder that is all gwt's.
+const PROVIDER_HOME_TARGETS: [ManagedAssetTarget; 4] = [
     ManagedAssetTarget::OpenCode,
     ManagedAssetTarget::OpenClaw,
     ManagedAssetTarget::Hermes,
+    ManagedAssetTarget::Antigravity,
 ];
 
 /// Result of a distribution operation.
@@ -96,6 +101,7 @@ enum RootEntryKind {
 /// - `.claude/commands/gwt-*.md`
 /// - `.codex/skills/gwt-*/`  (same skill content)
 /// - `.gwt/{opencode,openclaw,hermes}/skills/gwt-*/`  (gwt skill content only)
+/// - `.agents/plugins/gwt/skills/gwt-*/`  (gwt skill content only)
 ///
 /// Provider hook execution is driven by generated config owned by the
 /// caller (`.claude/settings.local.json`, `.codex/hooks.json`, and

@@ -462,6 +462,13 @@ test("a key gwt found is off until it is turned on, and says which key it is", (
   assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
 });
 
+// tools-and-accounts FR-051
+test("a sign-in that gwt only found says so until it is turned on", () => {
+  const detail = extra => inOrder({ accounts_found: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
+  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Signed in outside gwt, so gwt uses it only after you turn it on"]);
+  assert.deepEqual(detail(), [true, ""]);
+});
+
 test("a move sends the whole order", () => {
   const { column } = inOrder();
   assert.deepEqual(moveRequest(column, "claude-2", 0), { kind: "set_account_order", account_ids: ["claude-2", "claude", "codex", "claude-3", "model-server-1"] });

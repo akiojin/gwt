@@ -659,9 +659,18 @@ pub fn quota_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsagePr
 
 /// Whose request to sign in again gwt knows on the agent's screen.
 fn sign_in_provider(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
-    let grok =
-        agent_id.and_then(gwt_agent::resolve_agent_id) == Some(gwt_agent::AgentId::GrokBuild);
-    quota_provider(agent_id).or(grok.then_some(gwt_core::usage::UsageProvider::GrokBuild))
+    let grok = gwt_core::usage::UsageProvider::GrokBuild;
+    quota_provider(agent_id).or(tells_of_its_plan(agent_id).filter(|provider| *provider == grok))
+}
+
+/// A tool that says with a failed turn, and in words of its own, that nothing
+/// is left of its plan (launch-resolver FR-024).
+fn tells_of_its_plan(agent_id: Option<&str>) -> Option<gwt_core::usage::UsageProvider> {
+    match gwt_agent::resolve_agent_id(agent_id?)? {
+        gwt_agent::AgentId::GrokBuild => Some(gwt_core::usage::UsageProvider::GrokBuild),
+        gwt_agent::AgentId::Antigravity => Some(gwt_core::usage::UsageProvider::Antigravity),
+        _ => None,
+    }
 }
 
 pub fn composed_policy_status(
@@ -1083,6 +1092,13 @@ fn used_up_until(
         .max()
 }
 
+/// Whether the tool's report has the words of its maker for a plan of which
+/// nothing is left. They are the limit whatever gwt read before.
+fn says_its_plan_is_used_up(state: &RuntimePolicyState, input: &ScreenPolicyInput<'_>) -> bool {
+    let words_of = (state.turn_failure.as_ref()).and_then(|failure| failure.used_up);
+    input.company.is_none() && words_of.is_some() && words_of == tells_of_its_plan(input.agent_id)
+}
+
 /// The limit that the tool's own report told of, with its words, which its screen
 /// need not show. The report of a refusal needs no words that gwt knows where the
 /// readings say that the account is used up: a newer tool words it anew.
@@ -1102,11 +1118,19 @@ fn told_limit(
             return Some((words.clone(), notice));
         }
     }
+    let own = tells_of_its_plan(input.agent_id);
+    if says_its_plan_is_used_up(state, input) {
+        let notice = gwt_core::usage::ProviderLimitNotice {
+            provider: own,
+            resets_at: used_up_until(input).flatten(),
+        };
+        return Some((failure.error.summary.clone(), notice));
+    }
     if !state.quota_refusal_reported || failure.error.is_a_crowd() {
         return None;
     }
     let notice = gwt_core::usage::ProviderLimitNotice {
-        provider: Some(quota_provider(input.agent_id)?),
+        provider: Some(quota_provider(input.agent_id).or(own)?),
         resets_at: used_up_until(input)?,
     };
     Some((String::new(), notice))
@@ -1143,7 +1167,8 @@ fn provider_of_session(session: &gwt_agent::Session) -> Option<gwt_core::usage::
     let on_a_server =
         (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server());
     if !on_a_server {
-        return quota_provider(Some(session.agent_id.command()));
+        let tool = Some(session.agent_id.command());
+        return quota_provider(tool).or_else(|| tells_of_its_plan(tool));
     }
     let company = crate::execution_environments::companies::company_of_session(session)?;
     crate::scheduler::usage_provider_for_agent(company.tool())
@@ -1367,7 +1392,10 @@ pub fn observe_screen_policy(
                             == LimitUsage::Full
                 })
         });
-        let certain = (of_company.as_ref()).is_some_and(|(.., refusal)| refusal.certain);
+        let certain = match &of_company {
+            Some((.., refusal)) => refusal.certain,
+            None => says_its_plan_is_used_up(state, &input),
+        };
         let (refusal, notice, detail) = match &of_company {
             Some((text, company, refusal)) => {
                 let (notice, detail) =
@@ -1383,7 +1411,10 @@ pub fn observe_screen_policy(
                         .map(|(words, it)| (words.as_str(), it.clone()))
                 })
                 .map(|(words, notice)| {
-                    let detail = limit_detail(&notice, input.agent_id);
+                    let own = tells_of_its_plan(input.agent_id).and(input.agent_id);
+                    let own = own.and_then(gwt_agent::resolve_agent_id);
+                    let name = own.as_ref().map(|tool| tool.display_name());
+                    let detail = limit_detail(&notice, name.or(input.agent_id));
                     (words, Some(notice), detail)
                 })
                 .unwrap_or_default(),
@@ -2158,6 +2189,53 @@ mod tests {
                 if provider == "grok"
         ));
         assert!(failure("claude").is_none());
+    }
+
+    /// launch-resolver FR-024: the work goes on elsewhere, as from any tool.
+    #[test]
+    fn grok_build_with_nothing_left_is_held_like_a_tool_at_its_limit() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let held = |agent_id: &str, said: &str| {
+            let mut state = RuntimePolicyState {
+                quota_refusal_reported: true,
+                turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
+                ..Default::default()
+            };
+            observe_screen_policy(
+                &mut state,
+                ScreenPolicyInput {
+                    queued: false,
+                    window_id: "owner::agent",
+                    preset: crate::WindowPreset::Agent,
+                    agent_id: Some(agent_id),
+                    company: None,
+                    hook_state: Some(crate::WindowState::Idle),
+                    cli: Default::default(),
+                    screen: Some(""),
+                    accounts: &[],
+                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    monotonic_now: std::time::Instant::now(),
+                },
+            );
+            state.quota_hold
+        };
+        let used_up = "Turn failed: Request failed (402): Grok Build usage balance exhausted";
+        assert!(matches!(
+            held("grok", used_up),
+            Some(crate::SchedulerFailure::ProviderUsageLimit { provider, resets_at: None, .. })
+                if provider == "grok"
+        ));
+        let google = "Individual quota reached. Resets in 6h.";
+        assert!(matches!(
+            held("agy", google),
+            Some(crate::SchedulerFailure::ProviderUsageLimit { provider, .. }) if provider == "agy"
+        ));
+        assert!(held("grok", google).is_none() && held("agy", used_up).is_none());
+        assert!(held("agy", "RESOURCE_EXHAUSTED (code 429)").is_none());
+        assert!(held("claude", used_up).is_none());
+        let pause =
+            "You've hit the rate limit for your plan. Upgrade your account or try again later.";
+        assert!(held("grok", pause).is_none());
     }
 
     /// skill-system-and-hooks FR-237: Claude Code says in its report that the

@@ -208,6 +208,7 @@ pub(crate) fn execution_environments_view(
         accounts_off: store.accounts_not_used(),
         accounts_found_on_a_key: store.accounts_found_on_a_key(),
         accounts_only_new_work_takes: store.accounts_only_new_work_takes(),
+        accounts_found: store.accounts_found_outside(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
@@ -678,8 +679,7 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity
-                            | gwt_agent::AgentId::MuseCode
+                            gwt_agent::AgentId::MuseCode
                             | gwt_agent::AgentId::QwenCode
                             | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
@@ -769,12 +769,15 @@ impl AppRuntime {
                         tool_name: tool_name(tool),
                         service_name: service_name(tool),
                         api_key: gwt::setup_checks::ApiKeyWay::of(tool),
+                        one_account_here: is_installed(tool)
+                            && store.only_account_refusal(tool).is_some(),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
                                 (!is_installed(tool))
                                     .then(|| "This tool is not installed. Install it first.".into())
-                            }),
+                            })
+                            .or_else(|| store.only_account_refusal(tool).map(|reason| reason.0)),
                     })
                     .collect();
                 let names = gwt::agent_registry::SessionMemberSnapshot::load()
@@ -1090,11 +1093,7 @@ impl AppRuntime {
             }
             FrontendEvent::SignInPoolAccount { account_id } => {
                 return self.prepare_pool_account_login(client_id, context, move || {
-                    environments::load()
-                        .map_err(|error| error.to_string())?
-                        .account(&account_id)
-                        .cloned()
-                        .ok_or_else(|| "Account not found.".to_owned())
+                    environments::account_to_sign_in(&account_id)
                 });
             }
             FrontendEvent::SaveCopilotAccount {
@@ -1535,17 +1534,33 @@ impl AppRuntime {
         {
             return Vec::new();
         }
+        // The sign-ins without an account of gwt's carry the name of their tool.
+        let tool = self
+            .pool_account_logins
+            .get(&client_id)
+            .and_then(|login| login.active.as_ref())
+            .map(|login| login.account_id.clone())
+            .unwrap_or_default();
         self.close_pool_account_login(&client_id);
-        // Keep that somebody signed in, before they can sign out again.
-        let _ = self.blocking_tasks.try_spawn(|| {
-            if let Err(error) = environments::mutate(|_| Ok(())) {
-                tracing::warn!(%error, "the new sign-in could not be noted");
-            }
-        });
-        vec![OutboundEvent::reply(
+        let finished = OutboundEvent::reply(
             client_id,
             BackendEvent::PoolAccountLoginFinished { login_id },
-        )]
+        );
+        // The CLI itself says whether this one is signed in, so the screen
+        // hears that the sign-in is over only after the answer.
+        let waits = environments::keeps_one_account(&tool);
+        let after = waits.then(|| finished.clone());
+        let proxy = self.proxy.clone();
+        let noted = self.blocking_tasks.try_spawn(move || {
+            environments::note_sign_in(&tool);
+            if let Some(finished) = after {
+                proxy.send(UserEvent::Dispatch(vec![finished]));
+            }
+        });
+        if waits && noted.is_ok() {
+            return Vec::new();
+        }
+        vec![finished]
     }
 
     fn delete_pool_account(&self, account_id: &str) -> Result<(), String> {
@@ -2004,10 +2019,12 @@ mod tests {
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;
-        for tool in ["gh", "agy", "qwen"] {
+        for tool in ["gh", "qwen"] {
             assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
-        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+        for tool in [
+            "claude", "codex", "grok", "agy", "hermes", "openclaw", "opencode",
+        ] {
             assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
     }
