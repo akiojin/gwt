@@ -995,6 +995,23 @@ impl AppRuntime {
         self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
     }
 
+    /// The window that the project's list binds to this session.
+    pub(super) fn project_window_of_session(
+        &self,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+    ) -> Option<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| self.project_key_for_tab(&tab.id) == Some(project_key))
+            .find_map(|tab| {
+                let mut windows = tab.workspace.persisted().windows.iter();
+                windows
+                    .find(|window| window.session_id.as_deref() == Some(session_id))
+                    .map(|window| combined_window_id(&tab.id, &window.id))
+            })
+    }
+
     pub(crate) fn pane_send_input_for_project_events(
         &mut self,
         client_id: ClientId,
@@ -1003,19 +1020,7 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
-        let target = self
-            .tabs
-            .iter()
-            .filter(|tab| self.project_key_for_tab(&tab.id) == Some(project_key))
-            .find_map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .find(|window| window.session_id.as_deref() == Some(session_id))
-                    .map(|window| combined_window_id(&tab.id, &window.id))
-            });
-        let Some(window_id) = target else {
+        let Some(window_id) = self.project_window_of_session(project_key, session_id) else {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {

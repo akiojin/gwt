@@ -465,6 +465,8 @@ struct PtyInputState {
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// The screen asks to choose one of its numbered rows.
+    choice_open: bool,
     raw_framing: RawInputFraming,
 }
 
@@ -1311,6 +1313,12 @@ impl PtyHandle {
 
     pub(crate) fn set_transcript_overlay(&self, visible: bool) {
         self.transcript_overlay.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn set_choice_open(&self, open: bool) {
+        if let Ok(mut state) = self.input_state.lock() {
+            state.choice_open = open;
+        }
     }
 
     pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
@@ -2396,6 +2404,11 @@ impl PtyInputState {
     }
 
     fn note_user_input(&mut self, data: &[u8]) {
+        // The number of a row is the whole answer to a choice. No Enter follows
+        // it, and it leaves nothing in the composer.
+        if self.choice_open && matches!(data, [b'0'..=b'9']) {
+            return;
+        }
         self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, data);
     }
 }

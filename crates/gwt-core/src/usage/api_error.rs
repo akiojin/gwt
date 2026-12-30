@@ -314,7 +314,9 @@ fn parse_http_status(summary: &str) -> Option<u16> {
 fn describes_a_quota_block(summary: &str) -> bool {
     // "Server is temporarily limiting requests (not your usage limit)".
     let summary = summary.replace("not your usage limit", "");
-    summary.contains("usage limit")
+    // "You've hit your session limit", "… Opus limit", "… individual spend limit".
+    summary.starts_with("you've hit your ")
+        || summary.contains("usage limit")
         || summary.contains("weekly limit")
         || summary.contains("spend limit")
         || summary.contains("limit reached")
@@ -386,6 +388,8 @@ mod tests {
                 "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
                 "monthly",
             ),
+            ("You've hit your session limit", "session"),
+            ("You've hit your Opus limit", "Opus"),
         ] {
             let limit = TurnFailure::new("rate_limit", Some(words));
             assert!(!limit.passes);
