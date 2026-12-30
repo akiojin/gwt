@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+
+// What the page listens to from its start.
+const page = {};
+globalThis.addEventListener = (kind, take) => (page[kind] = take);
+const { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } = await import("../project.js");
+globalThis.addEventListener = globalThis.removeEventListener = () => {};
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -38,8 +43,11 @@ const view = (change = {}) => ({
 function open(options = {}) {
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
+  globalThis.CustomEvent = document.defaultView.CustomEvent;
+  document.execCommand = () => true;
+  for (const [kind, take] of Object.entries(page)) document.addEventListener(kind, take, true);
   const element = (name, properties = {}, ...children) => {
-    const node = Object.assign(document.createElement(name), properties);
+    const node = Object.assign(document.createElement(name), { select() {}, blur() {} }, properties);
     node.append(...children);
     return node;
   };

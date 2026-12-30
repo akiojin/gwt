@@ -23,6 +23,7 @@ beforeEach(() => {
   ({ document } = parseHTML("<!doctype html><html><body></body></html>"));
   globalThis.document = document;
   globalThis.CompositionEvent = document.defaultView.Event;
+  globalThis.CustomEvent = document.defaultView.CustomEvent;
   active = converting = null;
   Object.defineProperty(document, "activeElement", { get: () => active });
   document.execCommand = (command, _ui, text) => {
@@ -135,8 +136,8 @@ test("a conversion goes on while its field stays as it is", () => {
   assert.deepEqual([converting === null, one.message.value], [true, "しんちょく"]);
 });
 
-test("a question that was left in the middle of a conversion holds no later one back", () => {
-  const screen = project();
+test("a question that was left in the middle of a conversion holds no later one back", async () => {
+  const screen = project(), drawn = () => new Promise(done => setTimeout(done, 5));
   screen.show("questions");
   const field = screen.questions.querySelector("textarea");
   convert(field, "へんとう");
@@ -145,10 +146,21 @@ test("a question that was left in the middle of a conversion holds no later one 
   assert.equal(screen.questions.querySelectorAll("textarea").length, 1, "the field being written in stays");
   // WebKit tells nobody that the page ended it.
   screen.show("terminal");
+  await drawn();
   assert.equal(screen.questions.querySelectorAll("textarea").length, 2);
   assert.equal(screen.questions.querySelector("textarea").value, "へんとう");
   screen.receive(view("r"));
   assert.equal(screen.questions.querySelectorAll("textarea").length, 1);
+  // So it is where the questions of several computers stand on one page.
+  const list = document.body.appendChild(document.createElement("div"));
+  list.append(screen.questions);
+  const last = screen.questions.querySelector("textarea");
+  convert(last, "とちゅう");
+  screen.receive(view("r", "s", "t"));
+  assert.equal(screen.questions.querySelectorAll("textarea").length, 1);
+  endConversion(document);
+  await drawn();
+  assert.equal(screen.questions.querySelectorAll("textarea").length, 3);
 });
 
 test("what is sent in the middle of a conversion is whole, and ends it before the field changes", () => {

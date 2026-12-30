@@ -19,11 +19,11 @@ await writeFile(
   path.join(target, "vendor/xterm.mjs"),
   `export class Terminal {
     constructor(options) { Object.assign(this, { options, cols: options.cols, rows: options.rows, text: "", sizes: [] }); }
-    open() {}
+    open(view) { view.append(this.textarea); }
     write(bytes, done) { this.text += Buffer.from(bytes).toString(); done?.(); }
     resize(cols, rows) { Object.assign(this, { cols, rows }); this.sizes.push([cols, rows, this.text]); }
     dispose() { this.disposed = true; }
-    textarea = globalThis.document.createElement("textarea");
+    textarea = Object.assign(globalThis.document.createElement("textarea"), { select() {}, blur() {} });
     asked = [];
     parser = {
       registerCsiHandler: ({ prefix = "", intermediates = "", final }, take) => this.asked.push([prefix + intermediates + final, take([])]),
@@ -46,6 +46,7 @@ await writeFile(
 const page = {};
 globalThis.addEventListener = (kind, take) => (page[kind] = take);
 const { TerminalScreen } = await import(pathToFileURL(path.join(target, "terminal.js")));
+const { endConversion } = await import(pathToFileURL(path.join(target, "conversion.js")));
 globalThis.addEventListener = () => {};
 const { keptWords } = await import("../project.js");
 
@@ -65,6 +66,8 @@ function open(kept = keptWords(), atDesk = false) {
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.addEventListener = globalThis.removeEventListener = () => {};
+  globalThis.CustomEvent = document.defaultView.CustomEvent;
+  for (const [kind, take] of Object.entries(page)) document.addEventListener(kind, take, true);
   globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
   globalThis.Option = function (text, value, _default, selected) {
     const option = Object.assign(document.createElement("option"), { value, selected });
@@ -73,6 +76,8 @@ function open(kept = keptWords(), atDesk = false) {
   };
   const element = (name, properties = {}, ...children) => {
     const node = document.createElement(name);
+    // linkedom has neither.
+    if (name === "textarea") node.select = node.blur = () => {};
     // linkedom's select cannot be set.
     if (name === "select") Object.defineProperty(node, "value", { value: "", writable: true });
     Object.assign(node, properties);
@@ -453,8 +458,8 @@ test("a new screen waits while the person converts, selects or reads back", asyn
   const later = () => new Promise(resolve => setTimeout(resolve, 5));
   const uses = {
     convert: [
-      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionstart")),
-      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionend")),
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionstart", { bubbles: true })),
+      ({ textarea }) => textarea.dispatchEvent(new document.defaultView.Event("compositionend", { bubbles: true })),
     ],
     select: [terminal => (terminal.selection = "text"), terminal => (terminal.clearSelection(), terminal.selected())],
     "read back": [
@@ -533,4 +538,18 @@ test("a line sent or put away in the middle of a conversion ends it first, whole
   screen.show("a");
   assert.equal(line.value, "日本語", "what was not sent is kept");
   assert.equal(ended.length, 0);
+});
+
+test("a new screen that waited for a conversion comes when the page ends it", async () => {
+  const { screen } = open(keptWords(), true);
+  screen.receive(project("a"));
+  screen.receive(snapshot("a", "one"));
+  const { terminal } = screen;
+  terminal.textarea.dispatchEvent(new document.defaultView.Event("compositionstart", { bubbles: true }));
+  screen.receive(snapshot("a", "two"));
+  assert.equal(screen.terminal, terminal);
+  // As when the person opens another tab.
+  endConversion(document);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(screen.terminal.text, "two");
 });

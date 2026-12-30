@@ -3,7 +3,7 @@
 // used on the PC, or that a PC cannot size, is drawn at its own size and scrolls.
 
 import { Terminal } from "./vendor/xterm.mjs";
-import { endConversion } from "./conversion.js";
+import { afterConversion, endConversion, isConverting } from "./conversion.js";
 import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
@@ -172,12 +172,8 @@ export class TerminalScreen {
     leaveQuestions(terminal);
     const gate = createTerminalInputCommitGate();
     gate.attach(terminal.textarea);
-    terminal.textarea.addEventListener("compositionstart", () => (this.converting = true));
-    terminal.textarea.addEventListener("compositionend", () => {
-      this.converting = false;
-      // After the terminal passed on what was converted.
-      setTimeout(() => this.drawLate());
-    });
+    // After the terminal passed on what was converted.
+    afterConversion(terminal.textarea, () => this.drawLate());
     terminal.onSelectionChange(() => setTimeout(() => this.drawLate()));
     terminal.onScroll(() => setTimeout(() => this.drawLate()));
     terminal.onData(data => {
@@ -417,7 +413,7 @@ export class TerminalScreen {
   isInUse() {
     if (!this.atDesk || !this.terminal || this.anew) return false;
     const { viewportY, baseY } = this.terminal.buffer.active;
-    return this.converting || this.terminal.hasSelection() || viewportY < baseY;
+    return isConverting(this.view) || this.terminal.hasSelection() || viewportY < baseY;
   }
 
   drawLate() {
@@ -427,7 +423,7 @@ export class TerminalScreen {
   draw() {
     // In the terminal itself, not in the line below it.
     endConversion(this.view);
-    this.late = this.converting = this.anew = false;
+    this.late = this.anew = false;
     // A terminal that is drawn anew keeps the keyboard.
     const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;
     this.terminal?.dispose();

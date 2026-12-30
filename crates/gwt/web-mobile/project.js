@@ -3,7 +3,7 @@
 // PC sends one `mobile_project` view and carries out every ask. This only draws
 // it and never decides what may be asked.
 
-import { endConversion } from "./conversion.js";
+import { afterConversion, endConversion, isConverting } from "./conversion.js";
 import { THERE } from "./device.js";
 
 const TABS = [
@@ -111,7 +111,6 @@ export class ProjectScreen {
     Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
-    this.composing = false;
     this.missed = false;
     this.seen = [];
     this.build();
@@ -151,13 +150,9 @@ export class ProjectScreen {
       event.preventDefault();
       event.stopPropagation();
     }, true);
-    this.questions.addEventListener("compositionstart", () => (this.composing = true));
-    this.questions.addEventListener("compositionend", () => {
-      this.composing = false;
-      // Not at once: a tap on a button can end the conversion, and that button
-      // must still be there for it.
-      setTimeout(() => this.missed && this.drawQuestions());
-    });
+    // Not at once: a tap on a button can end the conversion, and that button
+    // must still be there for it.
+    afterConversion(this.questions, () => this.view && this.missed && this.drawQuestions());
     this.tasks = element("ul", { className: "tasks" });
     // The computer's own Tasks screen, once it is there.
     this.screens = element("div", { className: "screens" });
@@ -214,10 +209,6 @@ export class ProjectScreen {
       if (name !== shown) endConversion(pane);
       pane.hidden = name !== shown;
     }
-    // Nobody writes in a question that is out of sight, so new ones wait no more.
-    // Beside other computers the questions are not in here.
-    if (shown !== "questions" && this.panes.questions.contains(this.questions)) this.composing = false;
-    if (this.view && this.missed) this.drawQuestions();
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
     if (key === "tasks") this.openTasks?.(again);
@@ -345,7 +336,6 @@ export class ProjectScreen {
     this.busy.add(name);
     // The person's own press shows at once.
     for (const part of [this.message, this.questions]) endConversion(part);
-    this.composing = false;
     this.note(name);
     this.redraw();
     try {
@@ -377,7 +367,7 @@ export class ProjectScreen {
   drawQuestions() {
     const { element, view } = this;
     // A field that is replaced loses the words being converted in it.
-    this.missed = this.composing;
+    this.missed = isConverting(this.questions);
     if (this.missed) return;
     const open = new Set(view.questions.map(({ id }) => id));
     // A list that could not be read whole says nothing about what is missing.
@@ -471,7 +461,6 @@ export class ProjectScreen {
 
   write(id) {
     endConversion(this.questions);
-    this.composing = false;
     this.kept.answers.set(id, "");
     this.drawQuestions();
     [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === id)?.focus();

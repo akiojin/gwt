@@ -3,6 +3,7 @@
 // a page emptied or removed the field in the middle of it. So the page ends the
 // conversion itself first.
 
+const ENDED = "conversion-ended";
 let field = null;
 const heard = (kind, take) => globalThis.addEventListener?.(kind, take, true);
 heard("compositionstart", event => (field = event.target));
@@ -13,6 +14,15 @@ heard("compositionupdate", event => {
   field = event.target;
 });
 heard("compositionend", () => (field = null));
+
+/// Whether the person is in the middle of one in here.
+export const isConverting = within => Boolean(field) && within.contains(field);
+
+/// Hear when one in here is over: its words are written, or the page ended it,
+/// of which WebKit tells nobody.
+export function afterConversion(within, done) {
+  for (const kind of ["compositionend", ENDED]) within.addEventListener(kind, () => setTimeout(done));
+}
 
 /// Before a field is emptied, locked, hidden or removed. What is written in it
 /// stays. One that goes on outside of `within` is spared.
@@ -37,6 +47,7 @@ export function endConversion(within) {
     removeEventListener("input", unheard, true);
   }
   if (converting.value !== value) converting.value = value;
+  converting.dispatchEvent(new CustomEvent(ENDED, { bubbles: true }));
   if (document.activeElement === before) return;
   converting.blur();
   before?.focus({ preventScroll: true });
