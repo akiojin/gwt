@@ -108,6 +108,7 @@ pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub mod pm_evaluation;
 pub(crate) mod pm_held_messages;
 pub mod pm_hold;
 pub mod pm_limit;

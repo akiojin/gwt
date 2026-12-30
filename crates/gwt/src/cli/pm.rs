@@ -165,6 +165,11 @@ pub enum PmCommand {
         number: u64,
         why: Option<String>,
     },
+    /// How this project's Project Manager did in the last days, counted from
+    /// the records.
+    EvaluationRead {
+        project_root: Option<String>,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -1236,6 +1241,16 @@ pub(super) fn run<E: CliEnv>(
                 Ok(serde_json::json!({"open": true, "queued": queued}))
             },
         ),
+        PmCommand::EvaluationRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let evaluation = crate::pm_evaluation::evaluate(
+                &repo_path,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            out.push_str(&serde_json::to_string(&evaluation).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
             let (reports, journal) =

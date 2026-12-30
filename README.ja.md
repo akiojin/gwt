@@ -2419,6 +2419,10 @@ Slack や Teams に投稿した内容は、それぞれのサービスで読め�
 **Logs** の **Messages between agents** で読めます。PM の画面は、**gwt settings → PM** の
 **Open PM terminal** で開けます。
 
+`pm.evaluation.read` は、直近 7 日の記録から PM の働きを数えます。あなたが覆した決定、あなたに上がった
+問い、PM が待たせた時間、選んだ熟練度で足りたか、返事の速さです。点数は付けず、記録から分からない物は
+分からないと返します。
+
 登録済み PM の Q&A 以外の更新は、`pm.report.post` の version 付き `submission` に
 `request_id`、project 内の event / episode identity、期待 revision、型付き状態、`summary`、
 省略のない `details`、`refs` を渡します。`pm.report.list` は履歴・event revision・投稿 receipt を

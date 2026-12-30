@@ -3046,6 +3046,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 why: optional_string(params, "why")?,
             })
         }
+        "pm.evaluation.read" => {
+            reject_unknown_params(params, &["project_root"], "pm.evaluation.read")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::EvaluationRead {
+                project_root: optional_string(params, "project_root")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),
