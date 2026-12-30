@@ -1,4 +1,5 @@
 import { dateAndClock } from "../../../web/time-format.js";
+import { forecastText } from "./usage-forecast.js";
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
   weekly: "Weekly",
@@ -81,7 +82,8 @@ function usageSessionSeverity(left) {
 }
 
 
-function UsageRow({ label, minutes, percent, limit, credits, detail }) {
+function UsageRow({ label, minutes, percent, limit, credits, detail, forecast }) {
+  const ahead = forecastText(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
   return (
@@ -95,6 +97,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail }) {
       )}
       <span className="op-usage-win__pct">{percent == null ? "—" : `${Math.round(percent)}%`}</span>
       <span className="op-usage-win__reset">{detail}</span>
+      {ahead ? <span className="op-usage-win__forecast" data-forecast={forecast.kind}>{ahead}</span> : null}
     </div>
   );
 }
@@ -105,12 +108,20 @@ export function UsageWindow({ window: w, limit }) {
   const percent = Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : null;
   return <UsageRow label={usageWindowLabel(w)} minutes={usageWindowMinutes(w)} percent={percent}
     limit={limit && !["fable_weekly", "opus_weekly"].includes(w.kind)}
-    detail={w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : ""} />;
+    detail={w.resets_at ? `↻ ${usageFmtResetShort(w.resets_at)}` : ""} forecast={w.forecast} />;
+}
+
+// Claude Code gives amounts in the smallest unit of their currency: cents for
+// USD, whole yen for JPY. Without a currency, how much it is cannot be told.
+function usageAmount(value, currency) {
+  if (!Number.isFinite(value) || !/^[A-Za-z]{3}$/.test(currency || "")) return "—";
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  return (value / 10 ** digits).toFixed(digits);
 }
 
 function UsageCredits({ extra }) {
   const values = [extra.used_credits, extra.monthly_limit]
-    .map(value => Number.isFinite(value) ? String(value) : "—").join(" / ");
+    .map(value => usageAmount(value, extra.currency)).join(" / ");
   return <UsageRow credits label="Usage credits" percent={Number.isFinite(extra.utilization) ? extra.utilization : null}
     detail={extra.currency ? `${values} ${extra.currency}` : values} />;
 }

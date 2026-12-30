@@ -364,7 +364,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     Object.assign(globalThis, previous);
   }
 });
-test("Claude usage credits preserve supplied amounts and missing values", async () => {
+test("Claude usage credits are shown in their currency, and missing values as missing", async () => {
   const { createProviderUsageSurface } = await import(
     pathToFileURL(resolve(here, "../provider-usage-surface.js")).href
   );
@@ -383,7 +383,7 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
       });
       usageCard(surface, document, "claude_code");
     };
-    applyExtraUsage({ is_enabled: true, used_credits: 24.5, monthly_limit: 100,
+    applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
       utilization: 24.5, currency: "USD", disabled_reason: null });
 
     let credits = document.querySelector('[data-usage-credits="true"]');
@@ -391,12 +391,12 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     assert.equal(credits.querySelector(".op-usage-win__lbl").textContent, "Usage credits");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "25%");
     assert.equal(credits.querySelector(".op-usage-bar__fill").style.width, "25%");
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.5 / 100 USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.50 / 100.00 USD");
 
     applyExtraUsage({ is_enabled: true, used_credits: 0, monthly_limit: null,
       utilization: null, currency: "USD", disabled_reason: null });
     credits = document.querySelector('[data-usage-credits="true"]');
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0 / — USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0.00 / — USD");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "—");
     assert.equal(credits.querySelector(".op-usage-bar"), null);
 
@@ -405,6 +405,14 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     credits = document.querySelector('[data-usage-credits="true"]');
     assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "— / —");
     assert.doesNotMatch(credits.textContent, /0|USD/);
+
+    for (const [currency, shown] of [["JPY", "2450 / 10000 JPY"], ["EUR", "24.50 / 100.00 EUR"],
+      ["KWD", "2.450 / 10.000 KWD"], [null, "— / —"]]) {
+      applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
+        utilization: 24.5, currency, disabled_reason: null });
+      credits = document.querySelector('[data-usage-credits="true"]');
+      assert.equal(credits.querySelector(".op-usage-win__reset").textContent, shown);
+    }
 
     for (const extraUsage of [undefined, null, { is_enabled: false, used_credits: 24.5,
       monthly_limit: 100, utilization: 24.5, currency: "USD", disabled_reason: null }]) {
@@ -642,6 +650,51 @@ test("Account card draws any listed provider from its descriptor and fields", as
     assert.equal(card.querySelector(".op-usage-card__icon").textContent, "TD");
     assert.match(card.textContent, /Balance: 7 credits/);
     assert.equal(card.querySelectorAll(".op-usage-win").length, 1);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+// provider-usage-and-rate-limits FR-055: an estimate never names a moment more
+// exactly than it can be known, and says nothing where there is none.
+test("a limit says where it is going at the present pace, in rough words", async () => {
+  const { forecastText } = await import("../../web-react/src/surfaces/usage-forecast.js");
+  const now = new Date(2030, 11, 29, 9, 0).getTime();
+  const limit = (...at) => forecastText({ kind: "limit", at: new Date(...at).toISOString() }, now);
+  assert.equal(limit(2030, 11, 29, 9, 7), "Limit within minutes at this pace");
+  assert.equal(limit(2030, 11, 29, 11, 38), "Limit around Dec 29, 11:30 at this pace");
+  assert.equal(limit(2030, 11, 30, 1, 59), "Limit around Dec 30, 01:00 at this pace");
+  assert.equal(limit(2030, 11, 31, 3, 20), "Limit around early Dec 31 at this pace");
+  assert.equal(limit(2030, 11, 31, 11, 59), "Limit around Dec 31 morning at this pace");
+  assert.equal(limit(2030, 11, 31, 12, 0), "Limit around Dec 31 afternoon at this pace");
+  assert.equal(limit(2030, 11, 31, 17, 0), "Limit around Dec 31 evening at this pace");
+  assert.equal(limit(2030, 11, 29, 8, 0), "", "that time is over");
+  assert.equal(forecastText({ kind: "lasts" }, now), "Lasts until the reset at this pace");
+  assert.equal(forecastText({ kind: "close" }, now), "Close to the limit by the reset at this pace");
+  assert.equal(forecastText({ kind: "early" }, now), "Too early to tell how long it lasts");
+  assert.equal(forecastText({ kind: "idle" }, now), "Not used lately, so no estimate");
+  assert.equal(forecastText(undefined, now), "");
+  assert.equal(forecastText({ kind: "limit", at: "soon" }, now), "");
+});
+
+test("each limit of an account carries its own forecast beside its reset", () => {
+  const { document, window } = parseHTML("<html><body><div id='card'></div></body></html>");
+  const previous = { document: globalThis.document, window: globalThis.window,
+    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
+  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
+    requestAnimationFrame: callback => callback() });
+  try {
+    const resets_at = new Date(Date.now() + 90 * 3600_000).toISOString();
+    mountIsland("provider-usage", document.getElementById("card"), { account: {
+      provider: "claude_code", state: { kind: "ok" }, limit_reached: false, windows: [
+        { kind: "five_hour", used_percent: 20, resets_at, forecast: { kind: "lasts" } },
+        { kind: "weekly", used_percent: 60, resets_at,
+          forecast: { kind: "limit", at: new Date(Date.now() + 40 * 3600_000).toISOString() } },
+        { kind: "fable_weekly", used_percent: 0, resets_at },
+      ] } });
+    const rows = [...document.querySelectorAll(".op-usage-win")];
+    assert.deepEqual(rows.map(row => row.querySelector(".op-usage-win__forecast")?.dataset.forecast), ["lasts", "limit", undefined]);
+    assert.match(rows[1].textContent, /Limit around .+ at this pace$/);
   } finally {
     Object.assign(globalThis, previous);
   }

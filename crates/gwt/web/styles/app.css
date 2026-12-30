@@ -3369,11 +3369,11 @@ summary.profile-group-title:focus-visible {
   }
 }
 
-/* The cards rest above the footer, and above the composer of a screen that has
-   one: they never cover what sends a message. */
+/* The cards rest above the footer, and above the composer or the bar of buttons
+   that stays at the foot of a screen: they never cover what is pressed there. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
-  .gwt-home__composer, .task-talk__composer { anchor-name: --notice-composer; }
+  .gwt-home__composer, .task-talk__composer, .repo-screen__picked { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
@@ -4647,6 +4647,7 @@ summary.profile-group-title:focus-visible {
 .start-similar ul:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .start-form > .start-read { min-height: 1.5em; margin-top: calc(-1 * var(--space-2)); font-size: var(--type-xs); line-height: 1.5; }
 .start-form > .start-read:not(.start-problem) { color: var(--color-text-faint); }
+.start-reasons { margin: calc(-1 * var(--space-2)) 0 0; padding-left: var(--space-5); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.5; overflow-wrap: anywhere; }
 .start-similar ul { display: flex; flex-direction: column; min-height: 0; margin: 0; overflow: auto; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
 .start-similar li { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); }
 .start-similar li + li { border-top: 1px solid var(--color-border); }
@@ -6876,7 +6877,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account:only-child { border-radius: var(--radius-lg); }
 .gwt-account + .gwt-account { border-top: 1px solid var(--color-border); }
 /* An account that is off reads quieter, and can still be read: its switch is there. */
-.gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
+.gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .op-usage-win__forecast, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
 .gwt-account[data-off] .op-usage-bar { opacity: 0.55; }
 .gwt-account[data-moved] { background: var(--color-accent-soft); }
 .gwt-account[data-dragging] { position: relative; z-index: 1; border-radius: var(--radius-md); box-shadow: var(--shadow-2); }

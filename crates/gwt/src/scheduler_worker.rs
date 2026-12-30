@@ -3576,7 +3576,7 @@ pub fn scan_loaded_scheduler_candidates_for_project_tab(
     }
     if usage_config.claude_account_enabled {
         if let Some(account_id) = gwt_core::usage::claude::claude_home()
-            .and_then(|home| gwt_core::usage::claude::read_auth_account_identity(&home))
+            .and_then(|home| gwt_core::usage::claude::read_profile_account_identity(&home))
         {
             monitor.reconcile_provider_account("claude", &account_id, now);
         }

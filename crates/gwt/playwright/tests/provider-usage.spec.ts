@@ -141,9 +141,9 @@ test.describe("Accounts", () => {
     await chooseInNavigation(page, '[data-destination="environments"]');
     await emitProviderUsage(page, [
       { provider: "codex", pool_account_id: "codex", plan: "pro",
-        windows: [{ kind: "weekly", used_percent: 29, resets_at: "2030-01-06T03:04:05Z" }], state: { kind: "ok" } },
+        windows: [{ kind: "weekly", used_percent: 29, resets_at: "2030-01-06T03:04:05Z", forecast: { kind: "lasts" } }], state: { kind: "ok" } },
       { provider: "claude_code", pool_account_id: "claude", plan: "max",
-        windows: [{ kind: "weekly", used_percent: 80, resets_at: "2030-01-07T03:04:05Z" }], state: { kind: "ok" } },
+        windows: [{ kind: "weekly", used_percent: 80, resets_at: "2030-01-07T03:04:05Z", forecast: { kind: "limit", at: new Date(Date.now() + 2 * 3600_000).toISOString() } }], state: { kind: "ok" } },
       { provider: "claude_code", pool_account_id: "claude-2", account_label: "second@example.test", plan: "pro", limit_reached: true,
         windows: [{ kind: "five_hour", used_percent: 100, resets_at: "2030-01-02T05:00:00Z" }], state: { kind: "ok" } },
       { provider: "grok_build", pool_account_id: "grok", windows: [], limit_reached: false,
@@ -160,6 +160,11 @@ test.describe("Accounts", () => {
     await expect(second).toContainText(/5-hour\s*100%/);
     const grok = surface(page).locator('[data-account="grok"]');
     await expect(grok.locator(".gwt-env__state")).toHaveText("Limit reached");
+    // provider-usage-and-rate-limits AC-055: beside each reset, where the limit
+    // is going at the present pace. A limit that is reached has none.
+    await expect(surface(page).locator('[data-account="codex"] .op-usage-win__forecast')).toHaveText("Lasts until the reset at this pace");
+    await expect(surface(page).locator('[data-account="claude"] .op-usage-win__forecast')).toHaveText(/^Limit around .+ at this pace$/);
+    await expect(second.locator(".op-usage-win__forecast")).toHaveCount(0);
     const overflow = await page.evaluate(() =>
       document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     expect(overflow, "no horizontal page overflow").toBe(false);

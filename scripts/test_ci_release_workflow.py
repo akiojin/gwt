@@ -21,6 +21,12 @@ def workflow_script(filename, step):
     return textwrap.dedent(block.split("run: |\n", 1)[1])
 
 
+def with_the_signing_script(folder):
+    """The steps run it from the root of the repository."""
+    (Path(folder) / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "macos-sign.sh", Path(folder) / "scripts")
+
+
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -171,7 +177,9 @@ class NotarizeStepTests(unittest.TestCase):
         self.log = root / "calls.log"
         self.log.touch()
         (tools / "xcrun").write_text(FAKE_XCRUN, encoding="utf-8")
-        for name in ("codesign", "spctl", "sleep"):
+        with_the_signing_script(root)
+        (tools / "codesign").write_text(FAKE_CODESIGN, encoding="utf-8")
+        for name in ("spctl", "sleep"):
             (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "$FAKE_LOG"\n', encoding="utf-8")
         for tool in tools.iterdir():
             tool.chmod(0o755)
@@ -230,7 +238,9 @@ class NotarizeStepTests(unittest.TestCase):
 
 
 FAKE_CODESIGN = """#!/bin/bash
-# Records each call and fails on the one the test names.
+# Records each call and fails on the one the test names. Asked what a signature
+# holds, it shows the time stamp of Apple.
+[[ "$1" == --display ]] && { echo "Timestamp=Dec 29, 2026 at 16:25:36" >&2; exit 0; }
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 [[ -z "${FAKE_FAILS_ON:-}" || "$*" != *"$FAKE_FAILS_ON" ]]
 """
@@ -246,6 +256,7 @@ class SignAppBundleTests(unittest.TestCase):
             tool = Path(temp) / "codesign"
             tool.write_text(FAKE_CODESIGN, encoding="utf-8")
             tool.chmod(0o755)
+            with_the_signing_script(temp)
             log = Path(temp) / "calls.log"
             log.touch()
             result = subprocess.run(

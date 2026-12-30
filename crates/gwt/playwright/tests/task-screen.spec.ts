@@ -553,6 +553,36 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await photo(page, info, "task-report-sheet");
     });
 
+    test("a finished task lists what was decided without asking, and one is changed from there", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        const texts = ["Each tab keeps its own scroll position. Reason: the panel jumped back to the top with every run.",
+          "Closed tabs are not remembered after a restart. Reason: the output is in the log, and keeping it would need a new file for each project. A setting for it was left out, because nobody asked for one and it can be added later without changing what is stored now.",
+          "The tabs scroll sideways when there are many.", "The keyboard shortcut is the one of the terminal tabs."];
+        (window as any).__taskScreenNotes = { entries: [], own_decisions: { pull_request: "listed", items: texts.map((text, index) => ({ entry_id: `e${index}`, at: "2026-12-25T01:00:00Z", text })) } };
+      });
+      const screen = await openProject(page, "?issue=8231");
+      await expect(mark(page)).toHaveText("Running");
+      const decided = screen.getByRole("region", { name: "Decided without asking you" });
+      await expect(decided).toHaveCount(0);
+      await page.evaluate(() => (window as any).__taskScreenMerged());
+      await expect(decided.getByRole("listitem")).toHaveCount(3);
+      await photo(page, info, "task-decided");
+      await decided.getByRole("button", { name: "Show 1 more" }).click();
+      await expect(decided.getByRole("listitem")).toHaveCount(4);
+      await decided.getByRole("button", { name: "Show all" }).click();
+      await expect(decided).toContainText("without changing what is stored now");
+      await decided.getByRole("button", { name: "Change this" }).last().click();
+      const next = screen.getByRole("textbox", { name: "What comes next" });
+      await expect(next).toBeFocused();
+      await expect(next).toHaveValue("Change this: The keyboard shortcut is the one of the terminal tabs.\nInstead: ");
+      await photo(page, info, "task-decided-change");
+      await fits(page);
+      await page.keyboard.type("Ctrl and a number");
+      await screen.getByRole("button", { name: "Add task" }).click();
+      expect((await sent(page)).filter(message => message.kind === "add_follow_up_task")).toMatchObject([
+        { issue_number: 8231, text: "Change this: The keyboard shortcut is the one of the terminal tabs.\nInstead: Ctrl and a number" }]);
+    });
+
     for (const unreadable of [false, true]) {
       test(`a question stands above the terminal${unreadable ? " of a tool without a conversation, and is answered there" : ", with a way to its answers"}`, async ({ page }, info) => {
         await page.addInitScript(unreadable => {

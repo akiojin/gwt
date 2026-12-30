@@ -178,7 +178,8 @@ fn records(lines: &[Line]) -> Vec<MergeRecord> {
             | Event::PrOpened
             | Event::Landed
             | Event::MergeSeen { .. }
-            | Event::EndTold => {}
+            | Event::EndTold
+            | Event::OwnDecisions { .. } => {}
         }
     }
     records.reverse();

@@ -98,6 +98,8 @@ pub(super) struct Corpus {
     pub(super) sessions: Names,
     by_line: Option<HashMap<u64, Vec<EntryId>>>,
     by_shard: Option<HashMap<[u8; 32], Vec<EntryId>>>,
+    /// Events that were added under a shard name which another one has.
+    pub(super) namesakes: usize,
 }
 
 /// Identity of the corpus a ledger was written against.
@@ -121,6 +123,7 @@ impl Corpus {
             sessions: Names::default(),
             by_line: None,
             by_shard: None,
+            namesakes: 0,
         }
     }
 
@@ -267,6 +270,7 @@ impl Corpus {
                 return Ok(None);
             }
         }
+        self.index_shards();
         let start = self.text.len();
         let id = self.push_entry(start, start + line.len(), line)?;
         self.text.push_str(line);
@@ -276,7 +280,9 @@ impl Corpus {
         }
         if let Some(index) = self.by_shard.as_mut() {
             let shard = self.entries[id as usize].shard;
-            index.entry(shard).or_default().push(id);
+            let of_this_name = index.entry(shard).or_default();
+            self.namesakes += usize::from(!of_this_name.is_empty());
+            of_this_name.push(id);
         }
         Ok(Some(id))
     }
@@ -286,6 +292,25 @@ impl Corpus {
     /// fits, the file need not be read. Git may have checked it out with a
     /// Windows line end, one byte longer.
     pub(super) fn shard(&mut self, hash: &[u8; 32], file_bytes: u64) -> Option<EntryId> {
+        self.index_shards();
+        let mut fitting = self.by_shard.as_ref()?.get(hash)?.iter().filter(|id| {
+            let line = self.line(**id).len() as u64;
+            file_bytes == line + 1 || file_bytes == line + 2
+        });
+        let only = *fitting.next()?;
+        fitting.next().is_none().then_some(only)
+    }
+
+    /// The one known event of this shard name.
+    pub(super) fn only_shard(&mut self, hash: &[u8; 32]) -> Option<EntryId> {
+        self.index_shards();
+        match self.by_shard.as_ref()?.get(hash)?.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    fn index_shards(&mut self) {
         if self.by_shard.is_none() {
             let mut index = HashMap::<[u8; 32], Vec<EntryId>>::with_capacity(self.entries.len());
             for (id, entry) in self.entries() {
@@ -293,12 +318,6 @@ impl Corpus {
             }
             self.by_shard = Some(index);
         }
-        let mut fitting = self.by_shard.as_ref()?.get(hash)?.iter().filter(|id| {
-            let line = self.line(**id).len() as u64;
-            file_bytes == line + 1 || file_bytes == line + 2
-        });
-        let only = *fitting.next()?;
-        fitting.next().is_none().then_some(only)
     }
 
     /// Make every inserted line durable and describe the result.

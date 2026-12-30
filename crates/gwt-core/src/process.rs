@@ -15,6 +15,42 @@ use std::{
 
 use crate::error::{GwtError, Result};
 
+/// The person's own `Path` setting as it is now, with its variables filled in.
+/// A program that runs already has the one of when it was started.
+#[cfg(windows)]
+pub fn windows_user_path() -> Option<String> {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
+    };
+    let read = |buffer: Option<*mut core::ffi::c_void>, bytes: &mut u32| {
+        // SAFETY: `buffer` is null or holds `bytes` bytes, and both outlive the
+        // call. The names are constants that end in a zero.
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Environment"),
+                w!("Path"),
+                RRF_RT_REG_SZ,
+                None,
+                buffer,
+                Some(bytes),
+            )
+        }
+        .is_ok()
+    };
+    let mut bytes = 0;
+    if !read(None, &mut bytes) {
+        return None;
+    }
+    let mut value = vec![0u16; (bytes as usize).div_ceil(2)];
+    if !read(Some(value.as_mut_ptr().cast()), &mut bytes) {
+        return None;
+    }
+    let end = value.iter().position(|unit| *unit == 0)?;
+    Some(String::from_utf16_lossy(&value[..end]))
+}
+
 /// Convert a completed process `Output` into a trimmed stdout `String`,
 /// returning an error when the exit status is non-zero.
 fn capture_output(cmd: &str, output: Output) -> Result<String> {
@@ -303,12 +339,7 @@ fn forward_bytes_to_hub(
         .collect::<Vec<_>>();
     newest.reverse();
     for piece in newest {
-        let piece = &String::from_utf8_lossy(piece);
-        // Match the redact + ANSI strip discipline of the async
-        // `spawn_logged` path so the hub never sees raw secrets or
-        // ANSI sequences.
-        let sanitized =
-            crate::process_console::redact_line(&crate::process_console::strip_ansi(piece));
+        let sanitized = crate::process_console::console_text(&String::from_utf8_lossy(piece));
         hub.push(crate::process_console::ProcessLine::new(
             crate::process_console::ProcessKind::Git,
             spawn_id,

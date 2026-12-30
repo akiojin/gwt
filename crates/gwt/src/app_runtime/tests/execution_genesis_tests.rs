@@ -305,30 +305,31 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     config
         .env_vars
         .insert("GWT_REVIEW_DISPATCH".into(), "1".into());
-    let launch_review = |id: String, operation_id: &str| {
-        owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
-            id,
-            operation_id: operation_id.into(),
-            tab_id: "fixture".into(),
-            config: Box::new(config.clone()),
-            metadata: Box::new(OwnerLaunchMetadata {
-                launch_feedback_context: Some(LaunchFeedbackContext {
-                    client_id: "__issue_monitor__".into(),
-                    title: "Issues".into(),
-                    scheduler_issue_number: Some(42),
-                    scheduler_delivery_id: None,
-                    scheduler_project_root: Some(project.clone()),
-                    scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
-                    scheduler_autonomous_handoff: None,
-                    scheduler_autonomous_submit_started: false,
-                    scheduler_review_dispatch: true,
-                    pending_review_dispatch: None,
-                }),
-                ..Default::default()
+    let review_command = |id: String, operation_id: &str| OwnerCommand::LaunchAgent {
+        id,
+        operation_id: operation_id.into(),
+        tab_id: "fixture".into(),
+        config: Box::new(config.clone()),
+        metadata: Box::new(OwnerLaunchMetadata {
+            launch_feedback_context: Some(LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issues".into(),
+                scheduler_issue_number: Some(42),
+                scheduler_delivery_id: None,
+                scheduler_project_root: Some(project.clone()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: true,
+                pending_review_dispatch: None,
             }),
-            cols: 80,
-            rows: 24,
-        }))
+            ..Default::default()
+        }),
+        cols: 80,
+        rows: 24,
+    };
+    let launch_review = |id: String, operation_id: &str| {
+        owner_fixture_block_on(owner.command(review_command(id, operation_id)))
     };
 
     // The project retains its accepted worker limit while the raw machine
@@ -359,34 +360,65 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         )
         .unwrap();
     };
-    write_machine_budget(1);
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let held_id = owner.pane_id("held-review");
     let mut owner_events = owner.subscribe();
-    let held = launch_review(held_id.clone(), "review-capacity-hold").unwrap();
-    while let Ok(event) = owner_events.try_recv() {
+    let mut assert_held = |held: serde_json::Value| {
+        while let Ok(event) = owner_events.try_recv() {
+            assert!(
+                !matches!(
+                    event,
+                    gwt::project_runtime::events::OwnerEvent::LaunchFailed { id, .. }
+                        | gwt::project_runtime::events::OwnerEvent::WindowRemoved { id, .. }
+                        if id == held_id
+                ),
+                "the exact launch receipt is the only source for review deferral"
+            );
+        }
+        let detail = held["monitor_failure_closed"]["detail"]
+            .as_str()
+            .expect("a full machine must close the exact unspawned review");
         assert!(
-            !matches!(
-                event,
-                gwt::project_runtime::events::OwnerEvent::LaunchFailed { id, .. }
-                    | gwt::project_runtime::events::OwnerEvent::WindowRemoved { id, .. }
-                    if id == held_id
-            ),
-            "the exact launch receipt is the only source for review deferral"
+            detail.starts_with("Machine Agent Auto capacity hold:"),
+            "{detail}"
         );
-    }
-    let detail = held["monitor_failure_closed"]["detail"]
-        .as_str()
-        .expect("a full machine must close the exact unspawned review");
-    assert!(
-        detail.contains("Machine Agent Auto capacity hold:"),
-        "{detail}"
-    );
-    let stopped_review = gwt_agent::session_ledger::load_sessions(&sessions)
-        .unwrap()
-        .into_iter()
-        .find(|session| session.review_dispatch)
-        .expect("the unspawned review Session remains available for audit");
+    };
+    let review_session = || {
+        gwt_agent::session_ledger::load_sessions(&sessions)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.review_dispatch)
+    };
+    let folders = || git_stdout(&project, &["worktree", "list", "--porcelain"]);
+    let folders_before = folders();
+    // It was full before: neither the folder nor the Session is made.
+    write_machine_budget(1);
+    assert_held(launch_review(held_id.clone(), "review-capacity-hold").unwrap());
+    assert!(review_session().is_none());
+    assert_eq!(folders(), folders_before);
+    // It became full while the folder was made: the check at the start holds.
+    write_machine_budget(2);
+    let held = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(
+                gwt::project_runtime::test_support::OwnerLaunchStage::MaterializedBeforeInstall,
+            )
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = review_command(held_id.clone(), "review-capacity-hold-late");
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner materialization checkpoint.
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        write_machine_budget(1);
+        checkpoint.release();
+        launch.await.unwrap().unwrap()
+    });
+    assert_held(held);
+    let stopped_review =
+        review_session().expect("the unspawned review Session remains available for audit");
     assert_eq!(stopped_review.status, gwt_agent::AgentStatus::Stopped);
     assert!(!stopped_review.restore_window_on_startup);
     assert!(!gwt_agent::runtime_state_path(&sessions, &stopped_review.id).exists());

@@ -649,7 +649,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }));
       }
       let hubCatalog = null;
-      let projectsAnswered = false;
       // Issue #3365: renderedWorkspaceWindowsKey moved into
       // workspaceRenderSync (see /issue-render-sync.js) so a failed sync
       // never leaves a committed key behind.
@@ -1274,6 +1273,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return typeof key === "string" && /^[0-9a-f]{16}$/.test(key) ? key : null;
       }
 
+      // The page asked for its project and has no answer yet: gwt opens it, or
+      // says that it cannot. Until then it is neither open nor closed.
+      let projectAwaited = Boolean(routeProjectKey);
+
       function websocketUrl(projectKey = activeProjectKey()) {
         return routeWebSocketUrl(window.location.href, projectKey);
       }
@@ -1660,6 +1663,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (socketProjectKey !== projectKey || isProjectConnectionStable()) projectRetryDelay = 0;
         projectReadyAt = null;
         socketProjectKey = projectKey;
+        projectAwaited = Boolean(projectKey);
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
         else socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;
@@ -1952,7 +1956,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const execution = hub.projects?.find(project => project.project_key === routeProjectKey)?.execution;
         if (execution) projectExecutionPolicy.applyStatus(execution);
         hubCatalog = hub;
-        projectsAnswered = true;
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
         updateCtaController.gwtAnswered(hub.app_version);
@@ -2007,6 +2010,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
+            if (tab) projectAwaited = false;
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
@@ -4313,7 +4317,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
-        isAnswered: () => projectsAnswered,
+        isProjectAwaited: () => projectAwaited,
         activeProjectTab,
         migrationModal,
         migrationDialog,
@@ -4878,7 +4882,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const projectOpenErrorModel = createUiStateStore(null);
       projectOpenErrorModel.subscribe(error => error, error => {
-        if (!error) return;
+        // Every page hears it. This one asks without an id, so an answer that
+        // has one is about what the open screen of another page asked for.
+        if (!error || error.request_id) return;
         projectError = error.message;
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
@@ -5004,7 +5010,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       workspaceStateModel.subscribe(state => state, snapshot => {
         if (!snapshot) return;
         projectError = "";
-        projectsAnswered = true;
         frontendUnits.projectWorkspaceShell.renderAppState(snapshot.workspace, true);
         projectPageMetadata.setProjectName(activeProjectTab()?.title);
         syncAppChromeProject();

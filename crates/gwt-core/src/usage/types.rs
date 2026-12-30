@@ -153,6 +153,22 @@ pub fn clamp_percent(value: f32) -> f32 {
     }
 }
 
+/// Where a limit is going at the present pace (FR-055). It is only shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageForecast {
+    /// Likely full around `at`, before the reset.
+    Limit { at: UtcTimestamp },
+    /// Likely not full when it resets.
+    Lasts,
+    /// Close to full when it resets, either way.
+    Close,
+    /// Not measured for long enough.
+    Early,
+    /// Not used lately, so there is no pace.
+    Idle,
+}
+
 /// One rate-limit window with current utilization and optional reset instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
@@ -164,6 +180,8 @@ pub struct UsageWindow {
     /// from `kind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
 }
 
 impl UsageWindow {
@@ -174,7 +192,17 @@ impl UsageWindow {
             used_percent: clamp_percent(used_percent),
             resets_at,
             window_minutes: None,
+            forecast: None,
         }
+    }
+
+    /// How long the window is: as reported, or as its kind says.
+    pub fn length_minutes(&self) -> Option<u32> {
+        self.window_minutes.or(match self.kind {
+            WindowKind::FiveHour => Some(FIVE_HOUR_MINUTES),
+            WindowKind::Unknown => None,
+            _ => Some(WEEKLY_MINUTES),
+        })
     }
 
     /// Attach the upstream-reported window length.
@@ -204,7 +232,8 @@ pub enum UsageState {
     Unknown { reason: String },
 }
 
-/// Optional Claude usage credits, in the units reported by the provider.
+/// Optional Claude usage credits. The amounts are in the smallest unit of
+/// `currency`, cents for USD, as Claude Code reports them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraUsage {

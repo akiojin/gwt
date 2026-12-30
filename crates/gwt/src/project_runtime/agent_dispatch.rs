@@ -1709,7 +1709,7 @@ pub fn fresh_work_close_eligibility(
     panes: &[PaneProjection],
 ) -> Result<(), (String, bool)> {
     use gwt_core::workspace_projection as work;
-    let items = work::load_workspace_work_items(root)
+    let items = work::load_shared_workspace_work_items(root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let mut exact = items.work_items.iter().filter(|item| item.id == work_id);
@@ -1975,7 +1975,7 @@ pub fn record_work_close(
         ),
     }
     .map_err(|error| error.to_string())?;
-    let items = work::load_workspace_work_items(project_root)
+    let items = work::load_shared_workspace_work_items(project_root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "Work state is unavailable after close".to_string())?;
     let target = items
@@ -2005,7 +2005,7 @@ pub fn supersede_invalid_work_for_pm(
     work_id: &str,
 ) -> Result<bool, (String, bool)> {
     use gwt_core::workspace_projection as work;
-    let items = work::load_workspace_work_items(project_root)
+    let items = work::load_shared_workspace_work_items(project_root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let exact_target = |items: &work::WorkItemsProjection| {
@@ -2155,7 +2155,7 @@ pub fn close_work_from_native(
         "discarded" => work::WorkCloseKind::Discarded,
         _ => return Err("close_kind must be done or discarded".into()),
     };
-    let items = work::load_workspace_work_items(root).map_err(|error| error.to_string())?;
+    let items = work::load_shared_workspace_work_items(root).map_err(|error| error.to_string())?;
     let target = items
         .as_ref()
         .and_then(|items| items.work_items.iter().find(|item| item.id == work_id));
@@ -2245,7 +2245,7 @@ pub fn close_work_for_agent(
     let Some(kind) = kind else {
         return supersede_invalid_work_for_pm(root, sessions_dir, live_session_ids, work_id);
     };
-    let items = work::load_workspace_work_items(root)
+    let items = work::load_shared_workspace_work_items(root)
         .map_err(|error| (error.to_string(), false))?
         .ok_or_else(|| ("current Work state is unavailable".into(), false))?;
     let mut exact = items.work_items.iter().filter(|item| item.id == work_id);
@@ -2845,11 +2845,25 @@ pub fn write_current_pane_input(
     text: &str,
     held_session: Option<HeldMonitorPromptSession<'_>>,
 ) -> Result<(), String> {
+    write_current_pane_input_noting(writers, id, entry, text, held_session, &Default::default())
+}
+
+/// [`write_current_pane_input`], which also notes in `began` whether any of
+/// `text` may have reached the agent. Only text that did not is sent again.
+pub(crate) fn write_current_pane_input_noting(
+    writers: &PtyWriterRegistry,
+    id: &str,
+    entry: &Arc<PtyWriterEntry>,
+    text: &str,
+    held_session: Option<HeldMonitorPromptSession<'_>>,
+    began: &std::cell::Cell<bool>,
+) -> Result<(), String> {
     let (body, submit) = split_pane_submit(text);
     let Some(submit) = submit else {
         return if body.is_empty() {
             Ok(())
         } else {
+            began.set(true);
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
@@ -2864,7 +2878,9 @@ pub fn write_current_pane_input(
         with_current_writer(writers, id, entry, |_| {
             reservation
                 .write_input_authorized(&bytes, |commit| {
-                    with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                    with_current_monitor_prompt_input(entry, held_session, || {
+                        commit(&mut || began.set(true))
+                    })
                 })
                 .map_err(|error| error.to_string())
         })?;
@@ -2873,7 +2889,9 @@ pub fn write_current_pane_input(
     with_current_writer(writers, id, entry, |_| {
         reservation
             .write_input_authorized(submit.as_bytes(), |commit| {
-                with_current_monitor_prompt_input(entry, held_session, || commit(&mut || {}))
+                with_current_monitor_prompt_input(entry, held_session, || {
+                    commit(&mut || began.set(true))
+                })
             })
             .map_err(|error| error.to_string())
     })
@@ -3884,6 +3902,7 @@ pub(crate) fn owned_process_window_state(
         linked_issue_number: session.and_then(|session| session.linked_issue_number),
         runtime_started_at_ms: None,
         released: false,
+        at_limit: false,
         is_pm: false,
         pm_activity: None,
     })

@@ -119,5 +119,6 @@ package-lock.json
 
 # Playwright MCP automation artifacts
 .playwright-mcp/
+.playwright-cli/
 .coverage
 crates/gwt/pip/

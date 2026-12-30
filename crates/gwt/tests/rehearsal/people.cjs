@@ -21,6 +21,7 @@ const TASK = {
   title: "Say goodbye as well as hello",
   body: ["The program only greets. Asked for in the conversation: it should also say goodbye.", "", "## Acceptance Criteria", "- [ ] AC-1: `sh greet.sh --bye` prints `goodbye`", "- [ ] AC-2: `sh greet.sh` still prints `hello`", "", "## Constraints", "- Keep it one shell script, with no new dependency.", "", "## Verification", "- `npm test`"].join("\n"),
 };
+const numberOf = made => made.number ?? Number(/#(\d+)/.exec(JSON.stringify(made))?.[1]);
 async function pm(api, text) {
   // What gwt tells it beside the words. The rules of the overall PM come once.
   const told = api.context.splice(0).join("\n");
@@ -31,9 +32,29 @@ async function pm(api, text) {
   // What was typed while it was busy is its next piece of work.
   for (const more of api.heard()) await pm(api, more);
 }
-async function part(api, text) {
+async function part(api, text, takesOver = false) {
   if (text.trim() === "$gwt-pm") {
+    // The question comes once more right after this, or it stands in the
+    // conversation without an answer.
+    const open = api.unanswered();
+    if (/^How is /.test(open)) {
+      await new Promise(done => setTimeout(done, 2000));
+      // What was typed meanwhile is read with the next tool.
+      await api.gwtd("scheduler.status");
+      const more = api.heard();
+      if (!more.length) return part(api, open, true);
+      for (const text of more) await pm(api, text);
+      return;
+    }
     await api.gwtd("scheduler.status");
+    await acknowledge(api, "waiting", "Your next request", "A message from you");
+    return;
+  }
+  // On another tool: what the person asked last is in the conversation before.
+  if (/^\$gwt-pm\s+You take over from a Project Manager/.test(text)) {
+    const before = [await api.gwtd("pm.request_tasks.read"), await api.gwtd("handover.read")];
+    const open = /How is this project doing\?/.exec(JSON.stringify(before));
+    if (open) return part(api, open[0], true);
     await acknowledge(api, "waiting", "Your next request", "A message from you");
     return;
   }
@@ -42,17 +63,28 @@ async function part(api, text) {
     const now = await api.gwtd("scheduler.status");
     const words = `${path.basename(await origin(api), ".git")}: ${now.queue?.length ? "work waits" : "nothing waits"}, and I changed nothing.`;
     if (api.reports) await api.gwtd("pm.summary.set", { text: words });
-    await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
+    // Only a turn that the person's own words began may record them, and not one
+    // of gwt that they were typed into.
+    if (!takesOver && !/^(\[gwt|\$gwt-pm)/.test(api.began)) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
     api.question = true;
     api.say(words);
     return;
   }
   api.asked = text; api.question = false;
+  if (/^Please make it say goodbye in three ways/.test(text)) {
+    const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "Three ways to say goodbye", summary: "The program says goodbye in three ways.", done_when: ["Each way is there"] });
+    await api.gwtd("issue.spec.list");
+    const numbers = [];
+    for (const way of ["first", "second", "third"]) numbers.push(numberOf(await api.gwtd("issue.create", { title: `Say goodbye the ${way} way`, body: TASK.body.replace("say goodbye.", `say goodbye the ${way} way.`), labels: [], owner_check: { owner_spec: null, search_queries: [`${way} goodbye`] }, theme_check: { theme: theme.theme.number } })));
+    await api.gwtd("scheduler.queue.push", { numbers, kind: "implementation", level: "level_1" });
+    api.say("I put down three tasks.");
+    return;
+  }
   if (/^Please make it say goodbye/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "A program that greets and says goodbye", summary: "The greeting program also says goodbye.", done_when: ["`--bye` prints goodbye"] });
     await api.gwtd("issue.spec.list");
     const made = await api.gwtd("issue.create", { title: TASK.title, body: TASK.body, labels: [], owner_check: { owner_spec: null, search_queries: ["goodbye greeting"] }, theme_check: { theme: theme.theme.number } });
-    const number = made.number ?? Number(/#(\d+)/.exec(JSON.stringify(made))?.[1]);
+    const number = numberOf(made);
     await api.gwtd("scheduler.queue.push", { numbers: [number], kind: "implementation", level: "level_1" });
     api.say(`I put it down as task #${number}, “${TASK.title}”. It starts as soon as a place is free.`);
     return;
@@ -139,7 +171,7 @@ async function turnOf(api, text, told) {
 
 // ---------------------------------------------------------- the second opinion
 async function review(api, text) {
-  const file = /`([^`]+initial-prompt[^`]*)`/.exec(api.past.map(row => row.message?.content).filter(c => typeof c === "string").join("\n"))?.[1];
+  const file = /`([^`]+initial-prompt[^`]*)`/.exec([...api.past.map(row => row.message?.content).filter(c => typeof c === "string"), ...api.context].join("\n"))?.[1];
   const task = file ? fs.readFileSync(file, "utf8") : text;
   await api.gwtd("pane.name");
   const pr = /gh pr checks (\d+)/.exec(task)[1], sha = /Reviewed commit SHA: (\w+)/.exec(task)[1], number = Number(/"issue_number": (\d+)/.exec(task)[1]);
@@ -156,13 +188,24 @@ const notes = api => path.join(api.home, `agent-${path.basename(api.cwd)}.json`)
 const read = api => { try { return JSON.parse(fs.readFileSync(notes(api), "utf8")); } catch { return {}; } };
 const keep = (api, more) => fs.writeFileSync(notes(api), JSON.stringify({ ...read(api), ...more }));
 
+// gwt refuses an update while others write the same list of work, and says what
+// to do first.
+async function update(api, params) {
+  try { await api.gwtd("workspace.update", params); }
+  catch (error) {
+    if (!/run workspace\.ensure before retrying/.test(error.message)) throw error;
+    await api.gwtd("workspace.ensure", { purpose: "Say goodbye as well as hello" });
+    await api.gwtd("workspace.update", params);
+  }
+}
+
 async function agent(api, text) {
   const number = Number(/issue-(\d+)$/.exec(api.cwd)?.[1]);
   const at = read(api);
   // A new session on the same work names itself again before it goes on.
   if (at.named !== api.session()) {
     await api.gwtd("pane.name");
-    await api.gwtd("workspace.update", { purpose: "Say goodbye as well as hello", current_focus: "Read the task" });
+    await update(api, { purpose: "Say goodbye as well as hello", current_focus: "Read the task" });
     keep(api, { named: api.session() });
   }
   await api.gwtd("execution.status");
@@ -195,7 +238,7 @@ async function agent(api, text) {
     await api.bash("npm test");
     for (let i = 0; i < api.rehearsal.pace; i++) { await api.bash("git diff --stat"); await api.sleep(1000); }
     await api.bash("git add -A && git commit -qm 'feat: say goodbye as well as hello'");
-    await api.gwtd("workspace.update", { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });
+    await update(api, { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });
     keep(api, { built: true });
   }
   if (!read(api).verified) {

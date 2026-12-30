@@ -214,6 +214,11 @@ function Detail({ model, row, headingRef, actions }) {
               {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
             </>
           )}
+          {usage?.windows.some(window => window.forecast) ? (
+            <p className="exec-env__hint">
+              The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
+            </p>
+          ) : null}
           <LastLimit usage={usage} />
           {usage?.provider === "claude_code" ? (
             <>
@@ -222,8 +227,8 @@ function Detail({ model, row, headingRef, actions }) {
                 <span>Read how much of the Claude plan is left</span>
               </label>
               <p className="exec-env__hint">
-                Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes.
-                While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it.
+                Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
+                While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
               </p>
             </>
           ) : usage?.provider === "codex" ? (

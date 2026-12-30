@@ -2352,6 +2352,32 @@ pub(crate) const CAPACITY_READ_REFUSAL: &str = "Monitor capacity read failed: ";
 /// The tool is signed out.
 pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
 
+/// No agent of the project can start the Issue with a tool of its own now.
+const NO_AGENT_READY_REFUSAL: &str =
+    "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable";
+/// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
+/// room again by itself.
+const AT_ITS_LIMIT: &str = "is at its usage limit";
+const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
+const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
+
+/// `tools` is what [`SchedulerPrefs::unavailable_tools_reason`] says.
+pub fn no_agent_ready_refusal(tools: &str) -> String {
+    if tools.is_empty() {
+        NO_AGENT_READY_REFUSAL.to_string()
+    } else {
+        format!("{NO_AGENT_READY_REFUSAL}. {tools}")
+    }
+}
+
+/// Whether a start was refused only until a tool has room again.
+pub fn waits_for_room(message: &str) -> bool {
+    message.starts_with(NO_AGENT_READY_REFUSAL)
+        && [AT_ITS_LIMIT, NOTHING_LEFT, KEPT_FOR_THE_PM]
+            .iter()
+            .any(|reason| message.contains(reason))
+}
+
 /// Why gwt put a task back whose sign-in is there again.
 const SIGNED_IN_AGAIN: &str = "signed in again";
 
@@ -2374,6 +2400,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
         .iter()
         .any(|refusal| message.starts_with(refusal))
         || waits_for_a_yes_to_paid_use(message)
+        || waits_for_room(message)
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
@@ -22004,7 +22031,12 @@ impl SchedulerState {
         let count = previous
             .map_or(0, |attempts| attempts.count)
             .saturating_add(u32::from(failed));
-        let is_news = failed || previous.is_none_or(|attempts| attempts.last_error != message);
+        // What is left and the time it is back change while it waits for room.
+        let is_news = failed
+            || previous.is_none_or(|attempts| {
+                attempts.last_error != message
+                    && !(waits_for_room(&attempts.last_error) && waits_for_room(&message))
+            });
         let backoff = if failed {
             autonomous_retry_backoff_secs(count, base, cap)
         } else if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
@@ -24845,6 +24877,10 @@ impl SchedulerState {
                 self.record_permission_readiness_block(issue, &record);
                 continue;
             }
+            // A launch that a usage limit stopped keeps its claim, for the agent
+            // that goes on after it. Where another tool starts instead, that
+            // claim would refuse the new one until it expires.
+            self.release_confirmed_claim_for_issue(issue_number);
             let kind = scheduler_linked_issue_kind(&issue);
             let launched_work_id = knowledge_launch_target_branch_name(kind, issue_number);
             let proposal_id = uuid::Uuid::new_v4();
@@ -27402,15 +27438,57 @@ impl SchedulerState {
     /// tombstones and re-stamps the activity clock. Neither is true here —
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
-    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
-        // A person, or gwt after a new sign-in, put the task back while its agent
-        // was still open. No fresh claim comes to end the release, and while it
-        // stands every load forgets this launch: its PR was never reviewed.
-        if self
-            .released_failures
+    /// A person, or gwt after a new sign-in, put the task back while its agent
+    /// was still open.
+    fn put_back_with_its_agent_open(&self, issue_number: u64) -> bool {
+        self.released_failures
             .get(&issue_number)
             .is_some_and(|release| release.operator_requested || release.reason == SIGNED_IN_AGAIN)
-        {
+    }
+
+    /// The sign-in that ended at `since` stopped the agent in this window after
+    /// its task was put back, and before the next scan found that agent. An
+    /// older end is the one that the task was put back from.
+    pub(crate) fn put_back_agent_lost_its_sign_in(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        since: &str,
+    ) -> bool {
+        let time = gwt_core::timestamp::UtcTimestamp::parse_rfc3339;
+        self.put_back_with_its_agent_open(issue_number)
+            && self
+                .released_failures
+                .get(&issue_number)
+                .and_then(|release| time(&release.released_at))
+                .zip(time(since))
+                .is_some_and(|(put_back, ended)| ended > put_back)
+            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            && self.queue.contains(&issue_number)
+            && !self.active_launches.contains(&issue_number)
+            && !self.launched_windows.contains_key(&issue_number)
+            && !self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == issue_number)
+            && !self.pending_effects.iter().any(|effect| {
+                matches!(
+                    effect.payload,
+                    SchedulerEffectPayload::AcquireClaim { issue_number: number, .. }
+                        if number == issue_number
+                )
+            })
+    }
+
+    /// What that agent reports says that it is there.
+    pub(crate) fn find_put_back_agent(&mut self, issue_number: u64, window_id: &str) {
+        self.readopt_live_launch(issue_number, window_id);
+    }
+
+    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
+        // No fresh claim comes to end the release, and while it stands every
+        // load forgets this launch: its PR was never reviewed.
+        if self.put_back_with_its_agent_open(issue_number) {
             self.released_failures.remove(&issue_number);
             if self.autonomous_mode
                 && self.autonomous_record(issue_number).is_some_and(|record| {
@@ -37723,6 +37801,75 @@ mod tests {
             Some("2026-08-01T00:00:00Z".to_string()),
             "but it must be visible so the PM can act on it"
         );
+    }
+
+    /// The stopped agent goes on with its claim after the limit. Another tool
+    /// that starts instead would be refused by it, so only then it is released.
+    #[test]
+    fn the_claim_of_a_limited_launch_stays_until_the_task_starts_anew() {
+        let mut monitor = acked_delivery_monitor();
+        monitor.config.enabled = true;
+        let launched = monitor.launch_identity(42);
+        let outcome = monitor.try_hold_provider_usage_limit(
+            42,
+            "tab-1::agent-42",
+            "Claude Code",
+            "claude usage limit reached",
+            Some("2026-08-22T03:46:00Z"),
+            None,
+            "2026-08-16T02:26:00Z",
+        );
+        assert_eq!(outcome, SchedulerProviderUsageLimitOutcome::Held);
+        let start = |monitor: &mut SchedulerState| {
+            monitor.set_gui_connected(true);
+            monitor
+                .try_prepare_claim_effects_with_probe(
+                    "host/session",
+                    "2026-08-16T02:27:00Z",
+                    1,
+                    |_| Ok::<_, std::convert::Infallible>(false),
+                )
+                .unwrap()
+        };
+        assert_eq!(start(&mut monitor), 0);
+        assert!(monitor.pending_effects().is_empty());
+        // While it waits, no other host may take the task either.
+        let live = BTreeMap::from([(42, "generation".to_string())]);
+        let mut waiting = monitor.clone();
+        assert_eq!(
+            waiting.prepare_claim_renewal_effects("2026-08-16T02:40:00Z", &live),
+            1
+        );
+
+        let mut same_agent = monitor.clone();
+        same_agent.readopt_live_launch(42, "tab-1::agent-42");
+        assert_eq!(same_agent.launch_identity(42).claim_id, launched.claim_id);
+
+        assert!(monitor.clear_retry_hold(42));
+        assert_eq!(start(&mut monitor), 1);
+        assert!(monitor.prefs().claim_identities.is_empty());
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            &effect.payload,
+            SchedulerEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner }
+                if claim_id == "claim-42" && owner == "host/session"
+        )));
+        // Both steps are saved as one, so a gwt that ends between them does
+        // the rest at its next start, and does not begin a second launch.
+        let mut restarted = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        scan_queued_candidates(&mut restarted, &[issue(42)], "2026-08-16T02:28:00Z");
+        assert_eq!(restarted.pending_effects().len(), 2);
+        assert_eq!(start(&mut restarted), 0);
+        assert_eq!(restarted.pending_effects().len(), 2);
+        // The claim is given back and the start comes to nothing: the task
+        // waits in the queue as before, and the next look starts it.
+        for effect in restarted.pending_effects().to_vec() {
+            assert!(restarted.mark_pending_effect_attempting(&effect.attempt_key()));
+            assert!(restarted
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+        }
+        assert_eq!(start(&mut restarted), 1);
+        assert_eq!(restarted.pending_effects().len(), 1);
     }
 
     /// Issue #3616 AC-2/AC-6: a provider quota block is held, never failed.
@@ -68775,6 +68922,52 @@ mod tests {
         monitor.record_launch_failed_at(41, EVERY_TOOL_HELD_REFUSAL, reset);
         assert_eq!(review_attempts_of(&monitor, 41).unwrap().count, 0);
         assert!(review_hold_of(&monitor, 41).is_some_and(|hold| hold.contains("waits to start")));
+    }
+
+    /// FR-105, AC-072: the rest of a limit is kept for the Project Manager, so a
+    /// review waits for its reset like one whose tools were refused.
+    #[test]
+    fn a_review_that_waits_for_room_spends_no_try() {
+        let start = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-07T04:00:00Z")
+            .expect("start");
+        let tries = |tools: &dyn Fn(i64) -> String| {
+            let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+            monitor.set_max_active_agents(3);
+            for round in 0..5 {
+                let now = (start + time::Duration::seconds(round * 400)).to_rfc3339_seconds();
+                if monitor
+                    .dispatch_review(review_dispatch_for(41, 410), &now)
+                    .is_err()
+                {
+                    break;
+                }
+                monitor.take_pending_review_dispatches();
+                let refusal = no_agent_ready_refusal(&tools(round));
+                monitor.record_launch_failed_at(41, refusal, &now);
+            }
+            let hold = review_hold_of(&monitor, 41).unwrap_or_default();
+            let count = review_attempts_of(&monitor, 41).unwrap().count;
+            let told = monitor.take_autonomous_notices();
+            let told = told
+                .iter()
+                .filter(|notice| notice.message.contains("waits to start"));
+            (count, told.count(), hold)
+        };
+        // What is left changes with each try, and the person is told once.
+        let kept = |round| {
+            format!(
+                "Claude Code has {}% {KEPT_FOR_THE_PM} until 2026-09-07T09:00:00Z",
+                15 - round
+            )
+        };
+        let (count, told, hold) = tries(&kept);
+        assert_eq!((count, told), (0, 1));
+        assert!(
+            hold.contains("waits to start") && hold.contains(&kept(4)),
+            "{hold}"
+        );
+        // What no limit explains still counts, and stops after three.
+        assert_eq!(tries(&|_| String::new()).0, 3);
     }
 
     /// FR-105, AC-069: a review whose tool is signed out never uses up the

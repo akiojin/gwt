@@ -108,8 +108,18 @@ impl Stage {
     }
 
     async fn nothing_left(&self) -> Value {
-        self.view(|view| (view["link"]["revocations_left"] == 0).then(|| view.clone()))
-            .await
+        let view = self
+            .view(|view| (view["link"]["revocations_left"] == 0).then(|| view.clone()))
+            .await;
+        // The PC notes the end of a removal of every key right after the last one.
+        let noted = self.pc.refused_keys();
+        wait_for(|| {
+            let notes = std::fs::read(&noted).unwrap_or_default();
+            let notes: Value = serde_json::from_slice(&notes).unwrap_or_default();
+            notes["remove_all"] != true
+        })
+        .await;
+        view
     }
 
     async fn resting(&self, keys: u64) {
@@ -2198,16 +2208,19 @@ async fn a_key_github_keeps_refusing_is_left_to_the_person() {
     let end = json!({"action": "revoke", "device_id": phone.device_id});
     stage.pc.panel(end).unwrap();
     line.ended().await;
-    let view = stage
-        .view(|view| (view["link"]["keys_unconfirmed"] == 1).then(|| view.clone()))
+    let told = json!([1, 0]);
+    stage
+        .view(|view| {
+            let link = &view["link"];
+            (json!([link["keys_unconfirmed"], link["keys_left"]]) == told).then_some(())
+        })
         .await;
-    assert_eq!(view["link"]["keys_left"], 0);
     // The mailbox is closed all the same, and nobody asks again.
     wait_for(|| !stage.github.lock().mailboxes[0].open).await;
     let left = stage.github.lock().answers.len();
     assert_eq!(left, 2, "six refusals, and three troubles on the way");
-    let kept = std::fs::read_to_string(stage.pc.kept_keys()).unwrap();
-    assert!(!kept.contains(&phone.code.token));
+    let kept = stage.pc.kept_keys();
+    wait_for(|| !(std::fs::read_to_string(&kept).unwrap()).contains(&phone.code.token)).await;
 
     // gwt ended before the list without the key was saved: no new count, and
     // the person is not told twice.

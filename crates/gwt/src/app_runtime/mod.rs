@@ -1379,6 +1379,36 @@ fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> 
     )
     .map(|(_, ready)| ready)
 }
+
+/// `fill`, once more when only its time ran out (first-run-setup FR-041). A
+/// busy disk holds one write up for a moment, and the list itself is often
+/// saved by then, so the second look has nothing left to write.
+fn fill_again_when_out_of_time(
+    mut fill: impl FnMut() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    match fill() {
+        Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => fill(),
+        result => result,
+    }
+}
+
+/// A switch the person pressed was not saved in time: say what to do, and keep
+/// the internal words for the log (first-run-setup FR-041).
+fn words_for_a_save_out_of_time(
+    error: gwt::runtime_daemon_events::SchedulerControlPublishError,
+) -> gwt::runtime_daemon_events::SchedulerControlPublishError {
+    use gwt::runtime_daemon_events::SchedulerControlPublishError::Rejected;
+    match error {
+        // Only a refusal: an outcome that nobody knows may have been saved.
+        Rejected(inner)
+            if inner.contains(gwt_core::operation_deadline::DEADLINE_EXPIRED_MARKER) =>
+        {
+            tracing::warn!(error = %inner, "an Issues switch was not saved in time");
+            Rejected("This computer was too busy to save the change in time. Try again.".into())
+        }
+        error => error,
+    }
+}
 mod pm_overview;
 mod project_containers;
 mod project_memory;
@@ -9126,6 +9156,7 @@ impl AppRuntime {
             }
             Err(error) => error,
         };
+        let error = words_for_a_save_out_of_time(error);
         let mut events = self.scheduler_control_error_events(
             Some(&context.project_root),
             client,
@@ -15629,9 +15660,16 @@ impl AppRuntime {
                 "{name} did not start. Its folder must be laid out for gwt first. Open the project, choose Change the layout, and then press Start again."
             ));
         }
-        match fill_scheduler_launch_profiles(root) {
+        match fill_again_when_out_of_time(|| fill_scheduler_launch_profiles(root)) {
             Ok(true) => None,
             Ok(false) => Some(NO_ACCOUNT_FOR_TASKS.to_string()),
+            Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => {
+                tracing::warn!(project_root = %root.display(), %error, "the launch list was not saved in time");
+                let name = tab.map(|tab| tab.title.as_str()).unwrap_or_default();
+                Some(format!(
+                    "{name} did not start. This computer was too busy to save its settings in time. Press Start again."
+                ))
+            }
             Err(error) => Some(format!("The project could not start: {error}")),
         }
     }

@@ -35,6 +35,7 @@ develop (version and changelog) → release/vX.Y.Z (frozen) → main (PR)
 - The repository's Prepare Release workflow is available.
 - Release credentials are configured in GitHub Actions.
 - At least one unreleased commit exists after the latest `v*` tag.
+- The model table is reviewed for this release: follow FR-019 to FR-026 in `specs/core/model-capability-mapping.md`, and add one line to its 「見直しの記録」 even when nothing changes.
 
 ### Main Steps
 

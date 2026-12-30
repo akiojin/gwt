@@ -13,7 +13,15 @@ pub struct WindowRegistry {
     persisted: PersistedWindowRegistry,
     /// Sessions that worked when gwt ended, until their conversation is opened
     /// again. The rows themselves say `Stopped` from the start on.
-    worked_at_end: std::collections::HashSet<String>,
+    worked_at_end: std::collections::HashMap<String, WorkedAtEnd>,
+}
+
+/// How the end of gwt met an agent that had work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkedAtEnd {
+    InATurn,
+    /// Its turn had ended at a usage limit, and gwt was to go on with it.
+    AtALimit,
 }
 
 impl WindowRegistry {
@@ -83,12 +91,15 @@ impl WindowRegistry {
         self.persisted = persisted;
     }
 
-    pub(crate) fn set_worked_at_end(&mut self, sessions: std::collections::HashSet<String>) {
+    pub(crate) fn set_worked_at_end(
+        &mut self,
+        sessions: std::collections::HashMap<String, WorkedAtEnd>,
+    ) {
         self.worked_at_end = sessions;
     }
 
-    /// True once for each Session that worked when gwt ended.
-    pub(crate) fn take_worked_at_end(&mut self, session_id: &str) -> bool {
+    /// Once for each Session that worked when gwt ended.
+    pub(crate) fn take_worked_at_end(&mut self, session_id: &str) -> Option<WorkedAtEnd> {
         self.worked_at_end.remove(session_id)
     }
 
@@ -144,7 +155,15 @@ impl WindowRegistry {
         };
         window.status = status;
         window.released &= status == WindowProcessStatus::Stopped;
+        window.at_limit = false;
         true
+    }
+
+    /// The status that was just set is one of an agent at its usage limit.
+    pub(crate) fn set_at_limit(&mut self, id: &str) {
+        if let Some(index) = self.window_index(id) {
+            self.persisted.windows[index].at_limit = true;
+        }
     }
 
     /// The window's agent gave back its process for want of work.
@@ -327,6 +346,7 @@ impl WindowRegistry {
             linked_issue_number: None,
             runtime_started_at_ms: None,
             released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -1109,6 +1129,7 @@ mod tests {
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
                 released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
