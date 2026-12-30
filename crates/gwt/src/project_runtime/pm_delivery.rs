@@ -1761,10 +1761,9 @@ mod tests {
                         break;
                     }
                     // test-hygiene: allow-wall-clock-deadline only prevents a hung fixture
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the screen was not drawn"
-                    );
+                    let in_time = std::time::Instant::now() < deadline;
+                    assert!(in_time, "the screen was not drawn");
+                    // test-hygiene: allow-short-duration a polling interval
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 if shows {
