@@ -1357,3 +1357,23 @@ fn moving_from_a_private_repository_to_a_public_one_asks_first() {
     b.settle(&public);
     assert_eq!(public.posts(), 1);
 }
+
+/// Whoever wrote a post is on record before anybody can read it, and a round
+/// that ended in between still puts the post on the Board.
+#[test]
+fn a_post_is_recorded_first_and_not_lost_in_between() {
+    let (github, a, b) = (GitHub::default(), Machine::new(), Machine::new());
+    let post = a.post(BoardEntryKind::Decision, "kept", None);
+    a.settle(&github);
+    // B's Board cannot be written for now.
+    let events = coordination::coordination_dir(b.root()).join("events");
+    std::fs::create_dir_all(events.parent().unwrap()).unwrap();
+    std::fs::write(&events, "in the way").unwrap();
+    b.sync(&github);
+    assert!(b.store().ledger().get(&post.id).unwrap().account.is_some());
+    std::fs::remove_file(&events).unwrap();
+    b.settle(&github);
+    assert_eq!(b.bodies(), ["kept"]);
+    b.settle(&github);
+    assert_eq!(b.bodies(), ["kept"], "once");
+}

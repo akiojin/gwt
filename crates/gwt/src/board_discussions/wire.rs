@@ -413,6 +413,11 @@ fn person_wrote(
     Some(entry)
 }
 
+/// Whether a person wrote the entry `id` on GitHub.
+pub(super) fn is_a_comment(id: &str) -> bool {
+    id.starts_with(REMOTE_COMMENT_ID)
+}
+
 /// JSON that can sit inside an HTML comment: no `>` to end it early.
 fn hidden_json(value: &impl Serialize) -> String {
     serde_json::to_string(value)

@@ -74,6 +74,12 @@ fn render(out: &mut String, value: serde_json::Value) {
     out.push('\n');
 }
 
+/// Every decision that leaves here for an agent.
+fn shown(mut item: queue::DecisionItem) -> serde_json::Value {
+    crate::request_task_sharing::people::hide_the_questions(&mut item);
+    serde_json::json!(item)
+}
+
 pub fn run<E: CliEnv>(
     env: &mut E,
     command: DecisionCommand,
@@ -90,7 +96,7 @@ pub fn run<E: CliEnv>(
                 serde_json::json!({
                     "created": outcome.created,
                     "duplicate_of_existing": !outcome.created,
-                    "decision": outcome.item,
+                    "decision": shown(outcome.item),
                 }),
             );
         }
@@ -98,11 +104,8 @@ pub fn run<E: CliEnv>(
             issue,
             include_closed,
         } => {
-            let mut listed = queue::list(&repo, issue, include_closed).map_err(failed)?;
-            for item in &mut listed {
-                crate::request_task_sharing::people::hide_the_questions(item);
-            }
-            let mut decisions = serde_json::json!(listed);
+            let listed = queue::list(&repo, issue, include_closed).map_err(failed)?;
+            let mut decisions: serde_json::Value = listed.into_iter().map(shown).collect();
             for gone in crate::decision_premises::gone(&repo, &[]) {
                 for decision in decisions.as_array_mut().into_iter().flatten() {
                     if decision["id"] == gone.id.as_str() {
@@ -129,12 +132,12 @@ pub fn run<E: CliEnv>(
         DecisionCommand::Attach { id } => {
             let session = super::pm::ambient_session_id().unwrap_or_default();
             let decision = queue::attach(&repo, &id, &session).map_err(failed)?;
-            render(out, serde_json::json!({"decision": decision}));
+            render(out, serde_json::json!({"decision": shown(decision)}));
         }
         DecisionCommand::Merge { into, ids } => {
             settle_authority(env, "decision.merge")?;
             let decision = queue::merge(&repo, &into, &ids).map_err(failed)?;
-            render(out, serde_json::json!({"decision": decision}));
+            render(out, serde_json::json!({"decision": shown(decision)}));
         }
         DecisionCommand::Answer { id, answer } => {
             let by = settle_authority(env, "decision.answer")?;
@@ -149,7 +152,7 @@ pub fn run<E: CliEnv>(
             render(
                 out,
                 serde_json::json!({
-                    "decision": decision,
+                    "decision": shown(decision),
                     "delivery": "gwtd delivers the answer to each waiting session",
                 }),
             );
@@ -167,7 +170,7 @@ pub fn run<E: CliEnv>(
                 .as_ref()
                 .map(|waited| waited as &dyn Fn(&str) -> bool);
             let decision = queue::record(&repo, &id, outcome, waited).map_err(failed)?;
-            render(out, serde_json::json!({"decision": decision}));
+            render(out, serde_json::json!({"decision": shown(decision)}));
         }
         DecisionCommand::Withdraw {
             id,
@@ -183,7 +186,7 @@ pub fn run<E: CliEnv>(
                 out,
                 serde_json::json!({
                     "waiting_count": waiting,
-                    "decision": decision,
+                    "decision": shown(decision),
                     "delivery": "gwtd tells each waiting session that the decision is withdrawn",
                 }),
             );
@@ -194,7 +197,7 @@ pub fn run<E: CliEnv>(
             let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
             render(
                 out,
-                serde_json::json!({"waiting_count": waiting, "decision": decision}),
+                serde_json::json!({"waiting_count": waiting, "decision": shown(decision)}),
             );
         }
     }
@@ -578,5 +581,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(answered["decision"]["answer"]["by"], "cli");
+    }
+
+    #[test]
+    fn no_operation_prints_the_questions_of_a_person() {
+        let _lock = env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "worker-1");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let scope = gwt_core::pm_authorization::OperationScope {
+            operation: "pm.team_question.person".into(),
+            params_sha256: "0".into(),
+        };
+        let card = gwt_core::decision_queue::register_start_question(
+            &repo,
+            &gwt_core::decision_queue::StartQuestion {
+                scope: &scope,
+                issue: None,
+                target: "Questions from mio's PM",
+                question: "?",
+                materials: "Which port?",
+                options: &["Yes", "No"],
+                reason: "-",
+            },
+        )
+        .unwrap();
+        let listed = invoke(&repo, "decision.list", json!({}))
+            .unwrap()
+            .to_string();
+        assert!(!listed.contains("Which port"));
+        let shown = invoke(&repo, "decision.attach", json!({"id": card.id}))
+            .unwrap()
+            .to_string();
+        assert!(!shown.contains("Which port"), "{shown}");
+        drop(_session);
+        for (operation, params) in [
+            ("decision.defer", json!({"id": card.id})),
+            ("decision.answer", json!({"id": card.id, "answer": "No"})),
+        ] {
+            let shown = invoke(&repo, operation, params).unwrap().to_string();
+            assert!(!shown.contains("Which port"), "{operation}: {shown}");
+        }
     }
 }
