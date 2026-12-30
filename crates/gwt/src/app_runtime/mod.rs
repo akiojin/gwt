@@ -1478,7 +1478,8 @@ use launch::{
     hand_started_codex_worktree, maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
     scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt, trust_folder_for_this_start,
-    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics, SchedulerTrustCandidate,
+    trust_pm_room_for_codex, validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
+    SchedulerTrustCandidate,
 };
 #[cfg(test)]
 pub(crate) use launch::{continue_work_readiness_decision, ReadinessDeadlineDecision};
