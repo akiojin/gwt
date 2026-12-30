@@ -1989,7 +1989,7 @@ pub enum FrontendEvent {
     OpenServerUrl {
         url: String,
     },
-    /// Settings > Custom Agents: list every stored custom agent. Response is
+    /// Tools and accounts > Custom Agents: list every stored custom agent. Response is
     /// [`BackendEvent::CustomAgentList`].
     ListCustomAgents,
     /// SPEC #1921 L3: list supported built-ins and their cached detection state.
@@ -1998,31 +1998,50 @@ pub enum FrontendEvent {
         agent_id: String,
         action: crate::agent_maintenance::MaintenanceAction,
     },
-    SetAgentAutoUpdate {
-        enabled: bool,
+    /// The versions of a tool to choose from. Response is
+    /// [`BackendEvent::AgentVersions`].
+    ListAgentVersions {
+        agent_id: String,
     },
-    /// Settings > Custom Agents > Add from preset: enumerate built-in preset
+    /// Keep one version of a tool for the agents gwt starts; no `version`
+    /// stops keeping it.
+    KeepAgentVersion {
+        agent_id: String,
+        version: Option<String>,
+    },
+    /// Leave only the copy of a tool that its maker's own way installs.
+    UseOfficialAgent {
+        agent_id: String,
+    },
+    /// Whether gwt updates the tools by itself. With `agent_id` it is the
+    /// choice for that tool alone, and no `enabled` takes it away again.
+    SetAgentAutoUpdate {
+        #[serde(default)]
+        agent_id: Option<String>,
+        enabled: Option<bool>,
+    },
+    /// Tools and accounts > Custom Agents > Add from preset: enumerate built-in preset
     /// definitions for the picker. Response is
     /// [`BackendEvent::CustomAgentPresetList`].
     ListCustomAgentPresets,
-    /// Settings > Custom Agents > Add > Claude Code (OpenAI-compat backend):
+    /// Tools and accounts > Custom Agents > Add > Claude Code (OpenAI-compat backend):
     /// persist a new custom agent seeded from the preset payload. Response
     /// is [`BackendEvent::CustomAgentSaved`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
     AddCustomAgentFromPreset {
         input: ClaudeCodeOpenaiCompatInput,
     },
-    /// Settings > Custom Agents > Edit: replace an existing custom agent in
+    /// Tools and accounts > Custom Agents > Edit: replace an existing custom agent in
     /// place. The agent id must match an existing entry.
     UpdateCustomAgent {
         agent: Box<CustomCodingAgent>,
     },
-    /// Settings > Custom Agents > Delete: remove the custom agent with the
+    /// Tools and accounts > Custom Agents > Delete: remove the custom agent with the
     /// given id.
     DeleteCustomAgent {
         agent_id: String,
     },
-    /// Settings > Custom Agents > Test connection: probe
+    /// Tools and accounts > Custom Agents > Test connection: probe
     /// `GET {base_url}/v1/models` with the provided api key. Response is
     /// [`BackendEvent::BackendConnectionResult`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
@@ -2030,13 +2049,13 @@ pub enum FrontendEvent {
         base_url: String,
         api_key: String,
     },
-    /// Settings > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
+    /// Tools and accounts > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
     /// list every saved Backend Override profile for the given built-in
     /// agent. Response is [`BackendEvent::AgentBackendList`].
     ListAgentBackends {
         agent: gwt_agent::BuiltinAgentId,
     },
-    /// Settings > Agent Backends > Add: persist a new Backend Override
+    /// Tools and accounts > Agent Backends > Add: persist a new Backend Override
     /// profile under `[builtinAgents.<agent>.backends.<id>]`. Response is
     /// [`BackendEvent::AgentBackendSaved`] on success or
     /// [`BackendEvent::AgentBackendError`] on failure.
@@ -2044,20 +2063,20 @@ pub enum FrontendEvent {
         agent: gwt_agent::BuiltinAgentId,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Edit: replace an existing profile in
+    /// Tools and accounts > Agent Backends > Edit: replace an existing profile in
     /// place. The patch id must match an existing entry.
     UpdateAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Delete: remove the profile with the
+    /// Tools and accounts > Agent Backends > Delete: remove the profile with the
     /// given id.
     DeleteAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
     },
-    /// Settings > Agent Backends > Test connection: same `/v1/models` probe
+    /// Tools and accounts > Agent Backends > Test connection: same `/v1/models` probe
     /// as [`FrontendEvent::TestBackendConnection`], scoped to the chosen
     /// built-in agent for future per-agent probe variation.
     TestAgentBackendConnection {
@@ -3561,6 +3580,24 @@ pub struct SupportedAgentView {
     pub update_check_error: Option<String>,
     pub update_available: bool,
     pub up_to_date: bool,
+    /// What was chosen for this tool alone; without it the tool follows the
+    /// choice for all tools (tools-and-accounts FR-039).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
+    /// Why gwt never updates it by itself, so there is nothing to choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update_refusal: Option<String>,
+    /// The version the agents gwt starts use, whatever is installed
+    /// (tools-and-accounts FR-040).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_version: Option<String>,
+    /// Why gwt cannot keep an earlier version of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusal: Option<String>,
+    /// Its copies, when there is more than one or the one there did not come
+    /// from its maker's own way (tools-and-accounts FR-041).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::official_install::CopyView>,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).
@@ -3569,9 +3606,6 @@ pub struct SupportedAgentView {
     /// Node.js has to be installed first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_node: bool,
-    /// The vendor's page, for a tool gwt cannot install.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_page: Option<String>,
 }
 
 /// Issue #3906 AC-7 / AC-12: phases of the automatic apply announced through
@@ -5449,6 +5483,13 @@ pub enum BackendEvent {
         auto_update: bool,
         maintenance_pending: bool,
     },
+    /// Response to [`FrontendEvent::ListAgentVersions`]: the newest first.
+    AgentVersions {
+        agent_id: String,
+        versions: Vec<crate::agent_maintenance::AgentVersion>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     SupportedAgentMaintenance {
         agent_id: String,
         pending: bool,
@@ -6934,6 +6975,7 @@ impl BackendEvent {
             BackendEvent::UpdateApplyError { .. } => "update_apply_error",
             BackendEvent::CustomAgentList { .. } => "custom_agent_list",
             BackendEvent::SupportedAgentList { .. } => "supported_agent_list",
+            BackendEvent::AgentVersions { .. } => "agent_versions",
             BackendEvent::SupportedAgentMaintenance { .. } => "supported_agent_maintenance",
             BackendEvent::CustomAgentPresetList { .. } => "custom_agent_preset_list",
             BackendEvent::CustomAgentSaved { .. } => "custom_agent_saved",

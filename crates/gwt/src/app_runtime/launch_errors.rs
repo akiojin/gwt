@@ -48,7 +48,7 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         "claude",
         concat!(
             "Claude Code (`claude`) was not found in PATH. ",
-            "Install it with: npm install -g @anthropic-ai/claude-code. ",
+            "Install it with: curl -fsSL https://claude.ai/install.sh | bash. ",
             "If it is already installed, ensure the install directory is on PATH and restart gwt."
         ),
     ),
@@ -56,7 +56,7 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         "codex",
         concat!(
             "Codex (`codex`) was not found in PATH. ",
-            "Install it with: npm install -g @openai/codex. ",
+            "Install it with: curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh. ",
             "If it is already installed, ensure the install directory is on PATH and restart gwt."
         ),
     ),
@@ -74,32 +74,6 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         concat!(
             "Muse Code (`muse`) was not found in PATH. ",
             "Install it with: curl -fsSL https://dev.meta.ai/install.sh | bash. ",
-            "If it is already installed, ensure the install directory is on PATH and restart gwt."
-        ),
-    ),
-    (
-        "qwen",
-        concat!(
-            "Qwen Code (`qwen`) was not found in PATH. ",
-            "Install it with: npm install -g @qwen-code/qwen-code@latest. ",
-            "If it is already installed, ensure the install directory is on PATH and restart gwt."
-        ),
-    ),
-    (
-        "zcode",
-        concat!(
-            "ZCode (`zcode`) was not found in PATH. ",
-            "Z.ai publishes the command-line version as source only: build it from ",
-            "https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
-        ),
-    ),
-    (
-        "opencode",
-        concat!(
-            "OpenCode (`opencode`) was not found in PATH. ",
-            "Install it with: npm i -g opencode-ai ",
-            "(or: curl -fsSL https://opencode.ai/install | bash, ",
-            "or: brew install anomalyco/tap/opencode). ",
             "If it is already installed, ensure the install directory is on PATH and restart gwt."
         ),
     ),
@@ -336,9 +310,8 @@ impl AppRuntime {
             Self::is_missing_binary_error(detail, command)
                 || Self::is_unresolved_preflight_runner_error(detail, command)
         })?;
-        let route = gwt_agent::builtin_agent_descriptor_for_command(command)
-            .map(|descriptor| descriptor.distribution);
-        let on = |windows| route.and_then(|route| route.install_shell_command_on(windows));
+        let tool = gwt_agent::builtin_agent_descriptor_for_command(command);
+        let on = |windows| tool.and_then(|tool| tool.official_install_command_on(windows));
         Some(match (windows, on(false), on(true)) {
             (true, Some(unix), Some(windows)) => hint.replace(&unix, &windows),
             _ => hint.to_string(),
@@ -455,7 +428,7 @@ mod install_hint_tests {
 
     fn install_command(tool: &str) -> String {
         gwt_agent::builtin_agent_descriptor_for_command(tool)
-            .and_then(|descriptor| descriptor.distribution.install_shell_command())
+            .and_then(|descriptor| descriptor.official_install_command())
             .expect("a tool with an installer")
     }
 
@@ -463,15 +436,9 @@ mod install_hint_tests {
     #[test]
     fn a_missing_claude_code_or_codex_names_its_install_command() {
         for tool in ["claude", "codex"] {
-            let package = gwt_agent::builtin_agent_descriptor_for_command(tool)
-                .and_then(|descriptor| descriptor.distribution.npm_package())
-                .expect("an npm tool");
             let detail = format!("Unable to spawn {tool}: No viable candidates found in PATH");
             let user = AppRuntime::user_facing_launch_error_detail(&detail);
-            assert!(
-                user.contains(&format!("npm install -g {package}")),
-                "{user}"
-            );
+            assert!(user.contains(&install_command(tool)), "{user}");
         }
     }
 
@@ -483,10 +450,6 @@ mod install_hint_tests {
         let user = AppRuntime::user_facing_launch_error_detail(detail);
         assert!(user.contains(&install_command("agy")), "{user}");
         assert!(user.contains("not found in PATH"), "{user}");
-
-        let opencode = "OpenCode installed runner failed its health check. installed executable not resolved. Install it with `npm i -g opencode-ai` and relaunch.";
-        let user = AppRuntime::user_facing_launch_error_detail(opencode);
-        assert!(user.contains("npm i -g opencode-ai"), "{user}");
     }
 
     #[test]
@@ -494,7 +457,7 @@ mod install_hint_tests {
         // A resolvable-but-broken runner is a different failure; the raw
         // diagnostic must not be replaced by install guidance.
         let detail =
-            "OpenCode installed runner failed its health check. exit status 1; runner broken";
+            "Muse Code installed runner failed its health check. exit status 1; runner broken";
         assert_eq!(AppRuntime::user_facing_launch_error_detail(detail), detail);
     }
 

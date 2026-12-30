@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ExecutionEnvironments } from "../src/surfaces/ExecutionEnvironments.jsx";
-import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows } from "../../web/execution-environments.js";
+import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows, toolVersion } from "../../web/execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,8 +45,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "qwen"),
-  descriptor("zcode", "ZCode", "ZC", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -119,7 +117,10 @@ async function mount(reported, {
     onNavigate: navigate,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
-    onAutoUpdate: enabled => calls.tools.push(["auto", enabled]),
+    onVersions: id => calls.tools.push(["versions", id]),
+    onUseOfficial: id => calls.tools.push(["official", id]),
+    onKeep: (id, version) => calls.tools.push(["keep", id, version]),
+    onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
     onAdd: input => calls.added.push(input),
@@ -394,9 +395,9 @@ test("a local model is looked at first, then added with one of its models", asyn
   const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
   await look({ error: "The server did not answer." });
   assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
-  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] } });
+  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: false }] } });
   assert.match(document.body.textContent, /not encrypted/);
-  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Qwen Code \(not installed\)\./);
+  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Codex \(not installed\)\./);
   await change(document.querySelector('[name="model"]'), "two");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);
@@ -708,6 +709,85 @@ test("the tools are rows with a name and buttons, and a press opens the rest", a
   const auto = document.querySelector(".settings-toggle input");
   await act(async () => auto[Object.keys(auto).find(key => key.startsWith("__reactProps"))].onChange({ target: { checked: true } }));
   assert.deepEqual(calls.tools, [["plan", "opencode"], ["addAccount", "codex"], ["open", "codex"], ["account", "claude"], ["auto", true]]);
+});
+
+const press = (input, target = {}) => act(async () => input[Object.keys(input).find(key => key.startsWith("__reactProps"))].onChange({ target }));
+
+test("FR-039: a tool's details choose its own automatic update, and the list says which tools have one", async () => {
+  const own = { agents: [{ ...agents[0], auto_update_refusal: "Claude Code updates itself." }, { ...agents[1], auto_update: false }] };
+  const { document, calls } = await mountTools({}, { name: "tool", key: "codex" }, own);
+  const ways = [...document.querySelectorAll('[role="radiogroup"] label')];
+  assert.deepEqual(ways.map(way => [way.querySelector("b").textContent, way.querySelector("input").checked]), [
+    ["Same as all tools", false], ["Update when gwt starts", false], ["Do not update by itself", true],
+  ]);
+  assert.equal(document.querySelector(".settings-toggle"), null, "the choice for all tools is on the list");
+  for (const way of ways) await press(way.querySelector("input"));
+  assert.deepEqual(calls.tools, [["auto", null, "codex"], ["auto", true, "codex"], ["auto", false, "codex"]]);
+
+  const fixed = await mountTools({}, { name: "tool", key: "claude" }, own);
+  assert.match(fixed.document.body.textContent, /Claude Code updates itself\./);
+  assert.equal(fixed.document.querySelector('[role="radiogroup"]'), null);
+
+  const list = await mountTools({}, undefined, own);
+  assert.deepEqual([...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent), ["Always offCodex", "Not updated by gwtClaude Code"]);
+});
+
+test("FR-040: a person goes back to a version, stays on it, and lets it go", async () => {
+  const at = (keep, id = "codex") => mountTools({}, { name: "tool", key: id }, { agents: [
+    { ...agents[0], keep_refusal: "No way back." }, { ...agents[1], ...keep.agent }], versionsByAgent: keep.versions || {} });
+  const start = await at({});
+  await start.click(start.button("Choose a version"));
+  assert.deepEqual(start.calls.tools, [["versions", "codex"]]);
+
+  const listed = await at({ versions: { codex: { versions: [{ version: "0.160.0", published: "2026-10-01T00:00:00Z" }] } } });
+  const use = () => listed.button("Use this version");
+  assert.equal(use().disabled, true, "nothing is chosen yet");
+  await press(listed.document.querySelector(".gwt-tools__versions select"), { value: "0.160.0" });
+  await listed.click(use());
+  assert.deepEqual(listed.calls.tools, [["keep", "codex", "0.160.0"]]);
+
+  const kept = await at({ agent: { kept_version: toolVersion(agents[1].installed_version) } });
+  assert.match(kept.document.body.textContent, /is not updated while gwt keeps/);
+  assert.equal(kept.document.querySelector('[role="radiogroup"]'), null);
+  await kept.click(kept.button("Stop keeping it"));
+  assert.deepEqual(kept.calls.tools, [["keep", "codex", null]]);
+
+  const gone = await at({ agent: { kept_version: "0.1.0" } });
+  assert.match(gone.document.body.textContent, /gwt's copy of 0\.1\.0 is gone/);
+  const refused = await at({}, "claude");
+  assert.match(refused.document.body.textContent, /No way back\./);
+});
+
+test("FR-041: what goes is named before the switch to the official copy, and nothing is shown when that is the only one", async () => {
+  const npm = { path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false, removal: "npm uninstall -g --prefix /usr/local @openai/codex" };
+  const official = { path: "/Users/me/.local/bin/codex", version: "codex-cli 0.165.0", official: true };
+  const install = { command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", source: "chatgpt.com" };
+  const at = (copies, extra = {}) => mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], copies, install, ...extra }] });
+  const box = page => page.document.querySelector(".gwt-tools__copies");
+
+  const one = await at([npm]);
+  assert.match(box(one).textContent, /did not come from its maker's own installer\. gwt goes on updating it/);
+  assert.match(box(one).textContent, /installer from chatgpt\.com.*then removes this one\./);
+  assert.match(box(one).textContent, /sign-ins, settings and conversations stay/);
+  assert.ok(box(one).textContent.includes(install.command) && box(one).textContent.includes(npm.removal));
+  await one.click(one.button("Switch to the official one"));
+  assert.deepEqual(one.calls.tools, [["official", "codex"]]);
+
+  const two = await at([npm, official], { update_available: true });
+  assert.match(box(two).textContent, /2 copies of Codex\. gwt uses the first, and updates none/);
+  assert.match(box(two).textContent, /then removes this:\/usr\/local\/bin\/codexCommands/);
+  assert.equal(two.button("Update"), undefined);
+
+  const theirs = await at([{ ...npm, by_hand: true }]);
+  assert.match(box(theirs).textContent, /removes nothing.*An administrator has to remove this one.*npm uninstall/);
+  const unknown = await at([{ path: "/opt/codex", official: false }]);
+  assert.match(box(unknown).textContent, /remove it yourself afterwards: \/opt\/codex/);
+  assert.doesNotMatch(box(unknown).textContent, /goes on updating/);
+
+  assert.equal(box(await at([])), null);
+  const list = await mountTools({}, undefined, { agents: [{ ...agents[0], copies: [npm] }, { ...agents[1], copies: [npm, official] }] });
+  const facts = [...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent);
+  assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
 });
 
 test("a tool's details never call an unknown version up to date", async () => {
