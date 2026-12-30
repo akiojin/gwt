@@ -21,7 +21,7 @@ use crate::{
 };
 
 mod offer;
-pub use offer::{BoostAnswer, BoostNotOffered, BoostOffer, OfferedBoost};
+pub use offer::{BoostAnswer, BoostCheck, BoostNotOffered, BoostOffer, OfferedBoost};
 
 /// This much of the week likely unused fills the gauge, and is when gwt asks.
 pub const FULL_SPARE_PERCENT: f32 = 30.0;

@@ -12,6 +12,7 @@ use time::Duration;
 
 use super::{
     Boost, BoostNotStarted, BoostReading, BoostReason, BoostRecord, BoostScope, LIMIT_NEAR_PERCENT,
+    READING_FRESH,
 };
 use crate::{
     decision_queue::{self as queue, BoostQuestion, DecisionStatus, GonePremise},
@@ -33,6 +34,9 @@ pub struct BoostOffer {
     pub account: String,
     /// The account as the screens name it, for example "Codex".
     pub account_name: String,
+    /// Who was signed in there, as the fingerprint of the usage row: the
+    /// numbers of the card are theirs.
+    pub identity: String,
     pub hours: u8,
     /// The share of the week it may use at most.
     pub budget_percent: f32,
@@ -66,6 +70,15 @@ pub enum BoostNotOffered {
     Card(#[from] GwtError),
 }
 
+/// Why a boost may not use the account now. In plain words, for the person.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoostCheck {
+    /// Its usage is not read yet. gwt reads it only while a screen is open, so
+    /// the first yes of a day comes before the first reading.
+    Unread(String),
+    No(String),
+}
+
 /// What became of the card.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoostAnswer {
@@ -94,6 +107,11 @@ fn until(resets_at: UtcTimestamp, now: UtcTimestamp) -> String {
 }
 
 impl BoostOffer {
+    /// Which offer a card shows.
+    fn sha256(&self) -> io::Result<String> {
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
     fn question(&self, now: UtcTimestamp) -> io::Result<BoostQuestion> {
         let (budget, account) = (self.budget_percent, &self.account_name);
         let resets = until(self.week_resets_at, now);
@@ -124,7 +142,7 @@ impl BoostOffer {
         };
         let time = hours_of(self.hours);
         Ok(BoostQuestion {
-            params_sha256: hex::encode(Sha256::digest(serde_json::to_vec(self)?)),
+            params_sha256: self.sha256()?,
             question: format!("Boost {} for {time}?", self.project),
             reason: format!("{why}\n\n{what}"),
             // Only what was looked up, and when: not a promise (FR-008).
@@ -160,7 +178,8 @@ impl BoostRecord {
 
     /// Put `offer` on a card of the project at `root`. While one waits, only
     /// the person's own ask replaces it, and only in the same project: the
-    /// card of another project can still be answered there.
+    /// card of another project can still be answered there. One of a week that
+    /// is over holds nothing up: its project may never be opened again.
     pub fn offer(
         path: &Path,
         root: &Path,
@@ -172,8 +191,9 @@ impl BoostRecord {
                 return Err(BoostNotOffered::Running);
             }
             let replaces = |waiting: &OfferedBoost| {
-                offer.reason == BoostReason::Person
-                    && waiting.offer.project_key == offer.project_key
+                now >= waiting.offer.week_resets_at
+                    || offer.reason == BoostReason::Person
+                        && waiting.offer.project_key == offer.project_key
             };
             if record
                 .offered
@@ -207,7 +227,7 @@ impl BoostRecord {
         root: &Path,
         project_key: &str,
         now: UtcTimestamp,
-        check: impl FnOnce(&BoostOffer) -> Result<BoostReading, String>,
+        check: impl FnOnce(&BoostOffer) -> Result<BoostReading, BoostCheck>,
     ) -> Result<BoostAnswer, BoostNotOffered> {
         let here = |record: &Self| {
             record
@@ -235,12 +255,17 @@ impl BoostRecord {
             else {
                 return Ok(BoostAnswer::None);
             };
-            record.offered = None;
-            let offer = offered.offer;
+            let offered = record.offered.take().unwrap_or(offered);
+            let offer = offered.offer.clone();
             // The card as it is under the lock: answered a moment ago counts.
-            let agreed = queue::find(root, &offered.decision_id)?
+            let card = queue::find(root, &offered.decision_id)?;
+            let shown = offer.sha256()?;
+            let agreed = card
+                .as_ref()
                 .filter(|card| card.asks_for_a_boost())
                 .map(|card| (card.status, card.user_agreed()));
+            let is_this = (card.as_ref().and_then(|card| card.confirms.as_ref()))
+                .is_some_and(|scope| scope.params_sha256 == shown);
             if over {
                 if agreed.is_some_and(|(status, _)| status == DecisionStatus::Open) {
                     queue::withdraw(
@@ -267,13 +292,34 @@ impl BoostRecord {
                     "The boost did not start: {why}."
                 )))
             };
+            if !is_this {
+                return refused("it is not the one the card showed");
+            }
+            let answered = card.and_then(|card| card.answer);
+            let just_answered = answered.is_some_and(|answer| {
+                now.signed_duration_since(answer.answered_at).abs() < READING_FRESH
+            });
             let reading = match check(&offer) {
                 Ok(reading) => reading,
-                Err(why) => return refused(&why),
+                Err(BoostCheck::Unread(_)) if just_answered => {
+                    record.offered = Some(offered);
+                    return Ok(BoostAnswer::Waiting);
+                }
+                Err(BoostCheck::Unread(why) | BoostCheck::No(why)) => return refused(&why),
             };
             let Some(identity) = reading.identity.clone() else {
                 return refused("gwt cannot tell who is signed in");
             };
+            // Another person's week, or another week, is not what the card said.
+            if identity != offer.identity {
+                return refused("somebody else is signed in to the account now");
+            }
+            let moved = reading
+                .week_resets_at
+                .signed_duration_since(offer.week_resets_at);
+            if moved.abs() > Duration::hours(1) {
+                return refused("this week's limit was reset meanwhile");
+            }
             // Never more than the person saw, and less when less is left.
             let left = (LIMIT_NEAR_PERCENT - reading.fullest_percent).floor();
             let budget_percent = offer.budget_percent.min(left);
@@ -330,6 +376,7 @@ mod tests {
             provider: UsageProvider::Codex,
             account: "codex".into(),
             account_name: "Codex".into(),
+            identity: "fingerprint-a".into(),
             hours: 3,
             budget_percent: 15.0,
             spare_percent: Some(40.4),
@@ -377,7 +424,7 @@ mod tests {
             queue::answer(&self.root(), id, text, AnsweredBy::User).unwrap();
         }
 
-        fn take(&self, now: i64, check: Result<BoostReading, String>) -> BoostAnswer {
+        fn take(&self, now: i64, check: Result<BoostReading, BoostCheck>) -> BoostAnswer {
             let key = offer(BoostReason::Spare).project_key;
             BoostRecord::take_answer(&self.record(), &self.root(), &key, t(now), |_| check).unwrap()
         }
@@ -501,7 +548,17 @@ mod tests {
             ..reading()
         };
         for check in [
-            Err("This account goes on with paid use at its limit".to_string()),
+            Err(BoostCheck::No(
+                "This account goes on with paid use at its limit".into(),
+            )),
+            Ok(BoostReading {
+                identity: Some("fingerprint-b".into()),
+                ..reading()
+            }),
+            Ok(BoostReading {
+                week_resets_at: t(7 * 24 * HOUR),
+                ..reading()
+            }),
             Ok(nobody),
             Ok(nearly_full),
         ] {
@@ -515,6 +572,70 @@ mod tests {
             assert!(!desk.running());
             assert_eq!(desk.take(HOUR, Ok(reading())), BoostAnswer::None);
         }
+    }
+
+    /// The person opens gwt in the morning and says yes before the usage was
+    /// read again.
+    #[test]
+    fn a_yes_waits_for_the_first_reading() {
+        let desk = Desk::new();
+        let now = UtcTimestamp::now();
+        let after = |minutes| now.checked_add(Duration::minutes(minutes)).unwrap();
+        let offer = BoostOffer {
+            week_resets_at: after(600),
+            ..offer(BoostReason::Spare)
+        };
+        let fresh = BoostReading {
+            at: now,
+            week_resets_at: after(600),
+            ..reading()
+        };
+        let take = |at, check| {
+            let (path, root) = (desk.record(), desk.root());
+            BoostRecord::take_answer(&path, &root, &offer.project_key, at, |_| check).unwrap()
+        };
+        let unread = || Err(BoostCheck::Unread("gwt cannot read the usage now".into()));
+        let ask = || {
+            let (path, root) = (desk.record(), desk.root());
+            let card = BoostRecord::offer(&path, &root, offer.clone(), now).unwrap();
+            desk.answer(&card.decision_id, "Boost for 3 hours");
+        };
+        ask();
+        assert_eq!(take(after(1), unread()), BoostAnswer::Waiting);
+        assert!(matches!(take(after(11), unread()), BoostAnswer::Refused(_)));
+        ask();
+        assert_eq!(take(after(1), unread()), BoostAnswer::Waiting);
+        assert!(matches!(take(after(2), Ok(fresh)), BoostAnswer::Started(_)));
+    }
+
+    /// The numbers lie in a file, and the person saw those of the card.
+    #[test]
+    fn only_what_the_card_showed_starts() {
+        let desk = Desk::new();
+        let offered = desk.ask(BoostReason::Spare).unwrap();
+        desk.answer(&offered.decision_id, "Boost for 3 hours");
+        let mut record = BoostRecord::read(&desk.record());
+        record.offered.as_mut().unwrap().offer.budget_percent = 25.0;
+        std::fs::write(desk.record(), serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(matches!(
+            desk.take(HOUR, Ok(reading())),
+            BoostAnswer::Refused(_)
+        ));
+        assert!(!desk.running());
+    }
+
+    #[test]
+    fn a_card_of_a_week_that_is_over_holds_up_no_other_project() {
+        let desk = Desk::new();
+        desk.ask(BoostReason::Spare).unwrap();
+        let elsewhere = BoostOffer {
+            project_key: "fedcba9876543210".into(),
+            week_resets_at: t(100 * HOUR),
+            ..offer(BoostReason::Spare)
+        };
+        let ask = |now| BoostRecord::offer(&desk.record(), &desk.root(), elsewhere.clone(), now);
+        assert!(matches!(ask(t(HOUR)), Err(BoostNotOffered::Waiting)));
+        assert!(ask(t(10 * HOUR)).is_ok());
     }
 
     #[test]

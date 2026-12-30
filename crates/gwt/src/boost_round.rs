@@ -8,13 +8,18 @@
 use std::path::{Path, PathBuf};
 
 use gwt_core::{
-    boost::{boost_record_path, Boost, BoostAnswer, BoostOffer, BoostReading, BoostRecord},
+    boost::{
+        boost_record_path, Boost, BoostAnswer, BoostCheck, BoostOffer, BoostReading, BoostRecord,
+    },
     project_execution_policy::project_key,
     timestamp::UtcTimestamp,
     usage::ProviderUsage,
 };
 
-use crate::{boost_account::may_boost, execution_environments::load_for_work_of_project};
+use crate::{
+    boost_account::{may_boost, NotForBoost},
+    execution_environments::load_for_work_of_project,
+};
 
 /// What the person has not heard yet. Each comes once.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,9 +38,13 @@ pub fn round(roots: &[PathBuf]) -> Vec<BoostNews> {
     let rows = crate::usage_reading::accounts();
     let now = UtcTimestamp::now();
     round_at(&boost_record_path(), roots, &rows, now, |root, offer| {
-        let store = load_for_work_of_project(root)
-            .map_err(|_| "gwt cannot read the accounts of this project".to_string())?;
-        may_boost(&store, &offer.account, &rows, now).map_err(|why| why.text().to_string())
+        let store = load_for_work_of_project(root).map_err(|_| {
+            BoostCheck::Unread("gwt cannot read the accounts of this project".into())
+        })?;
+        may_boost(&store, &offer.account, &rows, now).map_err(|why| match why {
+            NotForBoost::NotRead => BoostCheck::Unread(why.text().into()),
+            _ => BoostCheck::No(why.text().into()),
+        })
     })
 }
 
@@ -45,7 +54,7 @@ fn round_at(
     roots: &[PathBuf],
     rows: &[ProviderUsage],
     now: UtcTimestamp,
-    check: impl Fn(&Path, &BoostOffer) -> Result<BoostReading, String>,
+    check: impl Fn(&Path, &BoostOffer) -> Result<BoostReading, BoostCheck>,
 ) -> Vec<BoostNews> {
     let mut news = Vec::new();
     let record = BoostRecord::read(path);
@@ -152,6 +161,7 @@ mod tests {
                 provider: UsageProvider::Codex,
                 account: "codex".into(),
                 account_name: "Codex".into(),
+                identity: "fingerprint-a".into(),
                 hours: 3,
                 budget_percent: 15.0,
                 spare_percent: Some(40.0),
@@ -173,7 +183,7 @@ mod tests {
             let roots: Vec<_> = roots.iter().map(|name| self.root(name)).collect();
             let rows = [row(at, percent)];
             round_at(&self.path(), &roots, &rows, t(at), |_, _| {
-                BoostReading::of(&rows[0]).ok_or_else(String::new)
+                BoostReading::of(&rows[0]).ok_or_else(|| BoostCheck::No(String::new()))
             })
         }
     }
@@ -208,7 +218,9 @@ mod tests {
         let desk = Desk::new();
         desk.agreed("shop");
         let news = round_at(&desk.path(), &[desk.root("shop")], &[], t(60), |_, _| {
-            Err("This account goes on with paid use at its limit".into())
+            Err(BoostCheck::No(
+                "This account goes on with paid use at its limit".into(),
+            ))
         });
         let [BoostNews::Refused { why, .. }] = &news[..] else {
             panic!("{news:?}");
