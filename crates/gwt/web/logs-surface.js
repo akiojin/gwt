@@ -17,7 +17,7 @@
 import { createCommandOutput } from "./command-output.js";
 import { createUiStateStore, defaultScheduleFrame } from "./ui-state-store.js";
 import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // What an agent said to another: the kinds a message is stored with read as three.
 function messageType(message) {
@@ -344,7 +344,7 @@ export function createLogsSurface({
       function applyLogExport({ windowId, requestId, fileName, text, records, error }) {
         const state = logStateMap.get(windowId);
         if (!state?.exported?.busy || state.exported.requestId !== requestId) return;
-        state.exported = error ? { error } : { fileName, text, records };
+        state.exported = error ? { error: said(error) } : { fileName, text, records };
         renderLogs(windowId);
       }
 
@@ -573,8 +573,8 @@ export function createLogsSurface({
         const props = {
           ...state.controls,
           total: listedLogEntries(state).length,
-          error: state.error,
-          messagesError: state.scope === "project" ? state.messagesError : "",
+          error: said(state.error),
+          messagesError: state.scope === "project" ? said(state.messagesError) : "",
           unread: unreadCounts(state),
           scope: state.scope,
           severity: state.severity,

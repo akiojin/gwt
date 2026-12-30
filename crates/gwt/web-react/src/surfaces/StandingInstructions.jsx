@@ -5,17 +5,17 @@ import { useEffect, useRef, useState } from "react";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { Rules } from "./Rules.jsx";
-import { say } from "../../../web/say.js";
+import { ForEveryProject, Rules } from "./Rules.jsx";
+import { lang, say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const LONGEST = 1000;
-const day = value => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const day = value => new Date(value).toLocaleDateString(lang === "en" ? "en-US" : lang, { month: "short", day: "numeric" });
 const numbers = issues => issues.map(issue => `#${issue}`).join(", ");
 
 function source(scope, item) {
   if (item.in_settings) return say`Added ${day(item.added_at)}`;
-  return `Said to the ${scope === "overall_pm" ? "overall PM" : "PM"} on ${day(item.added_at)}`;
+  return scope === "overall_pm" ? say`Said to the overall PM on ${day(item.added_at)}` : say`Said to the PM on ${day(item.added_at)}`;
 }
 
 function Instruction({ scope, item, busy, phone, actions }) {
@@ -77,15 +77,14 @@ export function StandingInstructions({ store, actions, project = false, phone = 
   <div data-standing-instructions={scope}>
     <h3 className="settings-card-title">{say`Standing instructions`}</h3>
     <div className="settings-card">
-      <Help>{project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on."}
-        {phone ? " Those for every project are on the computer, where you also withdraw one." : project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
-          <button type="button" className="text-button" onClick={openOther}>{say`gwt settings`}</button>.</> : null}</Help>
+      <Help>{project ? say`The PM of this project always follows these, from its next turn on.` : say`The PM of every project always follows these, from its next turn on.`}
+        {phone ? <> {say`Those for every project are on the computer, where you also withdraw one.`}</> : project ? <> <ForEveryProject count={others} onOpen={openOther} /></> : null}</Help>
       {state.view ? null : state.error ? null : <Help role="status">{say`Reading them…`}</Help>}
       {lost ? <Help role="alert" className="settings-help settings-row-attention">{say`The record of the instructions could not be read. Nothing is changed until it can.`}</Help> : null}
       {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} phone={phone} actions={{ withdraw: from("instructions", withdraw) }} />)}
       {state.view && !items.length && !lost ? <Help>{say`None yet. What you tell the PM to always do shows up here too.`}</Help> : null}
       <Add scope={scope} state={state} disabled={!state.view || lost} actions={{ add: from("instructions", add) }} />
-      {state.error && pressed === "instructions" ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}
+      {state.error && pressed === "instructions" ? <p className="settings-status" data-kind="error" role="alert">{said(state.error)}</p> : null}
     </div>
   </div>
   </>;

@@ -2,8 +2,8 @@ import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
-import { interruption, runningNow } from "../components/update-impact.js";
-import { say } from "../../../web/say.js";
+import { interruption, listed, runningNow } from "../components/update-impact.js";
+import { say, said } from "../../../web/say.js";
 
 function Action({ name, primary, children, ...props }) {
   const marker = { [`data-update-modal-${name}`]: "true" };
@@ -47,20 +47,20 @@ function restartEffect(impact) {
     return say`Restart now installs the update and restarts gwt.`;
   }
   const wait = say`Apply after all agents finish waits until nothing is running.`;
-  if (toolUpdate) return say`gwt cannot restart while an AI tool is being updated. ${wait}`;
-  if (!continuing) return say`Restart now stops them. ${wait}`;
+  if (toolUpdate) return `${say`gwt cannot restart while an AI tool is being updated.`} ${wait}`;
+  if (!continuing) return `${say`Restart now stops them.`} ${wait}`;
   const kept = continuing === agents
     ? say`The agents keep working while gwt restarts, and their windows come back.`
     : say`${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
-  return `${kept}${others ? " Tasks about to start and checks are interrupted, and begin again." : ""} ${wait}`;
+  return [kept, others && say`Tasks about to start and checks are interrupted, and begin again.`, wait].filter(Boolean).join(" ");
 }
 
 function RestartImpact({ impact }) {
   if (!impact) return <p className="update-modal__hint" role="status">{say`Checking which agents and tasks would be interrupted…`}</p>;
   const interrupted = runningNow(impact);
   return <>
-    <p className="update-modal__hint">{interrupted.length ? say`Now: ${interrupted.join(", ")}.` : say`Nothing is running.`}</p>
-    {impact.issue_numbers.length ? <p className="update-modal__hint">Tasks: {impact.issue_numbers.map(number => `#${number}`).join(", ")}.</p> : null}
+    <p className="update-modal__hint">{interrupted.length ? say`Now: ${listed(interrupted)}.` : say`Nothing is running.`}</p>
+    {impact.issue_numbers.length ? <p className="update-modal__hint">{say`Tasks: ${listed(impact.issue_numbers.map(number => `#${number}`))}.`}</p> : null}
     <p className="update-modal__hint">{restartEffect(impact)}</p>
   </>;
 }
@@ -92,9 +92,10 @@ export function UpdateModal(props) {
   } else if (state === "ready") {
     title = say`Update ready`;
     body = <>
-      <p className="update-modal__version">gwt v{version} is ready to install.</p>
+      <p className="update-modal__version">{say`gwt v${version} is ready to install.`}</p>
       <p className="update-modal__hint">{anyway
-        ? say`gwt starts no new tasks and updates by itself once the running ones finish. ${props.waiting} Apply now anyway restarts gwt at once. Stop waiting lets tasks start again and keeps the update for later.`
+        ? [say`gwt starts no new tasks and updates by itself once the running ones finish.`, props.waiting, say`Apply now anyway restarts gwt at once.`,
+          say`Stop waiting lets tasks start again and keeps the update for later.`].join(" ")
         : say`Restart now to launch the new version.`}</p>
       {props.openReleaseNotes && <button type="button" className="update-modal__link"
         data-update-modal-release-notes="true" onClick={() => props.openReleaseNotes(version)}>{say`View release notes`}</button>}
@@ -107,8 +108,8 @@ export function UpdateModal(props) {
   } else if (state === "failed") {
     title = say`⚠ Update failed`;
     body = <dl className="update-modal__details">
-      <dt>{say`Stage`}</dt><dd data-update-modal-stage="true">{props.stage || say`Unknown stage`}</dd>
-      <dt>{say`Reason`}</dt><dd data-update-modal-reason="true">{props.reason || say`Unknown reason`}</dd>
+      <dt>{say`Stage`}</dt><dd data-update-modal-stage="true">{said(props.stage) || say`Unknown stage`}</dd>
+      <dt>{say`Reason`}</dt><dd data-update-modal-reason="true">{said(props.reason) || say`Unknown reason`}</dd>
       <dt>{say`Log`}</dt><dd data-update-modal-log="true">{props.logPath || ""}</dd>
     </dl>;
     actions = <>
@@ -130,7 +131,7 @@ export function UpdateModal(props) {
   } else if (confirming) {
     title = busy ? say`Restart gwt and stop active work?` : say`Restart gwt?`;
     body = <>
-      <p className="update-modal__version">gwt v{version} is ready to install.</p>
+      <p className="update-modal__version">{say`gwt v${version} is ready to install.`}</p>
       <RestartImpact impact={impact} />
     </>;
     actions = <>

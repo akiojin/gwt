@@ -1,5 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // The system's folder dialog. One may be open for each page.
 export function createFolderPickerController({ send, onChange, onSelected }) {
@@ -18,7 +18,7 @@ export function createFolderPickerController({ send, onChange, onSelected }) {
       const pending = current.pending;
       if (event.kind === "picker_busy") {
         return { ...current, pending: pending?.request_id === null ? null : pending,
-          feedback: { message: event.message ?? "" } };
+          feedback: { message: said(event.message ?? "") } };
       }
       if (!pending || event.purpose !== pending.purpose) return current;
       if (event.kind === "picker_started") {
@@ -28,7 +28,7 @@ export function createFolderPickerController({ send, onChange, onSelected }) {
       if (pending.request_id === null || event.request_id !== pending.request_id) return current;
       if (!["picker_selected", "picker_cancelled", "picker_error"].includes(event.kind)) return current;
       return { ...current, pending: null,
-        feedback: { message: event.kind === "picker_error" ? event.message ?? "" : "" },
+        feedback: { message: event.kind === "picker_error" ? said(event.message ?? "") : "" },
         selected: event.kind === "picker_selected" ? event : current.selected };
     });
     return true;

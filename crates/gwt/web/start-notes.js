@@ -1,4 +1,4 @@
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // The one short note a person leaves for the agent that starts on a task
 // (issue-window-sole-work-surface FR-072). It is read when that task is on the
@@ -30,7 +30,7 @@ export function createStartNotes({ send, repliesModel, onChange = () => {} }) {
   repliesModel?.subscribe(event => event, event => {
     if (!event || !shown || event.request_id !== shown.requestId || event.issue_number !== shown.number) return;
     const saved = shown.saving && !event.error;
-    shown = { ...shown, requestId: null, saving: false, error: event.error || "",
+    shown = { ...shown, requestId: null, saving: false, error: said(event.error) || "",
       ...(event.error ? {} : { read: true, text: event.note?.text ?? "", at: event.note?.written_at ?? "" }) };
     onChange({ number: shown.number, saved });
   });

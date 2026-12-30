@@ -3,7 +3,7 @@ import { focusElement } from "../hosts/focus.js";
 import { scrollToNearest } from "../hosts/scroll.js";
 import { IndexSettings } from "./IndexSettings.jsx";
 import { withoutMarks } from "./plain-text.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The search window of one project (specs/gui/search-window.md). The host
 // project-index-search-surface.js derives `view` from what the backend sent;
@@ -17,13 +17,12 @@ const isNarrow = element => {
 };
 
 const KIND = {
-  issues: say`Issue`, specs: "SPEC", board: say`Message`, discussions: say`Discussion`, works: say`Work`,
+  issues: say`Issue`, specs: say`SPEC`, board: say`Message`, discussions: say`Discussion`, works: say`Work`,
   reports: say`Report`, memory: say`Memory`, files: say`File`, "files-docs": say`Doc`,
 };
 
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const names = items => items.length < 2 ? items.join("")
-  : say`${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  : say`${items.slice(0, -1).reduce((list, item) => say`${list}, ${item}`)} and ${items.at(-1)}`;
 
 function Icon({ name }) {
   const paths = {
@@ -64,7 +63,8 @@ function Evidence({ result }) {
   if (!result.missing.length) return null;
   return (
     <span className="index-result-evidence">
-      {result.matched.length ? `Has: ${result.matched.join(", ")} · ` : ""}{`Without: ${result.missing.join(", ")}`}
+      {result.matched.length ? say`Has: ${result.matched.join(", ")} · Without: ${result.missing.join(", ")}`
+        : say`Without: ${result.missing.join(", ")}`}
     </span>
   );
 }
@@ -144,7 +144,8 @@ function Preview({ view, actions }) {
           {result.openable ? <button type="button" className="wizard-button primary is-compact"
             data-action="open-index-result" onClick={() => actions.open(view.selected)}>{say`Open`}</button> : null}
           <span className="index-key-hint">
-            <kbd>↑</kbd><kbd>↓</kbd> to choose{result.openable ? <> <kbd>Enter</kbd> to open</> : null}
+            {result.openable ? say`${<kbd key="up">↑</kbd>}${<kbd key="down">↓</kbd>} to choose ${<kbd key="enter">Enter</kbd>} to open`
+              : say`${<kbd key="up">↑</kbd>}${<kbd key="down">↓</kbd>} to choose`}
           </span>
         </div>
       </div>
@@ -160,7 +161,7 @@ function BuildButton({ scope, actions, children = say`Build`, name = say`Build t
 // What one scope's index can do now, and the one thing to do about it.
 function IndexState({ scope, actions }) {
   const count = <span className="index-panel-count">{scope.count.toLocaleString("en-US")}</span>;
-  if (scope.state === "building") return <span className="index-panel-state"><span className="index-spinner" aria-hidden="true" />Building</span>;
+  if (scope.state === "building") return <span className="index-panel-state"><span className="index-spinner" aria-hidden="true" />{say`Building`}</span>;
   if (scope.state === "ready") return count;
   if (scope.state === "stale") return <>{count}<BuildButton scope={scope} actions={actions} name={say`Update the ${scope.label} index`}>{say`Update`}</BuildButton></>;
   if (scope.state === "failed") return <><span className="index-panel-state is-failed">{say`Failed`}</span><BuildButton scope={scope} actions={actions}>{say`Try again`}</BuildButton></>;
@@ -172,10 +173,10 @@ function IndexPanel({ view, actions }) {
   const { index } = view;
   const summary = view.missingTools ? view.missingTools.failure ? say`Not installed` : say`Installing` : !index.known ? index.checking ? say`Checking…` : say`Status unavailable`
     : index.progress ? say`Rebuilding ${index.progress.done}/${index.progress.total}`
-      : index.ready === index.total ? say`All ready` : `${index.ready}/${index.total} ready`;
+      : index.ready === index.total ? say`All ready` : say`${index.ready}/${index.total} ready`;
   return (
     <aside className="index-panel index-search-health-summary" data-role="index-search-health-summary" aria-label={say`Index status`}>
-      <div className="index-panel-head">Index<span>{summary}</span></div>
+      <div className="index-panel-head">{say`Index`}<span>{summary}</span></div>
       {index.known ? view.scopes.map(scope => (
         <div key={scope.id} className="index-panel-row" data-scope={scope.id} data-state={scope.state}>
           <span className="index-panel-name">{scope.label}</span>
@@ -195,7 +196,7 @@ function NotReady({ view, actions }) {
     <div className="index-search-note" data-role="search-tools-missing">
       <Icon name="clock" />
       <span>{view.missingTools.failure
-        ? say`The search tools could not be installed on this computer. gwt tries again by itself. ${view.missingTools.failure}`
+        ? say`The search tools could not be installed on this computer. gwt tries again by itself. ${said(view.missingTools.failure)}`
         : say`gwt is installing its search tools on this computer. This happens once, in the background, and can take several GB of disk space. You can search here when it is done.`}</span>
     </div>
   );
@@ -204,7 +205,8 @@ function NotReady({ view, actions }) {
   return (
     <div className="index-search-note" data-role="index-not-ready">
       <Icon name="clock" />
-      <span>{`${names(view.unavailable.map(scope => scope.label))} can't be searched until ${view.unavailable.length === 1 ? "its index is" : "their indexes are"} built.`}</span>
+      <span>{view.unavailable.length === 1 ? say`${view.unavailable[0].label} can't be searched until its index is built.`
+        : say`${names(view.unavailable.map(scope => scope.label))} can't be searched until their indexes are built.`}</span>
       {buildable.map(scope => <BuildButton key={scope.id} scope={scope} actions={actions}
         name={say`Build the ${scope.label} index`}>{say`Build ${scope.label}`}</BuildButton>)}
     </div>
@@ -227,12 +229,12 @@ function statusText(view, count) {
   if (view.searching) return count ? say`Updating results…` : say`Searching…`;
   if (view.error) return view.error;
   if (!view.answered) return "";
-  if (view.matchMode !== "all_terms") return count ? `${plural(count, "result")}, closest first` : "";
-  return view.results.length ? plural(view.results.length, "result") : "";
+  if (view.matchMode !== "all_terms") return !count ? "" : count === 1 ? say`1 result, closest first` : say`${count} results, closest first`;
+  return !view.results.length ? "" : view.results.length === 1 ? say`1 result` : say`${view.results.length} results`;
 }
 
 // Words that say something in any project, for a person who has not searched yet.
-const EXAMPLES = ["settings file", "does not start", "timeout", "UTF-16"];
+const EXAMPLES = [say`settings file`, say`does not start`, say`timeout`, "UTF-16"];
 
 function Body({ view, actions, count }) {
   if (!view.selectedCount) return (

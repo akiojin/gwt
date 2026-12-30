@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 function PlannedIssue({ issue, targets, blockedReason, onReassign, switchFrom, switchReason, onSwitch }) {
   const [target, setTarget] = useState("");
   const number = issue.issue_number;
-  const reassignReason = blockedReason || (!targets.length ? say`No other member is available for reassignment.`
+  const reassignReason = said(blockedReason) || (!targets.length ? say`No other member is available for reassignment.`
     : !target ? say`Choose a member to reassign this issue.` : undefined);
   const reason = {
     same_spec_continuation: say`Same SPEC continuation`,
@@ -25,12 +25,12 @@ function PlannedIssue({ issue, targets, blockedReason, onReassign, switchFrom, s
           aria-description={reassignReason} title={reassignReason}
           onClick={() => onReassign(issue, target)}>{say`Reassign`}</button>
         {switchFrom && <button type="button" data-action="switch-next" disabled={!!switchReason}
-          aria-description={switchReason} title={switchReason}
+          aria-description={said(switchReason)} title={said(switchReason)}
           aria-label={say`Switch from issue #${switchFrom} to next issue #${number}`}
           onClick={() => onSwitch(issue)}>{say`Switch to next issue`}</button>}
       </div>
       {reassignReason && <p className="settings-help">{reassignReason}</p>}
-      {switchFrom && switchReason && <p className="settings-help">{switchReason}</p>}
+      {switchFrom && switchReason && <p className="settings-help">{said(switchReason)}</p>}
     </li>
   );
 }
@@ -39,7 +39,7 @@ function SwitchProgress({ progress, operationId, cancellable, pending, onCancel,
   savedWorkId, disconnected, continuing, onContinue }) {
   return (
     <div className="roster-switch">
-      {progress && <p className="roster-plan-status roster-switch-status" role="status" aria-live="polite">{progress}</p>}
+      {progress && <p className="roster-plan-status roster-switch-status" role="status" aria-live="polite">{said(progress)}</p>}
       {cancellable && <button key={operationId} type="button" data-action="cancel-switch" data-operation-id={operationId}
         disabled={pending} onClick={onCancel}>{say`Cancel switch`}</button>}
       {failed && <button key={operationId} type="button" data-action="open-saved-work" data-operation-id={operationId}
@@ -58,7 +58,7 @@ export function MemberPlans({ status, onRefresh, plan, switching, switchFrom, ta
         <h4>{say`Next planned issues`}</h4>
         <button type="button" data-action="refresh-plans" onClick={onRefresh}>{say`Refresh plans`}</button>
       </header>
-      <p className="roster-plan-status" role="status" hidden={!status}>{status}</p>
+      <p className="roster-plan-status" role="status" hidden={!status}>{said(status)}</p>
       <SwitchProgress {...switching} />
       {plan?.issues.length ? (
         <ol>{plan.issues.map((issue, index) => (

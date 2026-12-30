@@ -117,7 +117,9 @@ export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
       <div className="modal-body">
         <p data-what-goes>{whatGoes(row)}</p>
         {listed ? <p>{say`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
-        {onlyIn.length ? <p data-only-in>{`${onlyIn.map(project => project.title).join(", ")} ${onlyIn.length > 1 ? "use" : "uses"} only this account. The Project Manager and the tasks there stop until you choose another.`}</p> : null}
+        {onlyIn.length ? <p data-only-in>{onlyIn.length === 1
+          ? say`${onlyIn[0].title} uses only this account. The Project Manager and the tasks there stop until you choose another.`
+          : say`${onlyIn.map(project => project.title).join(", ")} use only this account. The Project Manager and the tasks there stop until you choose another.`}</p> : null}
         <DeletionImpact impact={row.deleteImpact} />
       </div>
       <div className="modal-footer">
@@ -134,7 +136,8 @@ export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
   return (
     <AccountDialog title={say`Sign in with another account?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
       <div className="modal-body">
-        <p>{`${row.toolName} keeps one account at a time. gwt signs out ${row.who || "this one"} first. To use it here again, you have to sign in to it again.`}</p>
+        <p>{row.who ? say`${row.toolName} keeps one account at a time. gwt signs out ${row.who} first. To use it here again, you have to sign in to it again.`
+          : say`${row.toolName} keeps one account at a time. gwt signs out this one first. To use it here again, you have to sign in to it again.`}</p>
         {sessions.length ? <dl className="exec-env__facts">
           <div>
             <dt>{say`Using it now. They stop`}</dt>
@@ -195,7 +198,7 @@ export function AccountSessions({ sessions, rows, saving, account = null, onResu
               <ul className="exec-env__reasons" aria-label={say`Changes of sign-in`}>
                 {session.account_switches.map(change => (
                   <li key={`${change.at}:${change.from}:${change.to}`}>
-                    {`${name(change.from)} → ${name(change.to)} (${change.reason === "rate_limit" ? "rate limit" : "manual"})`}
+                    {change.reason === "rate_limit" ? say`${name(change.from)} → ${name(change.to)} (rate limit)` : say`${name(change.from)} → ${name(change.to)} (manual)`}
                   </li>
                 ))}
               </ul>

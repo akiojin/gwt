@@ -1,5 +1,5 @@
 import { formatClockTime } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Why a project's PM does not answer (pm-conversation-home FR-040, FR-042):
 // one line at the end of its chat with what puts it right, and a few words
@@ -9,10 +9,10 @@ import { say } from "./say.js";
 
 const COPY = {
   limit: {
-    title: until => say`The PM is at its usage limit. It answers ${until}`,
-    text: "What you send is kept, and it reads it then, in the order you wrote it. Tasks at the same limit wait too; the others go on.",
-    hint: until => say`You can send now. The PM reads it ${until}.`,
-    held: until => say`Kept. The PM reads it ${until}.`,
+    title: until => until ? say`The PM is at its usage limit. It answers ${until}` : say`The PM is at its usage limit. It answers when the limit resets`,
+    text: say`What you send is kept, and it reads it then, in the order you wrote it. Tasks at the same limit wait too; the others go on.`,
+    hint: until => until ? say`You can send now. The PM reads it ${until}.` : say`You can send now. The PM reads it when the limit resets.`,
+    held: until => until ? say`Kept. The PM reads it ${until}.` : say`Kept. The PM reads it when the limit resets.`,
   },
   starting: { hint: say`The PM is starting. You can send in a moment.` },
   stopped: {
@@ -24,7 +24,7 @@ const COPY = {
   asking: {
     title: say`The PM waits for your answer in its terminal`,
     text: say`It asks for something that has to be answered there.`,
-    detail: detail => say`It says: ${detail}`,
+    detail: detail => say`It says: ${said(detail)}`,
     hint: say`The PM waits in its terminal. What you send now goes to what it asks there.`,
   },
   signedOut: {
@@ -34,7 +34,7 @@ const COPY = {
   },
   noAccount: {
     title: say`The PM has no account it can go on with`,
-    text: detail => `${detail.charAt(0).toUpperCase()}${detail.slice(1)}`,
+    text: detail => { const read = said(detail); return read === detail ? `${detail.charAt(0).toUpperCase()}${detail.slice(1)}` : read; },
     hint: say`You can send now. It is kept until the PM goes on.`,
     held: say`Kept. The PM reads it once it goes on.`,
   },
@@ -62,7 +62,7 @@ const ACTIONS = {
   project: { id: "open-project", label: say`Open the project` },
 };
 
-const whenBack = limit => (limit.returns_at ? formatClockTime(limit.returns_at).text : "when the limit resets");
+const whenBack = limit => (limit.returns_at ? formatClockTime(limit.returns_at).text : "");
 
 // `inProject` is false on Home, which reaches no project's settings: there the
 // one way on is the project's own page.
@@ -80,8 +80,8 @@ export function pmState(project, { inProject = false, start = null } = {}) {
     const { block } = hold;
     const canStart = !block || block.restart_clears_it;
     const actions = [...(canStart ? [block ? ACTIONS.again : ACTIONS.start] : []), ...(block ? [ACTIONS.settings] : [])];
-    const reason = [block?.reason, canStart ? "" : block.required_operation].filter(Boolean);
-    return view({ title: block ? COPY.stopped.failed : COPY.stopped.title, text: start?.error || reason[0] || COPY.stopped.text,
+    const reason = [said(block?.reason), canStart ? "" : said(block.required_operation)].filter(Boolean);
+    return view({ title: block ? COPY.stopped.failed : COPY.stopped.title, text: said(start?.error) || reason[0] || COPY.stopped.text,
       steps: start?.error ? [] : reason.slice(1) }, "error",
     start?.asked && inProject ? actions.map(action => (action.id === "pm-start" ? { ...action, label: COPY.asked, busy: true } : action)) : actions,
     { sendable: false, hint: COPY.stopped.hint });
@@ -112,9 +112,9 @@ export function overallNotice({ pm_limit: limit, pm_hold: hold }, start = null) 
   const copy = COPY.overall;
   const starting = action => (start?.asked === action.id ? { ...action, label: COPY.asked, busy: true } : start?.asked ? { ...action, busy: true } : action);
   const notice = (tone, title, text, actions) => ({ hint: copy.hint,
-    notice: { id: "pm", tone, title, text: start?.error || text, steps: [], actions: actions.map(starting) } });
+    notice: { id: "pm", tone, title, text: said(start?.error) || text, steps: [], actions: actions.map(starting) } });
   switch (hold?.why) {
-    case "stopped": return notice("error", hold.block ? copy.failed : copy.title, hold.block?.reason || copy.text, overallStarts(hold.block?.kind));
+    case "stopped": return notice("error", hold.block ? copy.failed : copy.title, said(hold.block?.reason) || copy.text, overallStarts(hold.block?.kind));
     case "asking": return notice("wait", copy.asking, hold.detail ? `${COPY.asking.detail(hold.detail)} ${copy.askingText}` : copy.askingText, [ACTIONS.startAgain]);
     case "no_account": return notice("error", copy.noAccount, COPY.noAccount.text(hold.detail), [ACTIONS.accounts]);
     default: return null;
@@ -123,6 +123,7 @@ export function overallNotice({ pm_limit: limit, pm_hold: hold }, start = null) 
 
 function overallLimitNotice(limit) {
   const until = whenBack(limit);
-  return { notice: { id: "pm", tone: "wait", title: say`The overall Project Manager is at its usage limit. It answers ${until}`,
+  return { notice: { id: "pm", tone: "wait", 
+    title: until ? say`The overall Project Manager is at its usage limit. It answers ${until}` : say`The overall Project Manager is at its usage limit. It answers when the limit resets`,
     text: COPY.limit.text, steps: [], actions: [] }, hint: COPY.limit.hint(until) };
 }

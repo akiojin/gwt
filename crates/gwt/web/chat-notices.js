@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { CONNECTION_OVERLAY_GRACE_MS, LONG_OUTAGE_MS, stillLost } from "./connection-overlay.js";
 import { clockOf } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // What is wrong with gwt as a whole, told where the person already reads: one
 // small line in the chat, and a mark on Home everywhere else
@@ -15,7 +15,7 @@ export function freeResetHint({ provider, until, now = Date.now() }) {
   if (provider !== "codex") return "";
   const at = typeof until === "number" ? until : Date.parse(until);
   if (at - now < WORTH_A_RESET_MS) return "";
-  return " Codex sometimes gives a free reset. Ask the Project Manager to look for one.";
+  return ` ${say`Codex sometimes gives a free reset. Ask the Project Manager to look for one.`}`;
 }
 
 const PAST_KEPT = 5;
@@ -35,17 +35,22 @@ const COPY = {
     actions: [{ id: "github-app-install", label: say`Install the App` }, { id: "github-app-later", label: say`Not now` }] }),
   installed: name => say`gwt writes here as ${name} now. You can approve its pull requests.`,
   appStopped: (reason, until, check) => ({ title: say`gwt cannot write to GitHub`, steps: [],
-    text: `${check?.asking ? "Asking GitHub… " : check ? `Asked GitHub again: ${check.error} ` : ""}${reason} gwt does not use your own login instead, so nothing is written there until the App works again. ${until ? `It tries again by itself after ${until}.` : "It tries again by itself with the next thing it writes."} The running tasks go on.`,
+    text: [check?.asking ? say`Asking GitHub…` : check ? say`Asked GitHub again: ${said(check.error)}` : "", said(reason),
+      until ? say`gwt does not use your own login instead, so nothing is written there until the App works again. It tries again by itself after ${until}. The running tasks go on.`
+        : say`gwt does not use your own login instead, so nothing is written there until the App works again. It tries again by itself with the next thing it writes. The running tasks go on.`].filter(Boolean).join(" "),
     ...(check?.asking ? {} : { action: { id: "github-app-retry", label: say`Try again now` } }) }),
   appWrites: say`gwt can write to GitHub again.`,
   signedIn: say`gwt is signed in to GitHub again.`,
   automaticOff: (names, all) => ({ steps: names.length > 2 && !all ? names : [],
-    title: `Run automatically is off in ${all ? "every project" : names.length > 2 ? `${names.length} projects` : names.join(" and ")}`,
-    text: `No task starts ${all ? "" : "there "}by itself, not even what went on before gwt was closed. To turn it on, press Start in Projects.`,
+    title: all ? say`Run automatically is off in every project` : names.length > 2 ? say`Run automatically is off in ${names.length} projects`
+      : names.length === 2 ? say`Run automatically is off in ${names[0]} and ${names[1]}` : say`Run automatically is off in ${names[0]}`,
+    text: all ? say`No task starts by itself, not even what went on before gwt was closed. To turn it on, press Start in Projects.`
+      : say`No task starts there by itself, not even what went on before gwt was closed. To turn it on, press Start in Projects.`,
     action: { id: "open-projects", label: say`Open Projects` } }),
   limitOver: say`GitHub's request limit is over. New tasks can start.`,
   accountsFull: (until, hint) => ({ title: say`Every chosen account is at its limit`, steps: [],
-    text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
+    text: `${until ? say`gwt does not switch to another account. It goes on by itself when the first one has room again at ${until}.`
+      : say`gwt does not switch to another account. It goes on by itself when one of them has room again.`}${hint}`,
     action: { id: "choose-accounts", label: say`Choose again` } }),
   accountsUnusable: { title: say`The chosen accounts cannot be used now`, steps: [],
     text: say`This project uses only the ones chosen for it. It goes on when you choose again, or when one of them can be used.`,

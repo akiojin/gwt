@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // First-run setup (Issue #7731, SPEC #7007 slice N-4). Rendered by the React
 // surface `FirstRunSetup` (crates/gwt/web-react); this host owns the state
@@ -68,7 +68,7 @@ const COPY = {
   done: {
     title: say`You are ready`,
     lead: say`Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.`,
-    tools: count => `${count} tool${count === 1 ? "" : "s"} registered.`,
+    tools: count => (count === 1 ? say`1 tool registered.` : say`${count} tools registered.`),
     pm: name => say`${name} serves as Project Manager.`,
     project: say`Open one any time with Open a project, under Projects at the left.`,
     doneBadge: say`Done`,
@@ -119,7 +119,7 @@ function firstRunSetupView(state) {
     heading: COPY.heading,
     lead: COPY.lead,
     status: !state.loaded ? (state.connected ? COPY.loading : COPY.disconnected) : !state.connected ? COPY.disconnected : "",
-    error: state.error,
+    error: said(state.error),
     loaded: state.loaded,
     step: reached,
     steps: SETUP_STEPS.map((step, at) => ({

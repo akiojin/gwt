@@ -7,7 +7,7 @@ export function RenderDegradationBanner({ store, reload }) {
   const { count, visible } = useStoreSelector(store, selectState);
   if (!visible) return null;
   return (
-    <div className="render-degradation-banner" role="alert" title={`${count} ${count === 1 ? "update" : "updates"} did not show`}>
+    <div className="render-degradation-banner" role="alert" title={count === 1 ? say`1 update did not show` : say`${count} updates did not show`}>
       <span className="render-degradation-banner__title">{say`Part of this page did not update.`}</span>
       <span className="render-degradation-banner__detail">{say`Reload to see the latest.`}</span>
       <button type="button" className="render-degradation-banner__reload" onClick={reload}>{say`Reload`}</button>

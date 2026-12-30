@@ -3,7 +3,7 @@
 // Codex (Agent Backends). Both are to be retired (custom-agents-removal and
 // agent-backends-removal), so all this page knows of them is here.
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Their views on that screen.
 export const AGENT_TOOL_VIEWS = ["custom-agents", "agent-backends"];
@@ -69,7 +69,7 @@ export function createAgentTools({ send, confirm, scheduleFrame }) {
       } }));
       setSettingsStatus(say`Deleted backend "${event.id}" for ${key}.`, "success");
     } else if (event.kind === "agent_backend_error") {
-      setSettingsStatus(event.message || say`Agent backend error.`, "error");
+      setSettingsStatus(said(event.message) || say`Agent backend error.`, "error");
     }
   }
 
@@ -95,9 +95,9 @@ export function createAgentTools({ send, confirm, scheduleFrame }) {
             statusMessage: say`Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
         case "custom_agent_error":
           return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
-            statusMessage: say`Error [${event.code}]: ${event.message}`, statusKind: "error" };
+            statusMessage: say`Error [${event.code}]: ${said(event.message)}`, statusKind: "error" };
         case "backend_connection_result":
-          return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
+          return { ...state, statusMessage: say`/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
         default: return state;
       }
     });

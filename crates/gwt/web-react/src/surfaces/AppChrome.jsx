@@ -199,7 +199,7 @@ function SideTasks({ store, onFollow }) {
             <li>
               <button type="button" className="side-fold" data-side-more aria-expanded={open} onClick={() => setOpen(!open)}>
                 <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
-                {open ? say`Show fewer` : `${more.length} more`}
+                {open ? say`Show fewer` : say`${more.length} more`}
               </button>
             </li>
           ) : null}
@@ -353,7 +353,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   const follow = (project, event) => { setOpen(false); onFollow(project, event); };
   return (
     <div className="project-switch">
-      <button type="button" className="project-switch__button" data-project-switch ref={button} aria-label={`${label}: ${name}`}
+      <button type="button" className="project-switch__button" data-project-switch ref={button} aria-label={say`${label}: ${name}`}
         aria-expanded={open} aria-controls="project-switch-menu" onClick={() => setOpen(!open)}>
         {current ? <ProjectIcon project={current} /> : null}
         <span className="app-head__project-name">{name}</span>
@@ -392,7 +392,7 @@ function Sharing({ store, onChoose }) {
   const sharing = useStoreSelector(store, selectSharing);
   return sharing ? (
     <button type="button" className="app-head__sharing" data-project-sharing={sharing.paused ? "paused" : "on"}
-      title={sharing.title} aria-label={`${sharing.label}. ${sharing.title}`} onClick={() => onChoose("team")}>
+      title={sharing.title} aria-label={say`${sharing.label}. ${sharing.title}`} onClick={() => onChoose("team")}>
       <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.5a3.5 3.5 0 0 1 0 6.5" /><path d="M18 14.5a6.5 6.5 0 0 1 3.5 5.5" />
       </svg>
@@ -408,7 +408,7 @@ const SkipLink = () => <button type="button" className="skip-link" onClick={even
 function OwnPm({ store, onChoose }) {
   const pm = useStoreSelector(store, selectOwnPm);
   return pm ? (
-    <button type="button" className="app-head__pm" data-project-pm title={pm.title} aria-label={`${pm.label}. ${pm.title}`} onClick={() => onChoose("pm-settings")}>
+    <button type="button" className="app-head__pm" data-project-pm title={pm.title} aria-label={say`${pm.label}. ${pm.title}`} onClick={() => onChoose("pm-settings")}>
       <span className="app-head__project-state" data-state={pm.tone}>{pm.label}</span>
     </button>
   ) : null;

@@ -4,10 +4,12 @@ import { useState } from "react";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const LABELS = { start: say`Start`, stop: say`Stop`, restart: say`Restart`, recreate: say`Recreate` };
+const QUESTIONS = { start: say`Start this container?`, stop: say`Stop this container?`, restart: say`Restart this container?`, recreate: say`Recreate this container?` };
+const NAMED = { start: name => say`Start ${name}`, stop: name => say`Stop ${name}`, restart: name => say`Restart ${name}`, recreate: name => say`Recreate ${name}` };
 const DOING = { start: say`Starting…`, stop: say`Stopping…`, restart: say`Restarting…`, recreate: say`Recreating…` };
 const STATES = { running: say`Running`, stopped: say`Stopped`, working: say`gwt is changing it` };
 const OFFERED = { running: ["stop", "restart", "recreate"], stopped: ["start", "recreate"], working: [] };
@@ -27,10 +29,11 @@ function consequences({ action, agents }) {
 function Container({ row, pressed, confirm, busy, onPress, onKeep }) {
   const label = say`${row.service} in ${place(row)}`;
   const doing = busy && same(pressed, row) ? DOING[pressed.action] : "";
-  const agents = row.agents.length ? ` ${row.agents.join(", ")} ${row.agents.length === 1 ? "works" : "work"} in it.` : "";
-  return <SettingsRow title={row.service} help={`${place(row)}. ${doing || `${STATES[row.state]}.`}${doing ? "" : agents}`} data-container={row.service}
-    details={confirm ? <div className="settings-ask" role="group" aria-label={say`${LABELS[confirm.action]} this container?`}>
-      <b>{LABELS[confirm.action]} this container?</b>
+  const agents = !row.agents.length ? "" : row.agents.length === 1 ? say`${row.agents[0]} works in it.` : say`${row.agents.join(", ")} work in it.`;
+  const help = [say`${place(row)}.`, doing || say`${STATES[row.state]}.`, doing ? "" : agents].filter(Boolean).join(" ");
+  return <SettingsRow title={row.service} help={help} data-container={row.service}
+    details={confirm ? <div className="settings-ask" role="group" aria-label={QUESTIONS[confirm.action]}>
+      <b>{QUESTIONS[confirm.action]}</b>
       <Help>{consequences(confirm)}</Help>
       <div className="settings-link-row">
         <SettingsButton disabled={busy} onClick={onKeep}>{say`Leave it`}</SettingsButton>
@@ -38,7 +41,7 @@ function Container({ row, pressed, confirm, busy, onPress, onKeep }) {
       </div>
     </div> : null}>
     {confirm ? null : <div className="settings-link-row">
-      {OFFERED[row.state].map(action => <SettingsButton key={action} disabled={busy} aria-label={`${LABELS[action]} ${label}`}
+      {OFFERED[row.state].map(action => <SettingsButton key={action} disabled={busy} aria-label={NAMED[action](label)}
         onClick={() => onPress(row, action)}>{LABELS[action]}</SettingsButton>)}
     </div>}
   </SettingsRow>;
@@ -61,7 +64,7 @@ export function ProjectContainers({ store, actions }) {
       {view.containers.map(row => <Container key={`${row.folder}\n${row.service}`} row={row} pressed={pressed} busy={Boolean(pending)}
         confirm={same(confirm, row) ? confirm : null} onPress={press} onKeep={() => setLeft(confirm)} />)}
       {view.containers.length || error ? null : <Help>{say`None yet.`}</Help>}
-      {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
+      {error ? <p className="settings-status" data-kind="error" role="alert">{said(error)}</p> : null}
       <SettingsRow title={say`Changed outside gwt?`} help={say`gwt reads the containers when you open this.`}>
         <SettingsButton disabled={Boolean(pending)} onClick={actions.refresh}>{pending === "status" ? say`Checking…` : say`Check again`}</SettingsButton>
       </SettingsRow>

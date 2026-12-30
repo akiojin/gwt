@@ -19,7 +19,7 @@ function CustomAgent({ agent, editing, actions }) {
   const env = agent.env || {};
   return <Card title={agent.display_name || agent.id}>
     <div className="agent-tools__row">
-      <span>{say`${agent.id} · ${agent.command} · ${Object.keys(env).length} env entries${env.ANTHROPIC_BASE_URL ? ` · ${env.ANTHROPIC_BASE_URL}` : ""}`}</span>
+      <span>{`${agent.id} · ${agent.command} · ${say`${Object.keys(env).length} env entries`}${env.ANTHROPIC_BASE_URL ? ` · ${env.ANTHROPIC_BASE_URL}` : ""}`}</span>
       <button type="button" className="icon-button" aria-label={say`Edit agent environment`} title={say`Edit environment`} onClick={() => actions.editCustomAgent(editing ? null : agent.id)}>✎</button>
       <button type="button" className="icon-button" aria-label={say`Delete agent`} onClick={() => actions.deleteCustomAgent(agent.id)}>×</button>
     </div>
@@ -82,7 +82,7 @@ export function AgentTool({ tool: [id, title, about, Body], parts, headingRef, o
     <div className="exec-env__header">
       <button type="button" className="exec-env__back" onClick={() => onNavigate("tools")}>{say`← Tools`}</button>
       <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
-      <p className="exec-env__lead">{about}.</p>
+      <p className="exec-env__lead">{say`${about}.`}</p>
     </div>
     <div className="agent-tools" data-agent-tool-panel={id}><Body {...parts} onNavigate={onNavigate} /></div>
   </>;

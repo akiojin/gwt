@@ -6,7 +6,7 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useNativeChange } from "../hosts/useNativeChange.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { dateAndClock } from "../../../web/time-format.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Slack and Teams are no longer offered. A project whose messages are still
 // kept in one of them names it, so that it can be brought back to this computer.
@@ -35,7 +35,6 @@ const SHARING_PROBLEMS = {
 };
 
 const selectPlaces = state => state;
-const messages = count => `${count} message${count === 1 ? "" : "s"}`;
 const time = value => dateAndClock(value);
 
 // The older copy of one project, chosen in its own file.
@@ -43,9 +42,9 @@ function DiscussionCopy({ discussion: { repository, problem, detail } }) {
   return <>
     <p className="settings-help"><b>{say`Copied to GitHub Discussions`}</b> {repository}</p>
     <p className="settings-help">{say`Decisions, blockers and handoffs are copied. Anyone who can open the repository can read them.`}</p>
-    {problem && <p className="settings-status error" role="alert" title={detail}>
+    {problem && <p className="settings-status error" role="alert" title={said(detail)}>
       {(COPY_PROBLEMS[problem] || COPY_PROBLEMS.other)(repository)}
-      {problem === "other" && detail ? ` ${detail}` : ""}
+      {problem === "other" && detail ? ` ${said(detail)}` : ""}
     </p>}
   </>;
 }
@@ -64,8 +63,8 @@ function BeforeSharing({ sharing, onShare, onCancel }) {
     <b role="alert">{title}</b>
     <Help>{whoReads(sharing)}</Help>
     <Help>{say`It is turned on for every project on this computer. The messages of each project go to its own repository, and in a public repository everybody on the internet can read them.`}</Help>
-    <Help>Decisions, blockers, handoffs and closed questions are shared from now on. Keys, mail addresses and personal folder names are hidden first, names of other projects are not. Messages written before stay here.
-      {sharing.unsent > 0 ? ` ${messages(sharing.unsent)} from the last time this was on also ${sharing.unsent === 1 ? "goes" : "go"} out.` : ""}</Help>
+    <Help>{say`Decisions, blockers, handoffs and closed questions are shared from now on. Keys, mail addresses and personal folder names are hidden first, names of other projects are not. Messages written before stay here.`}
+      {sharing.unsent > 0 ? ` ${sharing.unsent === 1 ? say`1 message from the last time this was on also goes out.` : say`${sharing.unsent} messages from the last time this was on also go out.`}` : ""}</Help>
     <Help>{say`What is on GitHub stays there when you turn this off.`}</Help>
     <div className="settings-link-row">
       <SettingsButton onClick={onCancel}>{say`Do not share`}</SettingsButton>
@@ -88,16 +87,18 @@ function ShareSwitch({ sharing, busy, onShare }) {
 function Problem({ sharing }) {
   const { problem, detail, retry_at: retryAt } = sharing;
   const known = SHARING_PROBLEMS[problem];
-  return <p className="settings-status error" role="alert" title={detail}>
-    {known ? known(sharing) : "Some messages could not be sent."}
-    {retryAt && problem !== "became_public" ? ` gwt tries again at ${time(retryAt)}.` : ""}
+  return <p className="settings-status error" role="alert" title={said(detail)}>
+    {known ? known(sharing) : say`Some messages could not be sent.`}
+    {retryAt && problem !== "became_public" ? ` ${say`gwt tries again at ${time(retryAt)}.`}` : ""}
   </p>;
 }
 
 // The place changed since the person agreed, so it is asked once more.
 function NowPublic({ sharing: { repository, unsent }, busy, onAllow }) {
   return <div className="settings-ask" role="group" aria-label={say`Share in a public repository`} data-public-ask>
-    <Help>{`Messages from now on go out again only after you agree.${unsent > 0 ? ` ${messages(unsent)} written before ${unsent === 1 ? "goes" : "go"} out too.` : ""} To share none of them, turn sharing off above.`}</Help>
+    <Help>{[say`Messages from now on go out again only after you agree.`,
+      unsent > 0 && (unsent === 1 ? say`1 message written before goes out too.` : say`${unsent} messages written before go out too.`),
+      say`To share none of them, turn sharing off above.`].filter(Boolean).join(" ")}</Help>
     <div className="settings-link-row">
       <SettingsButton data-action="share-public" disabled={busy} onClick={() => onAllow(repository)}>{say`Share them with everybody`}</SettingsButton>
     </div>
@@ -108,12 +109,14 @@ function Shared({ sharing, busy, onAllowPublic }) {
   const { repository, url, problem, unsent, refused, elsewhere, last_checked: checked } = sharing;
   if (!repository) return <Help>{whoReads(sharing)}</Help>;
   return <>
-    <Help>Shared in the <a href={url} target="_blank" rel="noopener noreferrer">Discussions of {repository}</a>. {whoReads(sharing)}</Help>
+    <Help>{say`Shared in the ${<a key="a" href={url} target="_blank" rel="noopener noreferrer">{say`Discussions of ${repository}`}</a>}.`} {whoReads(sharing)}</Help>
     {problem ? <Problem sharing={sharing} /> : <Help>{checked ? say`Last checked ${time(checked)}.` : say`GitHub was not asked yet. That happens with the next message, or within some minutes.`}</Help>}
     {problem === "became_public" ? <NowPublic sharing={sharing} busy={busy} onAllow={onAllowPublic} /> : null}
-    {unsent > 0 ? <Help role="status">{say`${messages(unsent)} not on GitHub yet.`}</Help> : null}
-    {refused > 0 ? <Help role="status" className="settings-help settings-row-attention">{`${messages(refused)} could not be sent, and ${refused === 1 ? "stays" : "stay"} on this computer. Try again sends ${refused === 1 ? "it" : "them"} once more.`}</Help> : null}
-    {elsewhere > 0 ? <Help role="status">{`${messages(elsewhere)} written while this project pointed to another repository ${elsewhere === 1 ? "stays" : "stay"} on this computer.`}</Help> : null}
+    {unsent > 0 ? <Help role="status">{unsent === 1 ? say`1 message not on GitHub yet.` : say`${unsent} messages not on GitHub yet.`}</Help> : null}
+    {refused > 0 ? <Help role="status" className="settings-help settings-row-attention">{refused === 1 ? say`1 message could not be sent, and stays on this computer. Try again sends it once more.`
+      : say`${refused} messages could not be sent, and stay on this computer. Try again sends them once more.`}</Help> : null}
+    {elsewhere > 0 ? <Help role="status">{elsewhere === 1 ? say`1 message written while this project pointed to another repository stays on this computer.`
+      : say`${elsewhere} messages written while this project pointed to another repository stay on this computer.`}</Help> : null}
   </>;
 }
 
@@ -139,7 +142,7 @@ export function MessageStorage({ store, root, actions }) {
       {retired ? <Help>{say`The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.`}</Help>
         : sharing.enabled ? <Shared sharing={sharing} busy={Boolean(busy)} onAllowPublic={actions.allowPublic} /> : <Help>{say`Kept on this computer.`}</Help>}
       {config.discussion && !sharing.enabled && <DiscussionCopy discussion={config.discussion} />}
-      {config.message && <Help role="status">{config.message}</Help>}
+      {config.message && <Help role="status">{said(config.message)}</Help>}
     </>}>
       {retired ? <SettingsButton data-action="project-messages-keep-here" onClick={actions.keepHere}>{say`Keep them on this computer`}</SettingsButton> : null}
       {canRetry ? <SettingsButton data-action="share-again" disabled={Boolean(busy)} onClick={actions.tryAgain}>{busy === "retry" ? say`Trying…` : say`Try again`}</SettingsButton> : null}

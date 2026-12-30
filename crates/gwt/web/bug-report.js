@@ -2,7 +2,7 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatObservedTime } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // SPEC bug-report-sheet: the sheet where a person writes a report about gwt,
 // reads every character of what will be public, and follows up what was sent.
@@ -176,7 +176,7 @@ export function createBugReport({
 
 // The state after an answer. Data only: the views follow the model.
 function answered(state, purpose, event) {
-  const failed = event.result === "failed" ? String(event.reason || say`gwt could not do this.`) : null;
+  const failed = event.result === "failed" ? said(event.reason) || say`gwt could not do this.` : null;
   if (purpose.action === "open") {
     return failed ? { ...state, reports: state.reports ?? [], notice: { tone: "error", text: failed } }
       : { ...state, reports: event.reports, lastError: event.last_error, automatic: event.automatic };
@@ -212,7 +212,7 @@ function outcome(report, action) {
     case "uncertain": return { tone: "error", text: say`gwt could not confirm that the report arrived. Check it before you send it again.` };
     default: return action === "check"
       ? { tone: "info", text: say`The report did not arrive. Open it below to send it again.` }
-      : { tone: "error", text: "The report was not sent. It is kept on this computer; open it below to try again." };
+      : { tone: "error", text: say`The report was not sent. It is kept on this computer; open it below to try again.` };
   }
 }
 

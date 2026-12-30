@@ -2,8 +2,6 @@
 // computer, with a key of its own. A key is stored as an object whose private
 // half the browser never gives out, so it cannot be copied.
 
-import { say } from "./say.js";
-
 const NAME = "gwt-mobile";
 const STORE = "computers";
 /// The computer used last. Pages before 2026-12-28 know only this one, so it is
@@ -23,7 +21,7 @@ const entryOf = computer => ENTRY + placeOf(computer);
 
 function open() {
   return new Promise((resolve, reject) => {
-    setTimeout(() => reject(new Error(say`The phone's storage does not answer.`)), ANSWER_MS);
+    setTimeout(() => reject(new Error("The phone's storage does not answer.")), ANSWER_MS);
     // A higher version would lock out the pages before this one.
     const request = indexedDB.open(NAME, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);

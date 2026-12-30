@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // The Branches screen of a project (SPEC repository-browser-window
 // FR-077 to FR-097, SPEC 7007). Rendered by the React surface
@@ -76,7 +76,7 @@ export function createRepositoryScreen({
     const { onReply, onFail } = waiting.get(slot);
     // A check answers once per branch; everything else answers once.
     if (reply.reply !== "cleanup_check" || reply.index >= reply.total) waiting.delete(slot);
-    if (reply.reply === "refused") onFail(reply.message);
+    if (reply.reply === "refused") onFail(said(reply.message));
     else onReply(reply);
   });
 

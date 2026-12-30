@@ -19,7 +19,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // One task's screen: the conversation with its agents opens first, what they
 // did is folded into one line between the messages, and the raw terminal is
@@ -50,10 +50,9 @@ const BLOCKED = {
   place_missing: say`The worktree and the branch of this agent no longer exist. Start the task again instead.`,
 };
 
-const plural = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
 function lasted(from, to) {
   const minutes = Math.round((Date.parse(to) - Date.parse(from)) / 60_000);
-  return minutes >= 1 ? `${minutes} min` : "";
+  return minutes >= 1 ? say`${minutes} min` : "";
 }
 
 function Time({ iso }) {
@@ -104,16 +103,16 @@ function Step({ step }) {
 }
 
 // What a run of steps came to, by what a person asks of it.
-const workedOn = ({ commands, changed_files: changed, read_files: read }) => [commands && plural(commands, "command"),
-  changed && `${plural(changed, "file")} changed`, read && `${plural(read, "file")} read`].filter(Boolean).join(" · ");
+const workedOn = ({ commands, changed_files: changed, read_files: read }) => [commands && (commands === 1 ? say`1 command` : say`${commands} commands`),
+  changed && (changed === 1 ? say`1 file changed` : say`${changed} files changed`), read && (read === 1 ? say`1 file read` : say`${read} files read`)].filter(Boolean).join(" · ");
 
 function Work({ item, several, actions }) {
   const { row, details, live, agent, sessionId } = item;
   const label = <>
-    {live ? <TaskMark state="running" /> : null}<b>{several && agent ? `${agent.name}: ` : ""}{live ? "Working" : "Work"} · {plural(row.steps, "step")}</b>
+    {live ? <TaskMark state="running" /> : null}<b>{several && agent ? `${agent.name}: ` : ""}{live ? say`Working` : say`Work`} · {row.steps === 1 ? say`1 step` : say`${row.steps} steps`}</b>
     {workedOn(row) ? <span data-worked-on="">{workedOn(row)}</span> : null}
     {row.latest ? <code className="task-talk__title" title={row.latest.title || row.latest.tool}>{row.latest.title || row.latest.tool}</code> : null}
-    {row.failed ? <span className="task-talk__state">{row.failed} failed</span> : null}
+    {row.failed ? <span className="task-talk__state">{say`${row.failed} failed`}</span> : null}
     {!live && lasted(row.started_at, row.ended_at) ? <span>{lasted(row.started_at, row.ended_at)}</span> : null}
   </>;
   return (
@@ -151,7 +150,7 @@ function Message({ item, several }) {
       <div className="task-talk__said">
         <p className="task-talk__who">
           <b>{mine ? say`You` : agent.name}</b>
-          {several && mine ? <span>to {agent.name}</span> : null}
+          {several && mine ? <span>{say`to ${agent.name}`}</span> : null}
           <Time iso={message.timestamp} />
         </p>
         <Said attached={item.attached}><Words message={message} /></Said>
@@ -168,7 +167,7 @@ function Note({ note, actions }) {
     const error = await actions.replyTo(note.id, text);
     setReply(error ? { text, sending: false, error } : NO_REPLY);
   };
-  const label = <><b>{NOTES[note.kind] ?? NOTES.notice}</b><span className="task-talk__title">{note.title || said(note.text)}</span><Time iso={note.at} /></>;
+  const label = <><b>{NOTES[note.kind] ?? NOTES.notice}</b><span className="task-talk__title">{note.title || inOneLine(note.text)}</span><Time iso={note.at} /></>;
   return (
     <OwnFold className="task-talk__note" data-note={note.id} label={label}>
       {[note, ...(note.replies || [])].map((part, index) => (
@@ -182,16 +181,16 @@ function Note({ note, actions }) {
     </OwnFold>
   );
 }
-const said = text => String(text ?? "").replace(/\s+/g, " ").trim();
+const inOneLine = text => String(text ?? "").replace(/\s+/g, " ").trim();
 
 // The host keeps the object of a line that did not change, so a new message
 // redraws that message alone.
 const Item = memo(function Item({ item, several, actions }) {
   if (item.kind === "work") return <Work item={item} several={several} actions={actions} />;
   if (item.kind === "answer") {
-    const { given } = item;
+    const { given } = item, answer = String(given.answer).replace(/^\d+\. /, "");
     return <div className="task-talk__answered" data-given={given.id}><p>{given.question}
-      <small>{given.by === "user" ? "Your answer" : given.by === "pm" ? "The Project Manager answered" : "Answered"}: {String(given.answer).replace(/^\d+\. /, "")}</small></p><Time iso={given.at} /></div>;
+      <small>{given.by === "user" ? say`Your answer: ${answer}` : given.by === "pm" ? say`The Project Manager answered: ${answer}` : say`Answered: ${answer}`}</small></p><Time iso={given.at} /></div>;
   }
   if (item.kind === "note") return <Note note={item.note} actions={actions} />;
   if (item.kind === "brief") {
@@ -213,7 +212,7 @@ function Launch({ session }) {
   const stages = Object.keys(LAUNCH_STAGES).filter(stage => docker || !stage.startsWith("docker_"));
   const at = stages.indexOf(launch.stage);
   return <section className="task-talk__launch" role="status" data-launch-stage={launch.stage}>
-    <p><b>{session.name} is starting</b><span>{LAUNCH_STAGES[launch.stage] ?? "Starting"}…</span></p>
+    <p><b>{say`${session.name} is starting`}</b><span>{LAUNCH_STAGES[launch.stage] ?? say`Starting`}…</span></p>
     {at < 0 ? null : <ol className="task-talk__stages" aria-label={say`The steps of the start`}>{stages.map((stage, index) => (
       <li key={stage} data-stage-state={index < at ? "done" : index === at ? "now" : "next"} aria-current={index === at ? "step" : undefined}>
         {index < at ? "✓ " : ""}{LAUNCH_STAGES[stage]}</li>))}</ol>}
@@ -224,8 +223,8 @@ function Launch({ session }) {
 function Unheard({ session, actions, askToStop }) {
   return (
     <section className="task-talk__waits" role="status" aria-label={say`${session.name} has not reported its start`} data-unheard={session.unheard.cause}>
-      <h2>{session.name} has not reported yet</h2>
-      <p>{session.tool} runs, but it has not told gwt that it started, so gwt cannot follow its work.</p>
+      <h2>{say`${session.name} has not reported yet`}</h2>
+      <p>{say`${session.tool} runs, but it has not told gwt that it started, so gwt cannot follow its work.`}</p>
       <p>{session.unheard.reason}</p>
       <div>
         <button type="button" className="wizard-button is-compact" data-action="unheard-terminal" onClick={() => actions.showTerminal(session.id)}>{say`See its terminal`}</button>
@@ -242,18 +241,18 @@ const Typing = ({ agent }) => (
 );
 
 function Failure({ failure, actions }) {
-  const facts = [[say`Next try`, failure.nextAt ? <>{localTimeLabel(failure.nextAt)}{failure.automatic ? " (starts by itself)" : ""}</> : failure.automatic === false ? say`Not by itself` : ""],
+  const facts = [[say`Next try`, failure.nextAt ? failure.automatic ? say`${localTimeLabel(failure.nextAt)} (starts by itself)` : localTimeLabel(failure.nextAt) : failure.automatic === false ? say`Not by itself` : ""],
     [say`Other tasks`, failure.others], [say`Still there`, failure.kept]].filter(([, value]) => value);
   return (
     <section className="task-talk__failure" role="alert" data-task-failure="">
       <h2>{failure.held ? say`It cannot go on by itself` : failure.stopped ? say`Stopped part-way` : say`Could not start`}</h2>
-      <p>{failure.reason}</p>
+      <p>{said(failure.reason)}</p>
       {failure.detail ? <p className="task-talk__quiet">{failure.detail}</p> : null}
       {facts.length ? <dl className="monitor-facts">{facts.map(([label, value]) => (
         <div className="monitor-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>))}</dl> : null}
       {failure.tries?.length ? <><h3 id="task-failed-tries">{say`Each try that failed`}</h3>
         <ol className="task-talk__tries" aria-labelledby="task-failed-tries">{failure.tries.map(item => (
-          <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
+          <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{said(item.reason)}</p></li>))}</ol></> : null}
       <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} aria-busy={failure.retrying || undefined} onClick={actions.retry}>
         {failure.held ? failure.retrying ? say`Putting it back…` : say`Put it back in the queue` : failure.retrying ? say`Starting…` : failure.stopped ? say`Continue` : say`Try again`}</button> : null}
         {failure.inDocker && actions.startOnHost ? <button type="button" className="wizard-button" data-action="start-on-host" title={say`Only this start. The project's setting stays as it is`} disabled={failure.retrying} onClick={actions.startOnHost}>{say`Start without Docker`}</button> : null}
@@ -273,9 +272,9 @@ const NEXT = [["hold", say`Keep it stopped`, say`It starts again only when you o
 function Unwatched({ session, number, actions, askToStop }) {
   return (
     <section className="task-talk__waits" role="status" aria-label={say`gwt cannot follow ${session.name}`} data-unwatched="">
-      <h2>gwt cannot follow {session.name}</h2>
-      <p>The hooks that tell gwt what it does are not working, so its progress and its questions may not show here.{number ? " Stop it and put the task in front of the queue: gwt sets them up again when it starts." : " Stop it and start it again: gwt sets them up when it starts."}</p>
-      {session.unwatched.issues.map(issue => <p key={issue}>{issue}</p>)}
+      <h2>{say`gwt cannot follow ${session.name}`}</h2>
+      <p>{say`The hooks that tell gwt what it does are not working, so its progress and its questions may not show here.`} {number ? say`Stop it and put the task in front of the queue: gwt sets them up again when it starts.` : say`Stop it and start it again: gwt sets them up when it starts.`}</p>
+      {session.unwatched.issues.map(issue => <p key={issue}>{said(issue)}</p>)}
       <div>
         <button type="button" className="wizard-button is-compact" data-action="unwatched-terminal" onClick={() => actions.showTerminal(session.id)}>{say`See its terminal`}</button>
         <button type="button" className="wizard-button is-compact" data-action="unwatched-stop" onClick={() => askToStop(session.id, "queue_front")}>{say`Stop and start again…`}</button>
@@ -289,9 +288,9 @@ function StandIn({ session, number, askToStop }) {
   const { asked, runs } = session.standsIn;
   return (
     <section className="task-talk__waits" role="status" aria-label={say`${session.name} runs another model`} data-stands-in="">
-      <h2>{session.name} runs another model</h2>
-      <p>gwt asked for {asked}, and it runs {runs}. The tool changed it by itself and gave no reason.</p>
-      {number ? <div><button type="button" className="wizard-button is-compact" data-action="ask-model-again" onClick={() => askToStop(session.id, "queue_front")}>Start again with {asked}…</button></div> : null}
+      <h2>{say`${session.name} runs another model`}</h2>
+      <p>{say`gwt asked for ${asked}, and it runs ${runs}. The tool changed it by itself and gave no reason.`}</p>
+      {number ? <div><button type="button" className="wizard-button is-compact" data-action="ask-model-again" onClick={() => askToStop(session.id, "queue_front")}>{say`Start again with ${asked}…`}</button></div> : null}
     </section>
   );
 }
@@ -320,10 +319,10 @@ function Stop({ session, number, first = "hold", actions, onClose }) {
   return (
     <form className="task-talk__stop" aria-label={number ? say`Stop task #${number}?` : say`Stop ${session.name}?`} onSubmit={confirm}
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
-      <p>{number ? `Stop task #${number}?` : `Stop ${session.name}?`} The conversation stays, so it can go on later.</p>
+      <p>{number ? say`Stop task #${number}?` : say`Stop ${session.name}?`} {say`The conversation stays, so it can go on later.`}</p>
       {number ? <>
-        <Choices legend="How" name="stop-how" options={HOW} value={how} onChange={setHow} />
-        <Choices legend="After that" name="stop-next" options={NEXT} value={next} onChange={setNext} />
+        <Choices legend={say`How`} name="stop-how" options={HOW} value={how} onChange={setHow} />
+        <Choices legend={say`After that`} name="stop-next" options={NEXT} value={next} onChange={setNext} />
         {next === "hold" ? <input type="text" className="task-talk__reason" value={reason} maxLength={300} aria-label={say`Reason`} placeholder={say`Reason (optional)`} onInput={event => setReason(event.currentTarget.value)} /> : null}
       </> : null}
       <button type="button" className="wizard-button" data-action="stop-cancel" autoFocus onClick={onClose}>{say`Keep running`}</button>
@@ -341,14 +340,15 @@ function Progress({ session }) {
 
 // Agents that only repeat themselves need somebody who decides.
 function Stalled({ notes }) {
-  const stuck = notes.filter(note => note.kind === "stalled");
-  return stuck.length ? <p className="task-talk__stalled" role="status">Agents disagree about “{stuck[0].title || said(stuck[0].text)}”{stuck.length > 1 ? ` and ${stuck.length - 1} more` : ""}.
+  const stuck = notes.filter(note => note.kind === "stalled"), about = stuck.length ? stuck[0].title || inOneLine(stuck[0].text) : "";
+  return stuck.length ? <p className="task-talk__stalled" role="status">{stuck.length > 1 ? say`Agents disagree about “${about}” and ${stuck.length - 1} more.` : say`Agents disagree about “${about}”.`}
     <small>{say`Nothing new was said in two rounds, so it waits for a decision.`}</small></p> : null;
 }
 
 // Another agent asked it something; its own work waits for the answer.
 function Paused({ asked }) {
-  return <p className="task-talk__paused" role="status" data-paused="">Paused to answer {asked.asked_by || "another agent"}{asked.about ? <>: “{asked.about}”</> : "."}
+  const who = asked.asked_by || say`another agent`;
+  return <p className="task-talk__paused" role="status" data-paused="">{asked.about ? say`Paused to answer ${who}: “${asked.about}”` : say`Paused to answer ${who}.`}
     <small>{say`It goes on with this task once it has answered.`}</small></p>;
 }
 
@@ -357,7 +357,7 @@ function StopState({ stop, actions }) {
   const act = (id, label, options) => <button type="button" className="wizard-button is-compact" data-action={id} disabled={stop.busy} onClick={() => options ? actions.stop(options) : actions.putBack()}>{label}</button>;
   return (
     <div className="task-talk__stopped" data-stop={stop.state} role="status">
-      <p>{stop.line || (stop.busy ? "Stopping…" : "")}{stop.detail ? <small>{stop.detail}</small> : null}</p>
+      <p>{stop.line || (stop.busy ? say`Stopping…` : "")}{stop.detail ? <small>{stop.detail}</small> : null}</p>
       {stop.state === "saving" || stop.state === "not_saved" ? <>
         {act("stop-keep", say`Keep it running`, { how: "keep" })}
         {act("stop-now", say`Stop now`, { how: "now" })}
@@ -378,12 +378,12 @@ function Question({ question, actions }) {
   );
 }
 
-function Answered({ said, actions }) {
+function Answered({ said: given, actions }) {
   return (
-    <div className="task-talk__answered" data-answered={said.id}>
-      <p>{said.question}<small>Your answer: {said.answer}</small></p>
-      <button type="button" className="text-button" data-action="take-back" disabled={said.busy} onClick={actions.takeBack}>{say`Take back the answer`}</button>
-      {said.error ? <p className="task-talk__error" role="alert">{said.error}</p> : null}
+    <div className="task-talk__answered" data-answered={given.id}>
+      <p>{given.question}<small>{say`Your answer: ${given.answer}`}</small></p>
+      <button type="button" className="text-button" data-action="take-back" disabled={given.busy} onClick={actions.takeBack}>{say`Take back the answer`}</button>
+      {given.error ? <p className="task-talk__error" role="alert">{given.error}</p> : null}
     </div>
   );
 }
@@ -401,14 +401,16 @@ function TaskTokens({ tokens }) {
 }
 
 // What matters of the agent at a glance; the rest is behind "Session".
-const SHOWN_FACTS = [say`Level`, say`Kind`, "Reasoning", say`Model`, "Context left"];
+// They are found by the words that `task-sessions.js` gives them.
+const REASONING = say`Reasoning`, CONTEXT_LEFT = say`Context left`;
+const SHOWN_FACTS = [say`Level`, say`Kind`, REASONING, say`Model`, CONTEXT_LEFT];
 function Glance({ view, actions }) {
   const facts = SHOWN_FACTS.map(name => view.selected?.facts?.find(([label]) => label === name)).filter(Boolean);
   if (!facts.length && !view.theme) return null;
   return (
     <p className="task-talk__glance">
       {view.theme ? <button type="button" className="task-theme" data-action="open-theme" title={say`Open this theme`} onClick={() => actions.openTheme?.(view.theme.number)}><ThemeKind />{view.theme.title}<span aria-hidden="true">›</span></button> : null}
-      {facts.map(([label, value]) => <span key={label} data-fact={label}>{label === "Context left" ? say`${value} context left` : label === "Reasoning" ? `${value} reasoning` : value}</span>)}
+      {facts.map(([label, value]) => <span key={label} data-fact={label}>{label === CONTEXT_LEFT ? say`${value} context left` : label === REASONING ? say`${value} reasoning` : value}</span>)}
     </p>
   );
 }
@@ -444,7 +446,7 @@ function FollowUp({ followUp, actions }) {
   const submit = event => { event.preventDefault(); actions.addFollowUp(); };
   return (
     <form className="task-talk__composer" data-follow-up="" onSubmit={submit}>
-      {made ? <p role="status">Added <button type="button" className="text-button" data-action="open-follow-up" onClick={() => actions.openTask?.(made.number)}>#{made.number} {made.title}</button>{made.warning ? <small>{made.warning}</small> : null}</p> : null}
+      {made ? <p role="status">{say`Added ${<button key="made" type="button" className="text-button" data-action="open-follow-up" onClick={() => actions.openTask?.(made.number)}>#{made.number} {made.title}</button>}`}{made.warning ? <small>{made.warning}</small> : null}</p> : null}
       <textarea rows={2} aria-label={say`What comes next`} placeholder={say`What comes next…`} value={draft} readOnly={busy}
         onInput={event => actions.editFollowUp(event.currentTarget.value)}
         onKeyDown={event => {
@@ -481,7 +483,7 @@ function Decided({ decided, actions }) {
           </li>
         );
       })}</ul>
-      {more ? <button type="button" className="text-button" data-action="more-decisions" onClick={() => setAll(true)}>Show {more} more</button> : null}
+      {more ? <button type="button" className="text-button" data-action="more-decisions" onClick={() => setAll(true)}>{say`Show ${more} more`}</button> : null}
     </section>
   );
 }
@@ -530,10 +532,10 @@ function Conversation({ view, actions, askToStop }) {
         <h2>{say`Stuck`}</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
       {view.finishedAt || view.result || view.decided ? <div className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><div>
-        <p><b>{say`Finished`}</b>{view.finishedAt ? ` at ${view.finishedAt}` : ""}</p>
+        <p>{view.finishedAt ? say`${<b key="ended">{say`Finished`}</b>} at ${view.finishedAt}##time` : <b>{say`Finished`}</b>}</p>
         {view.result?.text ? <p data-result="">{view.result.text}</p> : null}
-        {!view.result?.pr ? null : view.result.pr.url ? <p><a href={view.result.pr.url} target="_blank" rel="noopener noreferrer" data-result-pr="">Pull request #{view.result.pr.number}</a></p>
-          : <p>Pull request #{view.result.pr.number}</p>}
+        {!view.result?.pr ? null : view.result.pr.url ? <p><a href={view.result.pr.url} target="_blank" rel="noopener noreferrer" data-result-pr="">{say`Pull request #${view.result.pr.number}`}</a></p>
+          : <p>{say`Pull request #${view.result.pr.number}`}</p>}
         {view.decided ? <Decided decided={view.decided} actions={actions} /> : null}
       </div></div> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
@@ -553,7 +555,7 @@ function Terminal({ view, actions, openTerminal }) {
   const elsewhere = live && actions.openElsewhere;
   return (
     <div className="task-talk__terminal">
-      {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
+      {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">{say`gwt cannot read ${selected.tool}'s conversation yet, so its terminal is shown as it is.`}</p> : null}
       {!view.question ? null : view.tabs.length ? <section className="task-talk__asks" data-question={view.question.id} aria-label={say`Needs your answer`}>
         <p><b>{say`Needs your answer`}</b>{view.question.question}</p>
         <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>{say`Answer in the conversation`}</button>
@@ -564,7 +566,7 @@ function Terminal({ view, actions, openTerminal }) {
       </section> : null}
       {elsewhere ? <div className="task-talk__elsewhere"><button type="button" className="wizard-button" data-action="open-terminal" onClick={() => elsewhere(id)}>{say`Open the terminal`}</button></div> : null}
       {!elsewhere && actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label={say`Terminal actions`}>
-        {live && actions.selectKey ? <span className="task-talk__hint">Hold {actions.selectKey} to select text</span> : null}
+        {live && actions.selectKey ? <span className="task-talk__hint">{say`Hold ${actions.selectKey} to select text`}</span> : null}
         <button type="button" className="text-button" data-action="copy-output" title={say`Copy the selected text, or the lines on screen`} onClick={() => actions.copyOutput(id)}>{say`Copy`}</button>
         {live && actions.pasteText ? <button type="button" className="text-button" data-action="paste-text" title={say`Paste the text or the picture you copied`} onClick={() => actions.pasteText(id)}>{say`Paste`}</button> : null}
         {live ? <button type="button" className="text-button" data-action="attach-files" title={say`Attach files to this agent`} onClick={() => actions.attachFiles(id)}>{say`Attach`}</button> : null}
@@ -605,9 +607,9 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
     <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>{say`‹ Tasks`}</button> : null}
-        <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
+        <h1>{view.number && view.title !== say`Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
-        {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label={say`View`} ref={tabs}>
+        {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label={say`View##tabs`} ref={tabs}>
           {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={say`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>{say`Details`}</button> : null}
         </div> : null}
@@ -624,8 +626,8 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
       {selected?.paused ? <Paused asked={selected.paused} /> : null}
-      {view.together?.length ? <p className="task-talk__quiet" data-together="">One agent does this task together with {view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
-        <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}.</p> : null}
+      {view.together?.length ? <p className="task-talk__quiet" data-together="">{say`One agent does this task together with ${<span key="others">{view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
+        <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}</span>}.`}</p> : null}
       <Stalled notes={view.notes} />
       {selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">

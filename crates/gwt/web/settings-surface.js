@@ -27,7 +27,7 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, a
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { firstRunSetupUrlPath } from "./first-run-setup.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 const SETUP_URL = firstRunSetupUrlPath("welcome");
 // Links of earlier versions to a section that is part of another one now.
@@ -328,7 +328,7 @@ export function createSettingsSurface({
       earlierPersonalities: event.earlier_personalities || [],
       draft: {},
     }));
-    if (event.error) setSystemStatus(say`Settings were not saved: ${event.error}`, "error");
+    if (event.error) setSystemStatus(say`Settings were not saved: ${said(event.error)}`, "error");
     else if (saving) setSystemStatus(say`Saved.`, "success");
   }
 

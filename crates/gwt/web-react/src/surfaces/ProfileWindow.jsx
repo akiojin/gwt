@@ -8,7 +8,8 @@ import { say } from "../../../web/say.js";
 // SPEC profile-window FR-027: shown in place of every value until Show.
 const HIDDEN_VALUE = "••••••••";
 
-const plural = (count, one) => `${count} ${count === 1 ? one : `${one}s`}`;
+const setsText = count => (count === 1 ? say`1 set` : say`${count} sets`);
+const variablesText = count => (count === 1 ? say`1 variable` : say`${count} variables`);
 
 const nameOf = entry => entry.key.trim();
 
@@ -22,7 +23,7 @@ function Status({ state }) {
   const text = error
     || (saving && say`Saving environment variable set…`)
     || (loading && say`Loading environment variable sets…`)
-    || `For this computer's own work: ${snapshot?.active_profile || "default"} · ${plural(snapshot?.profiles?.length || 0, "set")}`;
+    || say`For this computer's own work: ${snapshot?.active_profile || "default"} · ${setsText(snapshot?.profiles?.length || 0)}`;
   const tone = error ? " error" : loading || saving ? " info" : "";
   return <div className={`profile-status${tone}`} role="status">{text}</div>;
 }
@@ -41,15 +42,15 @@ function SetRow({ profile, selected, waiting, actions }) {
       </span>
       {description && <span className="profile-row-copy">{description}</span>}
       <span className="profile-row-meta">{[
-        plural(variables.length, "variable"),
+        variablesText(variables.length),
         say`${notPassed.length} not passed`,
         assignedText(profile),
       ].join(" · ")}</span>
     </button>
     <div className="profile-row-actions">
-      {!profile.is_active && <Button action={say`activate-profile`} label={say`Use ${name} for this computer's own work`}
+      {!profile.is_active && <Button action="activate-profile" label={say`Use ${name} for this computer's own work`}
         disabled={waiting} onClick={() => actions.activateSet(name)}>{say`Use for own work`}</Button>}
-      {!profile.is_default && <Button action={say`delete-profile`} label={say`Delete ${name}`}
+      {!profile.is_default && <Button action="delete-profile" label={say`Delete ${name}`}
         disabled={waiting || Boolean(profile.is_active)}
         title={profile.is_active ? say`Choose another set for this computer's own work before deleting this one.` : undefined}
         onClick={() => actions.deleteSet(name)}>{say`Delete`}</Button>}
@@ -70,7 +71,7 @@ function SetList({ state, actions }) {
     <form className="profile-inline-form profile-new-set" onSubmit={event => { event.preventDefault(); actions.createSet(); }}>
       <input type="text" autoComplete="off" placeholder={say`New set name`} aria-label={say`Name of the new environment variable set`}
         value={newSetName} onChange={event => actions.typeNewSet(event.target.value)} />
-      <Button type="submit" action={say`new-profile`} label={say`New environment variable set`} disabled={!newSetName.trim()}>{say`Add set`}</Button>
+      <Button type="submit" action="new-profile" label={say`New environment variable set`} disabled={!newSetName.trim()}>{say`Add set`}</Button>
     </form>
   </div>;
 }
@@ -93,7 +94,9 @@ function KeyCell({ name, note }) {
 // The value stays out of titles and accessible names, so nothing but the
 // shown field holds it.
 function RevealButton({ name, shown, onToggle }) {
-  return <Button action={say`toggle-value`} label={`${shown ? "Hide" : "Show"} the value of ${name || "the new variable"}`}
+  const label = name ? shown ? say`Hide the value of ${name}` : say`Show the value of ${name}`
+    : shown ? say`Hide the value of the new variable` : say`Show the value of the new variable`;
+  return <Button action="toggle-value" label={label}
     aria-pressed={Boolean(shown)} onClick={onToggle}>{shown ? say`Hide` : say`Show`}</Button>;
 }
 
@@ -111,12 +114,12 @@ function VariableRow({ row, entry, actions, valueRef, onRemove }) {
         onChange={event => actions.typeKey(row, event.target.value)} onBlur={actions.flush} />}
     <input ref={input} type={entry.shown ? "text" : "password"} autoComplete="off" spellCheck={false}
       placeholder={entry.untouched ? say`Not saved until you type a value` : say`Empty value`}
-      aria-label={`Set value for ${name || "the new variable"}`}
+      aria-label={name ? say`Set value for ${name}` : say`Set value for the new variable`}
       onChange={event => actions.typeValue(entry.id, event.target.value)} onBlur={actions.flush} />
     <div className="profile-env-actions">
       <RevealButton name={name} shown={entry.shown} onToggle={() => actions.toggleValue(entry.id)} />
-      <Button action={say`remove-variable`} onClick={() => onRemove(entry.id)}
-        label={fromComputer ? say`Use this computer's value for ${name} again` : `Remove ${name || "the new variable"}`}>
+      <Button action="remove-variable" onClick={() => onRemove(entry.id)}
+        label={fromComputer ? say`Use this computer's value for ${name} again` : name ? say`Remove ${name}` : say`Remove the new variable`}>
         {fromComputer ? say`Reset` : say`Remove`}</Button>
     </div>
   </div>;
@@ -131,7 +134,7 @@ function NotPassedGroup({ state, actions, nameRef, onChanged }) {
       {rows.notPassed.map(({ kind, key }) => <div key={key} className="profile-env-row is-disabled" data-env-kind={kind} data-env-key={key}>
         <KeyCell name={key} note={kind === "os" ? "" : say`This computer has no such variable now`} />
         <div className="profile-env-actions">
-          <Button action={say`pass-variable`} label={say`Pass ${key} again`}
+          <Button action="pass-variable" label={say`Pass ${key} again`}
             onClick={() => { actions.passVariable(key); onChanged(); }}>{say`Pass again`}</Button>
         </div>
       </div>)}
@@ -159,7 +162,7 @@ function ComputerGroup({ state, actions, summaryRef, onSet, onSkip }) {
   const found = words ? computer.filter(({ key }) => key.toLowerCase().includes(words)) : computer;
   return <details className="profile-group profile-computer" open={computerOpen}
     onToggle={event => actions.openComputer(event.currentTarget.open)}>
-    <summary ref={summaryRef} className="profile-group-title">{`From this computer · ${plural(computer.length, "variable")}`}</summary>
+    <summary ref={summaryRef} className="profile-group-title">{say`From this computer · ${variablesText(computer.length)}`}</summary>
     <p className="profile-group-help">{say`Passed as they are, unless this set gives them a value or leaves them out.`}</p>
     {computerOpen && computer.length > 8 ? <input type="search" className="profile-computer-search" autoComplete="off" spellCheck={false} placeholder={say`Find by name`}
       aria-label={say`Find a variable of this computer by its name`} value={sought} onChange={event => seek(event.target.value)} /> : null}
@@ -172,8 +175,8 @@ function ComputerGroup({ state, actions, summaryRef, onSet, onSkip }) {
           <div className="profile-env-os-value">{shown ? value : HIDDEN_VALUE}</div>
           <div className="profile-env-actions">
             <RevealButton name={key} shown={shown} onToggle={() => actions.toggleComputerValue(key)} />
-            <Button action={say`set-value`} label={say`Set a value for ${key}`} onClick={() => onSet(key)}>{say`Set a value`}</Button>
-            <Button action={say`skip-variable`} label={say`Don't pass ${key}`} onClick={() => onSkip(key)}>{say`Don't pass`}</Button>
+            <Button action="set-value" label={say`Set a value for ${key}`} onClick={() => onSet(key)}>{say`Set a value`}</Button>
+            <Button action="skip-variable" label={say`Don't pass ${key}`} onClick={() => onSkip(key)}>{say`Don't pass`}</Button>
           </div>
         </div>;
       })}

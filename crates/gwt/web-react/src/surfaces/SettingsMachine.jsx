@@ -4,7 +4,7 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { retentionChoices, tasksAtOnceNote } from "./settings-texts.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The settings of this computer that stand under Tasks, Notifications & messages,
 // Measurement and System.
@@ -191,7 +191,7 @@ export function SettingsMeasurement({ active, stores, actions, mounts }) {
 function autostartStatus(state) {
   if (state.autostartPending) return { text: say`Saving…`, kind: "info" };
   if (state.autostartChecking) return { text: say`Checking login launch status…`, kind: "info" };
-  const message = state.autostartStatusMessage || "";
+  const message = said(state.autostartStatusMessage) || "";
   return { text: !state.autostartLoaded && message ? say`Login launch status unavailable. ${message}` : message, kind: state.autostartStatusKind || undefined };
 }
 

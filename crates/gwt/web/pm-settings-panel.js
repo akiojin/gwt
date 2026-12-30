@@ -10,7 +10,7 @@ import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 import { formatObservedTime, shortIdentifier } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
 const MIN_LOOP_INTERVAL_SECS = 10;
@@ -27,12 +27,9 @@ const PENDING_HELP = say`This conversation keeps the tool, model and effort it s
 // Issue #8639: the reason every PM operation is disabled before the first pm_status.
 const LOADING_REASON = say`Available after the Project Manager status loads.`;
 const RESTART_CONFIRM =
-  "Restart the Project Manager and resume the previous conversation?\n\n"
-  + "If the configured agent cannot resume it, a new conversation will start.";
+  say`Restart the Project Manager and resume the previous conversation?\n\nIf the configured agent cannot resume it, a new conversation will start.`;
 const RESTART_NEW_CONFIRM =
-  say`Restart the Project Manager with a new conversation?
-
-History is not carried over.`;
+  say`Restart the Project Manager with a new conversation?\n\nHistory is not carried over.`;
 function normalizedLoopInterval(value) {
   const decimal = String(value ?? "").trim();
   if (!/^\d+$/.test(decimal)) return String(DEFAULT_LOOP_INTERVAL_SECS);
@@ -126,12 +123,12 @@ function pmStateOf(state) {
   if (!state?.available) return { kind: "unavailable", text: say`Project Manager unavailable for this project.` };
   if (state.isRunning) return { kind: "running", text: say`Running` };
   // The reason may be a whole sentence with its own full stop.
-  const block = state.startBlock && { ...state.startBlock, reason: String(state.startBlock.reason || "").replace(/\.$/, "") };
+  const block = state.startBlock && { ...state.startBlock, reason: said(String(state.startBlock.reason || "")).replace(/[.。]$/, ""),
+    requiredOperation: said(state.startBlock.requiredOperation) };
   if (block && !block.restartClearsIt) {
-    return { kind: "blocked", text: `The Project Manager cannot start: ${block.reason}. `
-      + `Restarting will not clear this. ${block.requiredOperation}` };
+    return { kind: "blocked", text: `${say`The Project Manager cannot start: ${block.reason}. Restarting will not clear this.`} ${block.requiredOperation}` };
   }
-  if (block) return { kind: "stopped", text: say`The Project Manager is not running: ${block.reason}. ${block.requiredOperation}` };
+  if (block) return { kind: "stopped", text: `${say`The Project Manager is not running: ${block.reason}.`} ${block.requiredOperation}` };
   if (state.isStarting) return { kind: "starting", text: say`Starting` };
   return { kind: "stopped", text: say`Not running` };
 }
@@ -243,8 +240,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!current()) return;
       const candidate = candidates.find(item => item.id === sessionId);
       if (sessionId !== null && !candidate) return;
-      const action = candidate ? say`Register Session ${candidate.label} as Project Manager` : say`Unlink the invalid PM registration`;
-      const agreed = await ask(say`${action} for ${projectName() || projectKey}?\nSaved sessions and other projects stay.`,
+      const project = projectName() || projectKey;
+      const agreed = await ask(candidate ? say`Register Session ${candidate.label} as Project Manager for ${project}?\nSaved sessions and other projects stay.`
+        : say`Unlink the invalid PM registration for ${project}?\nSaved sessions and other projects stay.`,
         { title: say`Repair the PM`, action: candidate ? say`Register` : say`Unlink`, danger: !candidate });
       if (!agreed || !current()) return;
       showRepair(view, { message: say`Saving registration…` });
@@ -253,7 +251,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       }
     };
     showRepair(view, {
-      message: event.error || event.reason || say`No invalid registration for this project.`,
+      message: said(event.error || event.reason) || say`No invalid registration for this project.`,
       error: Boolean(event.error),
       allowUnlink: Boolean(event.reason),
       candidates,
@@ -301,7 +299,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     }
     Object.assign(view.props, {
       state, pmState, repairEnabled, terminal, editable: canEdit(), error: "",
-      heading: `Project Manager · ${projectName() || projectKey || "Unknown project"}`,
+      heading: say`Project Manager · ${projectName() || projectKey || say`Unknown project`}`,
       running: pmState.kind === "running" && name ? say`Running as: ${profile.join(" · ")}` : pmState.text,
     });
     renderDrain(view);
@@ -380,7 +378,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!canRestart(newConversation)) return;
       const review = newConversation && model.read().startBlock?.kind === "registration_review";
       const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
-      const agreed = await ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question,
+      const agreed = await ask(review ? `${question}\n${say`The unverified registration will stay in the migration backup.`}` : question,
         { title: say`Restart the PM`, action: newConversation ? say`Start over` : say`Restart`, danger: Boolean(newConversation) });
       // The state can have changed while the question was open.
       if (!agreed || !canRestart(newConversation)) return;
@@ -428,7 +426,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     applyStatus: applyPmSettingsReceiveEvent,
     applyRepair,
     applyRestartRejected(event) {
-      if (projectKey && event?.project_key === projectKey) setRestartError(event.message);
+      if (projectKey && event?.project_key === projectKey) setRestartError(said(event.message));
     },
     applyMonitorStatus(status) {
       monitorStatus = status;

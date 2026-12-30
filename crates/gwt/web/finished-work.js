@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { toolName } from "./task-sessions.js";
+import { tokensInWords, toolName } from "./task-sessions.js";
 import { clockOf } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // The project's finished tasks and how its work ended
 // (issue-window-sole-work-surface FR-065, FR-066). They are read when the
@@ -14,7 +14,7 @@ export function createFinishedWork({ send, repliesModel }) {
   let request = 0;
   const receive = event => {
     if (event.request_id !== request) return;
-    store.update(state => event.error ? { ...state, loading: false, error: event.error }
+    store.update(state => event.error ? { ...state, loading: false, error: said(event.error) }
       : { rows: event.rows || [], tools: event.tools || [], finished: event.finished || [], loading: false, error: "" });
   };
   repliesModel?.subscribe(({ reply }) => reply, reply => { if (reply) receive(reply); });
@@ -64,11 +64,9 @@ const LEVELS = { level_1: say`Level 1`, level_2: say`Level 2`, level_3: say`Leve
 const KIND_ORDER = Object.keys(KINDS);
 const place = kind => { const index = KIND_ORDER.indexOf(kind); return index < 0 ? KIND_ORDER.length : index; };
 
-const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 // What gwt measures now. A value it could not read is left out.
 function measured({ tokens, verification } = {}) {
-  const used = [["in", tokens?.input], ["cached", tokens?.cached], ["out", tokens?.output]].filter(([, value]) => Number.isFinite(value))
-    .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+  const used = tokensInWords(tokens?.input, tokens?.cached, tokens?.output);
   return [used && say`Tokens used today: ${used}`,
     Number.isInteger(verification?.capacity) && say`Checks running on this computer: ${verification.running} of ${verification.capacity}`].filter(Boolean);
 }
@@ -76,16 +74,20 @@ function measured({ tokens, verification } = {}) {
 // The work after which the results of a tool count (launch-resolver FR-035).
 const ENOUGH = 10;
 
+// How a tool does beside the usual: its quality first, then its speed.
+const COMPARED = {
+  better: { better: say`Less of its work comes back and it is faster than usual`, worse: say`Less of its work comes back and it is slower than usual`, usual: say`Less of its work comes back than usual` },
+  worse: { better: say`More of its work comes back and it is faster than usual`, worse: say`More of its work comes back and it is slower than usual`, usual: say`More of its work comes back than usual` },
+  usual: { better: say`It is faster than usual`, worse: say`It is slower than usual`, usual: say`As good and as fast as usual` },
+};
+const besideUsual = value => value >= 1.1 ? "better" : value <= 0.9 ? "worse" : "usual";
+
 // Why the draw takes a tool as often as it does (launch-resolver FR-038).
 function whyChance({ chance, last_resort, score }) {
   if (last_resort) return say`Used only when no other tool has room`;
   if (chance == null) return say`Takes no new work now`;
   if (!score || score.finished < ENOUGH) return say`Its results count once it has finished ${ENOUGH}`;
-  const than = (value, more, less) => value >= 1.1 ? more : value <= 0.9 ? less : "";
-  const found = [than(score.quality, "less of its work comes back", "more of its work comes back"), than(score.speed, "it is faster", "it is slower")].filter(Boolean);
-  if (!found.length) return say`As good and as fast as usual`;
-  const text = found.join(" and ");
-  return say`${text[0].toUpperCase()}${text.slice(1)} than usual`;
+  return COMPARED[besideUsual(score.quality)][besideUsual(score.speed)];
 }
 
 function toolRow({ tool, name, level, model, chance, last_resort, score }) {

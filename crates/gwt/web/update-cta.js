@@ -6,7 +6,7 @@ import {
   removeIslandContainer, removeLegacyUpdateSurfaces, setUpdateDetailVisibility,
 } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Issue #7248 AC-1: every stage the backend attaches to `update_apply_error`
 // (`null` is the stage-less legacy message). The CTA modal only opens for
@@ -25,8 +25,13 @@ export const UPDATE_APPLY_FAILURE_STAGES = Object.freeze([
   null,
 ]);
 
+// What an agent that holds an update back does now.
+const BLOCKER_STATES = {
+  running: say`running`, starting: say`starting`, idle: say`idle`, waiting: say`waiting`, stopped: say`stopped`, error: say`error`, interrupted: say`interrupted`,
+};
+
 function updateFailureReason(payload) {
-  return payload?.reason || payload?.message || say`Unknown reason`;
+  return said(payload?.reason || payload?.message) || say`Unknown reason`;
 }
 
 /** Notification-center row for one `update_apply_error` event. */
@@ -35,9 +40,9 @@ export function updateApplyFailureNotice(payload) {
   const stage = payload.stage || null;
   return {
     key: `update-apply-error:${stage || "unknown"}`,
-    title: stage ? say`Update failed: ${stage}` : say`Update failed`,
+    title: stage ? say`Update failed: ${said(stage)}` : say`Update failed`,
     message: updateFailureReason(payload),
-    details: `Log: ${payload.log_path || "~/.gwt/logs (update log)"}`,
+    details: payload.log_path ? say`Log: ${payload.log_path}` : say`Log: ~/.gwt/logs (update log)`,
   };
 }
 
@@ -48,7 +53,7 @@ export function updateApplyResultNotice(result) {
     key: `update-apply-result:${result.recorded_at}`,
     title: say`Update failed: v${result.from_version} → v${result.to_version}`,
     message: say`After restart: expected v${result.to_version}, observed v${result.observed_version}.`,
-    details: [result.message, say`Recorded ${result.recorded_at}`, say`Log: ~/.gwt/logs (update log)`]
+    details: [said(result.message), say`Recorded ${result.recorded_at}`, say`Log: ~/.gwt/logs (update log)`]
       .filter(Boolean).join("\n"),
   };
 }
@@ -85,7 +90,7 @@ export function updateCheckLabel(payload) {
       return result.asset_url ? label : say`${label} — No applicable asset for this platform.`;
     }
     case "failed":
-      return `Check failed: ${result.message}${result.retry_at ? ` — Retry after ${result.retry_at}` : ""}`;
+      return result.retry_at ? say`Check failed: ${said(result.message)} — Retry after ${result.retry_at}` : say`Check failed: ${said(result.message)}`;
     case "up_to_date":
       return say`Up to date`;
     default:
@@ -260,7 +265,7 @@ export function createUpdateCtaController({
       || (result?.outcome === "failure" && result.to_version !== result.observed_version
         ? say`Previous update failed: expected v${result.to_version}, observed v${result.observed_version} after restart.` : "");
     return {
-      text: [text, text && result?.message].filter(Boolean).join(" "),
+      text: [text, text && said(result?.message)].filter(Boolean).join(" "),
       canRetry: Boolean(checkView.canRetry),
       installUrl: checkView.installUrl || "https://github.com/akiojin/gwt/releases/latest",
     };
@@ -344,7 +349,7 @@ export function createUpdateCtaController({
       return;
     }
     const installed = !offerUpdate && settingsModel.read()?.awaiting_os_restart;
-    const label = installed ? `v${installed} is installed. Restart Windows to start using it.` : updateCheckLabel(payload);
+    const label = installed ? say`v${installed} is installed. Restart Windows to start using it.` : updateCheckLabel(payload);
     if (result?.state === "available" && offerUpdate) {
       if (!result.asset_url) {
         retractIdleManualOffer();
@@ -450,15 +455,15 @@ export function createUpdateCtaController({
       pendingReadyReason = null;
     }
     pendingVersion = version;
-    const detail = pendingReadyReason ? `${pendingReadyReason.reason} — ` : "";
-    const cta = renderCta("ready", say`Update v${version} ready — ${detail}Restart now`);
+    const cta = renderCta("ready", pendingReadyReason
+      ? say`Update v${version} ready — ${pendingReadyReason.reason} — Restart now` : say`Update v${version} ready — Restart now`);
     announceUpdateAvailable();
     return cta;
   }
 
   function showError(message) {
-    const detail = message || say`Failed to start the update.`;
-    return renderCta("error", say`Update failed: ${detail} Click to retry.`);
+    const detail = said(message) || say`Failed to start the update.`;
+    return renderCta("error", `${say`Update failed: ${detail}`} ${say`Click to retry.`}`);
   }
 
   // Issue #3906 AC-12 — drain-and-apply. `update_drain` on
@@ -476,13 +481,13 @@ export function createUpdateCtaController({
   function describeBlocker(blocker) {
     switch (blocker?.kind) {
       case "active_pane":
-        return `${blocker.label} (${blocker.state})`;
+        return `${blocker.label} (${BLOCKER_STATES[blocker.state] ?? blocker.state})`;
       case "pending_acquire_claim":
-        return `task #${blocker.issue_number}, which is about to start`;
+        return say`task #${blocker.issue_number}, which is about to start`;
       case "active_execution":
-        return `a change being made in ${blocker.worktree}`;
+        return say`a change being made in ${blocker.worktree}`;
       case "held_verification_lease":
-        return "a check of finished work";
+        return say`a check of finished work`;
       default:
         return null;
     }
@@ -507,7 +512,7 @@ export function createUpdateCtaController({
 
   function waitingForText() {
     const names = drainBlockers.map(describeBlocker).filter(Boolean);
-    return names.length ? say`Waiting for: ${names.join(", ")}.` : say`Waiting until nothing is running.`;
+    return names.length ? say`Waiting for: ${names.reduce((all, name) => say`${all}, ${name}`)}.` : say`Waiting until nothing is running.`;
   }
 
   function showDraining(drain) {
@@ -528,7 +533,8 @@ export function createUpdateCtaController({
     // Issue #4376 AC-5: the CTA itself tells what the wait is for and how to
     // end it, so a manual Update click that landed on running agents is
     // never a silent hang.
-    const title = `${text}. ${waitingForText()} New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.`;
+    const title = [say`${text}. ${waitingForText()}`, say`New launches are held; agents are never stopped.`,
+      say`Click to apply now anyway or stop waiting.`].join(" ");
     // issue_monitor_status ticks every scan; only the transition into the
     // draining state is worth a sidebar peek.
     const cta = renderCta("draining", text, title);

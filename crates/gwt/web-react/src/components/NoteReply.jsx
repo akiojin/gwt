@@ -1,5 +1,5 @@
 import { sendsOnEnter } from "../hosts/keys.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Where a person answers what agents put on record. What is written is kept by
 // the line that opens, so closing it loses nothing.
@@ -11,7 +11,7 @@ export function NoteReply({ state, onChange, onSend }) {
       <textarea rows={2} aria-label={say`Your reply`} placeholder={say`Reply here. The agents that wrote are told.`} value={text} readOnly={sending}
         onChange={event => onChange(event.target.value)} onKeyDown={event => { if (sendsOnEnter(event)) send(event); }} />
       <button type="submit" className="wizard-button" data-action="reply" disabled={sending || !text.trim()}>{sending ? say`Sending…` : say`Reply`}</button>
-      {error ? <p className="task-talk__error" role="alert">{error}</p> : null}
+      {error ? <p className="task-talk__error" role="alert">{said(error)}</p> : null}
     </form>
   );
 }

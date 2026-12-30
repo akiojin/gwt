@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // github-identity-separation FR-028 to FR-048: the one GitHub App that every
 // agent, the Project Manager and gwt itself write with. The person makes and
@@ -37,9 +37,10 @@ const COPY = {
   installFirst: say`Ready to install. Once it is on a project's repository, you can approve the pull requests gwt makes there.`,
   chooseFirst: say`Installed here. gwt still writes with your own login: choose the App under “Name on GitHub” in the project's settings.`,
   offer: say`Once it is made and installed on a project's repository, you can approve the pull requests gwt makes there.`,
-  look: { title: say`On GitHub`, sample: say`Add a tab for each task.`, signed: say`Claude Code · session 1a2b3c4d · PM of your-project` },
+  look: { title: say`On GitHub`, sample: say`Add a tab for each task.`, signed: "Claude Code · session 1a2b3c4d · PM of your-project" },
   stepsTitle: say`What you press on GitHub`,
-  steps: [[say`Create GitHub App`, say`gwt has filled in the name and the permissions.`], [say`Install`, say`Check the repository first.`]],
+  // GitHub's own buttons, which are English in every language.
+  steps: [["Create GitHub App", say`gwt has filled in the name and the permissions.`], ["Install", say`Check the repository first.`]],
   writes: [say`Can write`, say`Issues, pull requests and commits. Not the repository's settings.`],
   where: say`Can be installed`,
   name: say`Name`,
@@ -101,7 +102,7 @@ const COPY = {
   leftovers: {
     title: say`Apps left on GitHub`,
     lead: say`Apps you removed or made again. You delete the registration on GitHub yourself.`,
-    skipped: "not possible", yours: "your turn",
+    skipped: say`not possible`, yours: say`your turn`,
     working: say`Clearing away…`,
     retry: say`Try again`, deleted: say`I deleted it`, keep: say`Keep the registration`,
     keepHelp: say`Without a key and an installation, nobody can write with it.`,
@@ -112,14 +113,14 @@ const COPY = {
 const SAY = {
   account: account => say`gwt's GitHub App for ${account}`,
   where: account => (account ? say`Only under ${account}` : say`Only under your own account`),
-  impossible: reason => say`${reason} gwt writes with your own login.`,
+  impossible: reason => `${reason} ${say`gwt writes with your own login.`}`,
   found: name => say`Found ${name}, which you made on another computer.`,
   made: name => say`${name} is ready. Once it is installed on a project's repository, you can approve the pull requests gwt makes there. The project's chat offers it.`,
   writes: name => say`gwt writes as ${name} where it is installed and chosen. You can approve its pull requests there.`,
   otherOwner: account => say`This repository belongs to ${account}. gwt's App is made under your own account, so gwt writes here with your own login.`,
-  used: count => (count === 1 ? "used by 1 project" : `used by ${count} projects`),
+  used: count => (count === 1 ? say`used by 1 project` : say`used by ${count} projects`),
   start: repository => say`Once it is ready, gwt writes to ${repository} with it. You can change that for each project in its settings.`,
-  stopped: reason => say`gwt cannot write to GitHub now, and does not use your login instead. ${reason}`,
+  stopped: reason => `${say`gwt cannot write to GitHub now, and does not use your login instead.`} ${reason}`,
   notYet: say`GitHub still does not let the App write here.`,
   steps: [say`Uninstall`, say`Delete the key`, say`Delete the registration`],
   failed: say`gwt tries again by itself. The key stays until the App is uninstalled.`,
@@ -157,7 +158,7 @@ function leftoverRow(left) {
       text,
       state: index < at ? (lost ? "skipped" : "done") : index > at ? "next" : left.error ? "failed" : yours ? "yours" : "running",
     })),
-    error: left.error ? `${left.error} ${SAY.failed}` : "",
+    error: left.error ? `${said(left.error)} ${SAY.failed}` : "",
     note: left.unconfirmed ? SAY.unconfirmed : yours && left.installation_may_remain ? SAY.remains : "",
     // GitHub refused the key: only the person can go on.
     canDelete: yours || left.installation_may_remain,
@@ -180,7 +181,7 @@ function appRow(app, key) {
     done, needsKey: here && app.status === "key_missing",
     installedOn: app.installed_on || [], settingsUrl: app.settings_url || "",
     title: here ? COPY.app : SAY.account(app.account), account: app.account, repository: app.repository,
-    detail: app.write_stop || status.detail, link: link && app.repair_url ? { text: link, url: app.repair_url } : null,
+    detail: said(app.write_stop) || status.detail, link: link && app.repair_url ? { text: link, url: app.repair_url } : null,
     name: app.name || "", bot: app.bot_login || "", missing: app.missing_permissions?.join(", ") || "",
     fingerprint: app.key_fingerprint || "", keysUrl: app.key_fingerprint && app.settings_url || "",
     used, usedText: used.length ? SAY.used(used.length) : "", made,
@@ -200,7 +201,7 @@ function pageView(state, local) {
   const others = (view?.others || []).map(app => appRow(app, app.record_id));
   const apart = here?.recordId && here.recordId !== mine.recordId ? [here] : [];
   const open = sheet && [mine, here, ...others].find(row => row?.key === sheet.key);
-  const cannot = !view ? "" : !local ? COPY.elsewhere : view.unavailable || "";
+  const cannot = !view ? "" : !local ? COPY.elsewhere : said(view.unavailable) || "";
   const uses = view?.identity.kind === "app";
   return {
     copy: COPY, loaded: Boolean(view), busy: Boolean(pending || givingKey), error: state.error || state.unread, tab, cannot,
@@ -238,7 +239,7 @@ function setupRow(state, row, cannot) {
   const looking = none && state.signedIn && !state.looked;
   // Without a place for the key, the setup goes on without the App.
   if (!ready && state.view?.unavailable) {
-    return { ready, impossible: true, looking: false, text: SAY.impossible(state.view.unavailable), button: "", disabled: true, byId: false, error: "" };
+    return { ready, impossible: true, looking: false, text: SAY.impossible(said(state.view.unavailable)), button: "", disabled: true, byId: false, error: "" };
   }
   return {
     ready, impossible: false, looking: looking && !cannot,
@@ -377,7 +378,7 @@ export function createGithubApps({ document, window, send, signal, post = postFo
     try {
       const url = new URL(path, window.location.href);
       const answer = await post(url.pathname, { ticket: url.searchParams.get("ticket"), answer: "json", key: await chosen.text() });
-      error = answer.error || "";
+      error = said(answer.error) || "";
     } catch {
       error = COPY.giveKey.failed;
     }
@@ -466,7 +467,7 @@ export function createGithubApps({ document, window, send, signal, post = postFo
     },
     received(event) {
       waiting = Math.max(0, waiting - 1);
-      if (!waiting) answerCheck(event.error || (event.view?.app?.status === "ready" ? "" : SAY.notYet));
+      if (!waiting) answerCheck(said(event.error) || (event.view?.app?.status === "ready" ? "" : SAY.notYet));
       const url = event.open;
       if (file) {
         const path = typeof url === "string" && url.startsWith("/github-app/key?") ? url : "";
@@ -485,7 +486,7 @@ export function createGithubApps({ document, window, send, signal, post = postFo
         view: event.view || current.view,
         // What a press ran into stays until the next one; a failed read only
         // until gwt can read again.
-        ...(current.pending ? { error: event.error || current.error } : { unread: event.error || "" }),
+        ...(current.pending ? { error: said(event.error) || current.error } : { unread: said(event.error) || "" }),
         pending: waiting ? current.pending : false,
       }));
       if (!waiting) look();

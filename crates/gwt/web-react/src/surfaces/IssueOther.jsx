@@ -120,10 +120,12 @@ const Hooks = ({ hooks }) => (
   </Section>
 );
 
+const SEVERITY = { clear: say`clear##severity`, warning: say`warning##severity`, blocked: say`blocked##severity`, unknown: say`unknown##severity` };
+
 const Execution = ({ execution }) => (
   <Section title={say`Execution`} name="execution-diagnosis" className={` workspace-execution-diagnosis is-${execution.severity}`} data-severity={execution.severity}
     aria-label={say`Execution diagnosis`}>
-    <span className="workspace-execution-severity" aria-label={say`Settlement severity: ${execution.severity}`}>{execution.label}</span>
+    <span className="workspace-execution-severity" aria-label={say`Settlement severity: ${SEVERITY[execution.severity] ?? execution.severity}`}>{execution.label}</span>
     <Facts rows={execution.rows} />
     <Text className=" workspace-execution-alert is-blocked">{execution.blocked}</Text>
     {execution.warnings.map((warning, index) => <Text key={index} className=" workspace-execution-alert is-warning">{warning}</Text>)}
@@ -140,10 +142,10 @@ function Session({ session, actions }) {
   const { conversation, current, resume } = session, state = current ? say`Current` : say`Past`;
   return (
     <article className="workspace-detail-session" data-active={current}
-      aria-label={[`Session ${conversation}`.trim(), state, resume ? "resumable" : "not resumable", session.age && `started ${session.age}`].filter(Boolean).join(", ")}>
+      aria-label={[conversation ? say`Session ${conversation}` : say`Session`, state, resume ? say`resumable` : say`not resumable`, session.age && say`started ${session.age}`].filter(Boolean).join(", ")}>
       <div className="workspace-detail-session-main">
         <div className="workspace-detail-session-name">
-          <span className="workspace-detail-session-badge" data-session-state={state.toLowerCase()}>{state}</span>
+          <span className="workspace-detail-session-badge" data-session-state={current ? "current" : "past"}>{state}</span>
           <span className="workspace-detail-session-id" title={conversation || undefined}>{conversation ? say`Session ${session.short}` : say`Session`}</span>
         </div>
         <div className="workspace-detail-session-meta">{session.age ? <span title={session.startedAt}>{session.age}</span> : null}</div>
@@ -177,7 +179,7 @@ function Work({ work, actions }) {
             <div className="workspace-detail-work-actions">{[["done", say`Done`, "close-work-done", ""], ["discarded", say`Discard`, "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
               <button key={kind} type="button" className={`wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`} data-action={action} disabled={Boolean(work.close.blocked)}
                 aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
-                title={work.close.blocked || undefined} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
+                title={work.close.blocked || undefined} aria-label={!work.close.blocked ? undefined : kind === "done" ? say`Done unavailable: ${work.close.blocked}` : say`Discard unavailable: ${work.close.blocked}`}
                 onClick={() => actions.close(work.id, kind)}>{label}</button>
             ))}</div>
           ) : null}

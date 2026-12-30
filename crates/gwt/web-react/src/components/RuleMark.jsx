@@ -25,5 +25,5 @@ export function RuleMark({ kind }) {
 
 /** What gwt keeps from happening by itself, whoever tries, or does no longer. */
 export function RuleStops({ words, freed = false }) {
-  return words.length ? <p className="rule-stops">{freed ? "gwt no longer stops AI before it can: " : "gwt stops AI before it can: "}{words.join(", ")}</p> : null;
+  return words.length ? <p className="rule-stops">{freed ? say`gwt no longer stops AI before it can: ${words.join(", ")}` : say`gwt stops AI before it can: ${words.join(", ")}`}</p> : null;
 }

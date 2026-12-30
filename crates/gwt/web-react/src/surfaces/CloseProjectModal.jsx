@@ -17,9 +17,11 @@ function ClosePreview({ preview, onCancel, onConfirm }) {
   const agents = preview.running_agents;
   return <>
     <div className="modal-body close-project">
-      <p>{preview.title}: {preview.project_wide ? `close all ${preview.view_count ?? "observed"} project views` : "close the last project view"}. The files and conversations stay.</p>
+      <p>{!preview.project_wide ? say`${preview.title}: close the last project view. The files and conversations stay.`
+        : preview.view_count == null ? say`${preview.title}: close all observed project views. The files and conversations stay.`
+          : say`${preview.title}: close all ${preview.view_count} project views. The files and conversations stay.`}</p>
       <fieldset className="close-project__choices">
-        <legend>{agents.length ? `${agents.length} ${agents.length === 1 ? "agent is" : "agents are"} working` : say`The project's work`}</legend>
+        <legend>{!agents.length ? say`The project's work` : agents.length === 1 ? say`1 agent is working` : say`${agents.length} agents are working`}</legend>
         {CHOICES.map(item => <label key={item.value} className="close-project__choice">
           {/* A click, or an arrow key's click, chooses; onChange only keeps the input controlled. */}
           <input type="radio" name="close-project-choice" value={item.value} data-role={`close-project-${item.value}`}

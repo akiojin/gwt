@@ -17,7 +17,7 @@ export function FooterInfo({ store, onVersion }) {
           onVersion();
         }}>{version}</span>
       <span className="update-check" id="update-check" />
-      <span className="app-foot__pm" id="app-foot-pm" data-pm-state={pm.state} data-pm-paused={pm.paused} title={pm.title}>{`PM: ${PM_STATES[pm.state]}`}</span>
+      <span className="app-foot__pm" id="app-foot-pm" data-pm-state={pm.state} data-pm-paused={pm.paused} title={pm.title}>{say`PM: ${PM_STATES[pm.state]}`}</span>
     </>
   );
 }

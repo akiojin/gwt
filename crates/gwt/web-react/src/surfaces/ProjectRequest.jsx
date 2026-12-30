@@ -20,7 +20,7 @@ const BY = { user: say`You`, pm: "PM", intake: "gwt" };
 
 const COPY = {
   back: say`Tasks`,
-  kind: "What you asked the PM",
+  kind: say`What you asked the PM`,
   loading: say`Reading the request…`,
   gone: say`This request cannot be read now.`,
   retry: say`Try again`,
@@ -186,7 +186,7 @@ function Body({ view, form, problem, actions }) {
         <section className="project-themes__group" data-request-tasks>
           <h2>{COPY.tasks}</h2>
           <div className="project-themes__actions">{data.issue_numbers.map(number => (
-            <button type="button" key={number} data-request-task={number} aria-label={say`Open task ${COPY.taskNumber(number)}`} onClick={() => actions.openIssue(number)}>{COPY.taskNumber(number)}</button>
+            <button type="button" key={number} data-request-task={number} aria-label={say`Open task #${number}`} onClick={() => actions.openIssue(number)}>{COPY.taskNumber(number)}</button>
           ))}</div>
         </section>
       ) : null}

@@ -30,7 +30,7 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
   return days.map(day => (
     <section className="task-section" key={day.label} data-finished-day aria-label={day.label}>
       <div className="task-section__head"><h2>{day.label}</h2>
-        <span className="task-tally">{`${day.rows.length} ${day.rows.length === 1 ? "task" : "tasks"}`}</span></div>
+        <span className="task-tally">{day.rows.length === 1 ? say`1 task` : say`${day.rows.length} tasks`}</span></div>
       <div className="task-rows" role="list" aria-label={day.label}>
         {day.rows.map(row => (
           <div className="knowledge-row" role="listitem" key={row.number} data-finished-number={row.number} data-selected={row.number === selected || undefined}>
@@ -61,9 +61,9 @@ function ToolChances({ tools }) {
         <tbody>{tools.map(row => (
           <tr key={row.id} data-tool-chance={row.id}>
             <td><b>{row.tool}</b><small>{`${row.level} · ${row.model}`}</small></td>
-            <td data-label="Chance now"><b>{row.chance}</b><small>{row.why}</small></td>
+            <td data-label={say`Chance now`}><b>{row.chance}</b><small>{row.why}</small></td>
             {row.counts.map(([label, count]) => <td key={label} data-label={label}>{count}</td>)}
-            <td data-label="Working time">{row.time}</td>
+            <td data-label={say`Working time`}>{row.time}</td>
           </tr>
         ))}</tbody>
       </table>
@@ -90,7 +90,7 @@ export function WorkResults({ view: { rows, tools = [], error, loading, measured
                 <td><b>{row.kind}</b><small>{row.level}</small></td>
                 <td>{row.model}<small>{row.tool}</small></td>
                 {row.counts.map(([label, count]) => <td key={label} data-label={label}>{count}</td>)}
-                <td data-label="Median time">{row.time}</td>
+                <td data-label={say`Median time`}>{row.time}</td>
               </tr>
             ))}</tbody>
           </table>

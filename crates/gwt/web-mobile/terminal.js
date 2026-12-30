@@ -33,7 +33,7 @@ const KEYS = [
   ["↑", "\x1b[A"],
   ["↓", "\x1b[B"],
   ["Enter", "\r"],
-  [say`Ctrl C`, "\x03"],
+  ["Ctrl C", "\x03"],
 ];
 
 /// A program asks its terminal about itself, and gwt on the computer answers.
@@ -379,7 +379,9 @@ export class TerminalScreen {
         return this.show(other.id);
       }
       const pane = this.panes.find(({ id }) => id === this.shown);
-      this.note(`${pane ? titleOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
+      this.note(pane
+        ? say`${titleOf(pane)} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`
+        : say`This terminal has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
 

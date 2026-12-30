@@ -52,7 +52,7 @@ export function MergedChecks({ checks, onReport }) {
   const { rows, left, error } = checks;
   return (
     <section className="task-talk__question task-checks" data-merged-checks={left} aria-label={say`Checks after the merge`}>
-      <h2>Checks after the merge{left ? <small>{left} left</small> : null}</h2>
+      <h2>{say`Checks after the merge`}{left ? <small>{say`${left} left##checks`}</small> : null}</h2>
       {rows.length ? <p className="task-talk__quiet">{left ? say`The change is merged. The task closes once these are done.` : say`Everything is checked. The task closes next.`}</p> : null}
       {rows.length ? <ul>{rows.map(check => <Check key={`${check.id}:${check.text}`} check={check} onReport={onReport} />)}</ul> : null}
       {error ? <p className="task-talk__error" role="alert">{error}</p> : null}

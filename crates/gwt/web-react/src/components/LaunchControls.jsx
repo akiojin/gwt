@@ -27,7 +27,7 @@ export function LaunchField({ label, wide = false, className = "", labelRow, chi
   );
 }
 
-const Unavailable = ({ value }) => <option value={value} disabled>{`${value} · unavailable`}</option>;
+const Unavailable = ({ value }) => <option value={value} disabled>{say`${value} · unavailable`}</option>;
 
 // A saved value that is no longer offered stays visible as what it is.
 export function LaunchSelect({ label, options = [], value, onChange, wide, emptyLabel = say`Unavailable`, children }) {

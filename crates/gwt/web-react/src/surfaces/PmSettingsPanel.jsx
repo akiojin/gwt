@@ -1,7 +1,7 @@
 import { SettingsRow } from "../components/SettingsRow.jsx";
 import { PmRegistrationRepair } from "./PmRegistrationRepair.jsx";
 import { useDrainControl, usePmSettingsFields } from "../hosts/usePmSettingsFields.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Settings > PM (settings-and-profiles FR-037): what the Project Manager of
 // this project does now, how to start it again, and how it works everywhere.
@@ -25,7 +25,7 @@ function State({ state, pmState, running, waiting, help, foreign, onNavigate }) 
       tabIndex={0} {...explanation("pm-autonomy-status", `${pmState.patrol}. ${help.patrol}`)}>{pmState.patrol}</p>
     <p className="settings-status" data-role="pm-pending-chip" hidden={!pending} tabIndex={0}
       {...explanation("pm-pending-chip", help.pending)}>{say`Pending change. Restart to use it.`}</p>
-    {waiting ? <p className="settings-status" data-role="pm-waiting">{waiting}</p> : null}
+    {waiting ? <p className="settings-status" data-role="pm-waiting">{said(waiting)}</p> : null}
     {state.restartError ? <p className="settings-status" data-kind="error" role="alert" data-role="pm-restart-error">{state.restartError}</p> : null}
     {foreign ? <button className="wizard-button" type="button" onClick={() => onNavigate(foreign)}>{say`Open project ${foreign}`}</button> : null}
   </>;

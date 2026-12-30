@@ -75,8 +75,8 @@ async function draw(window, image) {
 export async function drawPicture(window, source) {
   let address = source;
   if (typeof source !== "string") {
-    if (!KINDS.includes(source.name.split(".").at(-1).toLowerCase())) throw new Error("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
-    if (source.size > MOST_BYTES) throw new Error("This file is larger than 10 MB. Choose a smaller one.");
+    if (!KINDS.includes(source.name.split(".").at(-1).toLowerCase())) throw new Error(say`Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.`);
+    if (source.size > MOST_BYTES) throw new Error(say`This file is larger than 10 MB. Choose a smaller one.`);
     address = await readAsAddress(window, source);
   }
   const image = await load(window, address);

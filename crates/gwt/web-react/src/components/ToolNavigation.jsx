@@ -13,9 +13,11 @@ export function ToolNavigation({ current, actions, attention = 0, detail = false
       {sections.map(([id, label]) => {
         const open = actions[id];
         const reason = open ? undefined : say`Open a project to use this section.`;
+        const called = id !== "tools" || !attention ? say`${label} section`
+          : attention === 1 ? say`${label} section, 1 needs you` : say`${label} section, ${attention} need you`;
         return (
           <button type="button" key={id} data-tool-section={id}
-            aria-label={`${label} section${id === "tools" && attention ? `, ${attention} need${attention === 1 ? "s" : ""} you` : ""}`}
+            aria-label={called}
             aria-current={id === current ? "page" : undefined}
             aria-disabled={!open || undefined}
             aria-description={reason} title={reason}

@@ -79,7 +79,7 @@ export function Tools({ model, headingRef, actions, children = null }) {
       </div>
       {model.toolsLoaded ? (
         <ul className="gwt-initial__list gwt-tools" aria-label={say`Tools`}>
-          {model.tools.map(row => <CheckRow key={row.id} row={row} copyLabel="Copy" actions={{ row: onTool, copy: onCopy }} />)}
+          {model.tools.map(row => <CheckRow key={row.id} row={row} copyLabel={say`Copy`} actions={{ row: onTool, copy: onCopy }} />)}
         </ul>
       ) : <p className="exec-env__hint" role="status">{say`Loading tools…`}</p>}
       {model.toolsLoaded ? <AutoUpdate model={model} onAutoUpdate={onAutoUpdate} /> : null}
@@ -95,21 +95,26 @@ function Copies({ tool, disabled, onUseOfficial }) {
   const { several, items, command, source, editsShell, updates } = tool.copies;
   const goes = items.filter(item => item.removal && !item.byHand);
   const stays = items.filter(item => !item.official && (item.byHand || !item.removal));
+  const installer = source ? say`its maker's installer from ${source}` : say`its maker's installer`;
   return (
     <section className="exec-env__detail gwt-tools__copies" aria-labelledby={title}>
       <h2 id={title}>{say`How it is installed`}</h2>
-      <p>{several ? `This computer has ${items.length} copies of ${tool.name}. ${tool.keep.kept ? `gwt uses the ${tool.keep.kept} it keeps` : "gwt uses the first"}, and updates none of them until one is left.`
-        : `This ${tool.name} did not come from its maker's own installer.${updates ? " gwt goes on updating it as it is." : ""}`}</p>
+      <p>{!several ? [say`This ${tool.name} did not come from its maker's own installer.`, updates && say`gwt goes on updating it as it is.`].filter(Boolean).join(" ")
+        : tool.keep.kept ? say`This computer has ${items.length} copies of ${tool.name}. gwt uses the ${tool.keep.kept} it keeps, and updates none of them until one is left.`
+          : say`This computer has ${items.length} copies of ${tool.name}. gwt uses the first, and updates none of them until one is left.`}</p>
       <ul className="exec-env__places">
         {items.map(item => <li key={item.path}><b>{item.version}</b>{` · ${item.way} · `}<code>{item.path}</code></li>)}
       </ul>
-      <p className="exec-env__hint">{`To leave only the official one, gwt runs its maker's installer${source ? ` from ${source}` : ""}, checks that it runs, ${!goes.length ? "and removes nothing." : several ? "and then removes this:" : "and then removes this one."}`}</p>
+      <p className="exec-env__hint">{!goes.length ? say`To leave only the official one, gwt runs ${installer}, checks that it runs, and removes nothing.`
+        : several ? say`To leave only the official one, gwt runs ${installer}, checks that it runs, and then removes this:`
+          : say`To leave only the official one, gwt runs ${installer}, checks that it runs, and then removes this one.`}</p>
       {several && goes.length ? <ul className="exec-env__places">{goes.map(item => <li key={item.path}><code>{item.path}</code></li>)}</ul> : null}
       {stays.map(item => (
-        <p key={item.path} className="exec-env__hint">{item.byHand ? "An administrator has to remove this one. Run it in a terminal afterwards: " : "gwt cannot tell how this one was installed, so remove it yourself afterwards: "}<code>{item.byHand ? item.removal : item.path}</code></p>
+        <p key={item.path} className="exec-env__hint">{item.byHand ? say`An administrator has to remove this one. Run it in a terminal afterwards: ${<code key="run">{item.removal}</code>}`
+          : say`gwt cannot tell how this one was installed, so remove it yourself afterwards: ${<code key="path">{item.path}</code>}`}</p>
       ))}
       <details className="exec-env__more"><summary>{say`Commands`}</summary><ul className="exec-env__places">{[command, ...goes.map(item => item.removal)].filter(Boolean).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>
-      <p className="exec-env__hint">Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.{editsShell ? " A line may be added to your shell's startup file, so that new terminals find it." : ""}</p>
+      <p className="exec-env__hint">{say`Your sign-ins, settings and conversations stay. If something fails on the way, the one you have now stays too.`}{editsShell ? ` ${say`A line may be added to your shell's startup file, so that new terminals find it.`}` : ""}</p>
       <div className="exec-env__actions"><button type="button" disabled={disabled} onClick={() => onUseOfficial(tool.id)}>{say`Switch to the official one`}</button></div>
     </section>
   );
@@ -176,7 +181,7 @@ const eventName = event => event.replace(/(?:^|_)([a-z])/g, (_, letter) => lette
 const Places = ({ items }) => (
   <ul className="exec-env__places">
     {items.map(({ path, event, group, hook }) => (
-      <li key={`${path}:${event}:${group}:${hook}`}><b>{eventName(event)}</b>{` · entry ${group}, hook ${hook} · `}<code>{path}</code></li>
+      <li key={`${path}:${event}:${group}:${hook}`}><b>{eventName(event)}</b>{` · ${say`entry ${group}, hook ${hook}`} · `}<code>{path}</code></li>
     ))}
   </ul>
 );
@@ -216,7 +221,7 @@ export function Tool({ model, tool, headingRef, actions }) {
         <>
           <section className="exec-env__detail" aria-label={say`Version`}>
             <dl className="exec-env__facts">
-              <div><dt>{say`Version`}</dt><dd>{tool.version || "Not known"}{tool.keep.kept && !tool.keep.lost ? " (kept)" : null}</dd></div>
+              <div><dt>{say`Version`}</dt><dd>{tool.keep.kept && !tool.keep.lost ? say`${tool.version || say`Not known`} (kept)` : tool.version || say`Not known`}</dd></div>
               <div><dt>{say`Updates`}</dt><dd>{versionNote(tool)}</dd></div>
             </dl>
             {tool.busy ? <p className="exec-env__hint" role="status">{`${tool.busy}…`}</p> : update ? (

@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { DecisionOptions } from "./DecisionOptions.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // What an agent asks with the tool of its own. One question with one answer is
 // settled by a press, and the box below takes the person's own words for it.
@@ -35,10 +35,11 @@ export function AgentQuestion({ asking, actions }) {
         <DecisionOptions options={questions[0].options} busy={busy} onAnswer={index => actions.chooseOption(sessionId, 0, index)} />
       </> : <form onSubmit={event => { event.preventDefault(); actions.sendAnswers(sessionId); }}>
         {questions.map((question, at) => <Choice key={at} asking={asking} at={at} actions={actions} />)}
-        <button type="submit" className="wizard-button primary" data-action="send-answers" disabled={!ready} aria-busy={busy || undefined}>{`${busy ? "Sending" : "Send"} the answer${questions.length > 1 ? "s" : ""}${busy ? "…" : ""}`}</button>
+        <button type="submit" className="wizard-button primary" data-action="send-answers" disabled={!ready} aria-busy={busy || undefined}>{questions.length > 1 ? busy ? say`Sending the answers…` : say`Send the answers`
+          : busy ? say`Sending the answer…` : say`Send the answer`}</button>
       </form>}
       {busy ? <p className="task-talk__quiet" role="status">{say`Sending your answer…`}</p> : null}
-      {error ? <p className="task-talk__error" role="alert">{error} <button type="button" className="text-button" data-action="question-terminal" onClick={() => actions.showTerminal(sessionId)}>{say`See its terminal`}</button></p> : null}
+      {error ? <p className="task-talk__error" role="alert">{said(error)} <button type="button" className="text-button" data-action="question-terminal" onClick={() => actions.showTerminal(sessionId)}>{say`See its terminal`}</button></p> : null}
     </section>
   );
 }

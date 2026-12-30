@@ -136,7 +136,8 @@ export function addressKinds(sdp) {
     // A name the browser made up for an address it keeps to itself.
     if (!address.endsWith(".local")) kinds.add(address.includes(":") ? "IPv6" : "IPv4");
   }
-  return [...kinds].sort().join(" and ") || "no address";
+  if (kinds.size > 1) return say`IPv4 and IPv6`;
+  return [...kinds][0] ?? say`no address`;
 }
 
 /// One phone's place in the person's repository.
@@ -160,7 +161,7 @@ class Mailbox {
         referrerPolicy: "no-referrer",
         headers: {
           accept: "application/vnd.github+json",
-          authorization: say`Bearer ${this.token}`,
+          authorization: `Bearer ${this.token}`,
           "x-github-api-version": "2022-11-28",
           ...headers,
         },
@@ -230,7 +231,7 @@ class Frames {
   end() {
     if (this.closed) return;
     this.closed = true;
-    this.waiting?.reject(new LinkFailure("computer", say`The computer closed the connection.`));
+    this.waiting?.reject(new LinkFailure("computer", "The computer closed the connection."));
     this.follower?.end();
   }
 

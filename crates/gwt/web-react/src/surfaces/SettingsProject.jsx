@@ -10,12 +10,12 @@ import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings-texts.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const NOTHING = {};
 const PROJECT = { key: "settings-project-autonomy",
-  text: "Stop or start this project. Stopping stops starting new tasks and the Project Manager patrol together; agents already working finish first." };
+  text: say`Stop or start this project. Stopping stops starting new tasks and the Project Manager patrol together; agents already working finish first.` };
 
 const MARKS = ["🌱", "📦", "🧰", "🎮", "📚", "🧪", "🛒", "🗓️"];
 const selectProjects = state => state.projects;
@@ -39,7 +39,7 @@ function Pictures({ store, chosen, onChoose }) {
         if (file) onChoose(file, file.name);
       }} />
     </div>
-    <p className="settings-help" role="status">{error ? say`The icons of this project could not be listed: ${error}`
+    <p className="settings-help" role="status">{error ? say`The icons of this project could not be listed: ${said(error)}`
       : pictures === null ? say`Looking for icons in this project…`
         : pictures.length ? "" : say`This project has no icon files.`}</p>
   </div>;
@@ -81,7 +81,7 @@ function Mark({ side, store, pictures, actions }) {
         <div className="settings-mark-choices" role="group" aria-label={say`Choose an emoji`}>
           {MARKS.map(choice => <button key={choice} type="button" className="settings-mark-choice" aria-pressed={mark === choice} onClick={() => choose(choice)}>{choice}</button>)}
         </div>
-        <label className="settings-inline-field">Up to two letters, or one emoji
+        <label className="settings-inline-field">{say`Up to two letters, or one emoji`}
           <input ref={field} type="text" className="settings-input" autoComplete="off" maxLength={24} value={form.text} onChange={event => choose(event.target.value)} /></label>
         <Pictures store={pictures} chosen={picture ? form.name : null} onChoose={choosePicture} />
         {picture ? <p className="settings-help settings-mark-chosen"><ProjectIcon project={{ picture }} /> {form.name}</p> : null}
@@ -89,7 +89,7 @@ function Mark({ side, store, pictures, actions }) {
           <button type="submit" className="wizard-button" disabled={!(picture || (mark && !other)) || pending}>{say`Use this mark`}</button>
           {project.ownIcon ? <SettingsButton disabled={pending} onClick={() => actions.setProjectMark({})}>{say`Back to automatic`}</SettingsButton> : null}
         </div>
-        <p className="settings-help settings-row-reason" role="alert">{form.problem || (other ? say`${other.name} has this mark now.` : error)}</p>
+        <p className="settings-help settings-row-reason" role="alert">{said(form.problem) || (other ? say`${other.name} has this mark now.` : said(error))}</p>
       </form> : null}>
         <ProjectIcon project={project} />
         <button ref={change} type="button" className="wizard-button" aria-expanded={open} onClick={() => open ? setForm(null) : start()}>{open ? say`Cancel` : say`Change`}</button>
@@ -104,7 +104,7 @@ const Place = ({ project, actions }) => <div data-settings-place="">
   <div className="settings-card">
     <SettingsRow title={say`Folder of this project`} details={<>
       <code className="settings-value">{project.root}</code>
-      <Help>Where new projects go is chosen in <SettingsLink section="general" actions={actions}>{say`gwt settings`}</SettingsLink>.</Help>
+      <Help>{say`Where new projects go is chosen in ${<SettingsLink key="link" section="general" actions={actions}>{say`gwt settings`}</SettingsLink>}.`}</Help>
     </>}>
       <SettingsCopy text={project.root} onCopy={actions.copyText} aria-label={say`Copy the folder of this project`} />
     </SettingsRow>
@@ -115,7 +115,7 @@ const Place = ({ project, actions }) => <div data-settings-place="">
 function ProjectManager({ store, actions }) {
   const { kind, text } = useStoreSelector(store, selectState);
   return <SettingsRow title={say`Project Manager`} data-project-pm={kind}
-    details={<p className="settings-status" data-kind={kind === "blocked" ? "error" : undefined}>{text || say`Reading how it is…`}</p>}>
+    details={<p className="settings-status" data-kind={kind === "blocked" ? "error" : undefined}>{said(text) || say`Reading how it is…`}</p>}>
     <SettingsButton onClick={actions.openChat}>{say`Open chat`}</SettingsButton>
     <SettingsButton onClick={() => actions.openSection("pm", true)}>{kind === "blocked" ? say`Fix` : say`Settings`}</SettingsButton>
   </SettingsRow>;
@@ -154,7 +154,7 @@ function BaseBranch({ store, root, actions }) {
   if (base.root !== root) return null;
   const { branch = "", automatic = "", branches = [], pending, error } = base;
   const chosen = branch !== automatic ? branch : "", gone = chosen && !pending && !branches.includes(chosen);
-  const note = error || (gone ? say`${chosen} is not on GitHub any more, so no new task can start. Choose another branch.` : "");
+  const note = said(error) || (gone ? say`${chosen} is not on GitHub any more, so no new task can start. Choose another branch.` : "");
   return <SettingsRow title={say`Merge changes into`} help={say`New tasks start from this branch and are merged back into it. You can change it while no task is running.`}
     details={<Help className="settings-help settings-row-attention" data-project-base-note="" role="status" hidden={!note}>{note}</Help>}>
     <SettingsSelect data-project-base="" aria-label={say`Merge changes into`} disabled={pending || !(branch || branches.length)} value={chosen}
@@ -184,7 +184,7 @@ function HowWorkRuns({ active, project, phone, base, state, pmPaused, pmStatus, 
         <SettingsSwitch data-action="monitor-autonomous" aria-label={say`Work without asking`} disabled={!status || (phone && status.autonomous_mode !== true)} checked={status?.autonomous_mode === true}
           {...waitingProps(waiting)} onSwitch={enabled => { if (!waiting) press(actions.setAutonomous(enabled)); }}
           {...explainedProps({ key: "settings-monitor-autonomous",
-            text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
+            text: say`Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
       <SettingsRow title={say`Tasks at once`} help={projectCapacityNote(status)} data-project-capacity="">
         {phone ? null : <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>{say`Change the limit`}</SettingsButton>}
@@ -206,8 +206,8 @@ function EnvironmentVariables({ id, store, project, actions }) {
       <SettingsRow title={say`Environment variable set`} labelFor={id}
         help={say`Agents that start in this project get these. With "Pass nothing" they get none. The Project Managers get the set that this computer uses for its own work.`}
         details={<>
-          <Help data-project-environment-set-status="" role="status">{loading ? say`Loading environment variable sets…` : event.error || ""}</Help>
-          <Help>Sets are made and changed in <SettingsLink section="environment" actions={actions}>{say`gwt settings`}</SettingsLink>.</Help>
+          <Help data-project-environment-set-status="" role="status">{loading ? say`Loading environment variable sets…` : said(event.error) || ""}</Help>
+          <Help>{say`Sets are made and changed in ${<SettingsLink key="link" section="environment" actions={actions}>{say`gwt settings`}</SettingsLink>}.`}</Help>
         </>}>
         <select id={id} className="settings-select" data-project-environment-set="" value={loading ? "" : event.assigned || ""}
           disabled={loading || event.saving === true || Boolean(event.error && !names.length)} onChange={change => actions.chooseEnvironmentSet(change.target.value || null)}>

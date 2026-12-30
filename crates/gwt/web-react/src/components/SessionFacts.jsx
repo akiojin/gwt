@@ -1,10 +1,12 @@
 // The parts an agent's session is drawn with.
 
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // What one session runs as. A fact nobody recorded is left out, not guessed.
 // `openFact` opens the page of a fact that has one, by the fact's name.
 export function SessionFacts({ facts = [], open = [], openFact = {} }) {
+  // The page names a fact in English, and here it stands in the person's language.
+  const pages = Object.fromEntries(Object.entries(openFact).map(([name, show]) => [said(name), show]));
   return (
     <>
     {open.length > 0 && (
@@ -16,8 +18,8 @@ export function SessionFacts({ facts = [], open = [], openFact = {} }) {
     )}
     <dl className="monitor-facts">
       {facts.map(([label, value]) => value && value !== "—"
-        ? <div className="monitor-fact" key={label} data-fact={label}><dt>{label}</dt><dd>{openFact[label]
-          ? <button type="button" className="text-button" data-action="open-fact" onClick={openFact[label]}>{value}</button> : value}</dd></div> : null)}
+        ? <div className="monitor-fact" key={label} data-fact={label}><dt>{label}</dt><dd>{pages[label]
+          ? <button type="button" className="text-button" data-action="open-fact" onClick={pages[label]}>{value}</button> : value}</dd></div> : null)}
     </dl>
     </>
   );

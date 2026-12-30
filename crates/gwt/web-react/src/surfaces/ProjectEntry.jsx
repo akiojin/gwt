@@ -1,5 +1,5 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 
@@ -7,9 +7,9 @@ function Recent({ projects, onOpen }) {
   if (!projects.length) return <div className="file-tree-empty workspace-empty-state">{say`No recent projects`}</div>;
   return projects.map(({ title, kind, path }) => (
     // A long path is cut in the row, so all of it is in the tooltip.
-    <button type="button" className="recent-project-row" key={path} title={`${kind} · ${path}`} onClick={() => onOpen(path)}>
+    <button type="button" className="recent-project-row" key={path} title={`${said(kind)} · ${path}`} onClick={() => onOpen(path)}>
       <span className="recent-project-title">{title}</span>
-      <span className="recent-project-meta">{`${kind} · ${path}`}</span>
+      <span className="recent-project-meta">{`${said(kind)} · ${path}`}</span>
     </button>
   ));
 }
@@ -35,7 +35,7 @@ export function ProjectEntry({ store, onAdd, onOpen }) {
           <p className="project-picker-copy" role="status">{opening
             ? say`Right after gwt starts, this can take a minute.`
             : say`Open it from the list, or open another one.`}</p>
-          <div className="project-picker-error" id="project-picker-error" role="alert" hidden={!error}>{error}</div>
+          <div className="project-picker-error" id="project-picker-error" role="alert" hidden={!error}>{said(error)}</div>
           {!opening && <>
             <div className="picker-section-label">{say`Recent`}</div>
             <div className="project-recent-list" id="recent-project-list"><Recent projects={recent} onOpen={onOpen} /></div>

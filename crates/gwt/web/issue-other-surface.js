@@ -3,7 +3,7 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 import { createUiStateStore } from "./ui-state-store.js";
 import { dateAndClock, dateOf } from "./time-format.js";
 import { shownPath } from "./home-path.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Work that belongs to no Issue, under the Issue list: which work there is, and
 // what is said about it. React draws it (`IssueOther.jsx`).
@@ -276,13 +276,13 @@ function compactPath(value) {
   return `${parts[parts.length - 3]}/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
-function workspaceTitle(entry) {
+function workspaceTitle(entry, unnamed = say`Work`) {
   // SPEC-3075 FR-001: the row label is the Work *purpose* (identity), sourced
   // from the recorded title and then the owner. `intent` (current focus) and
   // `summary` (the demoted Board-body status snapshot) are *status*, never the
   // label — otherwise the list reads as status reports ("Deployed PR #3007")
   // instead of "what is this Work about".
-  return compactText(entry?.title || entry?.owner, say`Work`);
+  return compactText(entry?.title || entry?.owner, unnamed);
 }
 
 function isIdentifierLikeTitle(text) {
@@ -408,7 +408,7 @@ function normalizeWorkspaceItem(item, fallback = {}) {
     item?.id ||
     item?.workspace_id ||
     fallback.id ||
-    `workspace-${workspaceTitle(item).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    `workspace-${workspaceTitle(item, "work").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   return {
     id,
     title: workspaceTitle(item),
@@ -759,7 +759,7 @@ function formatRelativeTime(iso) {
     return dateAndClock(ms);
   }
   if (diff < 1000) {
-    return "just now";
+    return say`just now`;
   }
   const sec = Math.floor(diff / 1000);
   if (sec < 60) {
@@ -782,9 +782,12 @@ function formatRelativeTime(iso) {
 
 // ---- What the list and the detail show, as data ----
 
-const said = (...values) => values.filter(Boolean).map(String);
+const shown = (...values) => values.filter(Boolean).map(String);
 const rowsOf = rows => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value: String(value) }));
-const prOf = item => item.pr_number ? { number: item.pr_number, url: item.pr_url || "", state: item.pr_state || "" } : null;
+// GitHub's states of a pull request, in the letters in which gwt received them.
+const PR_STATES = { OPEN: say`OPEN##pr`, CLOSED: say`CLOSED##pr`, MERGED: say`MERGED##pr`, open: say`open##pr`, closed: say`closed##pr`, merged: say`merged##pr` };
+export const prStateText = state => PR_STATES[state] ?? state;
+const prOf = item => item.pr_number ? { number: item.pr_number, url: item.pr_url || "", state: prStateText(item.pr_state || "") } : null;
 const lifecycleOf = state => ({ state: String(state || "active").toLowerCase(), label: formatLifecycleStateLabel(state) });
 
 function rowView(item, selectedId) {
@@ -800,7 +803,7 @@ function rowView(item, selectedId) {
     // Only a hook that is broken is worth a mark on the row. The detail tells the rest.
     hookError: hook === "degraded" ? { status: hook, title: say`Managed Hooks: ${hookHealthStatusLabel(hook)}` } : null,
     age: item.updated_at ? { text: formatRelativeTime(item.updated_at), title: item.updated_at } : null,
-    meta: purpose ? said(branch, item.owner !== purpose && item.owner) : said(item.owner), pr: prOf(item),
+    meta: purpose ? shown(branch, item.owner !== purpose && item.owner) : shown(item.owner), pr: prOf(item),
     reason: attention.lane === "needs_attention" ? attention.reason : "",
     next: item.next_action !== attention.reason && attention.lane !== "paused" ? item.next_action : "",
   };
@@ -809,31 +812,33 @@ function rowView(item, selectedId) {
 function hooksView(health) {
   if (!health || typeof health !== "object") return null;
   const status = hookHealthStatus(health), discussion = health.pending_discussion, goal = health.pending_goal;
-  const issues = Array.isArray(health.issues) ? health.issues.filter(Boolean).map(issue => compactText(issue)) : [];
+  const issues = Array.isArray(health.issues) ? health.issues.filter(Boolean).map(issue => said(compactText(issue))) : [];
   return {
     status: status || "unknown",
     rows: rowsOf([[say`Status`, hookHealthStatusLabel(status)], [say`Last event`, health.last_event], [say`Last event at`, health.last_event_at],
       [say`Discussion`, discussion?.proposal_label || discussion?.proposal_title], [say`Goal`, goal?.condition || goal?.proposal_title]]),
     question: discussion?.next_question || "",
     slow: (Array.isArray(health.slow_handlers) ? health.slow_handlers : []).slice(0, 3).map(handler => ({
-      name: compactText(handler?.handler, "handler"), meta: said(handler?.event, formatHookDurationMs(handler?.duration_ms)) })),
+      name: compactText(handler?.handler, "handler"), meta: shown(handler?.event, formatHookDurationMs(handler?.duration_ms)) })),
     issues: issues.slice(0, 4), moreIssues: Math.max(0, issues.length - 4),
   };
 }
+
+const SEVERITY = { clear: say`Clear##severity`, warning: say`Warning`, blocked: say`Blocked`, unknown: say`Unknown` };
 
 function executionView(diagnosis) {
   if (!diagnosis) return null;
   const severity = ["clear", "warning", "blocked"].includes(diagnosis.settlement_severity) ? diagnosis.settlement_severity : "unknown";
   const label = executionDiagnosisLabel, either = (value, yes, no) => value === null ? "" : value ? yes : no;
   return {
-    severity, label: label(severity),
+    severity, label: SEVERITY[severity],
     rows: rowsOf([
       ["ECR", label(diagnosis.ecr_status)],
       [say`Binding`, label(diagnosis.binding_state)],
       [say`Binding cause`, label(diagnosis.binding_cause)],
       [say`Verification`, label(diagnosis.verification_state)],
       [say`Trivial reason`, label(diagnosis.trivial_reason)],
-      [say`Settlement`, label(severity)],
+      [say`Settlement`, SEVERITY[severity]],
       [say`Generation`, diagnosis.generation_id],
       [say`Capability generation`, diagnosis.capability_generation],
       [say`Continuation`, label(diagnosis.continuation?.outcome || diagnosis.continuation?.status)],
@@ -848,8 +853,8 @@ function executionView(diagnosis) {
       [say`Work receipt generation`, diagnosis.work_event_receipt_generation_id],
       [say`Work receipt binding`, either(diagnosis.work_event_receipt_matches_current_generation, say`Current`, say`Stale`)],
     ]),
-    blocked: diagnosis.blocked_reason,
-    warnings: [...diagnosis.missing_verification ? [say`Missing verification: ${diagnosis.missing_verification}`] : [], ...diagnosis.warnings],
+    blocked: said(diagnosis.blocked_reason),
+    warnings: [...diagnosis.missing_verification ? [say`Missing verification: ${said(diagnosis.missing_verification)}`] : [], ...diagnosis.warnings.map(said)],
     lists: [["obligation", say`Open obligations`, diagnosis.open_obligations], ["recovery", say`Recovery actions`, diagnosis.available_recoveries],
       ["generated-output", say`Generated outputs`, diagnosis.generated_outputs], ["repair-source", say`Repaired authority`, diagnosis.repair_source_kinds]]
       .filter(([, , values]) => values.length).map(([kind, title, values]) => ({ kind, title, values })),
@@ -880,7 +885,7 @@ function workView(work, remoteOnly, isPending) {
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
-      return { name: agent.agent_name ? `${agent.agent_name} (${agent.display_name || "Agent"})` : "",
+      return { name: agent.agent_name ? `${agent.agent_name} (${agent.display_name || say`Agent`})` : "",
         session: sessions.length ? sessionView(agent, sessions.find(session => session?.is_active) || sessions.at(-1), isPending) : null };
     }),
     counted: agents.length,
@@ -893,7 +898,7 @@ function detailView(item, isPending) {
   const counted = works.reduce((sum, work) => sum + work.counted, 0), refs = boardDiagnosticRefs(item), pr = prOf(item);
   return {
     id: item.id, purpose, place: branch, branch: item.branch,
-    subtitle: said(purpose && branch, item.cleanup_candidate ? cleanupCandidateLabel(item.cleanup_candidate)
+    subtitle: shown(purpose && branch, item.cleanup_candidate ? cleanupCandidateLabel(item.cleanup_candidate)
       : item.cleanup_blocked_reason ? cleanupBlockedLabel(item) : item.merged_into_base && say`Merged`,
     statusLabel(item.status_category), item.owner, formatLifecycleStageLabel(item.lifecycle_stage)),
     progress: item.progress_summary, hooks: hooksView(item.managed_hook_health),
@@ -902,10 +907,10 @@ function detailView(item, isPending) {
     worktree: item.worktree_path || item.cleanup_candidate || item.cleanup_blocked_reason ? { path: compactPath(item.worktree_path),
       cleanup: item.cleanup_candidate ? { blocked: "" } : item.cleanup_blocked_reason ? { blocked: cleanupBlockedTitle(item.cleanup_blocked_reason) } : null } : null,
     works, moreSessions: Math.max(0, item.session_agent_total - counted),
-    linked: { owner: item.owner, pr, prState: pr ? "" : item.pr_state, refs },
+    linked: { owner: item.owner, pr, prState: pr ? "" : prStateText(item.pr_state), refs },
     lifecycle: rowsOf([[say`Stage`, formatLifecycleStageLabel(item.lifecycle_stage)], [say`Status`, statusLabel(item.status_category)], [say`Updated`, item.updated_at]]),
     recordsNeedLook: ["blocked", "warning"].includes(item.execution_diagnosis?.settlement_severity) || hookHealthStatus(item.managed_hook_health) === "degraded",
-    events: item.events.map(event => ({ title: eventTitle(event), meta: said(event.kind, event.updated_at),
+    events: item.events.map(event => ({ title: eventTitle(event), meta: shown(event.kind, event.updated_at),
       summary: event.summary && event.summary !== event.title && event.summary !== event.board_entry_id ? event.summary : "" })),
     eventsShown: EVENTS_SHOWN,
   };
@@ -914,7 +919,7 @@ function detailView(item, isPending) {
 function agentView(agent, agentStatusLabel) {
   return { status: String(agent.status_category || "idle").toLowerCase(),
     name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || say`Agent`,
-    meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
+    meta: shown(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
 // The folders gwt makes for the Project Manager and for agents that only read,

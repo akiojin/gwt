@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Where new projects go on this computer (settings-and-profiles FR-036). The
 // first setup and Settings show the same value with the same surface,
@@ -31,7 +31,7 @@ function insideOf(folder) {
 function viewOf(state) {
   const { path, draft, saving, choosing, connected } = state;
   return {
-    ...COPY, help: HELP, path, note: state.note, error: state.error || state.look?.error || "", draftNote: state.look?.note || "",
+    ...COPY, help: HELP, path, note: said(state.note), error: said(state.error || state.look?.error || ""), draftNote: said(state.look?.note || ""),
     editing: draft !== null, draft: draft ?? "",
     inside: (draft ?? path).trim() ? insideOf(draft ?? path) : [],
     choose: choosing ? COPY.choosing : COPY.choose,

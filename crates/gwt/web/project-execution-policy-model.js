@@ -69,9 +69,8 @@ function executionStatusView(state, title) {
   const observed = formatObservedTime(snapshot?.observed_at);
   const known = unknown ? state.lastKnown : null;
   const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
-  let current = unknown ? say`Unknown` : labels[snapshot.effective_state] || say`Unknown`;
-  if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
-  if (last) current += ` · ${last.text}`;
+  const current = [unknown ? say`Unknown` : labels[snapshot.effective_state] || say`Unknown`,
+    known ? say`Last known: ${labels[known.effective_state] || say`Unknown`}` : '', last?.text].filter(Boolean).join(' · ');
   // No choice of the person is the usual case, and says nothing.
   const said = ['user_continue', 'user_stop'].includes(snapshot?.start_reason);
   const choice = said ? '' : snapshot?.choice === 'continue' ? say`You chose to continue` : snapshot?.choice === 'stop' ? say`You chose to stop` : '';
@@ -79,11 +78,11 @@ function executionStatusView(state, title) {
   return {
     tone: unknown ? 'unknown' : snapshot.effective_state,
     title: last?.title
-      ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
+      ? [say`Last known: ${last.title}`, observed.title && say`Observed: ${observed.title}`].filter(Boolean).join('\n')
       : observed.title,
-    text: [`${title || 'This project'}: ${current}`, choice, startReasonText(snapshot?.start_reason),
+    text: [say`${title || say`This project`}: ${current}`, choice, startReasonText(snapshot?.start_reason),
       snapshot?.observed_at ? say`Checked ${observed.text}` : ''].filter(Boolean).join(' · ')
-      + (problem ? ` · ${problem} The status may be out of date. Reload the project to check it.` : ''),
+      + (problem ? ` · ${problem} ${say`The status may be out of date. Reload the project to check it.`}` : ''),
   };
 }
 

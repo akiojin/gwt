@@ -15,7 +15,7 @@ export function PmRegistrationRepair({ message, error, allowUnlink, candidates, 
         )}
         {candidates.length ? <>
           <label className="pm-repair-candidates">
-            Verified Sessions for this project
+            {say`Verified Sessions for this project`}
             <select className="settings-select" data-role="pm-repair-session"
               value={session} title={selected?.title} onChange={event => setSession(event.target.value)}>
               <option value="">{say`Choose a Session…`}</option>

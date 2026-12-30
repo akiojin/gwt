@@ -69,7 +69,7 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
         <span className="logs-severity">{severityLabel(entry)}</span>
         <span className="logs-entry-source" title={entry.source || "gwt"}>{entry.source || "gwt"}</span>
         <span className="logs-entry-text">
-          <span className="logs-entry-message">{entry.message || "(empty log event)"}</span>
+          <span className="logs-entry-message">{entry.message || say`(empty log event)`}</span>
           {command && <span className="logs-entry-command">{command}</span>}
           {entry.running && <span className="logs-entry-command">{say`Running`}</span>}
           {severity !== "error" && exit}
@@ -108,7 +108,9 @@ function Exported({ exported: { busy, error, fileName, text, records }, onClose 
   return <div className="logs-export">
     <p role={error ? "alert" : "status"} className={error ? "logs-status error" : undefined}>
       {busy ? say`Making the file...` : error ? say`The file was not made: ${error}`
-        : `The file holds ${records === 1 ? "1 record" : `${records} records`} of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.`}
+        : records === 1
+          ? say`The file holds 1 record of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.`
+          : say`The file holds ${records} records of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.`}
     </p>
     {!busy && <div className="logs-export__actions">
       {text && href ? <a className="wizard-button is-compact" href={href} download={fileName}>{say`Save file`}</a> : null}
@@ -127,8 +129,12 @@ function Empty({ filtered, commands, machineOnly, onClearFilters }) {
   </div>;
 }
 
-const counted = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
-const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "error"), counted(warnings, "warning")].filter(Boolean).join(", ")}`;
+const errorsText = count => (count === 1 ? say`1 error` : say`${count} errors`);
+const warningsText = count => (count === 1 ? say`1 warning` : say`${count} warnings`);
+const unreadText = ({ errors, warnings }) => {
+  const counts = [errors && errorsText(errors), warnings && warningsText(warnings)].filter(Boolean);
+  return say`Next unread: ${counts.length ? counts.reduce((list, item) => say`${list}, ${item}`) : ""}`;
+};
 
 export function LogsWindow({
   entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
@@ -187,11 +193,13 @@ export function LogsWindow({
       </section>
       <footer className="logs-foot">
         {!error && <span className={loading ? "logs-status info" : "logs-status"} role="status">
-          {loading ? say`Loading logs...` : `${entries.length} visible / ${total} total`}
+          {loading ? say`Loading logs...` : say`${entries.length} visible / ${total} total`}
         </span>}
         <span>{commands
           ? say`The newest 1,000 commands that gwt itself ran since it started, for all projects. Commands that agents ran are in their terminals.`
-          : `Newest 1,000 of today (UTC). Records are deleted after 30 days.${otherProject ? " Press ↻ to read newer records of this project." : machineOnly ? " Press ↻ to read newer records." : ""}`}</span>
+          : otherProject ? say`Newest 1,000 of today (UTC). Records are deleted after 30 days. Press ↻ to read newer records of this project.`
+            : machineOnly ? say`Newest 1,000 of today (UTC). Records are deleted after 30 days. Press ↻ to read newer records.`
+              : say`Newest 1,000 of today (UTC). Records are deleted after 30 days.`}</span>
       </footer>
     </div>
   );

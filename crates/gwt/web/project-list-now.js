@@ -38,10 +38,11 @@ function nowView({ tokens, hours, daily, today, limit, running, places }) {
   const taken = Math.max(count, places);
   return {
     hours,
+    // The number stands before its words.
     today: [
-      ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
-      ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
-      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request merged" : "pull requests merged"],
+      ["tokens", tokens, daily ? say`of ${AMOUNT.format(daily * 1_000_000)} tokens##after a number` : say`tokens##after a number`],
+      ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? say`task finished##after a number` : say`tasks finished##after a number`],
+      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? say`pull request merged##after a number` : say`pull requests merged##after a number`],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
     atOnce: running === null || limit === null ? null
       : { running: count, limit, taken, free: Math.max(0, limit - taken) },

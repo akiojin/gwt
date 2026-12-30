@@ -10,8 +10,10 @@ import { say } from "../../../web/say.js";
 function Pair({ pair, current, actions }) {
   const { number, windowId, role, badge, elapsed, output, terminal } = pair;
   const run = action => actions.run(number, action);
-  const of = number === null ? pair.title : `task #${number}`;
   const size = pair.expanded ? say`Shrink` : say`Expand`;
+  const sizeOf = number === null
+    ? pair.expanded ? say`Shrink the agent pane for ${pair.title}` : say`Expand the agent pane for ${pair.title}`
+    : pair.expanded ? say`Shrink the agent pane for task #${number}` : say`Expand the agent pane for task #${number}`;
   return (
     <div className={`issue-split-pair${current ? " selected" : ""}${terminal ? "" : " is-in-agents"}`} role="listitem"
       data-issue-number={number} data-window-id={windowId} data-size={pair.expanded ? "expanded" : "normal"} aria-current={current ? "true" : undefined}>
@@ -22,10 +24,10 @@ function Pair({ pair, current, actions }) {
         </div>
         <span className="knowledge-row-badge" data-tone={badge.tone} data-state-key={badge.key} {...explainedProps(badge.explained, { focusable: true })}>{badge.label}</span>
         <span className="issue-split-elapsed" title={elapsed ? say`${badge.label} for ${elapsed}` : ""}>{elapsed}</span>
-        <div className="knowledge-row-actions" role="group" aria-label={number === null ? say`Actions of ${of}` : say`Task #${number} actions`}>
+        <div className="knowledge-row-actions" role="group" aria-label={number === null ? say`Actions of ${pair.title}` : say`Task #${number} actions`}>
           {pair.actions.map(action => <IssueAction key={action.id} action={action} onRun={run} />)}
           <button type="button" className="wizard-button is-compact knowledge-row-action" data-action="toggle-pair-size" aria-expanded={pair.expanded}
-            aria-label={say`${size} the agent pane for ${of}`} onClick={() => actions.resize(windowId, !pair.expanded)}>{size}</button>
+            aria-label={sizeOf} onClick={() => actions.resize(windowId, !pair.expanded)}>{size}</button>
           {pair.overflow.length ? <IssueMenu number={number} actions={pair.overflow} onRun={run} /> : null}
         </div>
       </div>

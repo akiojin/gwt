@@ -2,7 +2,10 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { planText } from "./initial-setup.js";
 import { AGENT_TOOL_VIEWS } from "./agent-tools.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
+
+// "a or b", in the order they come.
+const anyOf = names => names.reduce((list, name) => say`${list} or ${name}`);
 
 // Issue #7648 (SPEC #7007 T-030): the Execution environments screen is the
 // one place provider usage, reset times and limit state are shown. This
@@ -91,9 +94,9 @@ function usageSeverity(account) {
 }
 
 function creditBalance(credits) {
-  if (credits.unlimited) return "unlimited";
-  return Number.isFinite(credits.balance) && credits.balance >= 0
-    ? `${credits.balance.toLocaleString("en-US", { maximumFractionDigits: 2 })} credits` : "— credits";
+  if (credits.unlimited) return say`unlimited`;
+  const known = Number.isFinite(credits.balance) && credits.balance >= 0;
+  return say`${known ? credits.balance.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"} credits`;
 }
 
 // What is known about the account's usage data. A degraded state is named
@@ -106,11 +109,11 @@ function accountStatus(account) {
     case "no_data":
       return { kind: "no_data", label: say`No usage data yet` };
     case "unavailable":
-      return { kind: "unavailable", label: state.reason ? say`Unavailable — ${state.reason}` : say`Unavailable` };
+      return { kind: "unavailable", label: state.reason ? say`Unavailable — ${said(state.reason)}` : say`Unavailable` };
     case "stale":
       return { kind: "stale", label: say`Last read ${Math.round((state.age_secs || 0) / 60)} min ago` };
     case "unknown":
-      return { kind: "unknown", label: state.reason ? say`Usage unknown (${state.reason})` : say`Usage unknown` };
+      return { kind: "unknown", label: state.reason ? say`Usage unknown (${said(state.reason)})` : say`Usage unknown` };
     default:
       return { kind: "ok", label: say`Up to date` };
   }
@@ -140,7 +143,7 @@ export function accountRows(snapshot, now = Date.now()) {
     const limitReached = usageDisplayLimitReached(account) || limitPending;
     let usage = null;
     if (credits?.active) usage = say`Using credits · ${creditBalance(account.credits)}`;
-    else if (governing) usage = `${Math.round(governing.percent)}% used`;
+    else if (governing) usage = say`${Math.round(governing.percent)}% used`;
     return {
       provider: account.provider,
       poolAccountId: usagePoolAccountId(account, providers),
@@ -176,10 +179,11 @@ export function providerRows(snapshot, now = Date.now()) {
     const na = !account || kind === "unknown" || kind === "unavailable";
     let naReason = null;
     if (!account || kind === "unknown") {
-      naReason = `gwt has no way to read ${name} usage; its limits are unknown.`;
+      naReason = say`gwt has no way to read ${name} usage; its limits are unknown.`;
     } else if (kind === "unavailable") {
-      const reason = account.status.label.replace(/^Unavailable(?: — )?/, "");
-      naReason = `${name} usage could not be read${reason ? ` (${reason})` : ""}; its limits are unknown.`;
+      const reason = snapshot.accounts[accounts.indexOf(account)].state?.reason;
+      naReason = reason ? say`${name} usage could not be read (${said(reason)}); its limits are unknown.`
+        : say`${name} usage could not be read; its limits are unknown.`;
     }
     return {
       provider: descriptor.provider,
@@ -188,7 +192,7 @@ export function providerRows(snapshot, now = Date.now()) {
       account,
       na,
       naReason,
-      usage: na ? "n/a" : account.usage || account.status.label,
+      usage: na ? say`n/a##usage` : account.usage || account.status.label,
       resetsAt: na ? null : account.resetsAt,
       severity: na ? "" : account.severity,
       limitReached: Boolean(account?.limitReached),
@@ -226,7 +230,7 @@ export function accountPools(view, usage) {
       replacesSignIn: signedIn && replaced.has(account.tool),
       managed: account.id !== account.tool,
       canSignIn: !account.sign_in_blocked_reason && availableTools.has(account.tool),
-      deleteBlockedReason: account.delete_blocked_reason,
+      deleteBlockedReason: said(account.delete_blocked_reason),
       deleteImpact: account.delete_impact,
       usage: row,
     });
@@ -279,8 +283,8 @@ export function environmentRows(view, snapshot, agents, now = Date.now()) {
       availability,
       account,
       runtime: environment.runtime || {},
-      deleteBlockedReason: environment.delete_blocked_reason || null,
-      readOnlyReason: environment.runtime_read_only_reason || null,
+      deleteBlockedReason: said(environment.delete_blocked_reason) || null,
+      readOnlyReason: said(environment.runtime_read_only_reason) || null,
       toolSettings: environment.tool_settings || null,
       settingsProblem: environment.settings_problem || null,
       projects: environment.projects || [],
@@ -339,7 +343,7 @@ export function connectionRows(view, pools, environments) {
     return pool.accounts.map(account => ({
       ...base, id: account.id, account,
       name: pool.accounts.length === 1 ? environment.name : account.name,
-      connection: view?.accounts_found_on_a_key?.[account.id] != null ? pool.toolName : `${services.get(account.id) || pool.toolName} sign-in`,
+      connection: view?.accounts_found_on_a_key?.[account.id] != null ? pool.toolName : say`${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
@@ -351,7 +355,7 @@ export function connectionRows(view, pools, environments) {
 
 // Where a sign-in that left this computer ends for good. Only Anthropic says
 // how to end one of them (multi-account-pool-proxy FR-026).
-const ENDS_AT_ANTHROPIC = "To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.";
+const ENDS_AT_ANTHROPIC = say`To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.`;
 // Who gives out the accounts of each tool.
 const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", muse: "Meta" };
 
@@ -428,7 +432,7 @@ function serverRow(server, usage) {
     return {
       ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
       name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,
-      detail: [server.given_name ? key : "", (server.starts_with?.length ? server.starts_with : [server.model]).join(" or ")].filter(Boolean).join(" · "),
+      detail: [server.given_name ? key : "", anyOf(server.starts_with?.length ? server.starts_with : [server.model])].filter(Boolean).join(" · "),
       usage,
     };
   }
@@ -452,7 +456,7 @@ function serverState(server) {
   return {
     id: server.id, server,
     tools: server.tools.map(tool => ({ id: tool.tool, name: tool.name, installed: tool.installed })), usage: null,
-    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: say`Used only when you choose it` },
+    state: server.not_ready ? { kind: "settings", label: said(server.not_ready) } : { kind: "available", label: say`Used only when you choose it` },
     canSignIn: false,
   };
 }
@@ -485,16 +489,16 @@ export function addChoices(view) {
     const product = option.service_name || option.tool_name;
     return {
       id: option.tool, maker: product.startsWith(maker) ? "" : maker, product, tool: option.tool, toolName: option.tool_name,
-      note: hookNote(view, option.tool), blockedReason: option.blocked_reason || null,
+      note: hookNote(view, option.tool), blockedReason: said(option.blocked_reason) || null,
       ways: [
         { kind: option.tool === "gh" ? "token" : "sign_in", label: say`Sign in` },
-        ...(option.api_key ? [{ kind: "api_key", label: say`API key`, service: option.api_key.service, refusal: option.api_key.refusal || null }] : []),
+        ...(option.api_key ? [{ kind: "api_key", label: say`API key`, service: option.api_key.service, refusal: said(option.api_key.refusal) || null }] : []),
       ],
     };
   });
   const companies = (view?.other_companies || []).map(({ id, name, product, tools, refusal }) => ({
     id: `company:${id}`, company: id, maker: product.startsWith(name) ? "" : name, product, tool: null, toolName: tools.map(tool => tool.name).join(", "),
-    blockedReason: refusal || null, ways: [{ kind: "company", label: say`API key`, service: name }],
+    blockedReason: said(refusal) || null, ways: [{ kind: "company", label: say`API key`, service: name }],
   }));
   return view ? [...choices, ...companies, { id: "local", maker: "", product: say`Local model`, toolName: "", blockedReason: null, ways: [{ kind: "local", label: say`Local model` }] }] : [];
 }
@@ -514,7 +518,7 @@ export function toolVersion(value) {
 function autoUpdateOf(tools, agent) {
   const drafts = tools.toolAutoUpdateDrafts || {};
   const own = (agent.id in drafts ? drafts[agent.id] : agent.auto_update) ?? null;
-  return { own, on: own ?? tools.autoUpdateDraft ?? tools.autoUpdate ?? false, refusal: agent.auto_update_refusal || null };
+  return { own, on: own ?? tools.autoUpdateDraft ?? tools.autoUpdate ?? false, refusal: said(agent.auto_update_refusal) || null };
 }
 
 // Which version the agents gwt starts use (FR-040). `kept` is the one kept,
@@ -522,7 +526,7 @@ function autoUpdateOf(tools, agent) {
 function versionOf(tools, agent) {
   const kept = agent.kept_version || null;
   const { pending = false, versions = null, error = null } = tools.versionsByAgent?.[agent.id] || {};
-  return { kept, lost: Boolean(kept) && toolVersion(agent.installed_version) !== kept, refusal: agent.keep_refusal || null, reading: pending, choices: pending ? null : versions, error };
+  return { kept, lost: Boolean(kept) && toolVersion(agent.installed_version) !== kept, refusal: said(agent.keep_refusal) || null, reading: pending, choices: pending ? null : versions, error: said(error) };
 }
 
 // The copies of a tool that did not come from its maker's own way, or beside
@@ -535,8 +539,8 @@ function copiesOf(agent) {
     several: copies.length > 1, command: agent.install?.command || "", source: agent.install?.source || "", editsShell: Boolean(agent.install?.may_edit_shell_startup),
     updates: copies.length === 1 && copies[0].by === "npm" && !agent.auto_update_refusal,
     items: copies.map(copy => ({
-      path: copy.path, official: copy.official, version: toolVersion(copy.version) || "does not run",
-      way: copy.official ? "its maker's installer" : copy.by || "not known", removal: copy.removal || "", byHand: Boolean(copy.by_hand),
+      path: copy.path, official: copy.official, version: toolVersion(copy.version) || say`does not run`,
+      way: copy.official ? say`its maker's installer` : copy.by || say`not known`, removal: copy.removal || "", byHand: Boolean(copy.by_hand),
     })),
   };
 }
@@ -556,11 +560,11 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     const row = {
       id: agent.id, name: agent.name, state: agent.installed ? "ready" : "missing", detail: "", actions: [],
       opens: agent.installed, installed: agent.installed, version: toolVersion(agent.installed_version), latest: agent.available_version || null,
-      latestError: agent.update_check_error || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
+      latestError: said(agent.update_check_error) || null, upToDate: agent.up_to_date, updateAvailable: agent.update_available,
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
-      error: result && !result.pending && result.success === false ? result.message
-        : agent.installed && !result?.pending ? problems[agent.id] || (!result && updateFailureOf(tools, agent)) || "" : "",
+      error: result && !result.pending && result.success === false ? said(result.message)
+        : agent.installed && !result?.pending ? problems[agent.id] || (!result && said(updateFailureOf(tools, agent))) || "" : "",
       left: (agent.installed && left[agent.id]) || null,
       autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };
@@ -569,11 +573,11 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
     if (agent.installed) {
       if (agent.update_available && !agent.kept_version && !row.copies?.several) act("update", say`Update`, false, busy);
       if (accounts.length) {
-        row.accounts = { label: `${accounts.length} account${accounts.length === 1 ? "" : "s"}`, open: shown.accounts === agent.id, names: row.items };
+        row.accounts = { label: accounts.length === 1 ? say`1 account` : say`${accounts.length} accounts`, open: shown.accounts === agent.id, names: row.items };
       }
       if (row.canAdd) act("addAccount", say`Add account`, !accounts.length);
       // What the person still has to do, such as the terminal's own PATH.
-      if (result?.success) row.help = result.message;
+      if (result?.success) row.help = said(result.message);
       return row;
     }
     const { install: plan, needs_node: needsNode } = agent;
@@ -639,7 +643,7 @@ export function createExecutionEnvironments({
       tools: toolRows(tools, column, choices, shown, projectHooks?.store.read()),
       toolsLoaded: agents != null,
       autoUpdate: tools?.autoUpdateDraft ?? tools?.autoUpdate ?? false,
-      toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? tools.maintenanceByAgent[""].message : "",
+      toolsError: tools?.maintenanceByAgent?.[""]?.success === false ? said(tools.maintenanceByAgent[""].message) : "",
       projectAccounts: projects,
       laterProjects: projects.filter(project => project.later),
       activeSessions: (definitions?.active_sessions || []).map(session => ({ ...session,
@@ -707,7 +711,7 @@ export function createExecutionEnvironments({
   // `model_server_look`: what a server offers, before anything is saved.
   function applyLook(event) {
     model.update(state => (state.look && state.look.address === event.address && state.look.company === (event.company || null)
-      ? { ...state, look: { ...state.look, checking: false, found: event.look || null, error: event.error || null } } : state));
+      ? { ...state, look: { ...state.look, checking: false, found: event.look || null, error: said(event.error) || null } } : state));
   }
   function applyLoginEvent(event) {
     if (event.kind === "pool_account_login_started") {
@@ -759,7 +763,7 @@ export function createExecutionEnvironments({
   if (definitionsModel) {
     releases.push(definitionsModel.subscribe(state => state.view, view => { if (view) applyView(view); }));
     releases.push(definitionsModel.subscribe(state => state.look, look => { if (look) applyLook(look); }));
-    releases.push(definitionsModel.subscribe(state => state.refusal, refusal => { if (refusal) applyError(refusal.message); }));
+    releases.push(definitionsModel.subscribe(state => state.refusal, refusal => { if (refusal) applyError(said(refusal.message)); }));
   }
   const container = createDetachedIslandContainer(document);
   if (loginEventModel) releases.push(loginEventModel.subscribe(state => state, event => { if (event) applyLoginEvent(event); }));

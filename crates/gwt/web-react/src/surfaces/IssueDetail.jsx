@@ -8,7 +8,7 @@ import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { Answered, Item, Question, Stop, StopState } from "./TaskConversation.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
 // model decides what is shown (`view`); this draws it and names the choice.
@@ -70,7 +70,7 @@ function Tabs({ begun, actions }) {
 }
 
 function EditError({ error }) {
-  return error ? <p className="issue-edit-error" role="alert">{error}</p> : null;
+  return error ? <p className="issue-edit-error" role="alert">{said(error)}</p> : null;
 }
 
 function TitleForm({ title, number, actions }) {
@@ -84,8 +84,8 @@ function TitleForm({ title, number, actions }) {
         event.stopPropagation();
         actions.cancel("title");
       }} />
-    <CompactButton type="submit" action={say`save-issue-title`} primary disabled={title.busy}>{title.busy ? say`Saving…` : say`Save`}</CompactButton>
-    <CompactButton action={say`cancel-issue-title`} disabled={title.busy} onClick={() => actions.cancel("title")}>{say`Cancel`}</CompactButton>
+    <CompactButton type="submit" action="save-issue-title" primary disabled={title.busy}>{title.busy ? say`Saving…` : say`Save`}</CompactButton>
+    <CompactButton action="cancel-issue-title" disabled={title.busy} onClick={() => actions.cancel("title")}>{say`Cancel`}</CompactButton>
     <EditError error={title.error} />
   </form>;
 }
@@ -94,7 +94,7 @@ function Title({ title, number, actions }) {
   if (title.draft !== undefined) return <TitleForm title={title} number={number} actions={actions} />;
   return <div className="issue-detail-title-row">
     <h3 className="knowledge-detail-title issue-detail-title">{title.text}</h3>
-    {title.editable && <CompactButton action={say`rename-issue`} aria-label={say`Rename task #${number}`} onClick={() => actions.edit("title")}>{say`Rename`}</CompactButton>}
+    {title.editable && <CompactButton action="rename-issue" aria-label={say`Rename task #${number}`} onClick={() => actions.edit("title")}>{say`Rename`}</CompactButton>}
   </div>;
 }
 
@@ -122,7 +122,7 @@ function Header({ view, actions }) {
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
       {view.priority.assignment && <div className="issue-detail-priority-assignment">
-        {`Set by ${view.priority.assignment.by}`}
+        {say`Set by ${view.priority.assignment.by}`}
         {view.priority.assignment.time && <> · <time dateTime={view.priority.assignment.time.at} title={view.priority.assignment.time.title}>{view.priority.assignment.time.text}</time></>}
       </div>}
     </>}
@@ -131,10 +131,10 @@ function Header({ view, actions }) {
     <p className="issue-queue-feedback" role="status">{view.queueAnswer?.text}</p>
     {view.queueAnswer?.held && <QueueAnyway onAdd={() => actions.changeQueue(view.queueAnswer.held)} />}
     <div className="issue-detail-home">
-      {home.answer && <CompactButton action={say`answer-on-home`} primary onClick={actions.answerOnHome}>{say`Answer in Needs you`}</CompactButton>}
-      <CompactButton action={say`ask-pm`} onClick={actions.askPm}>{say`Ask the PM about this`}</CompactButton>
+      {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>{say`Answer in Needs you`}</CompactButton>}
+      <CompactButton action="ask-pm" onClick={actions.askPm}>{say`Ask the PM about this`}</CompactButton>
       {view.github && <ExternalLink className="wizard-button is-compact" data-action="open-on-github" href={view.github}>{say`Open on GitHub`}</ExternalLink>}
-      {home.close && <CompactButton action={say`close-issue`} onClick={() => actions.edit("close")}>{say`Close task`}</CompactButton>}
+      {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>{say`Close task`}</CompactButton>}
     </div>
   </div>;
 }
@@ -147,7 +147,7 @@ function Progress({ label, items, done, total, onRemove, children }) {
       <span className="issue-detail-ac-title">{label}</span>
       <span className="issue-detail-ac-count">{`${done} / ${total}`}</span>
     </div>
-    <div className="issue-detail-ac-gauge" role="progressbar" aria-label={`${label} done`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+    <div className="issue-detail-ac-gauge" role="progressbar" aria-label={say`${label} done##progress`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
       <span className="issue-detail-ac-fill" style={{ width: `${Math.round((done / total) * 100)}%` }} />
     </div>
     {items.length > 0 && <ul className="issue-detail-ac-list">{items.map((item, index) =>
@@ -172,9 +172,9 @@ function CloseConfirm({ view, actions }) {
       <li>{say`It leaves this list. It still opens from its theme, Search or a link.`}</li>
     </ul>
     <div className="issue-detail-home">
-      <CompactButton action={say`close-issue-done`} primary disabled={closing.busy} onClick={() => actions.closeIssue("completed")}>{say`Close as finished`}</CompactButton>
-      <CompactButton action={say`close-issue-not-needed`} disabled={closing.busy} onClick={() => actions.closeIssue("not_needed")}>{say`Close as not needed`}</CompactButton>
-      <CompactButton action={say`cancel-close-issue`} disabled={closing.busy} onClick={() => actions.cancel("close")}>{say`Cancel`}</CompactButton>
+      <CompactButton action="close-issue-done" primary disabled={closing.busy} onClick={() => actions.closeIssue("completed")}>{say`Close as finished`}</CompactButton>
+      <CompactButton action="close-issue-not-needed" disabled={closing.busy} onClick={() => actions.closeIssue("not_needed")}>{say`Close as not needed`}</CompactButton>
+      <CompactButton action="cancel-close-issue" disabled={closing.busy} onClick={() => actions.cancel("close")}>{say`Cancel`}</CompactButton>
     </div>
     {closing.busy && <p className="issue-comments-empty">{say`Closing…`}</p>}
     <EditError error={closing.error} />
@@ -192,7 +192,7 @@ function Agents({ view, actions }) {
           {agent.activity && <span className="issue-detail-agent-activity">{agent.activity}</span>}
         </div>
         <span className="knowledge-row-badge" data-tone={agent.status.tone}>{agent.status.label}</span>
-        <CompactButton action={say`open-agent-terminal`} aria-label={say`Open the terminal of ${agent.name}`}
+        <CompactButton action="open-agent-terminal" aria-label={say`Open the terminal of ${agent.name}`}
           onClick={() => actions.openAgent(agent.windowId)}>{say`Open terminal`}</CompactButton>
       </li>)}</ul>
   </section>;
@@ -201,7 +201,7 @@ function Agents({ view, actions }) {
 function PullRequest({ view }) {
   const { number, url, facts } = view.pullRequest;
   return <section className="knowledge-section issue-pull-request" aria-label={say`Pull request of task #${view.number}`}>
-    <div className="knowledge-section-title">{"Pull request "}{url
+    <div className="knowledge-section-title">{say`Pull request`}{" "}{url
       ? <ExternalLink href={url}>{`#${number}`}</ExternalLink> : <span>{`#${number}`}</span>}</div>
     <Facts facts={facts} />
   </section>;
@@ -211,9 +211,9 @@ function PullRequest({ view }) {
 function Together({ view, actions }) {
   return <section className="knowledge-section issue-together" aria-label={say`Tasks done together with #${view.number}`}>
     <div className="knowledge-section-title">{say`Works together with`}</div>
-    <p>{view.together.map(other => <CompactButton key={other} action={say`open-together`} onClick={() => actions.openIssue(other)}>{`#${other}`}</CompactButton>)}</p>
+    <p>{view.together.map(other => <CompactButton key={other} action="open-together" onClick={() => actions.openIssue(other)}>{`#${other}`}</CompactButton>)}</p>
     <p>{say`One agent does these tasks in one piece of work. The Project Manager put them together, and can separate them.`}</p>
-    <CompactButton action={say`ask-to-separate`} onClick={() => actions.askToSeparate(view.together)}>{say`Ask the PM to separate them`}</CompactButton>
+    <CompactButton action="ask-to-separate" onClick={() => actions.askToSeparate(view.together)}>{say`Ask the PM to separate them`}</CompactButton>
   </section>;
 }
 
@@ -236,7 +236,7 @@ function Operations({ view, actions, onPastSessions }) {
     </Operation>
     <Operation id="sessions" title={say`Sessions`} status={sessions.status}>
       {sessions.open && <IssueAction action={sessions.open} onRun={actions.run} />}
-      {sessions.past && <CompactButton action={say`show-past-sessions`} aria-label={say`Show past sessions for task #${view.number}`}
+      {sessions.past && <CompactButton action="show-past-sessions" aria-label={say`Show past sessions for task #${view.number}`}
         onClick={onPastSessions}>{say`Past sessions`}</CompactButton>}
     </Operation>
   </section>;
@@ -254,7 +254,7 @@ const HowItRuns = ({ rows, number, actions }) => (
       {row.value && <span className="issue-detail-operation-value">{row.opens === "accounts"
         ? <button type="button" className="text-button" data-action="open-accounts" onClick={actions.openAccounts}>{row.value}</button> : row.value}</span>}
     </div>)}</div>
-    <p className="issue-detail-run-note">To change this, <button type="button" className="text-button" data-action="ask-for-change" onClick={actions.askForChange}>{say`tell the PM`}</button>.{" "}
+    <p className="issue-detail-run-note">{say`To change this, ${<button key="tell" type="button" className="text-button" data-action="ask-for-change" onClick={actions.askForChange}>{say`tell the PM`}</button>}.`}{" "}
       <button type="button" className="text-button" data-action="show-results" onClick={actions.showResults}>{say`See the results so far`}</button></p>
   </section>
 );
@@ -270,13 +270,13 @@ function Specs({ specs, actions }) {
   return <section className="task-spec" aria-label={say`Spec`}>
     {specs.map(({ rules = [], ...spec }) => <div key={spec.id}>
       <div className="task-spec__head">
-        <span className="issue-detail-ac-title">{`Spec: ${spec.title}${spec.retired ? " · Retired" : ""}`}</span>
+        <span className="issue-detail-ac-title">{spec.retired ? say`Spec: ${spec.title} · Retired` : say`Spec: ${spec.title}`}</span>
         <button type="button" className="text-button" data-open-spec={spec.id} aria-label={say`Read the whole spec: ${spec.title}`} onClick={() => actions.openSpec(spec.id)}>{say`Read the whole spec ›`}</button>
       </div>
       {rules.length > 0 && <>
-        <p>{`This task takes care of ${rules.length === 1 ? "this rule" : `these ${rules.length} rules`}.`}</p>
+        <p>{rules.length === 1 ? say`This task takes care of this rule.` : say`This task takes care of these ${rules.length} rules.`}</p>
         <Rules rules={rules.slice(0, RULES_SHOWN)} />
-        {rules.length > RULES_SHOWN && <details><summary>{`${rules.length - RULES_SHOWN} more`}</summary><Rules rules={rules.slice(RULES_SHOWN)} /></details>}
+        {rules.length > RULES_SHOWN && <details><summary>{say`${rules.length - RULES_SHOWN} more`}</summary><Rules rules={rules.slice(RULES_SHOWN)} /></details>}
       </>}
     </div>)}
   </section>;
@@ -288,7 +288,7 @@ function SubtaskForm({ draft: kept, number, actions }) {
     event.preventDefault();
     if (draft.trim()) actions.changeSubtask({ kind: "add", title: draft.trim() });
   }}>
-    <label>Subtask title<input className="issue-new-title" type="text" required maxLength={200} value={draft}
+    <label>{say`Subtask title`}<input className="issue-new-title" type="text" required maxLength={200} value={draft}
       data-subtask-title={number} onChange={event => setDraft(event.target.value)} /></label>
     <button type="submit" className="wizard-button is-compact">{say`Add subtask`}</button>
   </form>;
@@ -301,8 +301,8 @@ function DescriptionForm({ description, number, actions }) {
       disabled={description.busy} onChange={event => setDraft(event.target.value)} />
     <p className="issue-body-form__note">{say`Saving rewrites the description on GitHub.`}</p>
     <div className="issue-body-form__buttons">
-      <CompactButton type="submit" action={say`save-issue-body`} primary disabled={description.busy}>{description.saving ? say`Saving…` : say`Save`}</CompactButton>
-      <CompactButton action={say`cancel-issue-body`} disabled={description.busy} onClick={() => actions.cancel("body")}>{say`Cancel`}</CompactButton>
+      <CompactButton type="submit" action="save-issue-body" primary disabled={description.busy}>{description.saving ? say`Saving…` : say`Save`}</CompactButton>
+      <CompactButton action="cancel-issue-body" disabled={description.busy} onClick={() => actions.cancel("body")}>{say`Cancel`}</CompactButton>
     </div>
     <EditError error={description.error} />
   </form>;
@@ -325,14 +325,14 @@ function CommentForm({ comments, number, actions }) {
   return <form className="issue-comment-form" onSubmit={event => { event.preventDefault(); actions.postComment(); }}>
     <textarea rows={2} value={draft} placeholder={say`Write a comment. It is posted on the GitHub issue.`} data-issue-draft={`comment:${number}`}
       aria-label={say`Comment on task #${number}`} disabled={comments.busy} onChange={event => setDraft(event.target.value)} />
-    <CompactButton type="submit" action={say`post-issue-comment`} primary disabled={comments.busy || !draft.trim()}>{comments.posting ? say`Posting…` : say`Comment`}</CompactButton>
+    <CompactButton type="submit" action="post-issue-comment" primary disabled={comments.busy || !draft.trim()}>{comments.posting ? say`Posting…` : say`Comment`}</CompactButton>
     <EditError error={comments.error} />
   </form>;
 }
 
 function Comments({ comments, number, actions }) {
   return <section className="knowledge-section issue-comments" aria-label={say`Comments on task #${number}`}>
-    <div className="knowledge-section-title">Comments<span className="issue-comments-count">{comments.items.length}</span></div>
+    <div className="knowledge-section-title">{say`Comments`}<span className="issue-comments-count">{comments.items.length}</span></div>
     {comments.items.length === 0 && <p className="issue-comments-empty">{say`No comments yet.`}</p>}
     {/* A long report stays folded, so the conversation stays readable. */}
     {comments.items.map((comment, index) => <details key={index} className="issue-comment" open={!comment.long}>
@@ -347,25 +347,30 @@ function Comments({ comments, number, actions }) {
 function SessionAction({ session, actions }) {
   if (!session.action) return null;
   const { kind, busy } = session.action;
-  const which = session.conversationId ? `conversation ${session.conversationId}` : "related session";
+  const id = session.conversationId;
+  const label = kind === "focus" ? id ? say`Focus conversation ${id}` : say`Focus related session`
+    : id ? say`Resume conversation ${id}` : say`Resume related session`;
   return <button type="button" className={`wizard-button is-compact${busy ? " is-pending" : ""}`} data-action={`${kind}-related-session`}
-    data-session-id={session.sessionId} data-agent-session-id={session.conversationId} disabled={busy}
-    aria-label={`${kind === "focus" ? "Focus" : "Resume"} ${which}`}
+    data-session-id={session.sessionId} data-agent-session-id={id} disabled={busy}
+    aria-label={label}
     onClick={() => actions.openRelated(session)}>{kind === "focus" ? say`Focus` : busy ? say`Resuming...` : say`Resume`}</button>;
 }
+
+// The states of a piece of work, by gwt's code for them.
+const WORK_STATUS = { active: say`active##work`, idle: say`idle##work`, blocked: say`blocked##work`, done: say`done##work`, unknown: say`unknown##work` };
 
 function RelatedWork({ work, actions }) {
   const place = [work.branch, work.path].filter(Boolean);
   return <article className="knowledge-related-work" data-work-id={work.id}>
     <div className="knowledge-related-work-head">
       <div className="knowledge-related-work-title">{work.title}</div>
-      {work.status && <span className={`knowledge-related-status knowledge-related-status--${work.status}`}>{work.status}</span>}
+      {work.status && <span className={`knowledge-related-status knowledge-related-status--${work.status}`}>{WORK_STATUS[work.status] ?? work.status}</span>}
     </div>
     {work.close && <div className="workspace-detail-work-actions">
       {[["close-work-done", say`Done`, "done"], ["close-work-discard", say`Discard`, "discarded"]].map(([action, label, kind]) =>
         <button key={action} type="button" className={`wizard-button is-compact${kind === "discarded" ? " destructive" : ""}${work.close.pending ? " is-pending" : ""}`} data-action={action} data-work-id={work.id}
           aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
-          disabled={Boolean(work.close.blocked)} title={work.close.blocked} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
+          disabled={Boolean(work.close.blocked)} title={work.close.blocked} aria-label={!work.close.blocked ? undefined : kind === "done" ? say`Done unavailable: ${work.close.blocked}` : say`Discard unavailable: ${work.close.blocked}`}
           onClick={() => actions.closeWork(work.id, kind)}>{label}</button>)}
     </div>}
     {place.length > 0 && <div className="knowledge-related-work-meta">{place.map(text => <span key={text} className="knowledge-meta-copy">{text}</span>)}</div>}
@@ -412,10 +417,10 @@ function Body({ view, actions }) {
 // The switch of the Tasks list, with the same question before it starts.
 function WayOut({ help, autonomy, actions }) {
   const { kind, to, label, here } = help;
-  if (here?.run) return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
+  if (here?.run) return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel={say`Run automatically`} />{say`Run automatically`}</span>;
   if (kind === "link") return <a className="wizard-button is-compact" data-action="open-branch-settings" href={help.href} target="_blank" rel="noopener noreferrer">{label}</a>;
-  if (kind === "ask") return <CompactButton action={say`ask-for-help`} onClick={() => actions.askForHelp(help.request)}>{label}</CompactButton>;
-  if (kind === "task") return <CompactButton action={say`way-out-task`} onClick={() => actions.openIssue(help.number)}>{label}</CompactButton>;
+  if (kind === "ask") return <CompactButton action="ask-for-help" onClick={() => actions.askForHelp(help.request)}>{label}</CompactButton>;
+  if (kind === "task") return <CompactButton action="way-out-task" onClick={() => actions.openIssue(help.number)}>{label}</CompactButton>;
   return here?.message || to !== "tasks" ? <CompactButton action={`way-out-${here?.message ? "queue" : to}`} onClick={() => actions.helpWith(help)}>{here?.label ?? label}</CompactButton> : null;
 }
 
@@ -442,7 +447,7 @@ function StartNote({ note, number, actions }) {
       <textarea rows={2} maxLength={2000} value={text} data-issue-draft={`start-note:${number}`} aria-label={say`Note for the agent that starts on task #${number}`}
         placeholder={say`For example: keep the keyboard shortcut as it is.`} disabled={!note.read || note.saving} onChange={event => setDraft(event.target.value)} />
       <p className="issue-body-form__note">{say`The agent gets it when it starts on this task from this computer. It is not posted on GitHub.`}</p>
-      <CompactButton type="submit" action={say`save-start-note`} primary disabled={!note.read || note.saving || !changed}>
+      <CompactButton type="submit" action="save-start-note" primary disabled={!note.read || note.saving || !changed}>
         {note.saving ? say`Saving…` : changed || !note.text ? say`Save note` : say`Saved`}</CompactButton>
       <EditError error={note.error} />
     </form>
@@ -488,7 +493,7 @@ function Pane({ view, actions }) {
       <button type="button" className="text-button" data-action="close-issue-preview" {...explainedProps({ text: say`Give the terminals the whole width again.`, key: "close-aside" })} onClick={actions.closePreview}>{say`Close`}</button>
     </header>}
     {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
-    {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.waiting === "Select a task"
+    {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.choose
       && <div className="issue-detail-hint">{say`Select a card to see its acceptance criteria and next action.`}</div>}</div>}
     {/* Another issue starts at its top, with nothing opened or typed. */}
     {view.issue && <Issue key={view.issue.number} view={view.issue} actions={actions} />}

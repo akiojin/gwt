@@ -3,7 +3,7 @@ import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWai
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 import { waitInWords } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -17,20 +17,25 @@ const LEVELS = { level_1: say`Level 1`, level_2: say`Level 2`, level_3: say`Leve
 const FAILED = new Set(["launch_failed", "agent_failed"]);
 
 const text = value => typeof value === "string" ? value.trim() : "";
-const inWords = detail => waitInWords(detail) || text(detail);
+const inWords = detail => waitInWords(detail) || said(text(detail));
 export const toolName = id => knownToolName(id) || text(id);
 // Agents are told apart by the tool they run on, and a reviewer says so.
 const toolOf = (id, review, nameOf) => {
   const tool = nameOf?.(id) || toolName(id);
-  return { tool: tool || say`This tool`, name: `${tool || "Agent"}${review ? " · Review" : ""}` };
+  const name = tool || say`Agent`;
+  return { tool: tool || say`This tool`, name: review ? say`${name} · Review` : name };
 };
-
-const starting = value => value ? value.charAt(0).toUpperCase() + value.slice(1) : "";
+const commas = words => words.length ? words.reduce((before, word) => say`${before}, ${word}`) : "";
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
-const tokensOf = ({ input, cached, output }) => [["in", input], ["cached", cached], ["out", output]]
-  .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+// Tokens as one line. What nobody measured is left out.
+export const tokensInWords = (input, cached, output) => [
+  Number.isFinite(input) && say`${compact.format(input)} in`, Number.isFinite(cached) && say`${compact.format(cached)} cached`,
+  Number.isFinite(output) && say`${compact.format(output)} out`].filter(Boolean).join(" · ");
+const tokensOf = ({ input, cached, output }) => tokensInWords(input, cached, output);
+// The fact that is looked up by its name, too.
+const TOKENS = say`Tokens`;
 
 // The task with what it used in all, as gwt read it from the conversations. A
 // conversation nobody can measure is named, never counted as nothing.
@@ -39,17 +44,18 @@ export function withTokens(task, used) {
   const { tokens } = used, state = { reading: Boolean(used.requestId), error: used.error, facts: [] };
   if (!tokens) return { ...task, tokens: state };
   const measured = tokens.input + tokens.cached + tokens.output > 0;
-  state.facts = [["Tokens", measured ? tokensOf(tokens) : tokens.unknown > 0 ? say`Unknown` : say`None yet`],
+  state.facts = [[TOKENS, measured ? tokensOf(tokens) : tokens.unknown > 0 ? say`Unknown` : say`None yet`],
     [say`Not all counted`, tokens.unknown > 0 && measured ? say`${tokens.unknown} of ${tokens.conversations} conversations used more than gwt can read.` : ""],
-    [say`Read again`, tokens.restarts > 0 ? `${compact.format(tokens.read_again)} to begin ${tokens.restarts} more ${tokens.restarts === 1 ? "conversation" : "conversations"}` : ""]]
+    [say`Read again##tokens`, !(tokens.restarts > 0) ? "" : tokens.restarts === 1 ? say`${compact.format(tokens.read_again)} to begin 1 more conversation`
+      : say`${compact.format(tokens.read_again)} to begin ${tokens.restarts} more conversations`]]
     .filter(([, value]) => value);
   // An agent that ended has no measurement of its own any more.
   const withOwn = session => {
     const own = tokens.agents?.[session.id];
-    if (!own || !session.facts || session.facts.some(([label]) => label === "Tokens")) return session;
+    if (!own || !session.facts || session.facts.some(([label]) => label === TOKENS)) return session;
     const sum = own.input + own.cached + own.output > 0 ? tokensOf(own) : "";
     const value = own.unknown ? sum ? say`${sum}, and more that is unknown` : say`Unknown` : sum;
-    return value ? { ...session, facts: [...session.facts, ["Tokens", value]] } : session;
+    return value ? { ...session, facts: [...session.facts, [TOKENS, value]] } : session;
   };
   return { ...task, sessions: task.sessions.map(withOwn), tokens: state };
 }
@@ -63,28 +69,30 @@ function activeOf(minutes) {
 
 // Its newest check: how it stands in a few words, and why it keeps the work
 // open. The wait is told by its start, so nothing has to count along.
-const TURNS = { worktree_claim: "another check runs in the same folder", cargo_target: "another check or a clean-up uses the same build folder",
-  host_admission: "every check slot of this computer is taken", disk_space: "this computer has too little free disk space for it" };
+const TURNS = { worktree_claim: say`another check runs in the same folder`, cargo_target: say`another check or a clean-up uses the same build folder`,
+  host_admission: say`every check slot of this computer is taken`, disk_space: say`this computer has too little free disk space for it` };
 const CHECKED = { running: say`Running`, passed: say`Passed`, failed: say`Failed`, interrupted: say`Interrupted`, outdated: say`Out of date` };
 // The agent looks busy or still, and only this says that it waits.
 const WAITS_FOR_CHECK = new Set(["waiting", "deferred"]);
-const howLong = seconds => seconds % 60 || seconds < 60 ? `${seconds} seconds` : seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
+const howLong = seconds => seconds % 60 || seconds < 60 ? say`${seconds} seconds` : seconds === 60 ? say`1 minute` : say`${seconds / 60} minutes`;
+const because = (what, why) => why ? say`${what}: ${why}.` : say`${what}.`;
 function checkOf(check) {
   if (!check) return { fact: "", open: "" };
-  const at = clockTime(check.since), began = clockTime(check.waiting_since), why = TURNS[check.wait_reason] ? `: ${TURNS[check.wait_reason]}` : "";
+  const at = clockTime(check.since), began = clockTime(check.waiting_since), why = TURNS[check.wait_reason];
   const limit = Number.isFinite(check.limit_seconds) && check.limit_seconds > 0 ? howLong(check.limit_seconds) : "";
-  if (check.state === "waiting") return { fact: `Waiting for its turn${began ? ` since ${began}` : ""}`,
-    open: `Waits for its turn${began ? ` since ${began}` : ""}${why}.${limit ? ` It waits up to ${limit}.` : ""}` };
+  if (check.state === "waiting") return { fact: began ? say`Waiting for its turn since ${began}` : say`Waiting for its turn`,
+    open: [because(began ? say`Waits for its turn since ${began}` : say`Waits for its turn`, why), limit && say`It waits up to ${limit}.`].filter(Boolean).join(" ") };
   if (check.state === "deferred") return { fact: say`Its turn did not come`,
-    open: `Its turn did not come${limit ? ` within ${limit}` : ""}${began ? `, waiting since ${began}` : ""}${why}. It has to run again.` };
-  const said = CHECKED[check.state];
-  return { fact: said ? `${said}${at && check.state !== "running" ? ` at ${at}` : ""}` : "",
-    open: { failed: `Failed${at ? ` at ${at}` : ""}.`, interrupted: say`It was cut off before it ended, so it has to run again.`,
+    open: `${because(limit && began ? say`Its turn did not come within ${limit}, waiting since ${began}` : limit ? say`Its turn did not come within ${limit}`
+      : began ? say`Its turn did not come, waiting since ${began}` : say`Its turn did not come`, why)} ${say`It has to run again.`}` };
+  const stands = CHECKED[check.state];
+  return { fact: stands && at && check.state !== "running" ? say`${stands} at ${at}##time` : stands ?? "",
+    open: { failed: at ? say`Failed at ${at}.` : say`Failed.`, interrupted: say`It was cut off before it ended, so it has to run again.`,
       outdated: say`The code changed while it ran, so it has to run again.` }[check.state] ?? "" };
 }
 
 // Why gwt did not bring an agent back when it was opened again.
-export const notResumed = view => text(view?.message) && say`It did not go on when gwt was opened again. ${text(view.message)}`;
+export const notResumed = view => text(view?.message) && say`It did not go on when gwt was opened again. ${said(text(view.message))}`;
 
 // Why gwt started it on its account. Only what the launch recorded is said.
 const ACCOUNT_CHOICES = {
@@ -101,17 +109,16 @@ const ACCOUNT_CHOICES = {
 const accountChoice = choice => ACCOUNT_CHOICES[choice] ?? "";
 
 function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, check }) {
-  const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
-    .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+  const tokens = tokensInWords(measured.input_tokens, measured.cache_tokens, measured.output_tokens);
   const at = [measured.branch ?? branch, measured.ahead_of_base > 0 && say`${measured.ahead_of_base} ahead of ${measured.base_branch}`].filter(Boolean).join(" · ");
   // A model that stands in is named with the one that was asked for.
-  const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
-  return [[say`Kind`, KINDS[measured.kind]], [say`Level`, LEVELS[measured.level]], ["Reasoning", reasoningName(measured.reasoning ?? record?.reasoning)],
+  const model = measured.substituted_for ? say`${measured.model || say`Tool default`} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
+  return [[say`Kind`, KINDS[measured.kind]], [say`Level`, LEVELS[measured.level]], [say`Reasoning`, reasoningName(measured.reasoning ?? record?.reasoning)],
     [say`Model`, model], [say`Tool and account`, measured.environment ?? record?.environment],
     [say`Why this account`, accountChoice(measured.account_choice ?? record?.account_choice)],
-    ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
+    [say`Context left`, Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     [say`Branch`, at], [say`Verification`, check || measured.verification], [say`Activity`, activeOf(measured.tokens_per_minute)],
-    ["Tokens", tokens], [say`Last action`, lastActionOf(measured.last_action)], [say`Started`, clockTime(measured.started_at ?? startedAt)],
+    [TOKENS, tokens], [say`Last action`, lastActionOf(measured.last_action)], [say`Started`, clockTime(measured.started_at ?? startedAt)],
     [say`Session`, sessionId]].filter(([, value]) => value);
 }
 
@@ -121,17 +128,17 @@ const DECIDERS = { pm: say`The PM decided it`, person: say`You decided it` };
 export function howItRuns(work, { open = false, agents = [], toolName, formatTime = value => ({ text: value }) } = {}) {
   if (!work || !(open || work.decided_by)) return null;
   const at = work.decided_at ? ` ${formatTime(work.decided_at).text}` : "";
-  const decided = `${DECIDERS[work.decided_by] ?? "It was decided"}${at && ` · ${at.trim()}`}`;
+  const decided = `${DECIDERS[work.decided_by] ?? say`It was decided`}${at && ` · ${at.trim()}`}`;
   const tool = work.tool && (toolName?.(work.tool) || work.tool);
   const running = agents.filter(agent => agent.account);
   return [
     { id: "kind", title: say`Kind`, value: KINDS[work.kind] ?? say`Not decided`, note: work.kind ? "" : say`The PM decides it before the task starts.` },
     { id: "level", title: say`Level`, value: LEVELS[work.level] ?? say`Not decided`,
       note: work.level_decided ? decided : say`The first level of this kind of task. The PM raises it when the work is returned.` },
-    { id: "reasoning", title: "Reasoning", value: reasoningName(work.reasoning),
+    { id: "reasoning", title: say`Reasoning`, value: reasoningName(work.reasoning),
       note: work.reasoning_decided ? decided : say`Decided by the kind of task.` },
     ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? say`Account (${agent.name})` : say`Account`, value: agent.account, note: accountChoice(agent.choice), opens: "accounts" }))
-      : open ? [{ id: "account", title: say`Account`, value: "", note: tool ? `The PM picked ${tool}. ${work.tool_reason ? `Reason: ${work.tool_reason}. ` : ""}At its limit, gwt uses another one.`
+      : open ? [{ id: "account", title: say`Account`, value: "", note: tool ? work.tool_reason ? say`The PM picked ${tool}. Reason: ${work.tool_reason}. At its limit, gwt uses another one.` : say`The PM picked ${tool}. At its limit, gwt uses another one.`
         : say`gwt picks a tool when the task starts, and the accounts of that tool take turns.` }] : []),
   ];
 }
@@ -142,9 +149,26 @@ const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook
 // gwt sends what the agent posted last and when, as "status · <time>".
 function lastActionOf(value) {
   const [, kind, at] = /^(.*) · (\d{4}-\d\d-\d\dT\S+)$/.exec(text(value)) ?? [];
-  return at ? say`${starting(kind)} at ${clockTime(at)}` : value;
+  return at ? say`${POSTED[kind] ?? plain(kind)} at ${clockTime(at)}##time` : value;
 }
-const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
+const POSTED = { request: say`Request`, status: say`Status`, next: say`Next##work`, claim: say`Claim`, impact: say`Impact`, question: say`Question`, blocked: say`Blocked`, handoff: say`Handoff`, decision: say`Decision` };
+// The states and causes that gwt records for a piece of work. One that this
+// page does not know shows its own name.
+const RECORDED = {
+  waiting: say`Waiting`, admission_waiting: say`Admission waiting`, interrupted: say`Interrupted`, deferred: say`Deferred`, wrong_session: say`Wrong session`, wrong_owner: say`Wrong owner`, wrong_generation: say`Wrong generation`,
+  stale_fingerprint: say`Stale fingerprint`, failing: say`Failing`, unreadable: say`Unreadable`, unsupported_format: say`Unsupported format`, tampered: say`Tampered`,
+  plan_not_covered: say`Plan not covered`, plan_changed: say`Plan changed`,
+  stale: say`Stale`, host_unreachable: say`Host unreachable`, corrupt: say`Corrupt`, no_execution_control_record: say`No execution control record`,
+  execution_control_unreadable: say`Execution control unreadable`, execution_control_integrity_failure: say`Execution control integrity failure`,
+  current_session_not_authorized: say`Current session not authorized`, generation_ledger_missing: say`Generation ledger missing`, generation_ledger_unreadable: say`Generation ledger unreadable`,
+  host_bridge_capability_missing: say`Host bridge capability missing`, host_bridge_capability_invalid: say`Host bridge capability invalid`,
+  activated: say`Activated`, issue_update: say`Issue update`, implementation: say`Implementation`, verification: say`Verification`, pr: say`Pull request`,
+  needs_attention: say`Needs attention`, degraded: say`Degraded`, inactive: say`Inactive`,
+};
+function plain(value) {
+  const name = String(value || "").replaceAll("_", " ").trim();
+  return RECORDED[value] ?? name.charAt(0).toUpperCase() + name.slice(1);
+}
 
 // What an agent's record still lacks: why its work is not finished.
 // The place an agent works in, and its own work there.
@@ -157,14 +181,14 @@ function workOf(sessionId, works) {
 // itself, when an agent starts and stops, are not among them. gwt collects what
 // was said as a list, and its last line is the newest.
 const FILLED_IN = /^(?:.+ is running|\d+ active agents|Check Board for latest updates|\.\.\. \d+ earlier updates omitted|.+ started (?:work|review) on .+|.+ is ready for the next instruction on .+)$/;
-function said(value) {
+function ownWords(value) {
   const lines = String(value ?? "").split("\n").map(text).filter(Boolean);
   if (!lines.every(line => line.startsWith("- "))) return FILLED_IN.test(text(value)) ? "" : text(value);
   return lines.map(line => line.slice(2)).filter(line => !FILLED_IN.test(line)).at(-1) ?? "";
 }
 function progressOf(sessionId, works) {
   const { row } = workOf(sessionId, works);
-  return [[say`Now`, said(row?.progress_summary)], [say`Next`, said(row?.next_action)]].filter(([, value]) => value);
+  return [[say`Now`, ownWords(row?.progress_summary)], [say`Next##work`, ownWords(row?.next_action)]].filter(([, value]) => value);
 }
 // What it said it waits for. An agent that works again waits for nothing.
 const BUSY = new Set(["starting", "running"]);
@@ -186,7 +210,7 @@ const RECOVERIES = {
 };
 // The model that runs in place of the one gwt asked for. The tool changed it by
 // itself and leaves no reason (task-conversation-screen FR-083).
-const standInOf = measured => measured?.substituted_for ? { asked: measured.substituted_for, runs: measured.model || "its own default" } : null;
+const standInOf = measured => measured?.substituted_for ? { asked: measured.substituted_for, runs: measured.model || say`its own default` } : null;
 // gwt's own watch over an agent does not work: it goes on unseen.
 function unwatchedOf(sessionId, works) {
   const hooks = workOf(sessionId, works).row?.managed_hook_health;
@@ -196,15 +220,15 @@ function openOf(sessionId, works, automatic, check) {
   const { row, child } = workOf(sessionId, works);
   const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
   const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
-  return [[say`Blocked by`, diagnosis.blocked_reason], [say`Missing check`, diagnosis.missing_verification], [say`Checks`, check],
+  return [[say`Blocked by`, said(diagnosis.blocked_reason)], [say`Missing check`, said(diagnosis.missing_verification)], [say`Checks`, check],
     [say`Verification state`, !QUIET_CHECKS.has(String(diagnosis.verification_state || "")) && plain(diagnosis.verification_state)],
     [say`Work record`, broken && [plain(diagnosis.binding_state), plain(diagnosis.binding_cause)].filter(Boolean).join(": ")],
     [say`Merge waits for`, automatic?.gate], [say`Review`, automatic?.review],
     [say`Repair`, diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
-    [say`Still open`, (diagnosis.open_obligations || []).map(name => name === "pr" ? say`Pull request` : plain(name)).join(", ")],
-    [say`Hooks`, !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
+    [say`Still open`, commas((diagnosis.open_obligations || []).map(plain))],
+    [say`Hooks`, !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || []).map(said)].filter(Boolean).join(": ")],
     [say`What fixes it`, diagnosis.blocked_reason || diagnosis.missing_verification || broken
-      ? [...new Set((diagnosis.available_recoveries || []).map(name => RECOVERIES[name]).filter(Boolean))].join(". ") : ""],
+      ? [...new Set((diagnosis.available_recoveries || []).map(name => RECOVERIES[name]).filter(Boolean))].reduce((before, step) => before ? say`${before}. ${step}` : step, "") : ""],
     [say`Tries`, automatic?.attempts > 1 && say`${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
@@ -213,15 +237,17 @@ function openOf(sessionId, works, automatic, check) {
 export function stopOf(status, number) {
   const stop = (status?.task_stops || []).find(item => item?.issue_number === number);
   if (!stop) return null;
-  const at = clockTime(stop.at), reason = text(stop.reason), detail = text(stop.detail);
+  const at = clockTime(stop.at), reason = text(stop.reason), detail = said(text(stop.detail));
   if (stop.state === "saving") return { state: "saving", line: say`It saves its work first, then it stops.`, detail };
   if (stop.state === "not_saved") return { state: "not_saved", line: say`It did not save its work, so it still runs.`, detail };
-  const by = { person: say`You stopped this task`, project_manager: say`The Project Manager stopped this task` }[stop.by] ?? say`This task was stopped`;
-  return { state: "stopped", at: Date.parse(stop.at), line: `${by}${at ? ` at ${at}` : ""}.${reason ? ` “${reason}”` : ""}`,
-    detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
+  const by = stop.by === "person" ? at ? say`You stopped this task at ${at}.` : say`You stopped this task.`
+    : stop.by === "project_manager" ? at ? say`The Project Manager stopped this task at ${at}.` : say`The Project Manager stopped this task.`
+      : at ? say`This task was stopped at ${at}.` : say`This task was stopped.`;
+  return { state: "stopped", at: Date.parse(stop.at), line: reason ? say`${by} “${reason}”` : by,
+    detail: [stop.saved_commit && say`Its work is saved in ${stop.saved_commit.slice(0, 10)}.`, say`It does not start again by itself.`].filter(Boolean).join(" ") };
 }
 
-const listed = words => words.length < 2 ? words.join("") : say`${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+const listed = words => words.length < 2 ? words.join("") : say`${commas(words.slice(0, -1))} and ${words.at(-1)}`;
 
 // What an ended try leaves, and which other tasks it holds up (FR-014). Each is
 // said only when the page holds a record of it.
@@ -229,13 +255,17 @@ function aroundOf(number, sessions, works, inbox, status) {
   const row = sessions.map(({ id }) => workOf(id, works).row).find(Boolean)
     ?? works.find(work => number !== null && work.linked_issue_numbers?.includes(number));
   const branch = text(row?.branch), folder = text(row?.worktree_path);
-  const kept = [branch && `the branch ${branch}`, folder && "its folder", row?.pr_number && `PR #${row.pr_number}`, sessions.length > 0 && "the conversation"].filter(Boolean);
+  // Each as it begins the sentence, and as it stands further on in it.
+  const kept = [branch && [say`The branch ${branch}`, say`the branch ${branch}`], folder && [say`Its folder`, say`its folder`],
+    row?.pr_number && [`PR #${row.pr_number}`, `PR #${row.pr_number}`], sessions.length > 0 && [say`The conversation`, say`the conversation`]].filter(Boolean)
+    .map(([first, later], index) => index ? later : first);
+  const inLine = blocked => listed(blocked.slice(0, 3).map(issue => `#${issue}`).concat(blocked.length > 3 ? say`${blocked.length - 3} more` : []));
   const waiting = number === null ? [] : Object.entries(inbox || {}).filter(([, item]) => item?.issue?.state !== "closed"
     && item?.dependency?.blocked_by?.some(blocker => blocker.number === number)).map(([key]) => Number(key)).sort((a, b) => a - b);
   const others = status?.agent_blackout ? say`No agent can start now, so they wait too.`
-    : waiting.length ? `${listed(waiting.slice(0, 3).map(issue => `#${issue}`).concat(waiting.length > 3 ? `${waiting.length - 3} more` : []))} ${waiting.length === 1 ? "waits" : "wait"} until this one is finished.`
+    : waiting.length ? waiting.length === 1 ? say`${inLine(waiting)} waits until this one is finished.` : say`${inLine(waiting)} wait until this one is finished.`
       : inbox?.[number] ? say`None waits for this one.` : "";
-  return { ...(kept.length ? { kept: starting(`${listed(kept)}.`) } : {}), ...(others ? { others } : {}) };
+  return { ...(kept.length ? { kept: say`${listed(kept)}.` } : {}), ...(others ? { others } : {}) };
 }
 
 // What came of a finished task: the title of its pull request, or what its agent
@@ -248,7 +278,7 @@ function resultOf(number, sessions, works, item, landed) {
   const row = pr ? rows.find(row => row.pr_number === pr) : rows[0], page = /^(https:\/\/[^\s?#]+)\/issues\/\d+$/.exec(item?.issue?.url ?? "")?.[1];
   const url = /^https:\/\//.test(row?.pr_url ?? "") ? row.pr_url : page ? `${page}/pull/${pr}` : "";
   // The words of the issue itself stand above already.
-  const purpose = text(row?.work_summary), words = purpose && purpose !== text(item?.issue?.title) ? purpose : said(row?.progress_summary);
+  const purpose = text(row?.work_summary), words = purpose && purpose !== text(item?.issue?.title) ? purpose : ownWords(row?.progress_summary);
   return words || pr ? { text: words, pr: pr ? { number: pr, url } : null } : null;
 }
 
@@ -269,7 +299,7 @@ export function decidedOf(own) {
 function heldOf(status, number, item, begun) {
   const { tries, reason } = givenUp(item.error_message), canRetry = !waitsForAnswer(status, number);
   return { held: true, stopped: begun, reason: reason || say`gwt recorded no reason.`,
-    detail: [tries > 0 && `gwt tried it ${tries === 1 ? "once" : `${tries} times`} and does not try again by itself.`,
+    detail: [tries === 1 ? say`gwt tried it once and does not try again by itself.` : tries > 0 && say`gwt tried it ${tries} times and does not try again by itself.`,
       canRetry ? say`Putting it back starts the count of tries again.` : say`It goes on once its question is answered.`].filter(Boolean).join(" "),
     automatic: false, canRetry };
 }
@@ -334,7 +364,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? say`Starting` : AGENT_STATES[status] ?? say`Unknown`,
       reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(catalog.waitingDetails?.[window.id])
         // One that ended does not go on when its limit resets.
-        : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
+        : waitInWords(catalog.haltDetails?.[window.id]) ? "" : said(text(catalog.haltDetails?.[window.id]))),
       // gwt says until when, so the tool's own words for it add nothing.
       limitTold: limited && /usage limit reached \u2014 resumes after /.test(catalog.waitingDetails[window.id]),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
@@ -383,11 +413,11 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   let waits = unclosed && !atWork ? startWaitsOf(item).map(wait => ({ text: startWaitLabel(wait), help: startWaitHelp(wait) })) : [];
   if (place && status.drain) waits = [DRAINS, ...waits];
   if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
-  const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || say`One-off task`, sessions, earlier, failure, stuck: said, together: [], theme: null, question: null, notes: [] };
+  const busy = sessions.some(session => BUSY.has(session.state)), reported = busy || failure ? null : agentStuck(sessions, works);
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || say`One-off task`, sessions, earlier, failure, stuck: reported, together: [], theme: null, question: null, notes: [] };
   const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
   // A stop, a failure and a task that was given up say so themselves.
-  const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
+  const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? reported;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || say`Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
     theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
     question: null, notes: [] };
@@ -412,8 +442,8 @@ const UNSENT = { held: say`Goes to GitHub once it is settled`, queued: say`Not o
 // (multi-agent-discussion-mode FR-061).
 const CONCLUDED = { agreed: "agreed", alone: "one_agent", disputed: "disputed", replaced: "replaced" };
 const confirmation = ({ state, agreed, differed, open_points: open }) => [
-  agreed.length ? say`Checked by ${agreed.join(", ")}` : state === "alone" ? say`No other agent has confirmed it` : "",
-  differed.length ? say`${differed.join(", ")} found otherwise` : "", ...(open.length ? [say`Still open: ${open.join("; ")}`] : []),
+  agreed.length ? say`Checked by ${commas(agreed)}` : state === "alone" ? say`No other agent has confirmed it` : "",
+  differed.length ? say`${commas(differed)} found otherwise` : "", ...(open.length ? [say`Still open: ${open.join("; ")}`] : []),
 ].filter(Boolean);
 
 export function notesOf(number, entries, { disagreements = [], conclusions = [], unsent = [] } = {}) {
@@ -439,7 +469,7 @@ export function notesOf(number, entries, { disagreements = [], conclusions = [],
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
   const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
-  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
+  const postOf = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
   return [...threads].map(([id, posts]) => {
     const root = byId.get(id), end = closed.get(id);
     const replies = posts.filter(entry => entry.id !== id);
@@ -447,6 +477,6 @@ export function notesOf(number, entries, { disagreements = [], conclusions = [],
     replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
     // A disagreement that nobody ended is said first.
     const unsettled = opened.get(id) !== "settled" ? opened.get(id) : null, conclusion = concluded.get(id);
-    return { id, kind: unsettled ?? (conclusion && CONCLUDED[conclusion.state]) ?? opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), checks: conclusion ? confirmation(conclusion) : [], replies: replies.map(said) };
+    return { id, kind: unsettled ?? (conclusion && CONCLUDED[conclusion.state]) ?? opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...postOf(root), checks: conclusion ? confirmation(conclusion) : [], replies: replies.map(postOf) };
   });
 }

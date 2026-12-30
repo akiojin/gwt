@@ -8,7 +8,6 @@ import { say } from "./say.js";
 // only, and their order is always this computer's.
 
 const NOT_NOW = new Set(["not_installed", "settings", "signed_out"]);
-const some = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
 
 // What the choice looks like. `chosen` is null while the project uses the same
 // accounts as this computer; `before` is what it had chosen earlier. A model
@@ -36,8 +35,8 @@ export function accountChoice(view, chosen, before = null) {
     })),
     // What choosing starts with: what was chosen before, or all that is used.
     start: (earlier.length ? earlier : on.length ? on : rows).map(row => row.id),
-    summary: same ? `Same as this computer · ${some(on.length - waiting, "account")}`
-      : `${on.length} chosen${waiting ? ` · ${waiting} cannot be used now` : ""}`,
+    summary: same ? on.length - waiting === 1 ? say`Same as this computer · 1 account` : say`Same as this computer · ${on.length - waiting} accounts`
+      : waiting ? say`${on.length} chosen · ${waiting} cannot be used now` : say`${on.length} chosen`,
     warning: same || waiting < on.length ? ""
       : on.length ? say`None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run.`
         : say`The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.`,

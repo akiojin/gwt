@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useModalDialog } from "../hosts/useModalDialog.js";
 import { Sheet } from "./Sheet.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const PHASE_LABELS = {
   confirm: say`Getting ready`,
@@ -58,7 +58,7 @@ function Stopped({ m, onMigrate, onLeave }) {
     <p className="migration-modal-body">{known
       ? say`Your files are safe, but some are in a hidden folder right now. Nothing starts in this project until they are back.`
       : say`Your files are safe in the folder below, but gwt cannot tell where all of them belong. Move them back yourself, then leave the folder as it is.`}</p>
-    {m.recovery !== "interrupted" && m.message && <div className="migration-modal-error-message">{m.message}</div>}
+    {m.recovery !== "interrupted" && m.message && <div className="migration-modal-error-message">{said(m.message)}</div>}
     {known && <ul className="migration-modal-details">
       <li>{say`“Put everything back” makes the folder what it was before the change.`}</li>
       <li>{say`“Continue” does that first, and then changes the layout from the start.`}</li>
@@ -74,8 +74,8 @@ function Stopped({ m, onMigrate, onLeave }) {
     {settled ? <>
       <div className="migration-modal-subtitle">{m.projectRoot}</div>
       <p className="migration-modal-body">{m.recovery === "rolled_back" ? say`What was in the folder until now is kept here:` : say`The copy is kept here:`}</p>
-    </> : <div className="migration-modal-subtitle">While: {describePhase(m.phase)}</div>}
-    <div className="migration-modal-error-message">{m.message}</div>
+    </> : <div className="migration-modal-subtitle">{say`While: ${describePhase(m.phase)}`}</div>}
+    <div className="migration-modal-error-message">{said(m.message)}</div>
     {!settled && recovery && <div className="migration-modal-recovery">{recovery}</div>}
   </Sheet>;
 }
@@ -106,13 +106,17 @@ export function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave
     <div className="migration-modal-subtitle">{m.projectRoot}</div>
     <p className="migration-modal-body">{say`Each agent works in a folder of its own, so that agents do not change each other's files. For that, gwt moves Git's records into one folder in here, and the files of each branch into a folder named after the branch.`}</p>
     {(m.branch || m.hasDirty || m.hasSubmodules) && <ul className="migration-modal-details">
-      {m.branch && <li>Your files move into the folder “{m.branch}”. Open that one in your editor afterwards.</li>}
+      {m.branch && <li>{say`Your files move into the folder “${m.branch}”. Open that one in your editor afterwards.`}</li>}
       {m.hasDirty && <li>{say`Changes that are not committed are kept as they are.`}</li>}
       {m.hasSubmodules && <li>{say`The submodules are set up again after the change.`}</li>}
     </ul>}
     {locked.length > 0 && <section className="migration-modal-locked" aria-label={say`Locked work folders`}>
-      <p className="blocked">Git has locked {locked.length === 1 ? "a work folder" : `${locked.length} work folders`}. The layout cannot change until {locked.length === 1 ? "it is" : "they are"} unlocked.</p>
-      <p>Run {locked.length === 1 ? "this command" : "these commands"} in a terminal in the project folder, then reload this page.</p>
+      <p className="blocked">{locked.length === 1
+        ? say`Git has locked a work folder. The layout cannot change until it is unlocked.`
+        : say`Git has locked ${locked.length} work folders. The layout cannot change until they are unlocked.`}</p>
+      <p>{locked.length === 1
+        ? say`Run this command in a terminal in the project folder, then reload this page.`
+        : say`Run these commands in a terminal in the project folder, then reload this page.`}</p>
       <pre>{locked.map(unlockCommand).join("\n")}</pre>
     </section>}
     <p className="migration-modal-hint">{say`gwt first saves a full copy in .gwt-migration-backup/, and puts everything back by itself if a step fails. Until the layout changes, no agent starts in this project.`}</p>

@@ -2,6 +2,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland, setNavigationHidden } from "./react/islands.js";
 import { createSideList } from "./side-list.js";
 import { keepLastPlace } from "./frontend-route.js";
+import { needYou } from "./project-page-metadata.js";
 import { say } from "./say.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
@@ -26,8 +27,8 @@ const COPY = {
   tabsLabel: say`Project screens`,
   pm: {
     title: say`Project Manager`,
-    waiting: count => `${count} ${count === 1 ? "needs" : "need"} you`,
-    none: "nothing needs you",
+    none: say`nothing needs you`,
+    unknown: say`decision count unavailable`,
     // What the PM of all projects is doing, as the shape and the word beside it.
     states: {
       running: ["active", say`Running`], starting: ["launching", say`Starting`],
@@ -45,7 +46,9 @@ const COPY = {
   switchProject: say`Switch project`,
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
-    unread: (count, decisions, hasError) => `Notifications (${count} unread${decisions ? `, ${decisions} decision${decisions === 1 ? "" : "s"}` : ""}${hasError ? ", includes error notifications" : ""})`,
+    unread: (count, decisions, hasError) => say`Notifications (${[
+      say`${count} unread`, decisions && (decisions === 1 ? say`1 decision` : say`${decisions} decisions`), hasError && say`includes error notifications`,
+    ].filter(Boolean).reduce((all, part) => say`${all}, ${part}`)})`,
   },
   destinations: {
     home: { label: say`Home`, title: say`Home: talk with the Project Manager` },
@@ -159,7 +162,7 @@ function chromeView(shown, handlers) {
       kind: destination.kind || "screen",
       label: copy.label,
       title: reason || copy.title,
-      ariaLabel: reason ? `${copy.label}. ${COPY.unavailable.prefix}: ${reason}` : undefined,
+      ariaLabel: reason ? say`${copy.label}. ${say`${COPY.unavailable.prefix}: ${reason}`}` : undefined,
       reason,
       current: Boolean(destination.surface) && destination.surface === state.surface,
     };
@@ -169,11 +172,11 @@ function chromeView(shown, handlers) {
     if (destination.kind === "pm") {
       const waiting = countOf(state.decisions);
       if (!view.reason) {
-        view.title = `${COPY.pm.title}: ${state.decisions == null ? "decision count unavailable" : waiting ? COPY.pm.waiting(waiting) : COPY.pm.none}`;
+        view.title = say`${COPY.pm.title}: ${state.decisions == null ? COPY.pm.unknown : waiting ? needYou(waiting) : COPY.pm.none}`;
         const now = COPY.pm.states[state.pmState];
         if (now) {
           view.state = { tone: now[0], label: now[1] };
-          view.title += `. ${now[1]}`;
+          view.title = say`${view.title}. ${now[1]}`;
         }
         view.ariaLabel = view.title;
       }
@@ -193,7 +196,7 @@ function chromeView(shown, handlers) {
       const atLeast = waiting == null && !own ? countOf(state.decisionsAtLeast) : countOf(waiting);
       view.count = waiting == null && atLeast ? `${atLeast}+` : atLeast;
       if (!view.reason && atLeast) {
-        view.title = `${view.label}: ${COPY.pm.waiting(atLeast)}`;
+        view.title = say`${view.label}: ${needYou(atLeast)}`;
         view.ariaLabel = view.title;
       }
     } else if (destination.kind === "notifications") {
@@ -222,7 +225,7 @@ function chromeView(shown, handlers) {
     // What is wrong with gwt as a whole is told in the chat; Home carries its mark.
     if (view.icon === "home" && state.notice) {
       view.mark = state.notice.tone === "error" ? "error" : "queued";
-      view.title = `${view.label}: ${state.notice.label}`;
+      view.title = say`${view.label}: ${state.notice.label}`;
       view.ariaLabel = view.title;
     }
     if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;

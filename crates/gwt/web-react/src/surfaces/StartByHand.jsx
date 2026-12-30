@@ -2,7 +2,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { rowName } from "./plain-text.js";
 import { Sheet } from "./Sheet.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Every start a person makes, on one sheet (launch-wizard FR-192). What can be
 // chosen, and why it cannot start yet, comes from `start-by-hand.js`.
@@ -62,7 +62,7 @@ function Form({ view, actions }) {
           <select className="settings-select" data-start-field="tool" aria-label={say`Tool`} value={form.tool} onChange={event => actions.setTool(event.target.value)}>
             <option value="">{say`gwt picks`}</option>
             {choices.tools.filter(tool => tool.tool).map(tool => (
-              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{!tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? tool.unavailable : `${tool.name} · ${tool.unavailable}`}</option>))}
+              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{!tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? said(tool.unavailable) : `${tool.name} · ${said(tool.unavailable)}`}</option>))}
           </select>
         </Field>
       ) : null}
@@ -94,7 +94,7 @@ const Holder = ({ holder }) => (
     <p><b>{say`An agent already works on this.`}</b></p>
     <p>{holder.holder_summary || say`Stop it and start again, or go on with the one that is there.`}</p>
     {[!holder.stop_available && holder.stop_unavailable_reason, !holder.move_available && holder.move_unavailable_reason].filter(Boolean)
-      .map(reason => <small key={reason}>{reason}</small>)}
+      .map(reason => <small key={reason}>{said(reason)}</small>)}
   </div>
 );
 

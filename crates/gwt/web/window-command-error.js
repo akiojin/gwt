@@ -1,4 +1,4 @@
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // SPEC #7007 T-014: window_command_error events carry only an internal
 // backend message ({ id, operation, message } in protocol.rs — no error
@@ -46,7 +46,7 @@ const FALLBACK = {
 export function windowCommandErrorPresentation(event) {
   const presentation = PRESENTATIONS[event?.operation] || FALLBACK;
   const details = event?.message ? String(event.message) : null;
-  const headline = presentation.reasonIsHeadline && details ? details : presentation.message;
+  const headline = presentation.reasonIsHeadline && details ? said(details) : presentation.message;
   return {
     key: `window-command:${event?.id}:${event?.operation}`,
     title: presentation.title,

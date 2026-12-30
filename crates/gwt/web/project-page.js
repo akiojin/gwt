@@ -6,7 +6,6 @@ import { createAppChrome } from "./app-chrome.js";
 import { parseFrontendRoute } from "./frontend-route.js";
 import { keepNavigationScroll, keepPage, keepProjectParts, markIslands, markPageRoute, unmountIslandsAfter } from "./react/islands.js";
 import { holdStores } from "./ui-state-store.js";
-import { say } from "./say.js";
 
 const opensInPlace = event => !event.defaultPrevented && !event.button
   && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
@@ -88,7 +87,7 @@ export function createPages({ window, document, loadProject }) {
     }
     let moved = !url;
     const giveUp = error => {
-      window.console?.error?.(say`gwt: this page did not open in place`, error);
+      window.console?.error?.("gwt: this page did not open in place", error);
       left = true;
       if (moved) window.location.reload(); else window.location.assign(url);
     };

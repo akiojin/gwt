@@ -205,7 +205,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createWorkspaceWindow } from "/workspace-window.js";
       import { createFooterInfo } from "/footer-info.js";
       import { providePage } from "/project-page.js";
-import { say } from "./say.js";
+      import { say, said } from "/say.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
@@ -1816,6 +1816,8 @@ import { say } from "./say.js";
           // window's title unable to say which face it was.
           issue: say`Tasks`,
           issue_monitor: say`Scheduler`,
+          board: say`Board`,
+          index: say`Index`,
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.
@@ -2195,7 +2197,7 @@ import { say } from "./say.js";
           oldHubSocket?.close();
           openPage(HUB_URL_PATH);
         },
-        onError: message => alertsToasts.push({ id: "close-project", level: "error", title: say`Project not closed`, message, dismissible: true, timeoutMs: 0 }),
+        onError: message => alertsToasts.push({ id: "close-project", level: "error", title: say`Project not closed`, message: said(message), dismissible: true, timeoutMs: 0 }),
       });
       placeIslandContainer(closeProjectController.modal, document.body);
       document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey), { signal });
@@ -2948,16 +2950,18 @@ import { say } from "./say.js";
             recomputeOperatorTelemetry();
             const label = windowRuntimeLabel(runtimeState);
             const runtimeDescription = windowRuntimeDescription(runtimeState, windowData?.preset);
+            // What a waiting agent asks is its own words.
+            const shownDetail = runtimeState === "waiting" ? effectiveDetail : said(effectiveDetail);
             const statusTitle = effectiveDetail
-              ? `${runtimeDescription}: ${effectiveDetail}`
+              ? say`${runtimeDescription}: ${shownDetail}`
               : runtimeDescription;
             windowViews.get(windowId)?.set({
               agentState: mapAgentTelemetryState(runtimeState),
               restart: windowCanRestart(windowData, runtimeState),
               // A waiting agent asks in its terminal, which a line above would resize.
-              reason: HALTED_RUNTIME_STATES.has(runtimeState) ? effectiveDetail : "",
+              reason: HALTED_RUNTIME_STATES.has(runtimeState) ? shownDetail : "",
               status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
-                name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
+                name: statusTitle === label ? statusTitle : say`${label}: ${statusTitle}` },
             });
           },
         );
@@ -3164,7 +3168,7 @@ import { say } from "./say.js";
           .trim();
         return (
           resolved ||
-          say`"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`
+          '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
         );
       }
 
@@ -4014,7 +4018,7 @@ import { say } from "./say.js";
                   id: `workspace-resume-error-${event.operation_id || Date.now()}`,
                   level: "error",
                   title: say`Resume failed`,
-                  message: event?.message || say`Failed to resume the selected session.`,
+                  message: said(event?.message) || say`Failed to resume the selected session.`,
                   dismissible: true,
                   timeoutMs: 0,
                 });
@@ -4114,7 +4118,7 @@ import { say } from "./say.js";
 
       function showForceStopResult(message) {
         const id = "force-stop-not-sent";
-        if (message) alertsToasts.push({ id, level: "error", title: say`Force stop`, message, dismissible: true, timeoutMs: 0 });
+        if (message) alertsToasts.push({ id, level: "error", title: say`Force stop`, message: said(message), dismissible: true, timeoutMs: 0 });
         else alertsToasts.dismiss(id);
       }
 
@@ -4162,8 +4166,9 @@ import { say } from "./say.js";
         const windows = (catalog.appState?.tabs || []).find(tab => tab.id === catalog.appState.active_tab_id)?.workspace?.windows || [];
         const pm = windows.find(data => data.is_pm && data.session_id);
         const waiting = pm && catalog.runtimeStates?.[pm.id] === "waiting";
+        const detail = waiting && catalog.waitingDetails?.[pm.id];
         return JSON.stringify({ windowId: pm?.id || "",
-          waiting: waiting ? say`Waiting for input${catalog.waitingDetails?.[pm.id] ? ` · ${waitInWords(catalog.waitingDetails[pm.id]) || catalog.waitingDetails[pm.id]}` : ""}` : "" });
+          waiting: waiting ? [say`Waiting for input`, detail && (waitInWords(detail) || detail)].filter(Boolean).join(" · ") : "" });
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
@@ -4903,7 +4908,7 @@ import { say } from "./say.js";
         // Every page hears it. This one asks without an id, so an answer that
         // has one is about what the open screen of another page asked for.
         if (!error || error.request_id) return;
-        projectError = error.message;
+        projectError = said(error.message);
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
           frontendUnits.projectWorkspaceShell.activeProjectTab(),
@@ -5258,7 +5263,7 @@ import { say } from "./say.js";
             }));
             break;
           case "project_start_refused":
-            alertsToasts.push({ id: "project-start-refused", level: "error", title: say`This project did not start`, message: event.message,
+            alertsToasts.push({ id: "project-start-refused", level: "error", title: say`This project did not start`, message: said(event.message),
               dismissible: true, timeoutMs: 0, ...(event.needs_account && { onActivate: openExecutionEnvironments }) });
             break;
           case "window_command_error":

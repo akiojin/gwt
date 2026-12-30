@@ -2,7 +2,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar, knownToolName } from "./agent-avatar.js";
 import { waitInWords } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
 const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
@@ -80,7 +80,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
   function recordedConfig(item) {
     return say`Recorded name: ${item?.name || "—"} · Tool: ${knownToolName(item?.provider) || item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
   }
-  const recordedRole = item => `Role: ${{ pm: say`Project Manager`, review: say`Review`, implementation: say`Implementation` }[item?.role] || "—"}`;
+  const recordedRole = item => say`Role: ${{ pm: say`Project Manager`, review: say`Review`, implementation: say`Implementation` }[item?.role] || "—"}`;
   function workTarget(current) {
     if (!current) return null;
     const { snapshot } = activityModel.read();
@@ -113,9 +113,9 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       const source = request ? pendingSource?.operation_id === request.operation_id ? pendingSource.issue_number : current?.issue_number : intent?.source_issue_number;
       const target = request?.target_issue_number ?? intent?.target_issue_number;
       const sourceLabel = source ? `#${source}` : say`Current issue`;
-      const subject = returning ? sourceLabel : `${sourceLabel} → ${target ? `#${target}` : "Next issue"}`;
+      const subject = returning ? sourceLabel : `${sourceLabel} → ${target ? `#${target}` : say`Next issue`}`;
       const stage = { requested: say`Waiting to save current work`, checkpointing: say`Saving current work…`, checkpoint_verified: say`Current work saved`, stopping_current: say`Stopping current work…`, launching_next: say`Launching next issue…`, returned: say`Slot returned. Waiting to resume…`, resuming: say`Resuming saved work…`, completed: returning ? say`Saved work resumed` : say`Switch completed`, cancelled: say`Switch cancelled`, failed: say`Switch failed`, unknown: say`Unknown. Refresh to check the switch.` }[intent?.stage] || say`Awaiting switch receipt…`;
-      progress = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? "Unknown. Reconnect and refresh to check the switch." : switching.error || (request ? "Awaiting switch receipt…" : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${intent.reason}` : ""}`;
+      progress = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? say`Unknown. Reconnect and refresh to check the switch.` : said(switching.error) || (request ? say`Awaiting switch receipt…` : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${said(intent.reason)}` : ""}`;
     }
     const cancellable = intent && !returning && !switching.disconnected && ["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage);
     const savedWorkId = intent?.can_resume_saved === true && typeof intent.saved_work_id === "string" && intent.saved_work_id.trim() ? intent.saved_work_id : null;
@@ -172,7 +172,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       : stale ? say`Plans changed. Refresh plans before reassigning.` : undefined;
     return {
       resetKey: renderedPlans.key, plan, blockedReason, switching: switchControls(member, current),
-      status: state.error || scheduleNotice || (pending ? say`Updating plans…` : stale ? say`Plans changed. Refresh plans before reassigning.` : ""),
+      status: said(state.error) || scheduleNotice || (pending ? say`Updating plans…` : stale ? say`Plans changed. Refresh plans before reassigning.` : ""),
       targets: rosterModel.read().members.filter(target => !holdsPmRole(target) && target.member_id !== member.member_id),
       switchFrom: switchModel && Number.isSafeInteger(current?.issue_number) && current.issue_number > 0 && !blockedReason && !rosterModel.read().error
         ? current.issue_number : null,
@@ -214,14 +214,14 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const current = liveWork(member), target = workTarget(current);
     const unavailable = member.assignment?.session_id && activityModel.read().count === null;
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
-    const purpose = reason ? waitInWords(reason) || say`Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? say`Activity unavailable` : say`No task now`;
+    const purpose = reason ? waitInWords(reason) || say`Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? say`Project Manager` : say`Project Manager assignment retained`}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? say`Activity unavailable` : say`No task now`;
     return {
       // A new run of the member's work is another row: a control that was
       // about to be pressed never opens the work that followed.
       key: JSON.stringify([member.member_id, target]),
       memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
       purpose,
-      state: current ? `Working${current.issue_number ? ` on #${current.issue_number}` : ""}`
+      state: current ? current.issue_number ? say`Working on #${current.issue_number}` : say`Working`
         : holdsPmRole(member) ? "" : unavailable ? say`Activity unavailable` : say`Not working`,
       onWork: current ? () => openCurrent(member.member_id, target) : null,
       summaries: (member.active_assignments || []).filter(summary => summary.project_key === rosterModel.read().project_key),
@@ -253,7 +253,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const focus = focusRequest;
     focusRequest = null;
     const view = {
-      tab, error: roster.error || "", focus, catalogVersion: catalog.version,
+      tab, error: said(roster.error) || "", focus, catalogVersion: catalog.version,
       pm: members.filter(configuredPm).map(memberRow),
       workers: members.filter(member => !configuredPm(member)).map(memberRow),
       selectedId,

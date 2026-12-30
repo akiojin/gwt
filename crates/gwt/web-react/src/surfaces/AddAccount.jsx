@@ -11,6 +11,9 @@ import { say } from "../../../web/say.js";
 export const CHOSEN_ONLY = say`gwt does not start work with it by itself. Choose it under Account when you start an agent.`;
 const KEEPS_KEY = say`gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.`;
 
+// "a or b", in the order they come.
+const anyOf = names => names.reduce((list, name) => say`${list} or ${name}`);
+
 function Makers({ choices, onPick }) {
   return (
     <div className="gwt-env__choices gwt-account__makers">
@@ -18,7 +21,7 @@ function Makers({ choices, onPick }) {
         <button key={choice.id} type="button" data-maker={choice.id} disabled={Boolean(choice.blockedReason)} onClick={() => onPick(choice.id)}>
           <span className="gwt-account__maker">{choice.maker ? `${choice.maker} ` : ""}<b>{choice.product}</b></span>
           <span>{choice.blockedReason || (choice.id === "local" ? say`A server on this computer or your network. It costs nothing.`
-            : choice.ways.map(way => way.label).join(" or "))}</span>
+            : anyOf(choice.ways.map(way => way.label)))}</span>
           <span className="gwt-account__maker-tool">{choice.toolName}</span>
         </button>
       ))}
@@ -58,7 +61,7 @@ export function ModelPicker({ id, label = say`Model`, models, value, onChange, u
 
 export function ServerTools({ tools }) {
   if (!tools.length) return <p className="exec-env__reason">{say`No tool of gwt can use this server: it speaks none of the APIs they need.`}</p>;
-  return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : say`${tool.name} (not installed)`)).join(", ")}.`}</p>;
+  return <p className="exec-env__hint">{say`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : say`${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
 // What a person who adds a key has to know (tools-and-accounts FR-043).
@@ -68,8 +71,10 @@ const USED_BY_ITSELF = say`gwt uses this account by itself, also when your other
 // FR-046): with which model, and where the work goes.
 export function CompanyUse({ service, startsWith = [] }) {
   const sent = say`When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
+  const uses = startsWith.length > 1 ? say`Work that gwt starts by itself uses ${anyOf(startsWith)}, on tasks these models are strong enough for. The Project Manager does not use this account.`
+    : say`Work that gwt starts by itself uses ${startsWith[0]}, on tasks it is strong enough for. The Project Manager does not use this account.`;
   return (
-    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks ${startsWith.length > 1 ? "these models are" : "it is"} strong enough for. The Project Manager does not use this account. ${sent}`
+    <p className="exec-env__hint">{startsWith.length ? `${uses} ${sent}`
       : say`gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent.`}</p>
   );
 }
@@ -120,7 +125,7 @@ function LocalFields({ look, onLook, onForgetLook }) {
     <>
       <label className="exec-env__field">
         <span>{say`Address`}</span>
-        <input type="url" name="address" value={address} placeholder={say`http://localhost:11434`} required autoComplete="off" spellCheck={false}
+        <input type="url" name="address" value={address} placeholder="http://localhost:11434" required autoComplete="off" spellCheck={false}
           onChange={event => { setAddress(event.target.value); onForgetLook(); }} />
       </label>
       <div onInput={onForgetLook}><Key label={say`API key (only if the server asks for one)`} required={false} hint={KEEPS_KEY} /></div>
@@ -138,6 +143,13 @@ function LocalFields({ look, onLook, onForgetLook }) {
       ) : null}
     </>
   );
+}
+
+function addTitle(choice) {
+  if (!choice) return say`Add account`;
+  if (choice.id === "local") return say`Add a local model`;
+  const account = [choice.maker, choice.product].filter(Boolean).join(" ");
+  return /^[aeiou]/i.test(account) ? say`Add an ${account} account` : say`Add a ${account} account`;
 }
 
 export function AddAccount({ model, tool = null, headingRef, actions }) {
@@ -164,7 +176,7 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
     <>
       <div className="exec-env__header">
         <button type="button" className="exec-env__back" onClick={() => actions.onNavigate("environments")}>{say`← Accounts`}</button>
-        <h1 ref={headingRef} tabIndex={-1}>{choice ? choice.id === "local" ? say`Add a local model` : `Add ${/^[aeiou]/i.test(choice.maker || choice.product) ? "an" : "a"} ${[choice.maker, choice.product].filter(Boolean).join(" ")} account` : say`Add account`}</h1>
+        <h1 ref={headingRef} tabIndex={-1}>{addTitle(choice)}</h1>
         <p className="exec-env__lead">{choice?.toolName ? say`Used by ${choice.toolName}.` : choice ? say`Connects to a model that runs on this computer or your network.` : say`Choose the plan or the model to use.`}</p>
       </div>
       {!model.loaded ? <p className="exec-env__hint" role="status">{say`Loading…`}</p> : null}

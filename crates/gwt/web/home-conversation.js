@@ -4,13 +4,13 @@ import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { needsYouView, optionOf } from "./needs-you.js";
-import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
+import { cardWords, decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectPmMessageUrlPath, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -36,21 +36,25 @@ import { say } from "./say.js";
 // it was asked, with the answer (FR-059). Nothing about it is stored: after a
 // reload a project's own page draws the answers its queue has.
 
+// Whom the letter in the PM's picture stands for, in every language.
+const PM_AVATAR = { name: "Project Manager" };
+const OVERALL_AVATAR = { name: "Overall Project Manager" };
+
 // Every string Home shows that depends on its state.
 const COPY = {
   pmName: say`Project Manager`,
   pmRole: say`Your PM`,
-  waiting: count => count === 1 ? "1 decision needs you" : say`${count} decisions need you`,
+  waiting: count => count === 1 ? say`1 decision needs you` : say`${count} decisions need you`,
   noneWaiting: say`No decision needs you`,
-  toCheck: count => `${count} merged task${count === 1 ? "" : "s"} to check`,
-  asking: count => `${count} agent${count === 1 ? "" : "s"} waiting in ${count === 1 ? "its" : "their"} terminal`,
+  toCheck: count => count === 1 ? say`1 merged task to check` : say`${count} merged tasks to check`,
+  asking: count => count === 1 ? say`1 agent waiting in its terminal` : say`${count} agents waiting in their terminal`,
   loading: say`Checking what needs you…`,
   greeting: {
     noProjects: say`Hello. There are no projects yet. Open your first project and I will tell you here when something needs you.`,
     noneOpen: say`No project is open right now. Open one from Projects and I will tell you here when something needs you.`,
-    waiting: count => `${count === 1 ? "One decision needs" : `${count} decisions need`} you. `
-      + "Answer with the buttons in each message, or reply from the box below. "
-      + "Project details stay on each project's page.",
+    waiting: count => count === 1
+      ? say`One decision needs you. Answer with the buttons in each message, or reply from the box below. Project details stay on each project's page.`
+      : say`${count} decisions need you. Answer with the buttons in each message, or reply from the box below. Project details stay on each project's page.`,
     clear: say`Nothing needs a decision right now. Send me a message from the box below whenever you want something done.`,
   },
   sending: say`Sending…`,
@@ -74,9 +78,10 @@ const COPY = {
   soughtNotHere: say`That message is not in the present conversation with this PM. It was probably written in an earlier one.`,
   soughtEarlier: say`This part is from an earlier conversation with the PM`,
   soughtEarlierWhy: say`What was said after it, up to the present conversation, is not shown.`,
-  newConversation: project => `The PM${project ? ` of ${project}` : ""} started a new conversation`,
+  newConversation: project => project ? say`The PM of ${project} started a new conversation` : say`The PM started a new conversation`,
   present: { working: say`Working on`, waiting: say`Waiting for`, stale: age => say`No update for ${age}` },
-  loadFailed: project => say`Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
+  loadFailed: project => project ? say`Decisions for ${project} could not be read. This list may be incomplete. Open the project to check for waiting decisions.`
+    : say`Decisions for this project could not be read. This list may be incomplete. Open the project to check for waiting decisions.`,
 };
 
 const OVERALL_COPY = {
@@ -85,8 +90,8 @@ const OVERALL_COPY = {
   channelRole: say`Project Manager`,
   channelPm: project => `${project} PM`,
   greeting: {
-    waiting: count => `${count === 1 ? "One decision needs" : `${count} decisions need`} you in this chat. `
-      + "Answer with the buttons, or send me instructions for any project.",
+    waiting: count => count === 1 ? say`One decision needs you in this chat. Answer with the buttons, or send me instructions for any project.`
+      : say`${count} decisions need you in this chat. Answer with the buttons, or send me instructions for any project.`,
     clear: say`Send me instructions for any project from the box below. I pass them on and report the results here.`,
   },
   recorded: say`Received. The overall Project Manager reads it next.`,
@@ -103,12 +108,13 @@ const OVERALL_COPY = {
   // Why a message still waits where it was passed to.
   held: {
     closed: say`The project is closed. It is passed on once the project is open.`,
-    limit: until => say`Its PM is at the usage limit. It reads this when the limit resets${until ? ` (${until})` : ""}.`,
+    limit: until => until ? say`Its PM is at the usage limit. It reads this when the limit resets (${until}).`
+      : say`Its PM is at the usage limit. It reads this when the limit resets.`,
     stopped: say`Its PM is not running. It reads this once it runs.`,
     busy: say`Its PM finishes what it is on, then reads this.`,
     accessEnded: say`Not sent. You ended the access of the phone it came from.`,
   },
-  passedOn: "passed on your message",
+  passedOn: say`passed on your message`,
   unreadable: say`The conversation with the overall Project Manager could not be read. It may be incomplete. Reload Home to try again.`,
   notMoved: say`The change was not made. Check the message, then try again.`,
 };
@@ -305,7 +311,7 @@ function withDecisionResult(state, event) {
   const next = queue ? withProjects({ ...state, own: after(state.own) }, state.projects.map(after)) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
-      message: pending.reopen ? event.error || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
+      message: pending.reopen ? said(event.error) || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
   }
   // A read that was asked for before this may still come with the older queue.
   if (pending.defer || pending.reopen) return { ...next, pending: null, failure: null, appliedRequest: Math.max(next.appliedRequest, event.request_id) };
@@ -420,9 +426,9 @@ function answeredTopic(state, { id, projectKey, project, question, issue = null,
 // A question the PM took back, with why. It is told where it ended, so that it
 // does not leave the conversation without a word.
 function withdrawnTopic(state, { id, projectKey, project, item }) {
-  const { gone, reason, withdrawn_at: at } = item.withdrawal;
+  const { gone, reason, withdrawn_at: at } = item.withdrawal, words = cardWords(item), question = words(item.question);
   const pending = state.pending?.reopen && state.pending.topicId === id;
-  return { id, kind: "withdrawn", projectKey, project, issue: item.issue ?? null, question: item.question, lines: [item.question], reason, withdrawnAt: at, createdAt: at,
+  return { id, kind: "withdrawn", projectKey, project, issue: item.issue ?? null, question, lines: [question], reason: words(reason), withdrawnAt: at, createdAt: at,
     // Only a question whose queue is read here can wait here again.
     decisionId: item.id, canReopen: gone !== "replaced" && item.confirms == null && queuesOf(state).some(({ key }) => key === projectKey),
     status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
@@ -467,7 +473,7 @@ function waitingIn(state, waiting) {
 // its page.
 function newConversations(began, key, text, from) {
   return (began ?? []).filter(({ at }) => !from || at >= from)
-    .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: reason ?? "" }));
+    .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: said(reason ?? "") }));
 }
 
 // The part of an earlier conversation that holds the message asked for, and
@@ -542,7 +548,7 @@ function homeConversationView(state, route) {
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
         textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, projectKey: project.key, lines: [receipt?.text ?? own?.text ?? message.text].filter(Boolean), attachments: receipt?.attachments ?? own?.attachments,
-        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn, avatar: agentAvatar({ name: OVERALL_COPY.allRole }) } : null };
+        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn, avatar: agentAvatar(OVERALL_AVATAR) } : null };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
       if (message.timestamp) recent.push({ ...topic, sortAt: message.timestamp });
@@ -566,7 +572,7 @@ function homeConversationView(state, route) {
   const asking = state.projects.reduce((sum, project) => sum + (project.asking?.length ?? 0), 0);
   const count = complete ? queues.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = queues.filter(project => project.error)
-    .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
+    .map(project => COPY.loadFailed(project.title === project.key ? "" : project.title));
   if (state.sought?.is === "missing") notices.push(state.sought.bySource ? COPY.soughtNotHere : COPY.soughtMissing);
   // A refreshed queue can remove the card that would otherwise carry this error.
   if (state.failure?.topicId && !topics.some(topic => topic.id === state.failure.topicId)) {
@@ -585,7 +591,7 @@ function homeConversationView(state, route) {
   const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
     : queues.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
-    pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
+    pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar(PM_AVATAR) },
     // The entries that add a project are offered while there is none.
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
@@ -781,7 +787,7 @@ function overallView(state) {
 function presentView(present) {
   if (!present?.items?.length) return null;
   const { stale_minutes: minutes } = present;
-  const age = minutes == null ? "" : minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} days`;
+  const age = minutes == null ? "" : minutes < 60 ? say`${minutes} min` : minutes < 48 * 60 ? say`${Math.floor(minutes / 60)} h` : say`${Math.floor(minutes / 1440)} days`;
   return {
     items: present.items.map(({ kind, text, started_at: since }) => ({ label: COPY.present[kind] ?? COPY.present.working, text, since })),
     next: present.next_trigger, ask: present.user_action ?? "", updatedAt: present.updated_at,
@@ -991,7 +997,7 @@ export function createHomeConversation({
       const found = decision(id);
       // The overall PM has to be told whose question it is.
       const where = [projectKey || found?.project === state.read().own ? "" : found?.project.title, found?.queued.issue ? `#${found.queued.issue}` : ""].filter(Boolean).join(" ");
-      if (found) ask(`About “${found.item.question}”${where ? ` (${where})` : ""}: `);
+      if (found) ask(`${where ? say`About “${found.item.question}” (${where}):` : say`About “${found.item.question}”:`} `);
     },
     // Deferring is not an answer: the queue moves the decision to its tail,
     // where it keeps waiting and keeps counting.
@@ -1071,7 +1077,7 @@ export function createHomeConversation({
       return true;
     }
     if (event?.kind === "overall_pm_start") {
-      state.update(current => (event.error && current.overallStart?.requestId === event.request_id ? { ...current, overallStart: { error: event.error } } : current));
+      state.update(current => (event.error && current.overallStart?.requestId === event.request_id ? { ...current, overallStart: { error: said(event.error) } } : current));
       return true;
     }
     if (event?.kind === "home_message_result") {

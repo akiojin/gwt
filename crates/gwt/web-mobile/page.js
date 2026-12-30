@@ -12,9 +12,10 @@ import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstall
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
-import { say } from "./say.js";
+import { lang, say } from "./say.js";
 
 const root = document.getElementById("page");
+document.documentElement.lang = lang;
 /// The pauses before the second and the third try. Then the person is asked.
 const RETRY_MS = [2_000, 5_000];
 
@@ -277,14 +278,14 @@ const TROUBLES = {
   computer: say`Did not answer`,
   direct: say`No direct connection`,
   invalid: say`Could not be trusted`,
-  key: "Needs a new code",
+  key: say`Needs a new code`,
 };
 
 /// When the person added it, which tells computers of one name apart.
 const addedAt = ({ expiresAt }) => say`Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}`;
 const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(computer) && !sameComputer(other, computer));
 
-const needYou = count => count > 0 && (count === 1 ? "1 needs you" : say`${count > 99 ? "99+" : count} need you`);
+const needYou = count => count > 0 && (count === 1 ? say`1 needs you` : say`${count > 99 ? "99+" : count} need you`);
 
 /// One line about a computer, and the mark before it. It never takes a second
 /// line, so that news of one computer moves none of the others.
@@ -522,7 +523,7 @@ function askToRemove(computer) {
         if (computers.length) showComputers();
         else askToScan();
       }],
-      [say`Keep`, showComputers, true],
+      [say`Keep##computer`, showComputers, true],
     ],
   });
 }
@@ -605,7 +606,9 @@ function openPaste() {
   screen({
     mark: "paste",
     title: say`Paste the code`,
-    text: `On ${THERE}, choose Copy code under the QR code and send it to this ${HERE === "phone" ? "phone" : "computer"}. Share it with no one else, and delete the message once you are connected.`,
+    text: atDesk
+      ? say`On ${THERE}, choose Copy code under the QR code and send it to this computer. Share it with no one else, and delete the message once you are connected.`
+      : say`On ${THERE}, choose Copy code under the QR code and send it to this phone. Share it with no one else, and delete the message once you are connected.`,
     actions: [
       [say`Connect`, () => field.value.trim() && pairWith(field.value)],
       [say`Choose a picture of the code`, choosePicture, true],
@@ -730,8 +733,8 @@ async function pairWith(text) {
         title: say`Connecting to ${THERE}`,
         text: say`Keep this page open.`,
         checks: [
-          ["done", say`Code`, say`Read`],
-          [step === "finding" ? "now" : "done", There, step === "finding" ? say`Waiting for it to answer` : say`Answered`],
+          ["done", say`Code##phone`, say`Read##done`],
+          [step === "finding" ? "now" : "done", There, step === "finding" ? say`Waiting for it to answer` : say`Answered##computer`],
         ],
         actions: [[say`Cancel`, askToScan, true]],
       });
@@ -822,7 +825,7 @@ async function resume(pause = 0) {
       title,
       text: say`No code needed. This takes a few seconds.`,
       checks: [
-        [step === "finding" ? "now" : "done", There, step === "finding" ? say`Waiting for it to answer` : say`Answered`],
+        [step === "finding" ? "now" : "done", There, step === "finding" ? say`Waiting for it to answer` : say`Answered##computer`],
         [step === "finding" ? "next" : "now", say`Direct connection`, step === "finding" ? say`Starts after the answer` : say`Connecting`],
       ],
       actions: [[say`Cancel`, showComputers, true]],
@@ -1106,24 +1109,26 @@ const FAILURES = {
     // Each side's kinds of address, which tell why; never an address itself.
     checks: ({ phone, computer } = {}) => [
       ["done", say`This ${HERE}`, phone || say`Online`],
-      ["done", There, computer ? say`Answered, ${computer}` : say`Answered`],
-      ["failed", say`Direct connection`, say`Blocked`],
+      ["done", There, computer ? say`Answered, ${computer}` : say`Answered##computer`],
+      ["failed", say`Direct connection`, say`Blocked##network`],
     ],
   },
   expired: {
     title: say`This code has expired`,
-    text: `On ${THERE}, choose New code, then ${atDesk ? "copy" : "scan"} it.`,
+    text: atDesk ? say`On ${THERE}, choose New code, then copy it.` : say`On ${THERE}, choose New code, then scan it.`,
     scan: true,
   },
   declined: {
     title: say`Not allowed on ${THERE}`,
-    text: `The ${HERE} was declined or the time ran out. To connect, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it.`,
+    text: atDesk
+      ? say`The ${HERE} was declined or the time ran out. To connect, show a new code on ${THERE} and copy it.`
+      : say`The ${HERE} was declined or the time ran out. To connect, show a new code on ${THERE} and scan it.`,
     scan: true,
   },
   invalid: {
     title: say`gwt could not trust the answer`,
     text: say`What arrived did not match the computer you paired, so nothing was sent to it.`,
-    tips: [`Show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`, say`Update gwt on ${THERE}`],
+    tips: [atDesk ? say`Show a new code on ${THERE} and copy it` : say`Show a new code on ${THERE} and scan it`, say`Update gwt on ${THERE}`],
     scan: true,
   },
   // The record stays: only the computer's own word ends it, and GitHub's
@@ -1131,7 +1136,7 @@ const FAILURES = {
   key: {
     title: name => say`GitHub no longer lets this ${HERE} reach ${name}`,
     text: say`${There} may have ended this ${HERE}’s access, or its key was taken back for another reason. Nothing was removed from this ${HERE}.`,
-    tips: [`If it stays like this, show a new code on ${THERE} and ${atDesk ? "copy" : "scan"} it`],
+    tips: [atDesk ? say`If it stays like this, show a new code on ${THERE} and copy it` : say`If it stays like this, show a new code on ${THERE} and scan it`],
   },
   page: {
     title: say`gwt could not open on this ${HERE}`,
@@ -1140,7 +1145,9 @@ const FAILURES = {
   },
   ended: {
     title: name => (name === There ? say`This ${HERE}’s access has ended` : say`This ${HERE}’s access to ${name} has ended`),
-    text: `It was turned off on ${THERE}, or 90 days have passed. To use it again, ${atDesk ? "copy" : "scan"} a new code.`,
+    text: atDesk
+      ? say`It was turned off on ${THERE}, or 90 days have passed. To use it again, copy a new code.`
+      : say`It was turned off on ${THERE}, or 90 days have passed. To use it again, scan a new code.`,
     scan: true,
   },
 };

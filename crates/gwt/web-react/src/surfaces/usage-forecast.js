@@ -2,18 +2,18 @@
 // (provider-usage-and-rate-limits FR-055). It is an estimate, so it never
 // names a moment more exactly than it can be known.
 import { dateAndClock } from "../../../web/time-format.js";
-import { say } from "../../../web/say.js";
+import { lang, say } from "../../../web/say.js";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 
 // Within a week, the year goes without saying: "Dec 31, 14:20".
-const withoutYear = at => dateAndClock(at).replace(/, \d{4}(?=,)/, "");
+const withoutYear = at => dateAndClock(at, new Date(at));
 
 // "Dec 31 evening"
 function partOfDay(at) {
-  const [day, clock] = withoutYear(at).split(", ");
-  const hour = Number(clock.slice(0, 2));
-  return hour < 5 ? `early ${day}` : `${day} ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}`;
+  const date = new Date(at), hour = date.getHours();
+  const day = new Intl.DateTimeFormat(lang === "en" ? "en-US" : lang, { month: "short", day: "numeric" }).format(date);
+  return hour < 5 ? say`early ${day}` : hour < 12 ? say`${day} morning` : hour < 17 ? say`${day} afternoon` : say`${day} evening`;
 }
 
 function aroundWhen(at, left) {

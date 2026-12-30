@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Issue #7741 (SPEC #7007 items 77-82): adding an execution environment and
 // what can be changed on one. Every choice comes from the backend; one that
@@ -11,7 +11,7 @@ export function LaterProjects({ projects }) {
   if (!projects.length) return null;
   return (
     <div className="exec-env__hint exec-env__later" data-later-projects>
-      <p>{projects.length === 1 ? "1 project will use it as soon as you add it:" : say`${projects.length} projects will use it as soon as you add it:`}</p>
+      <p>{projects.length === 1 ? say`1 project will use it as soon as you add it:` : say`${projects.length} projects will use it as soon as you add it:`}</p>
       <ul>
         {projects.map(project => (
           <li key={project.id}>{project.url ? <a href={project.url} target="_blank" rel="noopener">{project.title}</a> : project.title}</li>
@@ -47,22 +47,22 @@ export function ToolSettings({ environment }) {
       ) : (
         <dl className="exec-env__facts">
           {settings.values.map(setting => (
-            <div key={setting.label}><dt>{setting.label}</dt><dd>{setting.value}</dd></div>
+            <div key={setting.label}><dt>{said(setting.label)}</dt><dd>{setting.value}</dd></div>
           ))}
         </dl>
       )}
       <p className="exec-env__hint">
         {environment.readOnlyReason}
-        {settings.path ? <>{" File: "}<code>{settings.path}</code></> : null}
+        {settings.path ? <>{" "}{say`File: ${<code key="path">{settings.path}</code>}`}</> : null}
       </p>
     </section>
   );
 }
 
-const PLACES = { Host: "this computer", Docker: "Docker" };
+const PLACES = { Host: say`this computer`, Docker: "Docker" };
 const WINDOWS_SHELLS = [
   ["", say`Not set`], ["command_prompt", say`Command Prompt`],
-  ["windows_power_shell", say`Windows PowerShell`], ["power_shell_7", "PowerShell 7"],
+  ["windows_power_shell", "Windows PowerShell"], ["power_shell_7", "PowerShell 7"],
 ];
 
 // Issue #4777: gwt decides these, so they are set here for every tool.

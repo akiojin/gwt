@@ -3,6 +3,8 @@ import { mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { say } from "./say.js";
 
+const PM_STATES = { starting: say`starting`, running: say`running`, limit: say`limit##state of the PM`, stopped: say`stopped`, absent: say`absent` };
+
 // Issue #8511: once pm_status arrives it decides running, not the pane alone.
 function projectManagerFooter({ pmWindow = null, paused = false, projectStatus = null, limited = false } = {}) {
   const known = projectStatus?.kind === "loading" ? null : projectStatus;
@@ -11,7 +13,7 @@ function projectManagerFooter({ pmWindow = null, paused = false, projectStatus =
   const state = known?.kind === "starting" ? "starting" : running ? limited ? "limit" : "running" : pmWindow ? "stopped" : "absent";
   return {
     state, paused: String(paused),
-    title: [known?.text || say`Project Manager (${state})`, known?.patrol, paused && say`Patrol paused`].filter(Boolean).join(" · "),
+    title: [known?.text || say`Project Manager (${PM_STATES[state]})`, known?.patrol, paused && say`Patrol paused`].filter(Boolean).join(" · "),
   };
 }
 

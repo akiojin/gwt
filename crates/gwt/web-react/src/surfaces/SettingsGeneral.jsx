@@ -7,11 +7,11 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { pythonText } from "../../../web/setup-python.js";
 import { formatClockTime } from "../../../web/time-format.js";
 import { githubUse, lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const FRAME = { frame: true };
-const LANGUAGES = [["auto", say`Auto (OS locale)`], ["en", say`English`], ["ja", "日本語"]];
+const LANGUAGES = [["auto", say`Auto (OS locale)`], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", say`Auto`], ["light", say`Light`], ["dark", say`Dark`]];
 const OPEN_SCREENS = [["home", say`Home`], ["last", say`The last screen`]];
 const UPDATE_HOURS = [["any", say`Any time`], ["night", say`At night only`]];
@@ -21,7 +21,7 @@ const themeButton = choice => ({ "data-theme-choice": choice });
 // so this one carries none.
 function ThemeChoice({ theme }) {
   const preference = useSyncExternalStore(theme.subscribe, theme.getPreference);
-  return <SettingsSegment label={say`Theme`} choices={THEMES} value={preference} buttonProps={themeButton} onChoose={theme.setTheme} />;
+  return <SettingsSegment label={say`Theme##screen`} choices={THEMES} value={preference} buttonProps={themeButton} onChoose={theme.setTheme} />;
 }
 
 // Issue #7248 AC-2: the last settled update (outcome, target, expected and
@@ -34,9 +34,9 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
   const drain = state.drains[projectRoot], blocking = drain?.blocking || [];
   return <>
     {result ? <Help data-update-last-apply-result="true" role={result.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help> : null}
-    {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
+    {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{say`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
-      {`The update stopped: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${formatClockTime(error.at).text}`}</Help> : null}
+      {say`The update stopped: ${said(error.stage) || say`Update`} — ${said(error.reason) || say`Unknown reason`} · ${formatClockTime(error.at).text}`}</Help> : null}
     {onOpenLog && (error || result?.outcome === "failure") ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
       onClick={onOpenLog}>{say`Open update log`}</button> : null}
     {drain ? <Help>{blocking.length ? say`Version ${drain.version} waits for these to finish:` : say`Version ${drain.version} is ready. gwt updates shortly.`}</Help> : null}
@@ -62,13 +62,13 @@ function UpdateHours({ store, onChoose }) {
 
 function UpdateCheck({ store }) {
   const { label } = useStoreSelector(store, selectState);
-  return <Help data-update-check-status role="status">{label}</Help>;
+  return <Help data-update-check-status role="status">{said(label)}</Help>;
 }
 
 function Language({ id, store, onChoose }) {
   const { language } = useStoreSelector(store, selectState);
   return <SettingsRow title={say`Language agents write in`} labelFor={id}
-    help={say`Agents write their summaries and their messages to each other in it. gwt itself stays in English.`}>
+    help={say`Agents write their summaries and their messages to each other in it.`}>
     <SettingsSelect id={id} value={language || "auto"} choices={LANGUAGES} onChoose={onChoose} />
   </SettingsRow>;
 }
@@ -153,7 +153,7 @@ function SetupChecks({ store, issues, root, actions }) {
     </>}>
       <SettingsButton data-setup-part="github-sign-in" hidden={!github.signIn} onClick={() => actions.signInToGithub(github.signIn === "permission")}>
         {github.signIn === "permission" ? say`Add permission` : say`Sign in to GitHub`}</SettingsButton>
-      <SettingsButton data-setup-part="check" aria-label={`${pending ? "Checking…" : "Check again"} What gwt uses`} disabled={pending} onClick={() => actions.checkSetup()}>
+      <SettingsButton data-setup-part="check" aria-label={pending ? say`Checking… What gwt uses` : say`Check again What gwt uses`} disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? say`Checking…` : say`Check again`}</SettingsButton>
     </SettingsRow>
     <GithubUse issues={issues} root={root} />
@@ -166,24 +166,24 @@ function SetupChecks({ store, issues, root, actions }) {
       <SettingsRow key={id} title={title} details={<Help data-setup-part={id}>{read(find(id)).text}</Help>} />
     ))}
     {python ? <SettingsRow title="Python" details={<>
-      <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
+      <Help data-setup-part="python" className="settings-help settings-row-attention">{say`Only searching needs it.`} {python.needs} {python.next}</Help>
       <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
     </>}>
       <SettingsButton data-setup-part="python-terminal" hidden={!python.command || !actions.openTerminal} onClick={actions.openTerminal}>{say`Open a terminal`}</SettingsButton>
     </SettingsRow> : null}
-    <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
+    <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{said(error)}</p>
   </div>;
 }
 
 export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions, mounts }) {
   return <>
     <div className="settings-card">
-      <SettingsRow title={say`Theme`} help={say`Auto follows this computer's appearance.`}>
+      <SettingsRow title={say`Theme##screen`} help={say`Auto follows this computer's appearance.`}>
         <div className="settings-theme-control">{theme ? <ThemeChoice theme={theme} /> : null}</div>
       </SettingsRow>
       <Language id={`${id}-settings-system-language`} store={stores.system} onChoose={actions.setLanguage} />
       <MountPoint mount={mounts.projectsFolder} />
-      {project.root ? <Help className="settings-help settings-card-link">Where {project.name} is now stands in its <SettingsLink section="issues" actions={actions}>{say`Project settings`}</SettingsLink>.</Help> : null}
+      {project.root ? <Help className="settings-help settings-card-link">{say`Where ${project.name} is now stands in its ${<SettingsLink key="link" section="issues" actions={actions}>{say`Project settings`}</SettingsLink>}.`}</Help> : null}
       <Machine store={stores.machine} save={actions.saveMachine} />
       <SettingsRow title={say`Update automatically`}
         help={say`Applies across all projects when at least one open project works without asking. Updates wait until agents finish.`}

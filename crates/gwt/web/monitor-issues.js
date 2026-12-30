@@ -1,5 +1,5 @@
 import { clockOf, dateAndClock, formatClockTime } from "./time-format.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 const text = value => typeof value === "string" ? value.trim() : "";
 
 // "14:30", or with the date when it is another day; "" when it is not a time.
@@ -10,13 +10,13 @@ export function clockTime(value) {
 
 // An agent whose tool runs but never said that it started (session-start
 // FR-010): what gwt saw, in words, and what can be done about it.
-const UNHEARD = say`SessionStart readiness pending:`;
+const UNHEARD = "SessionStart readiness pending:";
 export function unheardView(detail) {
-  const said = text(detail);
-  if (!said.startsWith(UNHEARD)) return null;
-  if (said.includes("may not have discovered its SessionStart hook")) return { cause: "settings",
+  const seen = text(detail);
+  if (!seen.startsWith(UNHEARD)) return null;
+  if (seen.includes("may not have discovered its SessionStart hook")) return { cause: "settings",
     reason: say`The settings with which it reports to gwt are missing from its folder. Stop it and start it again: gwt writes them anew.` };
-  if (said.includes("contention observed: yes")) return { cause: "busy",
+  if (seen.includes("contention observed: yes")) return { cause: "busy",
     reason: say`gwt is still busy with this project's records, so the report may only be late. It goes on by itself once it arrives.` };
   return { cause: "unknown",
     reason: say`It may wait for you in its terminal, for example to sign in or to trust the folder. If nothing is asked there, stop it and start it again.` };
@@ -32,9 +32,9 @@ const unreadTools = wait => (wait?.code === "member_unavailable" ? text(wait.det
 export function startWaitLabel(wait) {
   if (!wait?.message) return "";
   const unread = unreadTools(wait);
-  if (unread) return `${unread}.`;
+  if (unread) return said(`${unread}.`);
   const { text: at, title: known } = formatClockTime(wait.until);
-  return known ? say`${wait.message} Next try: ${at}.` : wait.message;
+  return known ? say`${said(wait.message)} Next try: ${at}.` : said(wait.message);
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
@@ -78,27 +78,28 @@ export function stuckView(stuck) {
 // How the review of a task stands, as the scheduler writes it, in words for a
 // person. Any other text stays as it is.
 export function reviewInWords(message) {
-  const said = text(message), own = /^independent review for PR #(\d+) (?:at \S+ )?(.*)$/s.exec(said);
-  if (!own) return said;
-  const review = say`The review of pull request #${own[1]}`, at = value => `at ${clockTime(value) || value}`;
+  const written = text(message), own = /^independent review for PR #(\d+) (?:at \S+ )?(.*)$/s.exec(written);
+  if (!own) return said(written);
+  const pr = own[1], at = value => clockTime(value) || value;
   const later = /^is backing off until (\S+) \(attempt (\d+)\/(\d+) failed: (.*)\)$/s.exec(own[2]);
-  if (later) return say`${review} is tried again ${at(later[1])}. Try ${later[2]} of ${later[3]} failed: ${later[4]}`;
+  if (later) return say`The review of pull request #${pr} is tried again at ${at(later[1])}. Try ${later[2]} of ${later[3]} failed: ${said(later[4])}`;
   const held = /^waits to start, next try at (\S+): (.*)$/s.exec(own[2]);
-  if (held) return say`${review} waits to start and is tried again ${at(held[1])}: ${held[2]}`;
-  if (/^returned a FAIL verdict /.test(own[2])) return say`${review} asked for changes. It is reviewed again once the pull request changes.`;
+  if (held) return say`The review of pull request #${pr} waits to start and is tried again at ${at(held[1])}: ${said(held[2])}`;
+  if (/^returned a FAIL verdict /.test(own[2])) return say`The review of pull request #${pr} asked for changes. It is reviewed again once the pull request changes.`;
   const over = /^failed (\d+)\/\d+ times \(last error: (.*)\); dispatch stops /s.exec(own[2]);
-  return over ? say`${review} failed ${over[1]} times, the last one with: ${over[2]}. The Project Manager looks at it.` : said;
+  return over ? say`The review of pull request #${pr} failed ${over[1]} times, the last one with: ${said(over[2])}. The Project Manager looks at it.` : said(written);
 }
 
 // Why gwt gave a task up, without the scheduler's own wording around the cause,
-// and after how many tries when it ran out of them.
+// and after how many tries when it ran out of them. A cause that gwt sent stays
+// as it came: a report about gwt carries it too, and a screen puts it into words.
 export function givenUp(message) {
-  const said = text(message);
-  const spent = /^(?:autonomous (?:launch )?|window creation )?attempts exhausted \((\d+)\/\d+\)(?: with an unchanging failure)?:\s*(.*)$/is.exec(said);
+  const written = text(message);
+  const spent = /^(?:autonomous (?:launch )?|window creation )?attempts exhausted \((\d+)\/\d+\)(?: with an unchanging failure)?:\s*(.*)$/is.exec(written);
   if (spent) return { tries: Number(spent[1]), reason: spent[2].replace(/\.? After checking host load, retry with issue\.monitor\.requeue\.$/, ".").trim() };
-  const closed = /^closed without completing \((\d+)\/\d+ attempts used\)$/i.exec(said);
+  const closed = /^closed without completing \((\d+)\/\d+ attempts used\)$/i.exec(written);
   if (closed) return { tries: Number(closed[1]), reason: say`Its window closed before the work was finished.` };
-  return { tries: 0, reason: said.replace(/^stopped: /, "") };
+  return { tries: 0, reason: written.replace(/^stopped: /, "") };
 }
 
 // A task that waits for an answer goes on with the answer, not by being put
@@ -111,11 +112,11 @@ export function waitsForAnswer(status, number) {
 // What a finished PR still waits for, in words where the scheduler's own do not
 // say who has to act (pr-management FR-006).
 const HOLDS = {
-  "review: changes requested on GitHub": "a reviewer, who asked for changes on GitHub",
+  "review: changes requested on GitHub": say`a reviewer, who asked for changes on GitHub`,
   "checking: GitHub has not said whether the PR can merge": say`GitHub, which is still checking whether it can be merged`,
-  "approval: required on GitHub": "an approval on GitHub; it merges by itself after that",
+  "approval: required on GitHub": say`an approval on GitHub; it merges by itself after that`,
 };
-const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? part).join("; ");
+const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? said(part)).join("; ");
 
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
@@ -132,7 +133,7 @@ export function issueRecord(status, number) {
   if (!record) return null;
   const hold = record.gate_hold, since = clockTime(hold?.since);
   return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0, ...(record.tries?.length ? { tries: record.tries } : {}),
-    gate: text(hold?.reason) && `${holdText(hold.reason)}${since ? ` (since ${since})` : ""}`,
+    gate: text(hold?.reason) && (since ? say`${holdText(hold.reason)} (since ${since})` : holdText(hold.reason)),
     review: (record.review_failure?.findings || []).map(text).filter(Boolean).join("; ")
-      || (record.review_failure?.criteria?.length ? say`${record.review_failure.criteria.length} criteria not met` : "") || text(record.review_dispatch_hold?.reason) };
+      || (record.review_failure?.criteria?.length ? say`${record.review_failure.criteria.length} criteria not met` : "") || said(text(record.review_dispatch_hold?.reason)) };
 }

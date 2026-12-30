@@ -3,7 +3,7 @@
 // themes. Nothing here reads or draws anything.
 
 import { AGENT_STATES } from "./task-sessions.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
@@ -13,7 +13,7 @@ export const TASK_GROUPS = Object.freeze({
   active: { label: say`Running`, mark: "running", rank: 2, help: say`An agent on this computer works on this task.` },
   stopped: { label: say`Stuck`, mark: "stopped", rank: 3, help: say`This task cannot move on yet. Its row says what it waits for.` },
   done: { label: say`Finished`, mark: "done", rank: 4, help: say`The work is merged and the issue is still open on GitHub.` },
-  queued: { label: "Queued", mark: "queued", rank: 1e3, help: say`This task starts by itself when its turn comes.` },
+  queued: { label: say`Queued`, mark: "queued", rank: 1e3, help: say`This task starts by itself when its turn comes.` },
   backlog: { label: say`Not queued`, mark: "idle", rank: 2e5, help: say`This task is open and does not start until it is in the queue.` },
 });
 
@@ -22,8 +22,8 @@ const STOPPED = Object.freeze({ label: say`Stopped`, help: say`This task was sto
 
 const FILTERS = [
   { key: "open", label: say`All`, groups: Object.keys(TASK_GROUPS) },
-  { key: "active", label: say`Active`, groups: ["needs", "error", "active", "stopped"] },
-  { key: "waiting", label: "Queued", groups: ["queued"] },
+  { key: "active", label: say`Active##filter`, groups: ["needs", "error", "active", "stopped"] },
+  { key: "waiting", label: say`Queued`, groups: ["queued"] },
   { key: "unqueued", label: say`Not queued`, groups: ["backlog"], optional: true },
   // Read from the records when it is chosen, so it has no count.
   { key: "finished", label: say`Finished`, groups: null },
@@ -86,14 +86,14 @@ function sections({ tasks, themes, filter, folds, shown }) {
 }
 
 // Rows found by exact words alone must not pass for the whole answer.
-const SEARCH_UNAVAILABLE = "Searching by meaning is not working, so only an exact number, title or label is found. " +
-  "Ask the Project Manager on Home to check the search index.";
+const SEARCH_UNAVAILABLE = [say`Searching by meaning is not working, so only an exact number, title or label is found.`,
+  say`Ask the Project Manager on Home to check the search index.`].join(" ");
 
 function emptyView({ query, filter, total, closed, searchGap }) {
   if (query) return { kind: "search", title: say`No tasks match`, action: say`Clear search`,
     text: searchGap === "unavailable" ? SEARCH_UNAVAILABLE
       : searchGap === "waiting" ? say`Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready.`
-        : `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.` };
+        : closed ? say`No open task matches “${query}”. Closed tasks open from their theme, Search or a link.` : say`No open task matches “${query}”.` };
   if (total) return { kind: "filter", title: filter === "active" ? say`No task is active` : say`No tasks here`,
     text: filter === "active" ? say`Queued tasks start as places open.` : say`No tasks are in this state.`, action: say`Show all tasks` };
   if (closed) return { kind: "closed", title: say`No open tasks`, text: say`Closed tasks open from their theme, Search or a link.`, action: say`Go to Home` };
@@ -155,14 +155,15 @@ export function selectionView({ tasks, picked, queue }) {
 export function otherNameNotes(held = []) {
   return held.filter(({ issue_numbers: numbers }) => numbers?.length).map(({ name, issue_numbers: numbers }) => ({
     name, change: { kind: "issue_monitor_queue_adopt", terminal: name },
-    text: `${numbers.length === 1 ? `Task #${numbers[0]} is` : `${numbers.length} tasks are`} queued under another computer name, “${name}”, and ${numbers.length === 1 ? "does" : "do"} not start here.`,
+    text: numbers.length === 1 ? say`Task #${numbers[0]} is queued under another computer name, “${name}”, and does not start here.`
+      : say`${numbers.length} tasks are queued under another computer name, “${name}”, and do not start here.`,
   }));
 }
 
 // The one line under "Run automatically".
 export function runNote({ state, agents = 0, queued = 0, held = "", tasksOn = false }) {
   if (state === "unknown") return say`Waiting for the state of this project.`;
-  if (state === "stop_pending") return `Stopping. ${agents} ${agents === 1 ? "agent finishes its" : "agents finish their"} work first.`;
+  if (state === "stop_pending") return agents === 1 ? say`Stopping. 1 agent finishes its work first.` : say`Stopping. ${agents} agents finish their work first.`;
   if (state === "partial" && tasksOn) return say`Tasks start, but the PM is stopped. Turn it on to start the PM too.`;
   if (state === "stopped" || state === "partial") return queued ? say`Stopped. Turn it on, and the queue goes on from the top.` : say`Stopped. Nothing starts by itself.`;
   return held || (queued ? say`Tasks start in the PM's order as places open.` : say`Tasks start in the PM's order. Nothing is queued now.`);
@@ -197,12 +198,12 @@ export function notResumedView({ left = [], windows, tasks, issueOf, busy = () =
   for (const { session_id: session, reason, message } of left) {
     const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
     if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
-    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || say`One-off task`, reason: message,
+    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || say`One-off task`, reason: said(message),
       resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
   }
   const all = [...rows.values()];
   if (!all.length) return null;
-  return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
+  return { title: all.length === 1 ? say`1 task did not go on when gwt was opened again` : say`${all.length} tasks did not go on when gwt was opened again`, rows: all.slice(0, shown),
     more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
 }
 
@@ -221,7 +222,7 @@ export function askedView({ overview, problem = null, filter = "open", query = "
   const open = rows.filter(requestOpen).length, total = overview?.total ?? 0;
   return {
     title: say`What you asked the PM`, folded: text ? false : folded, problem, pending,
-    tally: [`${open} open`, rows.length > open ? `${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
+    tally: [say`${open} open`, rows.length > open ? say`${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
     rows: rows.slice(0, shown).map(({ key, title, status, wait_reason: wait, next_action: next, review_required: review, child_progress: parts }) => ({
       key, title: title || say`Untitled request`, state: REQUEST_STATES[status] ?? "",
       notes: [requestOpen({ status }) ? wait || next : "", review ? say`The PM checks it again` : "", parts ? say`${parts.completed} of ${parts.total} parts done` : ""].filter(Boolean),

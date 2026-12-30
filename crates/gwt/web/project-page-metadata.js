@@ -8,6 +8,9 @@ export function projectDisplayName(project, fallback = say`Untitled project`) {
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
 }
 
+// How many tasks or questions wait for the person.
+export const needYou = waiting => waiting === 1 ? say`1 needs you` : say`${waiting} need you`;
+
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 
 // SPEC 5016 AC-HS1: the agent counts of the derived operator summary, a
@@ -102,7 +105,7 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     }
   }
   if (pm.kind !== "running") patrol = "";
-  const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
+  const detail = pm.kind === "loading" ? "" : [say`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
 
@@ -112,10 +115,11 @@ export function decisionWaitsView(waits, pmKind, options) {
   if (!waits?.count) return null;
   const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
   const one = waits.count === 1, at = formatClockTime(waits.since, options);
-  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
-  return { count: waits.count, since: waits.since, stopped,
-    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${
-      stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}` };
+  const waiting = one
+    ? at.title ? say`1 task waits for the Project Manager's decision since ${at.text}.` : say`1 task waits for the Project Manager's decision.`
+    : at.title ? say`${waits.count} tasks wait for the Project Manager's decision, the first one since ${at.text}.` : say`${waits.count} tasks wait for the Project Manager's decision.`;
+  const why = !stopped ? "" : one ? say`The Project Manager is not running, so it does not start.` : say`The Project Manager is not running, so they do not start.`;
+  return { count: waits.count, since: waits.since, stopped, text: [waiting, why].filter(Boolean).join(" ") };
 }
 
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
@@ -218,12 +222,12 @@ export function createProjectPageMetadata({
     // An image that arrives late never draws over the project that came after.
     if (signal?.aborted) return;
     if (!project) {
-      documentRef.title = "gwt — Home";
+      documentRef.title = say`gwt — Home`;
       try { showIcon("data:,"); } catch { /* optional favicon */ }
       return;
     }
     const { running, block: blocked, error: errors, trouble } = summary.read();
-    documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you — gwt`;
+    documentRef.title = `${unread ? "● " : ""}${say`${name} — ${running} running · ${needYou(blocked)} — gwt`}`;
     try {
       // A PM that stopped with an error is no task, and marks the project all the same.
       const state = errors > 0 || trouble ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";

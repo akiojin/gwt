@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // What gwt puts into a project so that it can follow a tool there, and the
 // scripts the person has gwt start (tools-and-accounts FR-030). gwt repairs its
@@ -21,7 +21,7 @@ function problemsOf(report) {
     if (state === "invalid_json") add(provider, say`${path} is not valid JSON: ${error}.`);
     else if (state === "unreadable") add(provider, say`${path} cannot be read: ${error}.`);
   }
-  if (report.repair_error) add(report.repair_error.tool, `${report.repair_error.message}.`);
+  if (report.repair_error) add(report.repair_error.tool, say`${said(report.repair_error.message)}.`);
   return problems;
 }
 

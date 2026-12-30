@@ -16,7 +16,13 @@ import { say } from "../../../web/say.js";
 // derived; every row is one click target that opens that task.
 const selectView = state => state;
 
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+// How many of the tasks are finished, and how many of them today.
+function progressOf({ total, completed, completedToday }) {
+  const left = Math.max(0, total - completed);
+  if (!total) return say`No tasks yet`;
+  if (total === 1) return completedToday ? say`${completed} of 1 task finished, ${completedToday} of them today · ${left} left` : say`${completed} of 1 task finished · ${left} left`;
+  return completedToday ? say`${completed} of ${total} tasks finished, ${completedToday} of them today · ${left} left` : say`${completed} of ${total} tasks finished · ${left} left`;
+}
 
 // Every string this surface shows.
 const COPY = {
@@ -26,7 +32,7 @@ const COPY = {
   gone: say`This theme is not open any more.`,
   retry: say`Try again`,
   truncated: say`This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.`,
-  progress: ({ total, completed, completedToday }) => total ? `${completed} of ${plural(total, "task")} finished${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left` : say`No tasks yet`,
+  progress: progressOf,
   back: say`Tasks`,
   github: number => say`On GitHub: Issue #${number}`,
   about: say`Why`,
@@ -38,20 +44,20 @@ const COPY = {
   doneWhenField: say`Done when (one condition per line)`,
   save: say`Save`,
   saving: say`Saving…`,
-  stopped: at => `Stopped${at ? ` on ${formatDate(at)}` : ""}. Its waiting tasks left the queue.`,
+  stopped: at => at ? say`Stopped on ${formatDate(at)}. Its waiting tasks left the queue.` : say`Stopped. Its waiting tasks left the queue.`,
   restart: say`Start again`,
   restarting: say`Starting…`,
-  finished: at => `The Project Manager found every condition met${at ? ` on ${formatDate(at)}` : ""}.`,
+  finished: at => at ? say`The Project Manager found every condition met on ${formatDate(at)}.` : say`The Project Manager found every condition met.`,
   unfinished: say`Not finished yet`,
-  reopened: at => `Put back to “not finished”${at ? ` on ${formatDate(at)}` : ""}:`,
+  reopened: at => at ? say`Put back to “not finished” on ${formatDate(at)}:` : say`Put back to “not finished”:`,
   reopenedNext: say`The Project Manager adds the work that is missing.`,
-  recorded: at => `The PM made this theme from your conversation${at ? ` on ${formatDate(at)}` : ""}.`,
+  recorded: at => at ? say`The PM made this theme from your conversation on ${formatDate(at)}.` : say`The PM made this theme from your conversation.`,
   openConversation: say`Show it`,
   noSummary: say`This theme has no description.`,
   issues: say`Tasks`,
   issuesPartial: (shown, total) => say`Showing the first ${shown} of ${total} tasks. Open the theme on GitHub to see the rest.`,
   noIssues: say`No tasks sit under this theme yet. The PM adds them as the work is planned.`,
-  issueOpen: say`Open`,
+  issueOpen: say`Open##state`,
   issueCompleted: say`Finished`,
   otherRepository: say`In another repository — opens on GitHub`,
   actions: say`Theme actions`,
@@ -77,7 +83,7 @@ const COPY = {
   deleteButton: say`Delete theme`,
   dialogTitle: say`Delete this theme?`,
   dialogBody: (title, number) => say`"${title}" leaves the Tasks screen: GitHub Issue #${number} is closed on GitHub as not planned.`,
-  dialogImpact: total => `${total === 1 ? "The 1 task" : `The ${total} tasks`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
+  dialogImpact: total => total === 1 ? say`The 1 task under it stays as it is.` : say`The ${total} tasks under it stay as they are.`,
   dialogUndo: say`Nothing is erased. Reopen the Issue on GitHub to bring the theme back.`,
   deleting: say`Deleting…`,
   cancel: say`Cancel`,

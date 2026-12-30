@@ -250,7 +250,7 @@ export function createTerminalOutputBatcher({
     // terminal shows an old screen. Recover the way a failed one does.
     setTimer(() => {
       if (staleWindows.get(windowId) !== request) return;
-      failWindow(windowId, new Error(say`Terminal snapshot did not arrive`));
+      failWindow(windowId, new Error("Terminal snapshot did not arrive"));
     }, snapshotTimeoutMs);
   }
 

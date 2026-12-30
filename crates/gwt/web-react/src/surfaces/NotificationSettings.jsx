@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { StateIcon } from "../components/StateIcon.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // This computer's notifications (specs/gui/notification-toast-center.md FR-029
 // and FR-031, specs/core/settings-and-profiles.md FR-012): every row says what
@@ -27,8 +27,8 @@ const COPY = {
   },
   quiet: [say`Quiet hours`, say`Between these times, only a question that waits for you notifies you. The bell and the list still show the rest.`],
   quietDecisions: [say`Hold questions back too`, say`Nothing notifies you between these times. Work that needs an answer waits until you look.`],
-  from: say`From`,
-  to: say`To`,
+  from: say`From##time`,
+  to: say`To##time`,
   offer: say`Tell you on this computer when a question waits for you?`,
   notify: say`Notify me`,
   later: say`Not now`,
@@ -70,7 +70,7 @@ function QuietHours({ hours, save }) {
 
 function Rows({ state, actions }) {
   const { settings } = state;
-  if (!settings) return <p role="status">{state.error || COPY.loading}</p>;
+  if (!settings) return <p role="status">{said(state.error) || COPY.loading}</p>;
   return (
     <>
       {Object.entries(COPY.rows).map(([field, [label, help]]) => (
@@ -78,7 +78,7 @@ function Rows({ state, actions }) {
           onChange={checked => actions.save({ [field]: checked })} />
       ))}
       <QuietHours hours={settings.quiet_hours} save={actions.save} />
-      {state.error ? <p className="notification-settings__error" role="alert">{state.error}</p> : null}
+      {state.error ? <p className="notification-settings__error" role="alert">{said(state.error)}</p> : null}
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Starting an agent by hand (launch-wizard). gwt owns the wizard and sends it
 // whole after every change; this keeps it with what only the page knows: what
@@ -81,8 +81,8 @@ function methodsOf(state) {
     const enabled = method.enabled !== false, intent = METHOD_INTENTS[method.kind] ?? "launch";
     const pending = state.pending?.action.kind === "use_start_method" && state.pending.action.method === method.kind;
     const group = groups.get(method.group) ?? groups.get(enabled ? "available" : "unavailable");
-    group.push({ kind: method.kind, intent, enabled, pending, recommended: method.recommended === true, badge: method.badge, summary: method.summary,
-      title: pending ? PENDING_METHOD[intent] : method.label, detail: enabled ? method.detail : method.disabled_reason });
+    group.push({ kind: method.kind, intent, enabled, pending, recommended: method.recommended === true, badge: said(method.badge), summary: said(method.summary),
+      title: pending ? PENDING_METHOD[intent] : said(method.label), detail: said(enabled ? method.detail : method.disabled_reason) });
   }
   return METHOD_GROUPS.map(group => ({ ...group, methods: groups.get(group.id) })).filter(group => group.methods.length);
 }
@@ -109,19 +109,19 @@ function holderView(holder) {
   return { fingerprint: holder.fingerprint || "", summary: holder.holder_summary || (holder.holder_session_id
     ? say`Session ${holder.holder_session_id} is holding this work.` : say`An existing session is holding this work.`),
   reasons: [
-    !(target && holder.stop_available === true) && (holder.stop_unavailable_reason || say`Stop and start successor is unavailable for this session.`),
-    !(target && holder.move_available === true) && (holder.move_unavailable_reason || say`Move existing pane is unavailable for this session.`),
+    !(target && holder.stop_available === true) && (said(holder.stop_unavailable_reason) || say`Stop and start successor is unavailable for this session.`),
+    !(target && holder.move_available === true) && (said(holder.move_unavailable_reason) || say`Move existing pane is unavailable for this session.`),
   ].filter(Boolean) };
 }
 
-const submitLabel = wizard => wizard.primary_action_label || (wizard.is_hydrating ? say`Loading...` : wizard.runtime_context_resolved === false ? say`Continue`
+const submitLabel = wizard => said(wizard.primary_action_label) || (wizard.is_hydrating ? say`Loading...` : wizard.runtime_context_resolved === false ? say`Continue`
   : wizard.branch_mode === "create_new" ? say`Create and launch` : say`Launch`);
 
 function launchWizardView(state) {
   const { wizard, opening, openError, pending } = state;
   if (!isOpen(state)) return null;
   if (opening) return { busy: true, title: opening.title, meta: opening.meta, message: opening.message, cancel: { label: say`Cancel`, disabled: true } };
-  if (openError) return { title: openError.title, meta: openError.title === "Start Work" ? say`Plan Agent launch` : say`Launch Agent`, error: openError.message,
+  if (openError) return { title: said(openError.title), meta: openError.title === "Start Work" ? say`Plan Agent launch` : say`Launch Agent`, error: said(openError.message),
     cancel: { label: say`Close`, disabled: false } };
   const locked = isLocked(state), holder = holderOf(wizard), target = canTarget(holder);
   const launching = pending?.action.kind === "submit" || Boolean(wizard.launch_materialization_pending);
@@ -137,9 +137,9 @@ function launchWizardView(state) {
   const picker = wizard.mode === "existing_branch";
   return {
     wizard, plan, confirm, settings, blocked: locked, busy: locked, answered: state.answered >= state.awaiting,
-    title: wizard.title || say`Launch Agent`,
-    meta: takesRequest(state) ? say`Plan Agent launch` : `Selected branch · ${branchLabel(wizard.selected_branch_name || wizard.branch_name || say`Work`)}`,
-    error: wizard.error || wizard.hydration_error || "",
+    title: said(wizard.title) || say`Launch Agent`,
+    meta: takesRequest(state) ? say`Plan Agent launch` : say`Selected branch · ${branchLabel(wizard.selected_branch_name || wizard.branch_name || say`Work`)}`,
+    error: said(wizard.error || wizard.hydration_error || ""),
     dimmed: Boolean(wizard.runtime_resolution_pending) || locked,
     locked: Boolean(wizard.runtime_resolution_pending || locked || wizard.agent_setup?.pending),
     back: holder ? { label: pending?.action.kind === "move_existing_pane" ? say`Moving...` : say`Move existing pane`, disabled: locked || !target || holder.move_available !== true }
@@ -148,12 +148,12 @@ function launchWizardView(state) {
     submit: holder ? { destructive: true, label: pending?.action.kind === "stop_and_start_successor" ? say`Stopping...` : say`Stop and start successor`,
       disabled: locked || !target || holder.stop_available !== true }
       : { label: launching ? say`Launching...` : submitLabel(wizard), disabled: locked || waits || wizard.primary_action_enabled === false },
-    steps: (wizard.progress_steps || []).map(step => ({ key: step.key, label: step.label, detail: step.detail, state: step.state || "pending",
+    steps: (wizard.progress_steps || []).map(step => ({ key: step.key, label: said(step.label), detail: said(step.detail), state: step.state || "pending",
       phase: ["active", "done"].includes(step.state) ? STEP_PHASES[step.key] ?? null : null })),
     notes: [
       wizard.is_hydrating && { text: say`Loading the branch, recent sessions, and Docker options...` },
-      wizard.runtime_resolution_pending && { text: wizard.runtime_resolution_message || say`Preparing runtime...` },
-      launching && { text: wizard.launch_materialization_message || say`Preparing worktree...`, pending: true },
+      wizard.runtime_resolution_pending && { text: said(wizard.runtime_resolution_message) || say`Preparing runtime...` },
+      launching && { text: said(wizard.launch_materialization_message) || say`Preparing worktree...`, pending: true },
     ].filter(Boolean),
     holder: holder && holderView(holder),
     request: takesRequest(state) && !plan ? { draft: state.request.draft, advisory: state.advisory } : null,

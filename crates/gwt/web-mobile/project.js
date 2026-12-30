@@ -5,7 +5,7 @@
 
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
-import { say } from "./say.js";
+import { said, say } from "./say.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -38,7 +38,7 @@ export function pmNote(pm, now) {
   if (pm.state === "stopped") return say`The PM is not running. Start it on ${THERE}.`;
   if (pm.state !== "limit") return "";
   const until = timeLabel(pm.until, now);
-  return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
+  return until ? say`The PM has reached its usage limit until ${until}.` : say`The PM has reached its usage limit.`;
 }
 
 const MAX_FRAME_BYTES = 16 * 1024;
@@ -67,7 +67,7 @@ export class Asks {
   }
 
   receive({ id, error }) {
-    this.settle(id, error == null ? null : refusal(error));
+    this.settle(id, error == null ? null : refusal(said(error)));
   }
 
   settle(id, error) {
@@ -234,7 +234,7 @@ export class ProjectScreen {
   offer(screens) {
     this.others = new Set(screens.map(({ id }) => id));
     this.more.replaceChildren(...screens.map(({ id, name }) => {
-      const row = this.element("button", { type: "button", className: "screen" }, name);
+      const row = this.element("button", { type: "button", className: "screen" }, said(name));
       row.onclick = () => this.openOther(id);
       return this.element("li", {}, row);
     }));
@@ -256,11 +256,11 @@ export class ProjectScreen {
   receive(view) {
     const last = list => list?.at(-1)?.id;
     const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
-    const said = last(this.view?.messages) !== last(view.messages);
+    const spoke = last(this.view?.messages) !== last(view.messages);
     const first = !this.view;
     this.view = view;
     this.drawTalk();
-    if (atEnd && said) this.toEnd();
+    if (atEnd && spoke) this.toEnd();
     this.drawQuestions();
     this.drawTasks();
     const { count } = this.tabs[1];
@@ -305,7 +305,7 @@ export class ProjectScreen {
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(text) : [text])),
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : `${say`You:`} `), ...(pm ? this.written(text) : [text])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
@@ -435,8 +435,11 @@ export class ProjectScreen {
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && say`Task #${issue}`, timeLabel(at, this.now()), later && say`Decide later`].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
-    if (why) body.push(element("p", {}, ...this.written(why)));
+    // The questions that only the computer takes an answer to are gwt's own.
+    // The others are in the words of the PM or an agent.
+    const [asked, reason] = onComputer ? [said(question), said(why)] : [question, why];
+    const body = [element("h2", {}, ...this.written(asked)), element("small", {}, about)];
+    if (reason) body.push(element("p", {}, ...this.written(reason)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
     if (onComputer) body.push(element("p", { className: "note" }, say`Answer this one on ${THERE}.`));
     else {

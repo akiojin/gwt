@@ -15,7 +15,7 @@ export function HubNotices({ store, onDismissError, onOpen }) {
     <>
       <p className="gwt-hub__offline" role="status" hidden={!offline}>{offline}</p>
       <p className="gwt-hub__notice" role="status" hidden={!opened}>{opened ? <>
-        <span>Opened {opened.name}. </span>
+        <span>{say`Opened ${opened.name}.`}{" "}</span>
         <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key} onClick={onOpen}>{say`Go to the project`}</a>
       </> : null}</p>
       <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
@@ -32,6 +32,7 @@ export function HubNotices({ store, onDismissError, onOpen }) {
 function Now({ store, canChange, onChange }) {
   const { today, hours, atOnce } = useStoreSelector(store, selectState);
   if (!today.length && !atOnce) return null;
+  const held = atOnce ? atOnce.taken - atOnce.running : 0;
   return (
     <div className="gwt-hub__now" data-hub-now="">
       {today.length ? (
@@ -46,11 +47,11 @@ function Now({ store, canChange, onChange }) {
       {atOnce ? (
         <p className="gwt-hub__at-once" data-at-once="">
           <span>{say`Tasks at once`}</span>
-          <span><b>{atOnce.running}</b> of {atOnce.limit}</span>
+          <span>{say`${<b key="running">{atOnce.running}</b>} of ${atOnce.limit}`}</span>
           <span className="gwt-hub__places" aria-hidden="true">
             {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} data-held={index >= atOnce.running && index < atOnce.taken ? "" : undefined} />)}
           </span>
-          {atOnce.taken > atOnce.running ? <span data-held-places="">{`${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review`}</span> : null}
+          {held > 0 ? <span data-held-places="">{held === 1 ? say`1 more place is kept by agents that wait or review` : say`${held} more places are kept by agents that wait or review`}</span> : null}
           <span>{atOnce.free ? say`${atOnce.free} more can start` : say`No more can start now`}</span>
           {canChange ? <button type="button" className="text-button" data-hub-action="change-at-once" onClick={onChange}>{say`Change`}</button> : null}
         </p>
@@ -74,7 +75,7 @@ function NextTasks({ store }) {
             <a className="gwt-hub__next" href={task.url} data-next-task={task.id}>
               <TaskMark state="queued" />
               <span className="gwt-hub__next-title">{task.title}</span>
-              <span className="gwt-hub__next-place">{task.project} · No. {task.position} in line</span>
+              <span className="gwt-hub__next-place">{say`${task.project} · No. ${task.position} in line`}</span>
             </a>
           </li>
         ))}
@@ -95,10 +96,10 @@ const useSideRow = (side, key) => useStoreSelector(side, useMemo(() => state => 
 function OpenRow({ project, side, actions }) {
   const { key, name, health, autonomy, facts } = project;
   const known = useSideRow(side, key);
-  const screen = (view, label) => <a className="text-button" href={`${project.href}?view=${view}`} aria-label={say`${label} of ${name}`}>{label}</a>;
+  const screen = (view, label, whole) => <a className="text-button" href={`${project.href}?view=${view}`} aria-label={whole}>{label}</a>;
   const wrong = [
     known?.trouble ? ["trouble", known.trouble] : null,
-    known?.errors ? ["error", `${known.errors} ${known.errors === 1 ? "error" : "errors"}`] : null,
+    known?.errors ? ["error", known.errors === 1 ? say`1 error` : say`${known.errors} errors`] : null,
     known?.limit ? ["limit", known.limit] : null,
   ].filter(Boolean);
   // Agents that wait for a limit are open, and none of them works.
@@ -116,7 +117,7 @@ function OpenRow({ project, side, actions }) {
         <span data-project-autonomy={key}><ProjectAutonomy autonomy={autonomy} projectTitle={name} onSetRunning={(...how) => actions.setRunning(key, ...how)} /></span>
       </span>
       <span className="gwt-hub__screens">
-        {screen("issues", say`Tasks`)}{screen("project-settings", say`Settings`)}
+        {screen("issues", say`Tasks`, say`Tasks of ${name}`)}{screen("project-settings", say`Settings`, say`Settings of ${name}`)}
         <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>{say`Close Project`}</button>
       </span>
     </div>
@@ -182,10 +183,10 @@ export function HubProjects({ store, side, now, actions }) {
       </div>
       <Now store={now} canChange={open.total > 0} onChange={actions.changeAtOnce} />
       <Section id="gwt-hub-orphans-title" title={say`Still shutting down`} list="orphans" hidden={!orphans.length} items={orphans.filter(project => project.shown)} empty={say`No project matches.`}
-        copy="These projects were closed but did not finish shutting down. Retry to finish it." row={project => <OrphanRow project={project} actions={actions} />}>
+        copy={say`These projects were closed but did not finish shutting down. Retry to finish it.`} row={project => <OrphanRow project={project} actions={actions} />}>
         <button type="button" className="text-button" data-hub-action="refresh-orphans" onClick={actions.checkOrphans}>{say`Check again`}</button>
       </Section>
-      <Section id="gwt-hub-open-title" title={say`Open`} list="open" items={open.rows} empty={open.total ? say`No project matches.` : say`No open projects`}
+      <Section id="gwt-hub-open-title" title={say`Open##projects that are open`} list="open" items={open.rows} empty={open.total ? say`No project matches.` : say`No open projects`}
         about={open.total ? "" : say`Once a project is open, its own Project Manager reads its tasks and suggests which to start first.`}
         row={project => <OpenRow project={project} side={side} actions={actions} />} />
       <NextTasks store={side} />

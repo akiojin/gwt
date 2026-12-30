@@ -8,15 +8,15 @@ import { createSection } from "./team-settings.js";
 import { overallStarts } from "./pm-notices.js";
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 export function conditionText({ state, detail, next_step: next, returns_at: returns }) {
   switch (state) {
     case "running": return say`Running`;
     case "starting": return say`Starting`;
-    case "waiting": return detail ? say`Needs you in its terminal: ${detail}` : say`Needs you in its terminal`;
+    case "waiting": return detail ? say`Needs you in its terminal: ${said(detail)}` : say`Needs you in its terminal`;
     case "limit": return returns ? say`At its limit. It goes on ${formatClockTime(returns).text}.` : say`At its limit. It goes on when the limit resets.`;
-    case "blocked": return `It could not start: ${String(detail).replace(/\.$/, "")}. ${next ?? ""}`.trim();
+    case "blocked": return `${say`It could not start: ${said(String(detail)).replace(/[.。]$/, "")}.`} ${said(next ?? "")}`.trim();
     default: return say`Not running`;
   }
 }
@@ -49,7 +49,7 @@ export function createPmOverview({ send, replies, starts, changes, projectKey, o
   }
   starts?.subscribe(reply => reply, reply => {
     if (reply?.request_id !== request) return;
-    start.update(() => ({ asked: null, error: reply.error ?? "" }));
+    start.update(() => ({ asked: null, error: said(reply.error ?? "") }));
     section.refresh();
   });
   return Object.freeze({

@@ -10,7 +10,7 @@ import { say } from "../../../web/say.js";
 // waits for the person in every project. The projects and the tasks are in the
 // navigation on the left. A project's own page draws its two tabs with this too.
 const selectView = state => state;
-const COPY = { title: say`Needs you`, waiting: count => `${count} ${count === 1 ? "needs" : "need"} you` };
+const COPY = { title: say`Needs you`, waiting: count => count === 1 ? say`1 needs you` : say`${count} need you` };
 
 const Chevron = ({ open }) => (
   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>

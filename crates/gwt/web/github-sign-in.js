@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Signing in to GitHub where gwt says that it has to: in the chat, on Home and
 // in Settings (pm-conversation-home FR-035, settings-and-profiles FR-032). It
@@ -127,7 +127,7 @@ export function createGithubSignIn({ document, send, openLoginTerminal, onProble
         case "first_run_setup_error":
           if (givenUp && phase !== "starting") { givenUp -= 1; return true; }
           if (!["starting", "checking"].includes(phase)) return false;
-          set({ phase: "failed", error: event.message || COPY.failed });
+          set({ phase: "failed", error: said(event.message) || COPY.failed });
           return true;
         case "setup_checks": {
           const problem = signInProblem(event.checks);

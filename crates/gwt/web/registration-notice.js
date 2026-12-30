@@ -7,12 +7,9 @@ import { say } from "./say.js";
 // page that was closed too early loses nothing.
 
 function linesOf({ worker_count: count, earlier_personalities: texts }) {
-  const now = Number.isInteger(count)
-    ? `Tasks at once on this computer: ${count}. `
-    : "";
   return [
     say`gwt picks a tool and an account for each task by itself.`,
-    say`${now}You can change the number in Settings, under Tasks.`,
+    [Number.isInteger(count) && say`Tasks at once on this computer: ${count}.`, say`You can change the number in Settings, under Tasks.`].filter(Boolean).join(" "),
     say`The names your agents had stay in the history, and running work goes on.`,
     ...(texts?.length
       ? [say`What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks.`]

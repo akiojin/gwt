@@ -1,7 +1,7 @@
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer } from "./react/islands.js";
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // "Start by hand" (launch-wizard FR-192): one sheet for every start a person
 // makes. What it can offer comes from gwt once it opens; the start itself is
@@ -38,14 +38,21 @@ const placeUnknown = state => fromQueue(state) && !state.placed
   && (state.choices.loading || Boolean(state.choices.error) && !state.choices.tools.length);
 
 // gwt keeps a time as a machine writes it. The year 9999 is one it does not know.
+// The rest is still the sentence that gwt sent.
 const inWords = reason => reason.replace(/ until (\d{4})-\d\d-\d\dT\S*?(?:Z|[+-]\d\d:\d\d)/g,
   (until, year) => (year === "9999" ? "" : ` until ${formatClockTime(until.slice(7)).text}`));
 
 // Why each tool cannot start it, while gwt finds none that can.
-const UNDER_TOOL = " The reasons are under Tool.";
 function reasonsWhyNone({ form, choices }) {
   const none = form.target !== "terminal" && !form.tool && choices.tools.find(item => !item.tool)?.unavailable;
   return none ? choices.tools.filter(item => item.tool && item.unavailable && item.unavailable !== none).map(item => item.unavailable) : [];
+}
+
+// What holds the chosen tool. Its reasons stand under Tool when no tool can.
+function toolHold(state) {
+  const { unavailable } = state.choices.tools.find(item => (item.tool ?? "") === state.form.tool) ?? {};
+  if (!unavailable) return "";
+  return reasonsWhyNone(state).length ? `${said(unavailable)} ${say`The reasons are under Tool.`}` : said(unavailable);
 }
 
 // What the sheet says it cannot start yet, or "" when it can.
@@ -53,12 +60,12 @@ function startByHandHold(state) {
   const { form, tasks, room, choices } = state;
   if (form.target === "terminal") return "";
   // "Launch now" does not wait for a free place; that is what it is for.
-  if (room && !fromQueue(state) && room.active >= room.max) return `${room.max === 1 ? "One task already runs, and only one runs" : `${room.max} tasks already run, and no more than ${room.max} run`} at once. Start it when one finishes, or change Tasks at once in Settings.`;
+  if (room && !fromQueue(state) && room.active >= room.max) return room.max === 1 ? say`One task already runs, and only one runs at once. Start it when one finishes, or change Tasks at once in Settings.`
+    : say`${room.max} tasks already run, and no more than ${room.max} run at once. Start it when one finishes, or change Tasks at once in Settings.`;
   if (form.target === "task" && !form.issue) return tasks.length ? say`Choose a task.` : say`No task is waiting to start.`;
   if (form.target === "one_off" && !form.request.trim()) return say`Write what the agent should do.`;
   if (placeUnknown(state) && !choices.loading) return say`gwt does not know yet where this task runs. Try again.`;
-  const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
-  return reasonsWhyNone(state).length ? `${tool.unavailable}${UNDER_TOOL}` : tool?.unavailable || "";
+  return toolHold(state);
 }
 
 function startByHandView(state) {
@@ -69,8 +76,8 @@ function startByHandView(state) {
   return {
     form, tasks: state.tasks, advisory: state.advisory, error: state.error, holder, asked: state.asked,
     choices: known ? choices : { ...choices, local: [form.branch, ...choices.local] },
-    toolNote: tool?.note || "", placeNote: fromQueue(state) && !form.docker && choices.dockerFirst ? ONCE_HERE : "",
-    hold, reasons: hold.endsWith(UNDER_TOOL) ? reasonsWhyNone(state) : [],
+    toolNote: said(tool?.note) || "", placeNote: fromQueue(state) && !form.docker && choices.dockerFirst ? ONCE_HERE : "",
+    hold, reasons: hold && hold === toolHold(state) ? reasonsWhyNone(state).map(said) : [],
     starting: Boolean(state.start), locked: isLocked(state), message: state.start ? state.message || say`Preparing the work…` : "",
   };
 }
@@ -195,7 +202,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     applyChoices(event) {
       const current = state.read();
       if (!current.open || event.request_id !== request) return;
-      const choices = { loading: false, error: event.error || "", tools: (event.tools || []).map(tool => (tool.unavailable ? { ...tool, unavailable: inWords(tool.unavailable) } : tool)), local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
+      const choices = { loading: false, error: said(event.error) || "", tools: (event.tools || []).map(tool => (tool.unavailable ? { ...tool, unavailable: inWords(tool.unavailable) } : tool)), local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
       const place = !current.placed && fromQueue(current) ? event.docker_first === true : current.form.docker;
       const form = { ...current.form, docker: place && choices.docker, tool: choices.tools.some(tool => (tool.tool ?? "") === current.form.tool) ? current.form.tool : "" };
       const waited = current.start === "waits";
@@ -221,7 +228,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
         return false;
       }
       if (!wizard.one_go) return false;
-      const holder = wizard.holder_decision || null, error = wizard.error || wizard.hydration_error || "";
+      const holder = wizard.holder_decision || null, error = said(wizard.error || wizard.hydration_error) || "";
       const moving = Boolean(wizard.runtime_resolution_pending || wizard.launch_materialization_pending || wizard.is_hydrating);
       // A page that opened later still gets the question and the reason.
       if (!current.open && (holder || error)) this.open({ issue: wizard.linked_issue_number || null, fromQueue: wizard.from_queue === true });
@@ -229,14 +236,14 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       const answered = !holder || holder.fingerprint !== current.holder?.fingerprint || error;
       patch({ session: true, holder, error, start: error || holder ? "" : "seen", asked: answered ? "" : current.asked,
         cancellable: moving && !wizard.launch_materialization_pending,
-        message: wizard.launch_materialization_pending ? wizard.launch_materialization_message : wizard.runtime_resolution_message });
+        message: said(wizard.launch_materialization_pending ? wizard.launch_materialization_message : wizard.runtime_resolution_message) });
       return true;
     },
     applyOpenError({ title, message }) {
       if (title !== "Start by hand") return false;
       // A sheet that closed already leaves the reason to the general one.
       if (!state.read().open) return false;
-      patch({ start: "", session: false, holder: null, error: inWords(message || say`It could not be started.`) });
+      patch({ start: "", session: false, holder: null, error: message ? said(inWords(message)) : say`It could not be started.` });
       return true;
     },
     applyAdvisory(event) {

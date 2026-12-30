@@ -1,5 +1,5 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The person's own scripts that gwt starts (skill-system-and-hooks FR-216), in
 // the settings of the project. The host is crates/gwt/web/project-hooks.js.
@@ -11,16 +11,16 @@ const timingLabel = timing => TIMINGS.find(([value]) => value === timing)?.[1] |
 function AddScript({ view, actions }) {
   return (
     <form className="gwt-scripts__add" onSubmit={event => { event.preventDefault(); actions.register(); }}>
-      <label className="settings-field"><span>{say`When`}</span>
-        <select className="settings-select" data-role="user-hook-timing" aria-label={say`When`} value={view.timing} onChange={event => actions.type({ timing: event.currentTarget.value })}>
+      <label className="settings-field"><span>{say`When##script`}</span>
+        <select className="settings-select" data-role="user-hook-timing" aria-label={say`When##script`} value={view.timing} onChange={event => actions.type({ timing: event.currentTarget.value })}>
           {TIMINGS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
       <label className="settings-field"><span>{say`Script`}</span>
-        <input type="text" className="settings-input" data-role="user-hook-script" aria-label={say`Script`} placeholder={say`.gwt/hooks/notify.sh`} autoComplete="off" autoCapitalize="off" spellCheck={false} value={view.script} onInput={event => actions.type({ script: event.currentTarget.value })} />
+        <input type="text" className="settings-input" data-role="user-hook-script" aria-label={say`Script`} placeholder=".gwt/hooks/notify.sh" autoComplete="off" autoCapitalize="off" spellCheck={false} value={view.script} onInput={event => actions.type({ script: event.currentTarget.value })} />
       </label>
       <button type="submit" className="wizard-button" data-action="register-user-hook" disabled={!view.script.trim() || Boolean(view.pending)}>{say`Add script`}</button>
-      {view.changeError ? <p className="settings-status" data-role="user-hook-change-error" role="alert">{view.changeError}</p> : null}
+      {view.changeError ? <p className="settings-status" data-role="user-hook-change-error" role="alert">{said(view.changeError)}</p> : null}
     </form>
   );
 }
@@ -32,7 +32,7 @@ export function ProjectScripts({ store, actions }) {
       <h3 className="settings-card-title" id="project-scripts-title">{say`Your scripts`}</h3>
       <div className="settings-card">
         <p className="settings-help">{say`gwt starts these in this project and does not wait for them. They are saved on this computer, not in the repository.`}</p>
-        {view.error ? <p className="settings-status" role="alert">{view.error}</p> : null}
+        {view.error ? <p className="settings-status" role="alert">{said(view.error)}</p> : null}
         {!view.scripts && !view.error ? <p className="settings-help" role="status">{say`Loading…`}</p> : null}
         {view.scripts && !view.scripts.length && !view.error ? <p className="settings-help">{say`None yet.`}</p> : null}
         {view.scripts?.length ? (

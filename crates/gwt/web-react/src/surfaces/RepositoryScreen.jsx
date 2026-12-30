@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { dateAndClock, dateOf } from "../../../web/time-format.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The Branches screen of a project: its local branches, those that are only on
 // GitHub, its worktrees with what keeps each one, and a read-only look into
@@ -11,8 +11,6 @@ import { say } from "../../../web/say.js";
 // the view; the backend decided every reason shown here.
 const selectView = state => state;
 const FIRST_ROWS = 50;
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 // Every string this surface shows.
 const COPY = {
@@ -23,7 +21,7 @@ const COPY = {
   retry: say`Try again`,
   branches: {
     title: say`Branches`,
-    lead: "↑ counts the commits that are not pushed yet, ↓ the commits that are not pulled yet. Choose a branch with a worktree to see its files below.",
+    lead: say`↑ counts the commits that are not pushed yet, ↓ the commits that are not pulled yet. Choose a branch with a worktree to see its files below.`,
     head: [say`Name`, say`Upstream`, say`Ahead / behind`, say`Task`, ""],
     noUpstream: say`No upstream (not pushed yet)`,
     gone: say`Upstream is gone`,
@@ -37,6 +35,8 @@ const COPY = {
     conversation: say`Open conversation`,
     updated: at => say`Last commit ${at}`,
     view: name => say`Show the files of ${name}`,
+    ahead: count => say`${count} ahead`,
+    behind: count => say`${count} behind`,
     issue: number => say`Open task #${number}`,
   },
   github: {
@@ -53,7 +53,7 @@ const COPY = {
     title: say`Worktrees`,
     lead: say`Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.`,
     selectMerged: count => say`Select ${count} merged`,
-    picked: count => `${count} selected`,
+    picked: count => say`${count} selected`,
     clear: say`Clear selection`,
     cleanUp: count => say`Clean up ${count}…`,
     checking: ({ done, total }) => say`Checking ${Math.min(done + 1, total)} of ${total}…`,
@@ -66,7 +66,7 @@ const COPY = {
   auto: {
     title: say`When a task is finished`,
     lead: say`What gwt does with the worktrees of a task once it is closed. It checks the same things as a cleanup by hand and keeps whatever it cannot prove safe to delete.`,
-    follow: device => say`Follow this computer (${COPY.auto.modes[device].toLowerCase()})`,
+    follow: { off: say`Follow this computer (off)`, propose: say`Follow this computer (only tell me)`, auto: say`Follow this computer (clean up automatically)` },
     modes: { off: say`Off`, propose: say`Only tell me`, auto: say`Clean up automatically` },
     unknown: say`This project has no repository on origin, so it follows this computer.`,
     confirmTitle: say`Clean up without asking each time?`,
@@ -83,9 +83,9 @@ const COPY = {
     title: say`Saved before a cleanup`,
     lead: say`Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.`,
     unread: say`The saved changes could not be read. Choose Refresh to try again.`,
-    at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
-    files: count => `${plural(count, "file")} changed`,
-    more: count => `and ${count} more`,
+    at: (time, base) => (base ? say`Saved ${time}, on top of ${base.slice(0, 10)}` : say`Saved ${time}`),
+    files: count => (count === 1 ? say`1 file changed` : say`${count} files changed`),
+    more: count => say`and ${count} more`,
     copy: say`Copy command`,
     copied: say`Command copied.`,
     notCopied: say`The command could not be copied. Copy it from below.`,
@@ -93,8 +93,8 @@ const COPY = {
     older: (shown, total) => say`The latest ${shown} of ${total} are listed.`,
   },
   files: {
-    title: "Files",
-    lead: say`Read only. Files that Git ignores and files that usually hold secrets are not shown.`,
+    title: say`Files`,
+    lead: place => say`${place}. Read only. Files that Git ignores and files that usually hold secrets are not shown.`,
     tree: say`Folders`,
     none: say`There is no worktree to show files from.`,
     empty: say`Nothing to show in this folder.`,
@@ -103,7 +103,7 @@ const COPY = {
     pickTitle: say`Choose a file`,
     pick: say`Its content appears here.`,
     copy: say`Copy path`,
-    lines: count => plural(count, "line"),
+    lines: count => (count === 1 ? say`1 line` : say`${count} lines`),
     refused: {
       denied: [say`This file is not shown`, say`Git ignores it, or it is one of the files that usually hold secrets.`],
       binary: [say`This file cannot be shown as text`, say`It is not UTF-8 or UTF-16 text.`],
@@ -178,8 +178,8 @@ function BranchRow({ branch, view, actions, onView }) {
       <span className="repo-screen__cell-counts">
         {tracked ? (
           <>
-            <span data-zero={!branch.ahead || undefined} aria-label={`${branch.ahead} ahead`}>{`↑${branch.ahead}`}</span>{" "}
-            <span data-zero={!branch.behind || undefined} aria-label={`${branch.behind} behind`}>{`↓${branch.behind}`}</span>
+            <span data-zero={!branch.ahead || undefined} aria-label={copy.ahead(branch.ahead)}>{`↑${branch.ahead}`}</span>{" "}
+            <span data-zero={!branch.behind || undefined} aria-label={copy.behind(branch.behind)}>{`↓${branch.behind}`}</span>
           </>
         ) : <span data-zero>—</span>}
       </span>
@@ -301,7 +301,7 @@ function WorktreeRow({ worktree, view, side, actions, onView }) {
           <button key={agent.window_id} type="button" className="repo-screen__link" title={COPY.branches.conversation} onClick={() => actions.openConversation(agent.window_id)}><AgentMark side={side} windowId={agent.window_id} />{agent.name}</button>
         )) : copy.idle}
       </span>
-      <span className="repo-screen__cell-state" data-kept={worktree.kept ? true : undefined}>{worktree.kept || copy.merged}</span>
+      <span className="repo-screen__cell-state" data-kept={worktree.kept ? true : undefined}>{said(worktree.kept) || copy.merged}</span>
     </li>
   );
 }
@@ -415,7 +415,7 @@ function AutoCleanup({ view, actions }) {
           disabled={saving || !cleanup.repository_known}
           onChange={event => actions.chooseAuto(event.target.value || null)}
         >
-          <option value="">{copy.follow(cleanup.device)}</option>
+          <option value="">{copy.follow[cleanup.device]}</option>
           {Object.entries(copy.modes).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
         </select>
       </div>
@@ -440,7 +440,7 @@ function AutoCleanup({ view, actions }) {
               <span className="repo-screen__outcome">{copy.outcomes[entry.outcome] ?? entry.outcome}</span>
               <span className="repo-screen__mono">{entry.branch}</span>
               <span className="repo-screen__faint">{shortDate(entry.at)}</span>
-              {entry.reason ? <span className="repo-screen__faint repo-screen__reason">{entry.reason}</span> : null}
+              {entry.reason ? <span className="repo-screen__faint repo-screen__reason">{said(entry.reason)}</span> : null}
               {entry.archive ? <span className="repo-screen__faint repo-screen__reason">{copy.records(entry.archive)}</span> : null}
             </li>
           ))}
@@ -535,11 +535,10 @@ function Files({ view, actions, sectionRef, viewerRef }) {
       <h2>{copy.title}</h2>
       {worktree ? (
         <>
-          <p className="repo-screen__lead">
+          <p className="repo-screen__lead">{copy.lead(<Fragment key="place">
             <span className="repo-screen__mono">{worktree.place}</span>
             {worktree.branch ? <>{" · "}<span className="repo-screen__mono">{worktree.branch}</span></> : null}
-            {`. ${copy.lead}`}
-          </p>
+          </Fragment>)}</p>
           <div className="repo-screen__files">
             <nav className="repo-screen__tree" aria-label={copy.tree} ref={treeRef}><Folder path="" depth={0} files={files} actions={actions} currentRef={currentRef} /></nav>
             <div className="repo-screen__viewer" ref={viewerRef}><Content files={files} actions={actions} /></div>

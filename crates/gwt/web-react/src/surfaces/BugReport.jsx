@@ -4,7 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The "Report a gwt bug" sheet (SPEC bug-report-sheet). The host decides what can
 // be sent; this only draws the public text it was given.
@@ -24,7 +24,7 @@ const COPY = {
   about: say`About gwt`,
   environment: preview => `gwt ${preview.gwt_version}, ${preview.os}`,
   includeError: say`Include the last error gwt recorded`,
-  removed: items => say`Hidden before sending: ${items.join(", ")}.`,
+  removed: items => say`Hidden before sending: ${items.map(said).reduce((all, item) => say`${all}, ${item}`)}.`,
   unreadable: percent => say`${percent}% of the text is hidden. The developers may not be able to read it.`,
   names: say`gwt hides the name of this project. It cannot recognize other names, so check that no other project or person is named above.`,
   exact: say`Show the exact text`,
@@ -55,7 +55,7 @@ const COPY = {
     open: () => say`It is open on GitHub. The developers have not taken it up yet.`,
     working: ({ owner }) => say`The developers work on it in #${owner}.`,
     finished: ({ owner }) => say`The work in #${owner} is done and waits for a release.`,
-    released: ({ version, installed }) => `gwt ${version} has a change for it. ${installed ? "You already have that version." : "Update gwt to get it."}`,
+    released: ({ version, installed }) => `${say`gwt ${version} has a change for it.`} ${installed ? say`You already have that version.` : say`Update gwt to get it.`}`,
     closed: () => say`It was closed on GitHub, and no release is recorded for it.`,
   },
   checkedAt: time => say`Checked ${time}`,
@@ -109,7 +109,7 @@ function NewReport({ state, actions, what }) {
   return (
     <>
       {context ? (
-        <div className="bug-report__notice" data-tone="error"><Icon name="not_sent" /><span>{context.title ? <strong>{context.title}</strong> : null}{context.message}</span></div>
+        <div className="bug-report__notice" data-tone="error"><Icon name="not_sent" /><span>{context.title ? <strong>{context.title}</strong> : null}{said(context.message)}</span></div>
       ) : null}
       <label className="bug-report__field">
         <span>{COPY.what}</span>
@@ -153,7 +153,7 @@ function Outcome({ report, busy, actions }) {
 
 function Report({ report, detail, busy, actions }) {
   const open = detail?.id === report.id;
-  const reason = report.reason || COPY.why[report.state];
+  const reason = said(report.reason) || COPY.why[report.state];
   const id = `bug-report-${report.id}`;
   return (
     <li className="bug-report__row" data-report={report.id} data-state={report.state}>
@@ -220,7 +220,7 @@ export function BugReport({ store, actions }) {
         <div className="modal-shell bug-report" role="dialog" aria-modal="true" aria-labelledby="bug-report-title" tabIndex={-1} ref={dialog}>
           <header className="bug-report__head">
             <h2 id="bug-report-title">{COPY.title}</h2>
-            <div className="settings-segment bug-report__tabs" role="group" aria-label={say`View`} ref={tabs}>
+            <div className="settings-segment bug-report__tabs" role="group" aria-label={say`View##which list is shown`} ref={tabs}>
               <button type="button" aria-pressed={isNew} onClick={actions.showNew}>{COPY.tabs.new}</button>
               <button type="button" aria-pressed={!isNew} onClick={actions.showHistory}>{COPY.tabs.history}{state.reports?.length ? <span className="bug-report__count">{state.reports.length}</span> : null}</button>
             </div>

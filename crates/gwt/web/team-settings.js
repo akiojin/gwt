@@ -75,13 +75,14 @@ export function createSection({ send, replies, kind, island: name, actions: acti
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
 export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: here, all_questions_stopped: everywhere }) {
-  const shared = [board && "the Board and questions between PMs", progress && "how far running work is"].filter(Boolean);
-  if (!repository || !shared.length) return null;
+  if (!repository || !(board || progress)) return null;
   const paused = Boolean(board && (here || everywhere));
   return {
     label: paused ? say`Questions stopped` : say`Shared through GitHub`, paused,
-    title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && say`Everybody can read it.`,
-      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, say`Open the Team settings`].filter(Boolean).join(" "),
+    title: [board && progress ? say`${repository} shares the Board and questions between PMs, and how far running work is.`
+      : board ? say`${repository} shares the Board and questions between PMs.` : say`${repository} shares how far running work is.`,
+    visibility === "PUBLIC" && say`Everybody can read it.`,
+    paused && (everywhere ? say`Questions between PMs are stopped in every project.` : say`Questions between PMs are stopped.`), say`Open the Team settings`].filter(Boolean).join(" "),
   };
 }
 

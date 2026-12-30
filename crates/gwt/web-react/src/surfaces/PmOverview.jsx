@@ -2,7 +2,7 @@
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 
@@ -23,7 +23,7 @@ function Overall({ row, start, startOverall, open }) {
   return <SettingsRow title={say`Overall PM`} data-pm-row="overall"
     help={say`You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back.`}
     details={!row ? <p className="settings-status" data-pm-state="off">{say`Not in use on this computer. Each project has a PM of its own.`}</p>
-      : <><Condition row={row} />{error ? <Help role="alert">{error}</Help> : null}</>}>
+      : <><Condition row={row} />{error ? <Help role="alert">{said(error)}</Help> : null}</>}>
     {(row?.starts ?? []).map(({ id, label }) => <SettingsButton key={id} data-pm-start={id} disabled={Boolean(asked)} onClick={() => startOverall(id)}>{asked === id ? say`Starting…` : label}</SettingsButton>)}
     {row ? <SettingsButton onClick={() => open.home()}>{say`Open Home`}</SettingsButton> : null}
   </SettingsRow>;
@@ -34,7 +34,7 @@ export function PmOverview({ store, projectKey, open, start, startOverall }) {
   return <div data-pm-overview="">
     <h3 className="settings-card-title">{say`Project Managers`}</h3>
     <div className="settings-card">
-      {error ? <Help role="alert">{error}</Help> : null}
+      {error ? <Help role="alert">{said(error)}</Help> : null}
       {!view && !error ? <Help role="status">{say`Reading how they are…`}</Help> : null}
       {view ? <>
         <Overall row={view.overall} start={start} startOverall={startOverall} open={open} />

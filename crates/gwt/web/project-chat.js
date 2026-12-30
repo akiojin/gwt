@@ -1,5 +1,6 @@
 import { createHomeConversation } from "./home-conversation.js";
 import { placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+import { say } from "./say.js";
 
 // The PM and Needs you tabs of a project's page (pm-conversation-home FR-031):
 // Home's conversation, narrowed to this project. It talks over the page's Hub
@@ -50,7 +51,10 @@ export function createProjectChat({ document, window, projectKey, send, sendToPr
     // What a request to the PM was recorded from: it names no conversation.
     openSource(sourceKey) { home.show({ message: sourceKey, bySource: true }); onAskPm(); },
     openDecision(decision) { home.show({ decision }); onOpenNeeds(); },
-    ask: ({ number, spec, theme, title, request = "" }) => home.ask(`About ${spec ? `the spec ${spec}` : theme ? `theme #${theme}` : `issue #${number}`} “${String(title || "").trim()}”:\n${request}`),
+    ask: ({ number, spec, theme, title, request = "" }) => {
+      const name = String(title || "").trim();
+      home.ask(spec ? say`About the spec ${spec} “${name}”:\n${request}` : theme ? say`About theme #${theme} “${name}”:\n${request}` : say`About issue #${number} “${name}”:\n${request}`);
+    },
     // What was typed where the PM no longer reads. It waits as a draft.
     continueDraft: text => home.ask(text),
     // What a person just did on another screen. Whether it went shows in the

@@ -6,7 +6,7 @@
 import { buildIndexHealthSummary, indexSettingsProps } from "/index-settings-panel.js";
 import { mountIsland } from "/react/islands.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
 // of INDEX_SCOPE_IDS, which the health summary counts over.
@@ -20,7 +20,7 @@ const INDEX_SEARCH_SCOPES = Object.freeze([
   { id: "works", label: say`Work` },
   { id: "reports", label: say`Reports` },
   { id: "memory", label: say`Memory` },
-  { id: "files", label: "Files" },
+  { id: "files", label: say`Files` },
   { id: "files-docs", label: say`Docs` },
 ]);
 const INDEX_SEARCH_DEFAULT_SCOPES = Object.freeze([
@@ -453,7 +453,7 @@ export function createProjectIndexSearchSurface({
     updateIndexSearchResponse(state, {
       searching: false, answered: "", results: [], suggestions: [], unavailable,
       // Scopes without an index are named by the window itself.
-      error: unavailable.length ? "" : event.message || say`The search failed.`,
+      error: unavailable.length ? "" : said(event.message) || say`The search failed.`,
     });
   }
 
@@ -462,7 +462,7 @@ export function createProjectIndexSearchSurface({
   function resultView(result, query, matchMode) {
     const matched = result.matched_terms || [];
     const score = Number.isFinite(result.distance)
-      ? `${Math.round(Math.max(0, Math.min(1, 1 - result.distance)) * 100)}% match` : "";
+      ? say`${Math.round(Math.max(0, Math.min(1, 1 - result.distance)) * 100)}% match` : "";
     return {
       scope: result.scope || "",
       title: result.title || say`Untitled`,
@@ -491,7 +491,7 @@ export function createProjectIndexSearchSurface({
       searchable: healthy || !cell,
       // While the tools are installed, a build would only wait for them.
       buildable: (!status?.missing_tools || Boolean(status.missing_tools.failure)) && (!isFileScope(scope.id) || Boolean(hash)),
-      failure: rebuild === "failed" ? status.rebuildErrors?.[key] || "" : "",
+      failure: rebuild === "failed" ? said(status.rebuildErrors?.[key] || "") : "",
       hits: response.answered && !response.searching && state.selectedScopes.has(scope.id)
         && !response.unavailable.includes(scope.id)
         ? response.results.filter(result => result.scope === scope.id).length : null,

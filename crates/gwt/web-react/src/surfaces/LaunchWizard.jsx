@@ -5,7 +5,7 @@ import { focusWithoutScroll } from "../hosts/focus.js";
 import { LaunchAnswers, LaunchChoice, LaunchField, LaunchReasoning, LaunchSelect, LaunchText, LaunchToggle } from "../components/LaunchControls.jsx";
 import { rowName } from "./plain-text.js";
 import { reasoningName } from "../../../web/agent-avatar.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Starting an agent by hand. gwt owns the wizard: it says which step this is
 // and what can be chosen, and every choice goes back to it. What a person is
@@ -24,12 +24,17 @@ const Section = ({ title, copy, children }) => (
 const Grid = ({ children }) => <div className="launch-form-grid">{children}</div>;
 const Note = ({ children, className = "" }) => <div className={`launch-note${className}`}>{children}</div>;
 const Help = ({ children, className = "" }) => <div className={`launch-field-help${className}`}>{children}</div>;
+// The rows whose value a person or a tool named, and the others, which gwt words.
+const NAMED_ROWS = ["Branch", "Agent", "Account", "Model", "Version"];
 const Summary = ({ items }) => (items || []).map((item, index) => (
   <div key={index} className="wizard-summary-item">
-    <div className="wizard-summary-label">{item.label}</div>
-    <div className="wizard-summary-value">{item.value}</div>
+    <div className="wizard-summary-label">{said(item.label)}</div>
+    <div className="wizard-summary-value">{NAMED_ROWS.includes(item.label) ? item.value : said(item.value)}</div>
   </div>
 ));
+
+// gwt words these choices; accounts, models and Docker services have names of their own.
+const worded = options => (options || []).map(option => ({ ...option, label: said(option.label), description: said(option.description) }));
 
 // Only steps already reached can be opened again.
 function Progress({ steps, actions }) {
@@ -52,7 +57,7 @@ function Progress({ steps, actions }) {
 }
 
 const Holder = ({ holder }) => (
-  <Section title={say`Existing session`} copy="Choose how to continue with the session already holding this work.">
+  <Section title={say`Existing session`} copy={say`Choose how to continue with the session already holding this work.`}>
     <Note>{holder.summary}</Note>
     {holder.reasons.map(reason => <Help key={reason}>{reason}</Help>)}
   </Section>
@@ -82,7 +87,7 @@ function Advisory({ advisory, actions }) {
 }
 
 const Request = ({ request, actions }) => (
-  <Section title={say`Register an Issue`} copy="Optional — describe the work for the Plan Agent to turn into an Issue or SPEC. You can skip this.">
+  <Section title={say`Register an Issue`} copy={say`Optional — describe the work for the Plan Agent to turn into an Issue or SPEC. You can skip this.`}>
     <textarea className="launch-intake-input" rows={2} placeholder={say`e.g. register an issue for the login auth bug`} value={request.draft}
       onChange={event => actions.writeRequest(event.target.value)} onBlur={actions.settleRequest} />
     <Advisory advisory={request.advisory} actions={actions} />
@@ -102,7 +107,7 @@ const StartMethod = ({ method, blocked, actions }) => (
 );
 
 const StartMethods = ({ groups, blocked, actions }) => (
-  <Section title={say`Start methods`} copy="Pick the safest next step for this agent on the selected branch.">
+  <Section title={say`Start methods`} copy={say`Pick the safest next step for this agent on the selected branch.`}>
     <div className="start-method-list">{groups.map(group => (
       <div key={group.id} className={`start-method-group start-method-group--${group.id}`}>
         <div className="start-method-group-header">
@@ -115,7 +120,7 @@ const StartMethods = ({ groups, blocked, actions }) => (
 );
 
 const Branches = ({ branches, actions }) => (
-  <Section title={say`Open an existing branch`} copy="Continue on a remote branch instead of creating a new work branch.">
+  <Section title={say`Open an existing branch`} copy={say`Continue on a remote branch instead of creating a new work branch.`}>
     {branches.length ? <div className="start-method-list">{branches.map(branch => (
       <button key={branch.value} type="button" className="start-method-button" data-existing-branch={branch.value} onClick={() => actions.openBranch(branch.value)}>
         <div className="start-method-title">{branch.label}</div>
@@ -125,16 +130,16 @@ const Branches = ({ branches, actions }) => (
 );
 
 const IssueTool = ({ plan, send }) => <>
-  <Section title={say`Issue`} copy="The work this launch starts.">
+  <Section title={say`Issue`} copy={say`The work this launch starts.`}>
     <div className="launch-static-value issue-plan-issue">#{plan.issue_number}</div>
   </Section>
-  <Section title={say`Tool`} copy="gwt picks the tool and the model for this work. Choose one yourself only when you need it.">
+  <Section title={say`Tool`} copy={say`gwt picks the tool and the model for this work. Choose one yourself only when you need it.`}>
     <div className="start-method-list" role="group" aria-label={say`Tool`}>{(plan.tools || []).map(tool => (
       <button key={tool.tool || ""} type="button" className={`start-method-button issue-tool-option${tool.selected ? " selected" : ""}`}
         data-issue-tool={tool.tool || ""} disabled={tool.available !== true} aria-pressed={Boolean(tool.selected)}
         onClick={() => { if (!tool.selected) send({ kind: "set_issue_tool", tool: tool.tool ?? null }); }}>
-        <div className="start-method-title">{tool.name}</div>
-        <div className="start-method-summary">{tool.status || ""}</div>
+        <div className="start-method-title">{said(tool.name)}</div>
+        <div className="start-method-summary">{said(tool.status || "")}</div>
       </button>))}</div>
   </Section>
 </>;
@@ -143,9 +148,9 @@ function Environment({ environment }) {
   return (
     <div className="launch-note launch-environment" role="note" data-priority={environment.priority ? String(environment.priority) : ""}>
       <div className="launch-environment__title">{say`Account · ${environment.name || ""}`}</div>
-      <div className="launch-environment__detail">{environment.note || ""}</div>
+      <div className="launch-environment__detail">{said(environment.note || "")}</div>
       {(environment.skipped || []).map(skipped => (
-        <div key={skipped.priority} className="launch-environment__skipped">{`${skipped.priority}. ${skipped.name} — ${skipped.reason}`}</div>))}
+        <div key={skipped.priority} className="launch-environment__skipped">{`${skipped.priority}. ${skipped.name} — ${said(skipped.reason)}`}</div>))}
       <div className="launch-environment__detail">{say`Accounts are tried in the order of this project's list.`}</div>
     </div>
   );
@@ -154,20 +159,20 @@ function Environment({ environment }) {
 function Plan({ plan, environment, fixedBranch, actions }) {
   const tool = (plan.tools || []).find(candidate => candidate.selected);
   return <>
-    <Section title={say`Tool`} copy="What this launch starts.">
+    <Section title={say`Tool`} copy={say`What this launch starts.`}>
       <div className="launch-note issue-plan-tool">
-        <div className="launch-environment__title">{tool ? tool.name : say`No tool`}</div>
-        {tool?.status ? <div className="launch-environment__detail">{tool.status}</div> : null}
+        <div className="launch-environment__title">{tool ? said(tool.name) : say`No tool`}</div>
+        {tool?.status ? <div className="launch-environment__detail">{said(tool.status)}</div> : null}
       </div>
       <button type="button" className="wizard-button issue-plan-change-tool" onClick={() => actions.goto("settings")}>{say`Change tool`}</button>
     </Section>
-    {environment ? <Section title={say`Account`} copy="Decided by the order of this project's list."><Environment environment={environment} /></Section> : null}
-    <Section title={say`Plan`} copy="What this launch sets up. Where the session runs is chosen below.">
+    {environment ? <Section title={say`Account`} copy={say`Decided by the order of this project's list.`}><Environment environment={environment} /></Section> : null}
+    <Section title={say`Plan`} copy={say`What this launch sets up. Where the session runs is chosen below.`}>
       <Grid>
         {fixedBranch ? <LaunchField label={say`Branch`} wide className="issue-plan-branch">
-          <div className="launch-static-value">{plan.branch || ""}</div><Help>{plan.branch_detail || ""}</Help></LaunchField> : null}
+          <div className="launch-static-value">{plan.branch || ""}</div><Help>{said(plan.branch_detail || "")}</Help></LaunchField> : null}
         <LaunchField label={say`Permissions`} wide className="issue-plan-permissions">
-          <div className="launch-static-value">{plan.permissions || ""}</div><Help>{say`A launch from this wizard always starts this way.`}</Help></LaunchField>
+          <div className="launch-static-value">{said(plan.permissions || "")}</div><Help>{say`A launch from this wizard always starts this way.`}</Help></LaunchField>
       </Grid>
     </Section>
   </>;
@@ -189,18 +194,18 @@ function Choices({ label, options, value, onChoose }) {
 function Branch({ wizard: w, draft, actions }) {
   const send = actions.send, base = w.selected_branch_name;
   return (
-    <Section title={say`Branch`} copy="Choose the selected branch or create a new branch from it.">
+    <Section title={say`Branch`} copy={say`Choose the selected branch or create a new branch from it.`}>
       <Grid>
         <Choices label={say`Branch target`} value={w.branch_mode} onChoose={value => send({ kind: "set_branch_mode", create_new: value === "create_new" })} options={[
           { value: "use_selected", label: say`Use selected`, description: base || say`Launch on the selected branch` },
-          { value: "create_new", label: say`Create new`, description: `Base · ${base || "selected branch"}` }]} />
+          { value: "create_new", label: say`Create new`, description: base ? say`Base · ${base}` : say`Base · selected branch` }]} />
         {w.branch_mode === "create_new" ? <>
-          <Choices label={say`Branch type`} options={w.branch_type_options} value={w.selected_branch_type}
+          <Choices label={say`Branch type`} options={worded(w.branch_type_options)} value={w.selected_branch_type}
             onChoose={value => { actions.settleBranch(); send({ kind: "set_branch_type", prefix: value }); }} />
           <LaunchField label={say`Branch name`} wide>
             <input type="text" className="launch-input" aria-label={say`Branch name`} placeholder={say`feature/my-task`} value={draft}
               onChange={event => actions.writeBranch(event.target.value)} onBlur={actions.settleBranch} />
-            <Help>{`Base branch · ${base || "selected"}`}</Help>
+            <Help>{base ? say`Base branch · ${base}` : say`Base branch · selected`}</Help>
           </LaunchField>
         </> : <LaunchField label={say`Resolved target`} wide><Note>{base || w.branch_name}</Note></LaunchField>}
       </Grid>
@@ -208,7 +213,7 @@ function Branch({ wizard: w, draft, actions }) {
   );
 }
 
-const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)" };
+const MODEL_HINTS = { grok: say`Grok model id (blank = config)`, muse: say`Muse model id, e.g. muse-wonder-1.0 (blank = config)` };
 
 function Model({ wizard: w, send }) {
   const change = model => send({ kind: "set_model", model });
@@ -232,16 +237,16 @@ function Model({ wizard: w, send }) {
 
 const Agent = ({ wizard: w, speed, send }) => <>
   <LaunchChoice label={say`Agent`} options={w.agent_options || []} value={w.selected_agent_id} onChange={value => send({ kind: "set_agent", agent_id: value })} />
-  {w.account_options?.length ? <LaunchSelect label={say`Account`} options={w.account_options} value={w.selected_account || ""}
+  {w.account_options?.length ? <LaunchSelect label={say`Account`} options={w.account_options.map(option => (option.value ? option : { ...option, label: said(option.label) }))} value={w.selected_account || ""}
     onChange={account_id => send({ kind: "set_account", account_id })} /> : null}
   <Model wizard={w} send={send} />
-  {w.model_fallback_notice ? <LaunchField label={say`Model changed`} wide><Note>{w.model_fallback_notice}</Note></LaunchField> : null}
+  {w.model_fallback_notice ? <LaunchField label={say`Model changed`} wide><Note>{said(w.model_fallback_notice)}</Note></LaunchField> : null}
   {speed ? <LaunchChoice label={say`Speed`} options={speed.options} value={speed.selected} onChange={value => send({ kind: "set_codex_speed", speed: value })}>
     {speed.unavailable ? <Help>{speed.unavailable}</Help> : null}
   </LaunchChoice> : null}
   {w.selected_agent_id === "claude" && w.show_fast_mode
-    ? <LaunchToggle label={say`Fast mode`} copy="Use Claude Code Fast mode" checked={w.fast_mode} onChange={enabled => send({ kind: "set_fast_mode", enabled })} /> : null}
-  {w.show_reasoning ? <LaunchReasoning label={w.selected_agent_id === "grok" ? say`Effort` : "Reasoning"} options={w.reasoning_options || []}
+    ? <LaunchToggle label={say`Fast mode`} copy={say`Use Claude Code Fast mode`} checked={w.fast_mode} onChange={enabled => send({ kind: "set_fast_mode", enabled })} /> : null}
+  {w.show_reasoning ? <LaunchReasoning label={w.selected_agent_id === "grok" ? say`Effort` : say`Reasoning`} options={worded(w.reasoning_options)}
     value={w.selected_reasoning} onChange={reasoning => send({ kind: "set_reasoning", reasoning })} /> : null}
 </>;
 
@@ -249,36 +254,36 @@ const Agent = ({ wizard: w, speed, send }) => <>
 // up first, or gwt's safety hooks do not run in it.
 const Setup = ({ setup, send }) => (
   <div className="launch-note launch-agent-setup" role="note" data-agent-id={setup.agent_id || ""} data-setup-kind={setup.kind || ""} aria-busy={Boolean(setup.pending)}>
-    <div className="launch-agent-setup__title">{setup.title || ""}</div>
-    <div className="launch-agent-setup__detail">{setup.detail || ""}</div>
-    {setup.status ? <div className="launch-agent-setup__detail" role="status" aria-live="polite">{setup.status}</div> : null}
+    <div className="launch-agent-setup__title">{said(setup.title || "")}</div>
+    <div className="launch-agent-setup__detail">{said(setup.detail || "")}</div>
+    {setup.status ? <div className="launch-agent-setup__detail" role="status" aria-live="polite">{said(setup.status)}</div> : null}
     {setup.action_label ? <button type="button" className="launch-choice-button launch-agent-setup__action" disabled={Boolean(setup.pending)}
-      onClick={() => send({ kind: "run_agent_setup" })}>{setup.action_label}</button> : null}
+      onClick={() => send({ kind: "run_agent_setup" })}>{said(setup.action_label)}</button> : null}
   </div>
 );
 
 const SafetyHooks = ({ notice }) => (
   <div className="launch-note launch-agent-setup launch-safety-hooks" role="note">
     <div className="launch-agent-setup__title">{say`No gwt safety hooks`}</div>
-    <div className="launch-agent-setup__detail">{notice}</div>
+    <div className="launch-agent-setup__detail">{said(notice)}</div>
   </div>
 );
 
 const PoolImpact = ({ impact }) => (
   <div className="launch-note launch-pool-impact" role="note" data-pool-action={impact.action || ""} data-agent-id={impact.agent_id || ""}>
-    <div className="launch-pool-impact__title">{impact.title || ""}</div>
-    <div className="launch-pool-impact__detail">{impact.detail || ""}</div>
+    <div className="launch-pool-impact__title">{said(impact.title || "")}</div>
+    <div className="launch-pool-impact__detail">{said(impact.detail || "")}</div>
   </div>
 );
 
 const Launch = ({ wizard: w, speed, send }) => (
-  <Section title={say`Launch`} copy="Choose what to launch on the selected branch.">
+  <Section title={say`Launch`} copy={say`Choose what to launch on the selected branch.`}>
     <Grid>
-      <LaunchChoice label={say`Target`} options={w.launch_target_options || []} value={w.selected_launch_target}
+      <LaunchChoice label={say`Target`} options={worded(w.launch_target_options)} value={w.selected_launch_target}
         onChange={value => send({ kind: "set_launch_target", target: value === "shell" ? "shell" : "agent" })} />
       {w.show_agent_settings ? <Agent wizard={w} speed={speed} send={send} />
         : <LaunchField label={say`Shell`} wide><Note>{say`Open a plain shell in the selected branch and runtime.`}</Note></LaunchField>}
-      {w.show_windows_shell ? <LaunchChoice label={say`Shell`} options={w.windows_shell_options || []} value={w.selected_windows_shell}
+      {w.show_windows_shell ? <LaunchChoice label={say`Shell`} options={worded(w.windows_shell_options)} value={w.selected_windows_shell}
         onChange={shell => send({ kind: "set_windows_shell", shell })} /> : null}
     </Grid>
     {w.show_agent_settings ? <>
@@ -293,7 +298,7 @@ const Launch = ({ wizard: w, speed, send }) => (
 );
 
 const PoolOrder = ({ summary }) => summary ? (
-  <div className="launch-note launch-agent-sets__order" role="note">{`The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}`}</div>
+  <div className="launch-note launch-agent-sets__order" role="note">{say`The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}`}</div>
 ) : null;
 
 // One set of settings for each candidate, in the order they are tried. gwt
@@ -301,7 +306,7 @@ const PoolOrder = ({ summary }) => summary ? (
 function Sets({ pool, send, children }) {
   const last = pool.sets.length - 1;
   const button = (className, text, label, disabled, action) => (
-    <button type="button" className={className} aria-label={label} disabled={Boolean(disabled)} title={typeof disabled === "string" ? disabled : undefined} onClick={() => send(action)}>{text}</button>);
+    <button type="button" className={className} aria-label={label} disabled={Boolean(disabled)} title={typeof disabled === "string" ? said(disabled) : undefined} onClick={() => send(action)}>{text}</button>);
   return (
     <div className="launch-agent-sets">
       {pool.sets.map((set, index) => {
@@ -326,7 +331,7 @@ function Sets({ pool, send, children }) {
       })}
       <div className="launch-agent-sets__footer">
         {button("wizard-button is-compact", say`＋ Add Agent Settings`, say`Add Agent Settings`, pool.add_disabled_reason, { kind: "add_agent_settings_set" })}
-        {[pool.add_disabled_reason, pool.remove_disabled_reason].filter(Boolean).map((reason, index) => <Help key={index}>{reason}</Help>)}
+        {[pool.add_disabled_reason, pool.remove_disabled_reason].filter(Boolean).map((reason, index) => <Help key={index}>{said(reason)}</Help>)}
       </div>
       <PoolOrder summary={pool.resulting_summary} />
     </div>
@@ -338,26 +343,27 @@ function Settings({ view, send }) {
   const forms = <Launch wizard={w} speed={view.speed} send={send} />;
   return <>
     {w.issue_monitor_pool?.sets?.length ? <Sets pool={w.issue_monitor_pool} send={send}>{forms}</Sets> : forms}
-    {w.show_linked_issue ? <Section title={say`Linked issue`} copy="Read-only: this agent will be linked to the originating issue.">
+    {w.show_linked_issue ? <Section title={say`Linked issue`} copy={say`Read-only: this agent will be linked to the originating issue.`}>
       <Grid><LaunchField label={say`Issue number`}><div className="launch-static-value">{`#${w.linked_issue_number}`}</div></LaunchField></Grid>
     </Section> : null}
   </>;
 }
 
-const LIFECYCLES = { connect: say`Connect`, start: say`Start`, restart: say`Restart`, recreate: say`Recreate`, create_and_start: "CreateAndStart" };
+// What gwt calls each of them in a message.
+const LIFECYCLES = { connect: "Connect", start: "Start", restart: "Restart", recreate: "Recreate", create_and_start: "CreateAndStart" };
 
 const Runtime = ({ wizard: w, runtime, send }) => (
-  <Section title={say`Runtime`} copy="Choose where the session runs and how Docker services are used.">
+  <Section title={say`Runtime`} copy={say`Choose where the session runs and how Docker services are used.`}>
     <Grid>
-      {w.show_runtime_target ? <LaunchChoice label={say`Runtime target`} options={w.runtime_target_options || []} value={w.selected_runtime_target}
+      {w.show_runtime_target ? <LaunchChoice label={say`Runtime target`} options={worded(w.runtime_target_options)} value={w.selected_runtime_target}
         onChange={value => send({ kind: "set_runtime_target", target: value === "docker" ? "Docker" : "Host" })} /> : null}
       {runtime.service ? <LaunchSelect label={say`Docker service`} options={w.docker_service_options} value={w.selected_docker_service}
         onChange={service => send({ kind: "set_docker_service", service })} /> : null}
-      {runtime.lifecycle ? <LaunchSelect label={say`Docker lifecycle`} options={w.docker_lifecycle_options} value={w.selected_docker_lifecycle}
+      {runtime.lifecycle ? <LaunchSelect label={say`Docker lifecycle`} options={worded(w.docker_lifecycle_options)} value={w.selected_docker_lifecycle}
         onChange={value => send({ kind: "set_docker_lifecycle", intent: LIFECYCLES[value] ?? "Connect" })} /> : null}
-      {runtime.fixed ? <LaunchField label={say`Runtime target`} wide><Note>{w.selected_runtime_target === "docker" ? "Docker" : "Host"}</Note></LaunchField> : null}
+      {runtime.fixed ? <LaunchField label={say`Runtime target`} wide><Note>{w.selected_runtime_target === "docker" ? "Docker" : say`Host`}</Note></LaunchField> : null}
     </Grid>
-    {w.runtime_target_note ? <Help className=" launch-runtime-note">{w.runtime_target_note}</Help> : null}
+    {w.runtime_target_note ? <Help className=" launch-runtime-note">{said(w.runtime_target_note)}</Help> : null}
   </Section>
 );
 
@@ -372,7 +378,7 @@ function Body({ view, actions }) {
             {view.notes.map(note => <Note key={note.text} className={note.pending ? " launch-pending-note" : ""}>{note.text}</Note>)}
             {view.holder ? <Holder holder={view.holder} /> : null}
             {view.request ? <Request request={view.request} actions={actions} /> : null}
-            {view.confirm ? <Section title={say`Confirm`} copy="Review the launch configuration. Use the steps above or Back to change anything.">
+            {view.confirm ? <Section title={say`Confirm`} copy={say`Review the launch configuration. Use the steps above or Back to change anything.`}>
               <div className="wizard-confirm-summary"><Summary items={w.launch_summary} /></div>
               <PoolOrder summary={w.issue_monitor_pool?.resulting_summary} />
             </Section> : null}

@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { BY_HAND, CHOSEN_ONLY, CompanyUse, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
 import { EnvironmentName } from "./ExecutionEnvironmentForms.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The details of one local model (tools-and-accounts FR-015 to FR-018), or of
 // a key of another company (FR-034), which has no address and keeps its key.
@@ -19,7 +19,7 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
       <div className="exec-env__header">
         <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>{say`← Accounts`}</button>
         <h1 ref={headingRef} tabIndex={-1}>{row.name}</h1>
-        <p className="exec-env__lead" data-state={row.state.kind}>{server.not_ready || (company ? say`API key of ${company.name}` : say`Local model`)}</p>
+        <p className="exec-env__lead" data-state={row.state.kind}>{said(server.not_ready) || (company ? say`API key of ${company.name}` : say`Local model`)}</p>
       </div>
       <EnvironmentName key={server.name} name={server.name} onSave={value => change("rename", { name: value })} />
       <section className="exec-env__detail" aria-label={say`Connection`}>
@@ -28,7 +28,7 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
           <div>
             <dt>{say`API key`}</dt>
             <dd>
-              {server.key_end ? <code>{`••••${server.key_end}`}</code> : "None"}
+              {server.key_end ? <code>{`••••${server.key_end}`}</code> : say`None`}
               {entering ? null : <> <button type="button" disabled={saving} onClick={() => enter(true)}>{server.key_end ? say`Replace` : say`Add`}</button></>}
               {server.key_end && !entering && !company ? <> <button type="button" disabled={saving} onClick={() => change("set_key")}>{say`Remove`}</button></> : null}
             </dd>

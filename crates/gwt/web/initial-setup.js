@@ -1,7 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { pythonText } from "./setup-python.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
 
 // The first setup on one screen in two parts (first-run-setup FR-036 to
 // FR-043), for a machine that uses the overall Project Manager. Rendered by
@@ -27,9 +27,9 @@ const COPY = {
   again: say`Check again`,
   copy: say`Copy`,
   addAccount: say`Add account`,
-  accounts: n => `${n} account${n === 1 ? "" : "s"}`,
+  accounts: n => (n === 1 ? say`1 account` : say`${n} accounts`),
   signedIn: say`Signed in`,
-  billed: { note: who => say`${who} bills you for what gwt uses with this sign-in.`, use: say`Use it`, left: name => `your OK to pay for ${name}` },
+  billed: { note: who => say`${who} bills you for what gwt uses with this sign-in.`, use: say`Use it`, left: name => say`your OK to pay for ${name}` },
   ways: {
     question: name => say`How do you use ${name}?`,
     signIn: { label: say`Sign in`, note: say`Uses the plan you have with its maker.` },
@@ -39,7 +39,7 @@ const COPY = {
   identity: { name: say`Name`, email: say`Email`, save: say`Save`, saving: say`Saving…` },
   about: say`The Project Manager and the tasks change files and run commands without asking each time. What they use comes from the accounts you add here.`,
   app: say`gwt's GitHub App`,
-  left: (count, list) => `${count} left: ${list}.`,
+  left: (count, list) => say`${count} left: ${list}.`,
   start: say`Start`,
   starting: say`Starting…`,
   done: say`Go to Home`,
@@ -53,10 +53,9 @@ const isTool = id => !["github", "git", "node", "docker", "python"].includes(id)
 
 // What installing does, said before the person agrees to it.
 export function planText(plan) {
-  return [
-    say`gwt runs this command. It comes from ${plan.source}.`,
-    plan.may_edit_shell_startup ? say`It may add a line to your shell's startup file, so that the tool runs by name in new terminals.` : "",
-  ].filter(Boolean).join(" ");
+  return plan.may_edit_shell_startup
+    ? say`gwt runs this command. It comes from ${plan.source}. It may add a line to your shell's startup file, so that the tool runs by name in new terminals.`
+    : say`gwt runs this command. It comes from ${plan.source}.`;
 }
 
 // A tool whose one sign-in is billed by use counts once the person has said
@@ -69,7 +68,7 @@ function rowOf(state, check) {
   const { id, reason, tool } = check;
   const canAdd = Boolean(tool?.add_account || reason === "not_signed_in");
   const plan = tool?.install;
-  const row = { id, name: tool?.name || toolName(id), state: check.state, detail: "", actions: [], error: state.errors[id] || "" };
+  const row = { id, name: tool?.name || toolName(id), state: check.state, detail: "", actions: [], error: said(state.errors[id] || "") };
   const act = (kind, label, primary = true) => row.actions.push({ kind, label, primary });
   // One button adds an account; where the tool takes an API key as well, the
   // press asks which of the two it is.
@@ -98,7 +97,7 @@ function rowOf(state, check) {
     const { saving } = state.key;
     const copy = COPY.apiKey;
     row.key = refusal ? null : { label: copy.label(service), save: saving ? copy.saving : copy.save, saving: saving || !state.connected };
-    row.help = refusal || "";
+    row.help = said(refusal || "");
     if (!saving) act("cancelKey", refusal ? say`Close` : say`Cancel`, false);
     return row;
   }
@@ -137,8 +136,9 @@ function rowOf(state, check) {
     act("cancelInstall", byHand ? say`Close` : say`Cancel`, false);
     if (check.needs_first === "node") {
       row.command = check.install_command || "";
-      row.help = `It needs Node.js, which is not installed. ${row.command ? "To install Node.js, run this in a terminal, then press Check again."
-        : "Install Node.js as nodejs.org describes, then press Check again."}`;
+      row.help = row.command
+        ? say`It needs Node.js, which is not installed. To install Node.js, run this in a terminal, then press Check again.`
+        : say`It needs Node.js, which is not installed. Install Node.js as nodejs.org describes, then press Check again.`;
     } else if (!plan) {
       row.help = say`Its maker offers no command that installs it. Install it yourself, then press Check again.`;
     } else {
@@ -169,7 +169,7 @@ function rowOf(state, check) {
     row.detail = say`Installed. It has no way to tell gwt whether it is signed in.`;
     if (tool?.sign_in === "in_tool") act("signIn", say`Open to sign in`, false);
   } else if (reason === "permission_needed") {
-    row.detail = `${check.account ? `Signed in as ${check.account}, but a` : "A"} permission is missing`;
+    row.detail = check.account ? say`Signed in as ${check.account}, but a permission is missing` : say`A permission is missing`;
     row.help = say`Missing: ${(check.missing || []).join(", ")}. gwt needs it to merge changes, including changes to a project's checks.`;
     act("addPermission", say`Add permission`);
   } else if (reason === "identity_needed") {
@@ -187,7 +187,7 @@ function rowOf(state, check) {
 }
 
 function sentence(items) {
-  return items.length < 2 ? items.join("") : say`${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  return items.length < 2 ? items.join("") : say`${items.slice(0, -1).reduce((list, item) => say`${list}, ${item}`)} and ${items.at(-1)}`;
 }
 
 const hasUsableTool = state => Boolean(state.checks?.some(check => runsWork(check) && !waitsForOk(state, check)));
@@ -200,7 +200,7 @@ function missingOf(state) {
     ready("git") ? "" : "Git",
     ready("github") ? "" : "GitHub",
     appReady ? "" : COPY.app,
-    hasUsableTool(state) ? "" : billed ? COPY.billed.left(billed.tool.name || toolName(billed.id)) : "a tool with an account",
+    hasUsableTool(state) ? "" : billed ? COPY.billed.left(billed.tool.name || toolName(billed.id)) : say`a tool with an account`,
   ].filter(Boolean);
 }
 
@@ -217,7 +217,7 @@ function setupView(state) {
     brand: COPY.brand,
     computer: state.computer || "",
     status: state.connected ? "" : COPY.offline,
-    error: state.error,
+    error: said(state.error),
     title: state.checks ? COPY.title : COPY.checking,
     lead: state.checks ? COPY.lead : "",
     required: state.checks ? {

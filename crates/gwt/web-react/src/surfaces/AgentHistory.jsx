@@ -4,7 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
 import { knownToolName, reasoningName } from "../../../web/agent-avatar.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Issue #7649 (SPEC #7007 T-031, design items 25 and 169): the project's
 // agent history and planned assignments. History lists every member's
@@ -38,17 +38,17 @@ function IssueLink({ number, label, onOpenIssue }) {
 
 // A folder whose remote changed keeps its earlier sessions. Their numbers
 // belong to the repository they were recorded in (Issue #4777).
-const issueNumberLabel = (number, otherRepository) => `#${number}${otherRepository ? " (another repository)" : ""}`;
+const issueNumberLabel = (number, otherRepository) => (otherRepository ? say`#${number} (another repository)` : `#${number}`);
 
 function HistoryScope({ projectName, repository }) {
   if (!projectName) return null;
-  return <p className="roster-description" data-history-scope="">{say`Project ${projectName}${repository ? ` · ${repository}` : ""}`}</p>;
+  return <p className="roster-description" data-history-scope="">{say`Project ${projectName}`}{repository ? ` · ${repository}` : ""}</p>;
 }
 
 function issueLabel(item) {
   const title = item.title ? ` ${item.title}` : "";
   if (item.issue_number) return `${issueNumberLabel(item.issue_number, item.other_repository)}${title}`;
-  if (item.role === "pm") return say`Project Manager${item.title ? ` — ${item.title}` : ""}`;
+  if (item.role === "pm") return `${say`Project Manager`}${item.title ? ` — ${item.title}` : ""}`;
   return item.title || say`No linked issue`;
 }
 
@@ -66,7 +66,7 @@ export function historyRows(members = []) {
       || (item.provider ? say`${knownToolName(item.provider) || item.provider} (not one of this project's tools)` : say`Unknown`),
     model: item.model || TOOL_DEFAULT,
     reasoning: reasoningName(item.reasoning) || TOOL_DEFAULT,
-    result: RESULT_LABELS[item.result] || item.result || say`Unknown`,
+    result: RESULT_LABELS[item.result] || said(item.result) || say`Unknown`,
     startedAt: item.started_at,
   }))).sort((left, right) => (Date.parse(right.startedAt) || 0) - (Date.parse(left.startedAt) || 0));
 }
@@ -75,7 +75,7 @@ export function historyRows(members = []) {
 // issues in plan order. `status` says why no plan is shown.
 export function plannedAssignments({ members = [], pmMemberIds = [], rosterRevision = null, schedule = {} } = {}) {
   const snapshot = schedule?.snapshot;
-  if (schedule?.error) return { status: schedule.error, rows: [] };
+  if (schedule?.error) return { status: said(schedule.error), rows: [] };
   if (!snapshot) return { status: say`Plans unavailable. Refresh plans to try again.`, rows: [] };
   if (snapshot.roster_revision !== rosterRevision) {
     return { status: say`Members changed. Refresh plans to see the current plan.`, rows: [] };
@@ -120,9 +120,9 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
     <li data-issue-number={row.issueNumber}>
       <strong>{`#${row.issueNumber}`}</strong>
       <span className="roster-plan-reason">
-        {`${row.cause} · waiting since ${localMinute(row.since)}`}
-        {row.failure ? ` · ${row.failure}` : ""}
-        {row.suggested ? ` · Suggested: ${row.suggested}` : ""}
+        {say`${row.cause} · waiting since ${localMinute(row.since)}`}
+        {row.failure ? ` · ${said(row.failure)}` : ""}
+        {row.suggested ? ` · ${say`Suggested: ${row.suggested}`}` : ""}
       </span>
       <div className="roster-plan-controls">
         <select value={target} aria-label={say`Assign issue #${row.issueNumber} to member`} disabled={!!blockedReason || !targets.length}
@@ -150,8 +150,8 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
         <h3>{say`Agent history`}</h3>
         <HistoryScope projectName={model.projectName} repository={model.repository} />
         <p className="roster-description">
-          Every session in this project, newest first, with the model and reasoning recorded when it started.
-          {" "}Tool and account is the one this project uses now for the session's tool.
+          {say`Every session in this project, newest first, with the model and reasoning recorded when it started.`}
+          {" "}{say`Tool and account is the one this project uses now for the session's tool.`}
         </p>
         {history.length === 0 ? (
           <p className="agent-history__empty">{say`No sessions are recorded for this project yet.`}</p>
@@ -256,19 +256,19 @@ function ReviewRow({ target, glyph, implementers, disabled, onOpen, focus }) {
   );
 }
 
-const hours = value => `${Math.round(value / 3600 * 10) / 10}h`;
+const hours = value => say`${Math.round(value / 3600 * 10) / 10}h`;
 // Issue #8513: a statistic that was never measured is not a zero.
-const measured = (value, format) => Number.isFinite(value) ? format(value) : "Not measured";
+const measured = (value, format) => Number.isFinite(value) ? format(value) : null;
 
 function MemberStats({ member, number }) {
   const stats = [
     [say`Assigned tasks`, measured(member.issue_count, number)],
     [say`Merged`, measured(member.landed_count, number)],
     [say`Active time`, measured(member.active_seconds, hours)],
-    ["Tokens", measured(member.tokens, number)],
+    [say`Tokens`, measured(member.tokens, number)],
   ];
   return stats.map(([label, value]) => (
-    <div key={label} className={`roster-stat${value === "Not measured" ? " roster-stat--unmeasured" : ""}`}><b>{value}</b><span>{label}</span></div>
+    <div key={label} className={`roster-stat${value === null ? " roster-stat--unmeasured" : ""}`}><b>{value ?? say`Not measured`}</b><span>{label}</span></div>
   ));
 }
 
@@ -363,7 +363,7 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
             <span>{issueLabel(item)}</span>
             <small className="roster-history-config">{recordedConfig(item)}</small>
             <small className="roster-history-role">{recordedRole(item)}</small>
-            <small>{item.result || "—"}</small>
+            <small>{said(item.result) || "—"}</small>
           </li>
         ))}
       </ol>
@@ -407,7 +407,7 @@ function ProjectAssignments({ summaries, currentSession, onOpen }) {
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
         className="roster-assignment" data-assignment-project={summary.project_key}
         title={title} onClick={() => onOpen(summary)}>
-        {project} · {summary.issue_number ? `#${summary.issue_number}` : "No issue"} · {summary.state || "Unknown"}
+        {project} · {summary.issue_number ? `#${summary.issue_number}` : say`No issue`} · {said(summary.state) || say`Unknown`}
       </button>
     );
   });

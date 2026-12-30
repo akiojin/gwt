@@ -9,7 +9,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { SettingsGeneral } from "./SettingsGeneral.jsx";
 import { SettingsBoard, SettingsMeasurement, SettingsSystem, SettingsWork } from "./SettingsMachine.jsx";
 import { SettingsProject } from "./SettingsProject.jsx";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 
@@ -26,7 +26,7 @@ const GROUPS = [
     ["work", say`Tasks`, SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
     ["environment", say`Environment variables`, ({ active, project, actions, mounts }) => (!mounts.environmentSets ? <Help>{say`Open a project to see and change the sets.`}</Help> : <>
-      {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>{say`Project settings`}</SettingsLink>.</Help> : null}
+      {project.root ? <Help>{say`Which set a project passes to its tasks is chosen in ${<SettingsLink key="link" section="issues" actions={actions}>{say`Project settings`}</SettingsLink>}.`}</Help> : null}
       <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />
     </>)],
     ["board", say`Notifications & messages`, SettingsBoard],
@@ -45,7 +45,7 @@ const ON_PHONE = [{ scope: "project", screen: "project", sections: [["issues", s
 
 function SaveStatus({ store }) {
   const { statusMessage, statusKind } = useStoreSelector(store, selectState);
-  return <p className="settings-status settings-save-status" data-role="system-settings-status" role="status" data-kind={statusKind || undefined}>{statusMessage || ""}</p>;
+  return <p className="settings-status settings-save-status" data-role="system-settings-status" role="status" data-kind={statusKind || undefined}>{said(statusMessage) || ""}</p>;
 }
 
 // FR-038: what the screen applies to, and the way to the other one.
@@ -54,8 +54,8 @@ function Heading({ screen, project, phone, actions }) {
   return <header className="settings-toolbar">
     <h2 className="settings-heading">{screen === "project" ? say`Project settings` : say`gwt settings`}</h2>
     {screen === "project"
-      ? <p className="settings-scope">These apply only to <b>{project.name}</b>. {phone ? "The rest is set on the computer." : other(say`gwt settings`)}</p>
-      : <p className="settings-scope">These apply to every project on this computer. {project.root ? other(say`Project settings`) : null}</p>}
+      ? <p className="settings-scope">{say`These apply only to ${<b key="name">{project.name}</b>}.`} {phone ? say`The rest is set on the computer.` : other(say`gwt settings`)}</p>
+      : <p className="settings-scope">{say`These apply to every project on this computer.`} {project.root ? other(say`Project settings`) : null}</p>}
   </header>;
 }
 

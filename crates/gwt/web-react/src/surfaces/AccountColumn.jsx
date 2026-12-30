@@ -63,7 +63,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
   const list = useRef(null);
   const tops = useRef(new Map());
   const moved = useRef(null);
-  const [said, say] = useState("");
+  const [told, tell] = useState("");
   const [lately, setLately] = useState(null);
   useEffect(() => {
     if (!lately) return undefined;
@@ -76,7 +76,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
     const after = column.filter(item => item.id !== row.id);
     after.splice(to, 0, row);
     const number = after.filter(item => item.number).indexOf(row) + 1;
-    say(number ? say`${row.title} is number ${number} now.` : `${row.title} moved.`);
+    tell(number ? say`${row.title} is number ${number} now.` : say`${row.title} moved.`);
     onMove(row.id, to);
   };
   // After a press another row is under the pointer. A second press at the same
@@ -115,7 +115,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
             handle={{ onPointerDown: event => dragRow(event, list.current, row.id, to => move(row, to)) }} />
         ))}
       </ol>
-      <p className="repo-screen__sr" role="status">{said}</p>
+      <p className="repo-screen__sr" role="status">{told}</p>
     </>
   );
 }

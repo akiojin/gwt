@@ -1,14 +1,16 @@
 import { AccountChoice } from "../components/AccountChoice.jsx";
 import { SettingsSelect } from "../components/SettingsControls.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 const selectModel = state => state;
 
 const TITLE = say`Accounts this project uses`;
-const DOCKER = "Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project. "
-  + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
-  + "Not set keeps what this project saved earlier, or the default service.";
+const DOCKER = [
+  say`Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project.`,
+  say`Launch Agent keeps its own choices. Choose a service to set its lifecycle.`,
+  say`Not set keeps what this project saved earlier, or the default service.`,
+].join(" ");
 
 function entryName(entry) {
   return entry.name || entry.tool_name;
@@ -16,7 +18,7 @@ function entryName(entry) {
 
 const OWN_SETTING = ["", say`Not set`];
 const DOCKER_LIFECYCLES = [
-  OWN_SETTING, [say`Start`, say`Start if needed, then launch`], [say`Restart`, say`Restart, then launch`], [say`Recreate`, say`Recreate, then launch`],
+  OWN_SETTING, ["Start", say`Start if needed, then launch`], ["Restart", say`Restart, then launch`], ["Recreate", say`Recreate, then launch`],
 ];
 
 // Issue #4777: a Docker service belongs to one project, so it is chosen on
@@ -53,20 +55,20 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
 // settings.
 export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onRunOn = () => {}, onSaveDocker = () => {}, onManage = () => {} }) {
   const { loaded = false, choice = null, place = null, docker = null, later = false, error = null } = useStoreSelector(store, selectModel) || {};
-  const manage = <button type="button" className="account-choice__link" data-action="environment-manage" onClick={onManage}>{say`Tools and accounts`}</button>;
+  const manage = <button key="manage" type="button" className="account-choice__link" data-action="environment-manage" onClick={onManage}>{say`Tools and accounts`}</button>;
   return (
     <section className="project-environments" aria-label={TITLE} data-project-accounts>
       <h3 className="settings-card-title">{TITLE}{choice?.rows.length ? <span className="account-choice__summary">{choice.summary}</span> : null}</h3>
       {!choice ? <p className="settings-help">{loaded ? say`Open a project to choose its accounts.` : say`Loading accounts…`}</p>
-        : !choice.rows.length ? <p className="settings-help">There are no accounts yet. The Project Manager and the tasks need one. Add it in {manage}.</p>
+        : !choice.rows.length ? <p className="settings-help">{say`There are no accounts yet. The Project Manager and the tasks need one. Add it in ${manage}.`}</p>
           : (
             <>
               <AccountChoice choice={choice} onChoose={onChoose} />
               {later ? <p className="settings-help" data-later>{say`This project was set up earlier so that accounts you add later are used here too. That ends with your next change here.`}</p> : null}
               <p className="settings-help">
-                {choice.rows.some(row => row.last) ? "At least one stays checked. " : ""}
-                {choice.same ? "" : "A change applies to the next task that starts. "}
-                The order of use is this computer's. Add others in {manage}.
+                {choice.rows.some(row => row.last) ? `${say`At least one stays checked.`} ` : ""}
+                {choice.same ? "" : `${say`A change applies to the next task that starts.`} `}
+                {say`The order of use is this computer's. Add others in ${manage}.`}
               </p>
             </>
           )}
@@ -96,7 +98,7 @@ export function ProjectExecutionEnvironments({ store, onChoose = () => {}, onRun
           <p className="settings-help" data-docker-help="">{DOCKER}</p>
         </>
       ) : null}
-      {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
+      {error ? <p className="settings-status" data-kind="error" role="alert">{said(error)}</p> : null}
     </section>
   );
 }

@@ -10,7 +10,7 @@ import { classifyTerminalCopyKeyEvent } from "/terminal-copy-shortcut.js";
 import { createTerminalContextMenuController } from "/terminal-context-menu.js";
 import { createUiStateStore } from "/ui-state-store.js";
 import { copyThroughSelection, createIslandContainer, focusTerminal, mountIsland } from "/react/islands.js";
-import { say } from "./say.js";
+import { say, said } from "/say.js";
 
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
@@ -45,7 +45,6 @@ export function createTerminalAttachments({
       const FILE_DROP_AGENT_TARGET_MESSAGE = say`Drop files on a conversation, or on the terminal of a running agent.`;
       const FILE_DROP_COUNT_MESSAGE = say`Drop up to ${MAX_FILE_DROP_COUNT} files at once.`;
       const FILE_DROP_UPLOAD_FAILURE_MESSAGE = say`Could not upload dropped file.`;
-      const IMAGE_PASTE_UPLOAD_FAILURE_MESSAGE = say`Could not upload pasted image.`;
 
       function findClipboardImagePasteItem(items) {
         for (const item of Array.from(items || [])) {
@@ -111,7 +110,7 @@ export function createTerminalAttachments({
       }
 
       function attachmentFileCountLabel(count) {
-        return `${count} ${count === 1 ? "file" : "files"}`;
+        return count === 1 ? say`1 file` : say`${count} files`;
       }
 
       function createAttachmentOperationId() {
@@ -168,7 +167,7 @@ export function createTerminalAttachments({
       }
 
       function attachmentPhaseLabel(phase) {
-        return { queued: "Queued", staging: say`Staging`, injecting: say`Injecting` }[phase] || "Queued";
+        return { staging: say`Staging`, injecting: say`Injecting` }[phase] || say`Queued`;
       }
 
       function createAttachmentProgressController(windowId, files, intent) {
@@ -277,7 +276,7 @@ export function createTerminalAttachments({
           attachmentProgressControllers.delete(operationId);
           if (event.phase === "attached") return;
           const outcome = event.phase === "failed" ? say`Could not attach` : say`Outcome unknown`;
-          const message = [outcome, state.filename, event.message].filter(Boolean).join(". ");
+          const message = [outcome, state.filename, said(event.message)].filter(Boolean).reduce((all, part) => say`${all}. ${part}`);
           reportAttachmentNotice?.({ windowId, operationId, message });
         }
         function reconcile() {
@@ -295,7 +294,7 @@ export function createTerminalAttachments({
           if (result === "unavailable") { fail(say`Attachment not sent. Reconnect and try again.`); return; }
           state.submission = result === "sent" ? "sent" : "send_attempt_unknown";
           if (result !== "sent") { unknown(); return; }
-          state.phase = "Queued";
+          state.phase = say`Queued`;
           render();
         }
         function applyBackendProgress(event) {
@@ -309,8 +308,8 @@ export function createTerminalAttachments({
           if (Number.isFinite(event.bytes_total)) state.totalBytes = event.bytes_total;
           if (Number.isFinite(event.bytes_done)) state.loadedBytes = event.bytes_done;
           if (event.phase === "attached") settle("attached", say`Attached`);
-          else if (event.phase === "failed") fail(event.message || say`Could not attach`);
-          else if (event.phase === "outcome_unknown") unknown(event.message ? say`Outcome unknown. ${event.message}` : undefined);
+          else if (event.phase === "failed") fail(said(event.message) || say`Could not attach`);
+          else if (event.phase === "outcome_unknown") unknown(event.message ? `${say`Outcome unknown.`} ${said(event.message)}` : undefined);
           else { state.phase = attachmentPhaseLabel(event.phase); render(); }
         }
         const controller = {
@@ -435,10 +434,11 @@ export function createTerminalAttachments({
           });
         } catch (error) {
           if (!progress.canUpload()) return;
-          const message = `${IMAGE_PASTE_UPLOAD_FAILURE_MESSAGE} ${error?.message || String(error)}`;
-          progress.fail(message);
+          const reason = error?.message || String(error);
+          progress.fail(`${say`Could not upload pasted image.`} ${said(reason)}`);
+          // gwt's log takes the English words.
           send({ kind: "attachment_upload_failed", id: windowId,
-            operation_id: progress.operationId, message });
+            operation_id: progress.operationId, message: `Could not upload pasted image. ${reason}` });
         }
       }
 

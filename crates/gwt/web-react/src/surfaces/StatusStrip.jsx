@@ -46,7 +46,7 @@ function DecisionWaits({ waits, view, formatElapsed }) {
   const lasted = formatElapsed(waits.since, new view.Date());
   return (
     <span className="op-status-strip__sub" id="op-strip-decision-waits" aria-hidden="true">
-      {[`${waits.count} ${waits.count === 1 ? "waits" : "wait"} for the PM`, lasted].filter(Boolean).join(" · ")}
+      {[waits.count === 1 ? say`1 waits for the PM` : say`${waits.count} wait for the PM`, lasted].filter(Boolean).join(" · ")}
     </span>
   );
 }

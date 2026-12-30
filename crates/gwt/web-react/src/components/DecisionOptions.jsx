@@ -10,7 +10,7 @@ export function DecisionOptions({ options, busy, onAnswer }) {
     <div className="need-options" data-explained={options.some(option => option.effect) || undefined}>
       {options.map((option, index) => (
         <button type="button" className="wizard-button" key={index} data-home-option={index} disabled={busy} aria-label={option.label}
-          aria-description={[option.recommended ? RECOMMENDED : "", option.effect].filter(Boolean).join(". ") || undefined}
+          aria-description={option.recommended && option.effect ? say`Recommended. ${option.effect}` : option.recommended ? RECOMMENDED : option.effect || undefined}
           onClick={() => onAnswer(index)}>
           <span>{option.label}{option.recommended ? <small>{RECOMMENDED}</small> : null}</span>
           {option.effect ? <small>{option.effect}</small> : null}

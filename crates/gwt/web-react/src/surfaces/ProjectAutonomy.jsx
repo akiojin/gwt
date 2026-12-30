@@ -21,7 +21,7 @@ const COPY = {
   pmOnly: say`Only the PM runs`,
   tasksOnly: say`Running without the PM`,
   stopped: say`Stopped`,
-  stopPending: agents => `Stop pending · ${agents} ${agents === 1 ? "agent" : "agents"} finishing`,
+  stopPending: agents => agents === 1 ? say`Stop pending · 1 agent finishing` : say`Stop pending · ${agents} agents finishing`,
   stop: say`Stop…`,
   start: say`Start`,
   resume: say`Keep running`,
@@ -101,10 +101,10 @@ export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", show
   }, [deadline]);
   const overdue = drain && (elapsed === deadline || Date.now() >= deadline);
   const targets = overdue ? drain.targets : [];
-  const work = target => `#${target.issue_number} · ${target.window_id || "Launching"}`;
+  const work = target => `#${target.issue_number} · ${target.window_id || say`Launching`}`;
   const details = targets.map(work);
   if (overdue) {
-    for (const issue of drain.unbound_issues ?? []) details.push(`#${issue} · Agent identity unverified`);
+    for (const issue of drain.unbound_issues ?? []) details.push(say`#${issue} · Agent identity unverified`);
   }
   const force = confirming?.target;
   const current = force && deadline === confirming.deadline_ms &&

@@ -1,4 +1,4 @@
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // What a project address that matches no project shows. The server's own
 // response for `/p/<invalid>` says the same. A project that gwt knows but
@@ -36,12 +36,12 @@ function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
   const retry = <button type="button" key="retry" className={`wizard-button${gone ? "" : " primary"}`} data-route-retry="" onClick={onRetry}>{say`Look again`}</button>;
   const open = <a key="open" className={`wizard-button${gone ? " primary" : ""}`} data-route-open="" href={openHref}>{say`Open its folder…`}</a>;
   return <main className="route-not-found" data-route-not-found="" data-folder-state={folder.state}>
-    <h1 className="route-not-found__title">{folder.title} did not open</h1>
+    <h1 className="route-not-found__title">{say`${folder.title} did not open`}</h1>
     {folder.state === "superseded" ? <p className="route-not-found__copy">{copy}</p> : <>
-      <p className="route-not-found__copy">{copy} gwt looked here:</p>
+      <p className="route-not-found__copy">{copy} {say`gwt looked here:`}</p>
       <p className="route-not-found__path">{folder.path}</p>
     </>}
-    {folder.detail ? <p className="route-not-found__copy" data-folder-detail="">What went wrong: {folder.detail}</p> : null}
+    {folder.detail ? <p className="route-not-found__copy" data-folder-detail="">{say`What went wrong: ${said(folder.detail)}`}</p> : null}
     <p className="route-not-found__copy">{next}</p>
     <div className="route-not-found__actions">
       {gone ? [open, retry] : folder.state === "unreachable" ? [retry, open] : retry}

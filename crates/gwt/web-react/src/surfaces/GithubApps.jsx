@@ -37,7 +37,7 @@ function Look({ copy, name }) {
     <section className="gwt-ghapp__look">
       <h3>{copy.title}</h3>
       <figure>
-        <figcaption><b>{name}</b><span>{say`bot`}</span></figcaption>
+        <figcaption><b>{name}</b><span>bot</span></figcaption>
         <p>{copy.sample}</p>
         <p className="gwt-ghapp__note">— {copy.signed}</p>
       </figure>
@@ -217,7 +217,7 @@ function Leftover({ left, copy, busy, actions }) {
         {left.steps.map(step => (
           <li key={step.text} data-state={step.state}>
             {{ done: <StateIcon name="done" />, failed: <StateIcon name="error" />, running: <StateIcon name="activity" />, yours: <StateIcon name="decision" /> }[step.state] || null}
-            {step.text}{step.state === "skipped" ? ` (${copy.skipped})` : step.state === "yours" ? ` (${copy.yours})` : ""}
+            {step.state === "skipped" ? say`${step.text} (${copy.skipped})` : step.state === "yours" ? say`${step.text} (${copy.yours})` : step.text}
           </li>
         ))}
       </ol>

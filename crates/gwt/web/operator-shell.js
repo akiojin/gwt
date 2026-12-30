@@ -2,7 +2,7 @@
 // Imports the small theme/hotkey modules and assembles the project bar
 // theme toggle, the hotkey reference and the state of the status strip.
 
-import { decisionWaitsView, monitorPresentation } from "./project-page-metadata.js";
+import { decisionWaitsView, monitorPresentation, needYou } from "./project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "./theme-manager.js";
 import { createHotkeyManager } from "./hotkey.js";
 import { mountIsland, setDocumentTheme } from "./react/islands.js";
@@ -10,7 +10,9 @@ import { installShortcuts } from "./shortcuts.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "./theme-toggle.js";
 import { formatElapsed } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { say } from "./say.js";
+import { say, said } from "./say.js";
+
+const sentences = parts => parts.filter(Boolean).reduce((all, part) => say`${all}. ${part}`);
 
 export function initOperatorShell(deps = {}) {
   const doc = deps.document ?? document;
@@ -154,7 +156,10 @@ function telemetryCountsView(counts, branches) {
   return {
     running, waiting, idle, error, branches: works,
     // What the numbers mean, for the button that holds them.
-    label: `Open Tasks. In this project: ${running} running${inline ? ` (${inline} shown inside Tasks)` : ""}, ${waiting} ${waiting === 1 ? "needs" : "need"} you, ${error} with errors, ${idle} idle${works === "—" ? "" : `. Work: ${works}`}`,
+    label: sentences([say`Open Tasks`, inline
+      ? say`In this project: ${running} running (${inline} shown inside Tasks), ${needYou(waiting)}, ${error} with errors, ${idle} idle`
+      : say`In this project: ${running} running, ${needYou(waiting)}, ${error} with errors, ${idle} idle`,
+    works !== "—" && say`Work: ${works}`]),
     runningNote: inline && inline <= running ? say`${inline} of ${running} running agents are shown inside Tasks` : "",
   };
 }
@@ -169,7 +174,7 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
-    label: [say`Open Tasks: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
+    label: sentences([say`Open Tasks: ${view.value}`, detail, waiting, waits?.text]),
     // Issue #8516: say what this is; the full value stays here when the strip ellipsizes it.
     title: [say`Open Tasks`, view.title, detail, waiting, waits?.text, say`While it is on, tasks start in the PM's order as places open.`].filter(Boolean).join(" | "),
   };
@@ -195,7 +200,7 @@ function schedulerStatusStripView(status, counts, projectStatus) {
   const quotaHoldDetail = monitorState === "quota_hold"
     ? say`Provider ${quotaHold.provider} | Reset ${quotaHold.reset_at}`
     : "";
-  const detail = [quotaHoldDetail, lastError].filter(Boolean).join(" | ");
+  const detail = [quotaHoldDetail, said(lastError)].filter(Boolean).join(" | ");
   return {
     state,
     value,
@@ -219,7 +224,7 @@ const RUNTIME_HEALTH_SORT_MODES = [
 const RUNTIME_HEALTH_LOAD_CPU_UNIT = 20;
 const RUNTIME_HEALTH_LOAD_MEMORY_UNIT = 512 * 1024 * 1024;
 const RUNTIME_HEALTH_CPU_UNITS =
-  "Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%.";
+  say`Aggregate CPU is logical-core-normalized host share (0–100%); process rows use 1 core = 100%.`;
 
 function runtimeHealthView(snapshot, sort = RUNTIME_HEALTH_DEFAULT_SORT) {
   const queue = snapshot.queue || {};
@@ -240,8 +245,8 @@ function runtimeHealthView(snapshot, sort = RUNTIME_HEALTH_DEFAULT_SORT) {
     ],
     units: RUNTIME_HEALTH_CPU_UNITS,
     queue: [
-      ["clients", Number(queue.client_count) || 0], ["queued", Number(queue.queued_entries) || 0],
-      ["dirty", Number(queue.dirty_panes) || 0], ["dropped", signedDelta(queue.dropped_lossy_delta)],
+      [say`clients`, Number(queue.client_count) || 0], [say`queued`, Number(queue.queued_entries) || 0],
+      [say`dirty`, Number(queue.dirty_panes) || 0], [say`dropped`, signedDelta(queue.dropped_lossy_delta)],
     ],
     sorts: RUNTIME_HEALTH_SORT_MODES,
     scroll: processes.length > RUNTIME_HEALTH_SCROLL_PROCESS_THRESHOLD,
@@ -472,9 +477,9 @@ function runtimeHealthProcessRoleLabel(process) {
 }
 
 function runtimeHealthProcessNameLabel(process) {
-  const name = process?.name || "unknown";
+  const name = process?.name || say`unknown`;
   const count = Number(process?.process_count);
-  return Number.isFinite(count) && count > 1 ? `${name} (${count} proc)` : name;
+  return Number.isFinite(count) && count > 1 ? say`${name} (${count} proc)` : name;
 }
 
 function runtimeHealthProcessPidLabel(process) {
@@ -491,8 +496,7 @@ function runtimeHealthProcessSummary(
   const sortLabel = runtimeHealthSortLabel(sortMode);
   if (rawProcesses.length !== processes.length) {
     return (
-      `Showing ${processes.length} groups / ${rawProcesses.length} ` +
-      `processes sorted by ${sortLabel}`
+      say`Showing ${processes.length} groups / ${rawProcesses.length} processes sorted by ${sortLabel}`
     );
   }
   return say`Showing ${processes.length} processes sorted by ${sortLabel}`;
@@ -525,7 +529,7 @@ function createOwnerRestart({ model, sendRestart, read, set }) {
     // A backend refusal keeps the owner wedged. A new observation reopens
     // the explicit confirmation path; the backend consumes each token once.
     set({ known: Boolean(health) || read().known, state: health ? state : read().state, label: health ? OWNER_LABELS[state] ?? say`Connecting` : read().label,
-      detail: health?.detail || "", canRestart: Boolean(health?.state === "wedged" && health.recovery_id && sendRestart),
+      detail: said(health?.detail || ""), canRestart: Boolean(health?.state === "wedged" && health.recovery_id && sendRestart),
       restarting: false, asking: asked !== null });
   });
   return {

@@ -4,7 +4,7 @@ import { RollingNumber } from "../components/RollingNumber.jsx";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { clockOf, dateAndClock } from "../../../web/time-format.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
 // FR-028, FR-032). The history model owns the rows; this surface groups them
@@ -25,7 +25,7 @@ const COPY = {
   emptyBody: say`Questions that need your answer, finished work, and news about limits and updates appear here.`,
   emptyCategoryTitle: say`No notifications of this kind`,
   emptyCategoryBody: say`Choose another kind to see the rest.`,
-  dropped: count => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
+  dropped: count => (count === 1 ? say`1 older notification is no longer kept.` : say`${count} older notifications are no longer kept.`),
   today: say`Today`,
   yesterday: say`Yesterday`,
   machine: say`This computer`,
@@ -77,7 +77,7 @@ function RowDetails({ id, row, expanded }) {
       {row.details ? (
         <section className="notification-center__details">
           <h4>{COPY.details}</h4>
-          <div className="notification-center__details-content">{row.details}</div>
+          <div className="notification-center__details-content">{said(row.details)}</div>
         </section>
       ) : row.hadDetails ? <p>{COPY.detailsGone}</p> : null}
       {expanded && row.count > 1 ? (
@@ -88,7 +88,7 @@ function RowDetails({ id, row, expanded }) {
             {[...row.occurrences].reverse().map((entry, index) => (
               <li key={index}>
                 <time dateTime={entry.at}>{dateAndClock(entry.at)}</time>
-                {[entry.title, entry.message, entry.details].filter(Boolean).join("\n")}
+                {[entry.title, entry.message, entry.details].filter(Boolean).map(said).join("\n")}
               </li>
             ))}
           </ol>
@@ -107,12 +107,12 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
   const source = sourceLabel(row);
   const content = (
     <>
-      <span className="notification-center__title">{row.genericTitle ? row.message : row.title}</span>
-      {row.message && !row.genericTitle ? <span className="notification-center__message">{row.message}</span> : null}
+      <span className="notification-center__title">{said(row.genericTitle ? row.message : row.title)}</span>
+      {row.message && !row.genericTitle ? <span className="notification-center__message">{said(row.message)}</span> : null}
       <span className="notification-center__meta">
         <span className="notification-center__category" data-category={row.category}>{categoryLabels[row.category]}</span>
         {source ? <span className="notification-center__source">{source}</span> : null}
-        {row.count > 1 ? <span className="notification-center__count" title={`${row.count} occurrences`}>×{row.count}</span> : null}
+        {row.count > 1 ? <span className="notification-center__count" title={say`${row.count} occurrences`}>×{row.count}</span> : null}
         {row.resolved ? <span className="notification-center__resolved">{COPY.resolved}</span> : null}
         {row.unread ? <span className="notification-center__unread-text">{COPY.unread}</span> : null}
       </span>

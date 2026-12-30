@@ -29,7 +29,7 @@ const COPY = {
   answered: say`Answered`,
   find: say`Find an earlier answer`,
   findHint: say`Words from the question or the answer, or #42`,
-  found: count => count === 1 ? "1 answer" : `${count} answers`,
+  found: count => count === 1 ? say`1 answer` : say`${count} answers`,
   notFound: say`No earlier answer has these words.`,
   more: say`Show older answers`,
   unrecorded: count => say`${count} not written down yet`,

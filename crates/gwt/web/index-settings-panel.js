@@ -1,6 +1,5 @@
 import { say } from "./say.js";
 
-
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine search scopes, in the order
 // the search offers them. Health is counted over this list, so the search and
 // its health summary always name the same number.
@@ -8,10 +7,16 @@ const REPO_SHARED_SCOPES = ["issues", "specs", "board", "discussions", "works", 
 const PER_WORKTREE_SCOPES = ["files", "files-docs"];
 export const INDEX_SCOPE_IDS = Object.freeze([...REPO_SHARED_SCOPES, ...PER_WORKTREE_SCOPES]);
 
+const SCOPE_NAMES = {
+  issues: say`issues##scope`, specs: say`specs##scope`, board: say`board##scope`, discussions: say`discussions##scope`, works: say`works##scope`,
+  reports: say`reports##scope`, memory: say`memory##scope`, files: say`files##scope`, "files-docs": say`files-docs##scope`,
+};
+export const scopeName = scope => SCOPE_NAMES[scope] ?? scope;
+
 function scopeLabel(scope, worktreeHash, worktrees) {
-  if (!worktreeHash) return scope;
+  if (!worktreeHash) return scopeName(scope);
   const meta = worktrees?.[worktreeHash] || {};
-  return `${scope} · ${meta.branch || meta.path || worktreeHash}`;
+  return `${scopeName(scope)} · ${meta.branch || meta.path || worktreeHash}`;
 }
 
 function healthViewReady(view) {
@@ -44,7 +49,7 @@ export function buildIndexHealthSummary(status) {
       : perWorktree ? Object.keys(reported).sort().filter(hash => reported[hash]).map(hash => [hash, reported[hash]])
         : [["", reported]];
     if (cells.length === 0) {
-      summary.attentionScopes.push({ scope, label: say`${scope} (status unavailable)` });
+      summary.attentionScopes.push({ scope, label: say`${scopeName(scope)} (status unavailable)` });
       continue;
     }
     const degraded = cells.filter(([, view]) => healthViewDegraded(view));

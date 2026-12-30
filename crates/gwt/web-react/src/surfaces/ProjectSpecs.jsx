@@ -4,7 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // Specs: the screen that reads a project's spec files (SPEC specs-screen). The
 // list on the left, the open spec on the right; in a narrow pane one replaces
@@ -17,7 +17,7 @@ const inTask = view => view.fromIssue != null;
 // Every string this surface shows.
 const COPY = {
   title: say`Specs`,
-  source: ({ branch, commit }) => `${branch ? `${branch} as last fetched` : "Local HEAD"} · ${commit.slice(0, 8)}`,
+  source: ({ branch, commit }) => `${branch ? say`${branch} as last fetched` : say`Local HEAD`} · ${commit.slice(0, 8)}`,
   refresh: say`Refresh`,
   loading: say`Loading specs…`,
   retry: say`Try again`,
@@ -26,16 +26,16 @@ const COPY = {
   areas: say`Filter specs by area`,
   all: say`All`,
   retired: say`Retired`,
-  current: say`Current`,
+  current: say`Current##spec`,
   counts: (requirements, acceptance) => say`FR ${requirements} · AC ${acceptance}`,
   countsTitle: (requirements, acceptance) => say`${requirements} requirements, ${acceptance} acceptance criteria`,
   emptyTitle: say`No specs yet`,
-  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.",
+  emptyBody: say`This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.`,
   noneTitle: say`No matching specs`,
   noneSearch: query => say`No spec contains “${query}”.`,
   noneSearchArea: (query, area) => say`No spec in ${area} contains “${query}”.`,
   clear: say`Clear the search and filter`,
-  unreadable: count => `${count} file${count === 1 ? "" : "s"} could not be read as a spec`,
+  unreadable: count => (count === 1 ? say`1 file could not be read as a spec` : say`${count} files could not be read as a spec`),
   chooseTitle: say`Choose a spec`,
   chooseBody: say`Its purpose, requirements and acceptance criteria open here.`,
   back: say`Back to specs`,
@@ -56,7 +56,7 @@ const COPY = {
   },
   headings: {
     対象外: say`Out of scope`,
-    用語: say`Terms`,
+    用語: say`Terms##glossary`,
     振る舞い: say`Behavior`,
     設計: say`Design`,
     依存仕様: say`Related specs`,
@@ -77,7 +77,7 @@ const COPY = {
     ambiguous: say`Number used twice`,
   },
   evidence: say`Evidence`,
-  certified: say`Certified`,
+  certified: when => say`Certified ${when}`,
   completed: say`The task was completed with every criterion certified.`,
 };
 
@@ -85,7 +85,10 @@ const COPY = {
 const STATE_ORDER = ["met", "open", "not_met", "closed_without_evidence", "conflict", "ambiguous", "unassigned"];
 
 const AREA_ORDER = ["core", "gui", "pm", "monitor", "workspace", "terminal", "git", "search", "usage", "release", "ci", "skills"];
-const AREA_LABELS = { ci: "CI", gui: "GUI", pm: "PM" };
+const AREA_LABELS = {
+  core: say`Core`, gui: "GUI", pm: "PM", monitor: say`Monitor`, workspace: say`Workspace`, terminal: say`Terminal`,
+  git: "Git", search: say`Search`, usage: say`Usage`, release: say`Release`, ci: "CI", skills: say`Skills`,
+};
 const areaLabel = area => AREA_LABELS[area] || area.charAt(0).toUpperCase() + area.slice(1);
 const areaRank = area => (AREA_ORDER.includes(area) ? AREA_ORDER.indexOf(area) : AREA_ORDER.length);
 
@@ -187,7 +190,7 @@ function SpecList({ view, actions }) {
         <details className="project-specs__unreadable" data-specs-unreadable>
           <summary>{COPY.unreadable(view.unreadable.length)}</summary>
           <ul>
-            {view.unreadable.map(file => <li key={file.path}><span className="project-specs__mono">{file.path}</span> {file.reason}</li>)}
+            {view.unreadable.map(file => <li key={file.path}><span className="project-specs__mono">{file.path}</span> {said(file.reason)}</li>)}
           </ul>
         </details>
       ) : null}
@@ -225,7 +228,7 @@ function CriterionProgress({ progress, onOpenIssue, fromIssue }) {
         <details>
           <summary>{COPY.evidence}</summary>
           <p>{evidence.text || COPY.completed}</p>
-          <p>{COPY.certified} <time dateTime={evidence.certified_at} title={localTimeLabel(evidence.certified_at)}>{relativeTimeLabel(evidence.certified_at)}</time></p>
+          <p>{COPY.certified(<time key="when" dateTime={evidence.certified_at} title={localTimeLabel(evidence.certified_at)}>{relativeTimeLabel(evidence.certified_at)}</time>)}</p>
         </details>
       ) : null}
     </div>
@@ -364,7 +367,7 @@ export function ProjectSpecs({ store, actions }) {
     <section className="project-specs" aria-label={COPY.title} ref={rootRef} data-specs-view={inTask(view) ? "task" : showing ? "detail" : "list"}>
       <div className="project-specs__layout">
         <SpecList view={view} actions={actions} />
-        {inTask(view) ? <button type="button" className="project-specs__task text-button" data-spec-back-issue onClick={actions.backToIssue}>{`‹ ${view.fromTitle || `Task #${view.fromIssue}`}`}</button> : null}
+        {inTask(view) ? <button type="button" className="project-specs__task text-button" data-spec-back-issue onClick={actions.backToIssue}>{`‹ ${view.fromTitle || say`Task #${view.fromIssue}`}`}</button> : null}
         {/* A new key puts each spec at its top. */}
         <div className="project-specs__detail" key={view.selected ?? ""} data-specs-detail>
           {spec ? <SpecDetail view={view} spec={spec} actions={actions} headingRef={headingRef} /> : view.selected ? (

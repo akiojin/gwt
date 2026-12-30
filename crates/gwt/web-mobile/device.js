@@ -7,9 +7,10 @@ import { say } from "./say.js";
 /// computer, which is another one than the computers it connects to.
 export const atDesk = Boolean(globalThis.matchMedia?.("(hover: hover) and (pointer: fine)").matches);
 /// What the page calls what it runs on, and the computer it is about.
-export const HERE = atDesk ? "browser" : "phone";
-export const THERE = atDesk ? "the other computer" : "your computer";
-export const There = THERE[0].toUpperCase() + THERE.slice(1);
+export const HERE = atDesk ? say`browser##here` : say`phone##here`;
+export const THERE = atDesk ? say`the other computer##there` : say`your computer##there`;
+/// The same where a sentence begins.
+export const There = atDesk ? say`The other computer##there` : say`Your computer##there`;
 
 export const isApple = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -20,8 +21,8 @@ export const isInstalled = () =>
 /// The first name whose sign is in the browser's own words about itself. Each
 /// browser also carries the signs of the ones after it.
 const firstOf = (names, agent) => names.find(([sign]) => sign.test(agent))?.[1];
-const BROWSERS = [[/Edg\//, say`Edge`], [/OPR\//, say`Opera`], [/Firefox\//, say`Firefox`], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]];
-const SYSTEMS = [[/Mac OS X|Macintosh/, say`Mac`], [/Windows/, "Windows"], [/CrOS/, "ChromeOS"], [/Linux|X11/, "Linux"]];
+const BROWSERS = [[/Edg\//, "Edge"], [/OPR\//, "Opera"], [/Firefox\//, "Firefox"], [/Chrome\//, "Chrome"], [/Safari\//, "Safari"]];
+const SYSTEMS = [[/Mac OS X|Macintosh/, "Mac"], [/Windows/, "Windows"], [/CrOS/, "ChromeOS"], [/Linux|X11/, "Linux"]];
 export const browserName = agent => firstOf(BROWSERS, agent) ?? say`Browser`;
 /// Safari erases what a page keeps after a week without use, unless the page is
 /// an app of its own.
@@ -32,7 +33,10 @@ export async function deviceName() {
   const agent = navigator.userAgent;
   if (/iPad/.test(agent)) return "iPad";
   if (isApple()) return navigator.maxTouchPoints > 1 && !/iPhone/.test(agent) ? "iPad" : "iPhone";
-  if (atDesk) return [browserName(agent), firstOf(SYSTEMS, agent)].filter(Boolean).join(" on ");
+  if (atDesk) {
+    const system = firstOf(SYSTEMS, agent);
+    return system ? say`${browserName(agent)} on ${system}##device` : browserName(agent);
+  }
   const { model } =
     (await navigator.userAgentData?.getHighEntropyValues?.(["model"]).catch(() => null)) ?? {};
   return model?.trim() || (/Android/.test(agent) ? say`Android phone` : say`Phone`);

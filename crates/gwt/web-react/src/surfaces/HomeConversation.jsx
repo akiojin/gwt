@@ -11,7 +11,7 @@ import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
-import { say } from "../../../web/say.js";
+import { lang, say } from "../../../web/say.js";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -29,7 +29,7 @@ const COPY = {
   conversation: say`Conversation with the Project Manager`,
   you: say`You`,
   replyWaiting: say`Project Manager is replying`,
-  to: project => `to ${project}`,
+  to: project => say`to ${project}`,
   asks: { decision: say`Needs you`, approval: say`Needs your approval`, changed: say`Changed first` },
   putOff: say`You put this off:`,
   answerNow: say`Answer now`,
@@ -41,7 +41,7 @@ const COPY = {
   takeBack: say`Take back the answer`,
   takeBackHint: say`The question waits for you again, and whoever went on with your answer is told to wait.`,
   allDecisions: say`View all decisions`,
-  waitingFor: label => `asked ${label}`,
+  waitingFor: label => say`asked ${label}`,
   nothingNew: count => say`Checked ${count} times, nothing new`,
   reply: say`Reply to this topic`,
   replyMessage: say`Reply to this message`,
@@ -84,11 +84,13 @@ const COPY = {
   cancelMessage: say`Cancel message`,
   cancelPassed: {
     title: say`Cancel this message?`,
-    body: names => `${listOf(names)} already ${names.length > 1 ? "have" : "has"} it. ${names.length > 1 ? "Their PMs are" : "Its PM is"} told to stop what was started only for this message, and to say what is already done. What is done stays done.`,
+    body: names => names.length > 1
+      ? say`${listOf(names)} already have it. Their PMs are told to stop what was started only for this message, and to say what is already done. What is done stays done.`
+      : say`${listOf(names)} already has it. Its PM is told to stop what was started only for this message, and to say what is already done. What is done stays done.`,
     keep: say`Keep it`,
   },
   report: project => say`Open ${project} report`,
-  present: { next: say`Then`, ask: say`Needs from you`, updated: say`Updated` },
+  present: { next: say`Then`, ask: say`Needs from you`, updated: say`Updated##when` },
 };
 // More projects than this are offered as one list instead of buttons.
 const maxRouteButtons = 3;
@@ -213,7 +215,7 @@ function ChooseProjects({ candidates, others, busy, onPass }) {
   );
 }
 
-const listOf = names => new Intl.ListFormat("en").format(names);
+const listOf = names => new Intl.ListFormat(lang).format(names);
 
 // Taking a message back. A PM that already has it may have begun, so what that
 // does is said first; before that, one press is enough.
