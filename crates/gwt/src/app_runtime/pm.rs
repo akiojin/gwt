@@ -5703,9 +5703,21 @@ mod delivery_tests {
         tick(&mut runtime, "2026-10-10T02:00:00Z");
         assert_eq!(
             pm_registry::load_pm_wake_stall(&stall_path),
-            Some(recorded),
+            Some(recorded.clone()),
             "one stall is recorded once"
         );
+        // pm-agent FR-222: but the PM title follows the words that wait.
+        for (reason, now) in [
+            (pm_registry::PM_WAKE_STALL_INPUT, "2026-10-10T02:00:10Z"),
+            ("held_wake", "2026-10-10T02:00:20Z"),
+        ] {
+            runtime.note_pm_periodic_wake_stall(&repo, reason, None, now);
+            let again = pm_registry::load_pm_wake_stall(&stall_path).unwrap();
+            assert_eq!(
+                (again.reason, again.since),
+                (reason.into(), recorded.since.clone())
+            );
+        }
 
         pm_registry::set_pm_paused(&repo, true).unwrap();
         runtime
