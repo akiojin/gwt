@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
@@ -319,7 +319,9 @@ export function ExecutionEnvironments({
   const viewKey = `${view.name}:${view.key || ""}`;
   // Moving between views replaces the whole body, so keyboard focus follows
   // to the new heading. The first render leaves focus where the user had it.
-  useEffect(() => {
+  // Before the dialogs' effects: a sign-in opens with the view it returns to,
+  // and its terminal is what the user types into.
+  useLayoutEffect(() => {
     if (shownRef.current !== null && shownRef.current !== viewKey) focusElement(headingRef.current);
     shownRef.current = viewKey;
   }, [viewKey]);
