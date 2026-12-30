@@ -130,7 +130,8 @@ fn out_of_place(line: &[char]) -> Vec<usize> {
             }
             // An emoji that is joined to the next one may carry a selector.
             Class::Joiner => {
-                (beside(before) || before == Some('\u{fe0f}')) && after != Some(line[index])
+                let emoji = before == Some('\u{fe0f}') && found.last() != Some(&(index - 1));
+                (beside(before) || emoji) && after != Some(line[index])
                     || beside(after) && before.is_none_or(|c| class(c).is_none())
             }
             // Where a long word may be broken.
@@ -179,7 +180,8 @@ fn flag_end(line: &[char], start: usize) -> Option<usize> {
 ///
 /// One that is opened and closed around Arabic or Hebrew is how such text is
 /// written, and one around text that runs left to right anyway moves nothing.
-/// An override, and one left open, can make code read other than it runs.
+/// An override, and one left open, can make code read other than it runs. What
+/// closes a wrong one goes with it.
 fn turned(line: &[char]) -> Vec<usize> {
     let mut wrong = Vec::new();
     let mut open: Vec<(usize, bool)> = Vec::new();
@@ -199,7 +201,10 @@ fn turned(line: &[char]) -> Vec<usize> {
             '\u{202c}' | '\u{2069}' => {
                 let isolate = *c == '\u{2069}';
                 match open.last() {
-                    Some((_, kind)) if *kind == isolate => {
+                    Some((start, kind)) if *kind == isolate => {
+                        if wrong.binary_search(start).is_ok() {
+                            wrong.push(index);
+                        }
                         open.pop();
                     }
                     _ => wrong.push(index),
@@ -223,20 +228,20 @@ fn stands_out(line: &[char], found: &[usize]) -> bool {
 }
 
 /// `text` for an AI to read: whatever is hidden in it is replaced by a mark
-/// that says how much there was.
+/// that says how much there was. What is left has nothing hidden in it, so that
+/// gwt knows a prompt again that went this way.
 pub fn without_hidden(text: &str) -> Cow<'_, str> {
     if plain(text) {
         return Cow::Borrowed(text);
     }
     let mut marked = String::new();
     let mut changed = false;
-    for (number, line) in text.split_inclusive('\n').enumerate() {
+    for line in text.split_inclusive('\n') {
         let chars: Vec<char> = line.chars().collect();
         let mut found = out_of_place(&chars);
-        // The mark at the start of a file says how it is encoded.
-        if number == 0 && found.first() == Some(&0) && chars[0] == '\u{feff}' {
-            found.remove(0);
-        }
+        // An empty Braille cell says no more to an AI than a space. Whether it
+        // has a place depends on the words that gwt puts beside a text.
+        found.retain(|at| chars[*at] != '\u{2800}');
         if !stands_out(&chars, &found) {
             marked.push_str(line);
             continue;
@@ -369,6 +374,8 @@ struct ChangeReader {
     found: HiddenInChange,
     path: String,
     line: u64,
+    /// The name of this file, where it hides something.
+    name: Option<HiddenLine>,
     /// Added lines of this file with something out of place, and whether each
     /// stands out by itself.
     file: Vec<(HiddenLine, bool)>,
@@ -397,13 +404,11 @@ impl ChangeReader {
         self.line = 0;
         let name: Vec<char> = path.chars().collect();
         let found = out_of_place(&name);
-        if !found.is_empty() {
-            self.found.lines.push(HiddenLine {
-                path: path.to_string(),
-                line: 0,
-                hidden: found.iter().map(|at| name[*at]).collect(),
-            });
-        }
+        self.name = (!found.is_empty()).then(|| HiddenLine {
+            path: path.to_string(),
+            line: 0,
+            hidden: found.iter().map(|at| name[*at]).collect(),
+        });
     }
 
     fn added(&mut self, text: &str) {
@@ -472,9 +477,9 @@ pub fn in_diff(diff: &[u8]) -> HiddenInChange {
             reader.end_file();
             let names = String::from_utf8_lossy(&line[b"diff --git ".len()..]);
             reader.start_file(&new_name(&names));
-        } else if line.starts_with(b"deleted file mode ") || line == b"# status: removed" {
-            // A name that goes away hides nothing any more.
-            reader.found.lines.retain(|found| found.path != reader.path);
+        } else if line.starts_with(b"new file mode ") {
+            // A name that was there before is not of this change.
+            reader.found.lines.extend(reader.name.take());
         }
     }
     reader.end_file();
@@ -659,15 +664,19 @@ mod tests {
     }
 
     #[test]
-    fn a_name_can_hide_something_too_until_the_file_goes() {
+    fn the_name_of_a_new_file_can_hide_something_too() {
         let change = "diff --git \"a/se\\342\\200\\256tup.js\" \"b/se\\342\\200\\256tup.js\"\n";
-        let found = in_diff(change.as_bytes());
+        let found = in_diff(format!("{change}new file mode 100644\n").as_bytes());
         assert_eq!(
             found.places(),
             "- `setup.js`: 1 hidden character in the name of the file"
         );
-        let gone = format!("{change}deleted file mode 100644\n");
-        assert!(in_diff(gone.as_bytes()).is_empty());
+        for old in [
+            "index 5626abf..814f4a4 100644\n",
+            "deleted file mode 100644\n",
+        ] {
+            assert!(in_diff(format!("{change}{old}").as_bytes()).is_empty());
+        }
     }
 
     #[test]
@@ -694,6 +703,20 @@ mod tests {
             without_hidden(&text),
             "Fix it.[hidden characters removed by gwt: 17]\nThanks ❤️\n"
         );
+        // gwt knows its own prompt by its text, so a second look changes nothing,
+        // whatever stands before and after it.
+        for text in [
+            "Run \u{202e}this\u{202c} now",
+            "\u{2067}x\u{2069}",
+            "x\u{fe0f}\u{200d}\u{fe0f}\u{200d}\u{fe0f}\u{200d}\u{fe0f}\u{200d}",
+            "\u{feff}a\u{200b}b\u{200b}c\u{200b}d",
+            "\u{2800}\u{2800}\u{2800}\u{2800}",
+        ] {
+            let once = without_hidden(text);
+            assert_eq!(without_hidden(&once), once, "{text:?}");
+            let inside = format!("gwt: {text} end");
+            assert_eq!(without_hidden(&inside), format!("gwt: {once} end"));
+        }
         let mut answer = serde_json::json!({"body": text, "labels": ["ok", text]});
         clean_json(&mut answer);
         assert!(!answer.to_string().contains('\u{e0069}'));
