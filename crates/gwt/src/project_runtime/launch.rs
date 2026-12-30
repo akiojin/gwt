@@ -2217,11 +2217,13 @@ pub fn tell_tool_what_is_trusted(
     config: &gwt_agent::LaunchConfig,
     os_user_home: Option<&Path>,
 ) -> Result<bool, String> {
-    let Some(worktree) = config
-        .working_dir
-        .as_deref()
-        .filter(|_| config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host)
-    else {
+    let Some(worktree) = config.working_dir.as_deref().filter(|_| {
+        config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+            && matches!(
+                config.agent_id,
+                gwt_agent::AgentId::ClaudeCode | gwt_agent::AgentId::Codex
+            )
+    }) else {
         return Ok(false);
     };
     let room = gwt::pm_registry::is_canonical_pm_worktree(worktree)
