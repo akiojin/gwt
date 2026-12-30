@@ -132,20 +132,27 @@ pub fn evaluate(project_root: &Path, until: UtcTimestamp) -> PmEvaluation {
     }
 }
 
-/// The conversation of the Project Manager that is registered now; empty when
-/// there is none.
-fn conversation(project_root: &Path) -> io::Result<Vec<PmConversationMessage>> {
+/// The session of the Project Manager that is registered now, if there is one.
+pub(crate) fn registered_session(project_root: &Path) -> io::Result<Option<gwt_agent::Session>> {
     let prefs = crate::pm_registry::load_pm_prefs(
         &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
     )?;
     let Some(registration) = prefs.registration else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     gwt_agent::validate_session_id_path_component(&registration.session_id)
         .map_err(io::Error::other)?;
-    let session = gwt_agent::Session::load(
+    gwt_agent::Session::load(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", registration.session_id)),
-    )?;
+    )
+    .map(Some)
+}
+
+/// Its conversation; empty when there is none.
+fn conversation(project_root: &Path) -> io::Result<Vec<PmConversationMessage>> {
+    let Some(session) = registered_session(project_root)? else {
+        return Ok(Vec::new());
+    };
     let read = crate::pm_conversation::read_for_session(&session);
     match read.availability {
         PmConversationAvailability::Ready => Ok(read.messages),

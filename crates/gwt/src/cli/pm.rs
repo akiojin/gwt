@@ -170,6 +170,17 @@ pub enum PmCommand {
     EvaluationRead {
         project_root: Option<String>,
     },
+    /// What the last audits found, and where each finding stands.
+    AuditRead {
+        project_root: Option<String>,
+    },
+    /// The Project Manager says what it did about a finding, or why it does
+    /// not accept it.
+    AuditReply {
+        finding: String,
+        outcome: gwt_core::pm_audit::ReplyOutcome,
+        text: String,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -1248,6 +1259,33 @@ pub(super) fn run<E: CliEnv>(
                 gwt_core::timestamp::UtcTimestamp::now(),
             );
             out.push_str(&serde_json::to_string(&evaluation).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let view = crate::pm_audit::view(&repo_path, crate::pm_audit::READ_AT_ONCE)
+                .map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditReply {
+            finding,
+            outcome,
+            text,
+        } => {
+            if !caller_is_registered_pm(env.repo_path()) {
+                return Err(SpecOpsError::from(ApiError::PermissionDenied {
+                    message: "pm.audit.reply is for the registered PM of this project".into(),
+                }));
+            }
+            let state = gwt_core::pm_audit::reply(env.repo_path(), &finding, outcome, &text)
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
+            out.push_str(
+                &serde_json::to_string(&serde_json::json!({"finding": finding, "state": state}))
+                    .map_err(super::serde_as_api_error)?,
+            );
             out.push('\n');
             Ok(0)
         }

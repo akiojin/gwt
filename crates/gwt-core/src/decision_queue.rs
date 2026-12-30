@@ -36,6 +36,8 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// How the PM is handed an answer: the person's own words, not a notice.
 const ANSWER_TO_PM: &str = "Answer to \"";
 const MAX_RECORD_BYTES: usize = 300;
+const ONLY_THE_USER_ENDS_IT: &str =
+    "this question is about a finding of an audit that the PM disputes; it waits for the user";
 /// The target of a card that asks to keep or undo what the PM already did.
 const RATIFICATION_TARGET_PREFIX: &str = "pm-operation:";
 /// The target of a card that asks to allow one exact run.
@@ -48,6 +50,8 @@ const SHOWN_WITHDRAWN: usize = 20;
 const SHOWN_ANSWERED: usize = 20;
 /// The target of a card that asks whether a report may be sent in public.
 pub const FEEDBACK_TARGET_PREFIX: &str = "feedback:";
+/// The target of a card that settles a finding of an audit the PM disputes.
+pub const AUDIT_TARGET_PREFIX: &str = "pm-audit:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,13 +292,18 @@ impl DecisionItem {
         self.target.starts_with(RATIFICATION_TARGET_PREFIX)
     }
 
+    /// Only the user ends it: the PM is one of the two sides.
+    fn is_about_an_audit(&self) -> bool {
+        self.target.starts_with(AUDIT_TARGET_PREFIX)
+    }
+
     /// A question about the work, asked of the user by the Project Manager or
     /// an agent. gwt's own cards ask for one step and are none.
     pub fn asks_the_user_about_the_work(&self) -> bool {
         self.answer_belongs_in_a_record()
     }
 
-    fn can_be_needless(&self) -> bool {
+    pub fn can_be_needless(&self) -> bool {
         self.status == DecisionStatus::Answered
             && self.answer_belongs_in_a_record()
             && self
@@ -388,6 +397,7 @@ impl DecisionItem {
             && self.confirms.is_none()
             && !self.target.starts_with(FEEDBACK_TARGET_PREFIX)
             && !self.target.starts_with(RATIFICATION_TARGET_PREFIX)
+            && !self.is_about_an_audit()
     }
 
     /// Answered, and nobody said yet where that stands.
@@ -867,7 +877,8 @@ fn raise_owner_decision(
             .iter()
             .map(|option| (*option).to_owned())
             .collect();
-        item.recommendation = Some(decision.options[0].to_string());
+        // Between an audit and the PM gwt takes no side.
+        item.recommendation = (!item.is_about_an_audit()).then(|| decision.options[0].to_string());
         item.reason = Some(decision.reason.to_string());
         item.changed = change.map(|(operation, change)| {
             let mut card = ChangeCard::new(operation, 0);
@@ -1244,6 +1255,9 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
                 return invalid("a decision cannot be merged into itself");
             }
             let index = open_index(queue, id)?;
+            if queue.items[index].is_about_an_audit() {
+                return invalid(ONLY_THE_USER_ENDS_IT);
+            }
             // FR-010, FR-025: bundled the other way round, the user's question
             // would leave the user's queue and be the PM's to close.
             if queue.items[index].kind.reaches_user() && !queue.items[target].kind.reaches_user() {
@@ -1279,6 +1293,9 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
     update(repo_path, |queue| {
         let index = open_index(queue, id)?;
         let item = &mut queue.items[index];
+        if item.is_about_an_audit() && by != AnsweredBy::User {
+            return invalid(ONLY_THE_USER_ENDS_IT);
+        }
         item.status = DecisionStatus::Answered;
         item.needs_record = item.answer_belongs_in_a_record();
         item.answer = Some(DecisionAnswer {
@@ -1370,6 +1387,9 @@ pub fn withdraw(
     }
     update(repo_path, |queue| {
         let index = open_index(queue, id)?;
+        if queue.items[index].is_about_an_audit() {
+            return invalid(ONLY_THE_USER_ENDS_IT);
+        }
         if gone == GonePremise::Replaced
             && !queue.items.iter().any(|item| {
                 item.id == subject && item.id != id && item.status != DecisionStatus::Withdrawn

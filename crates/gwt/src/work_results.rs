@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub(crate) mod endings;
+pub(crate) mod history;
 pub mod levels;
 pub mod merges;
 pub mod timing;
