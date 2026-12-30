@@ -6561,5 +6561,3 @@ button.workspace-board-ref:focus-visible {
    the way to the other screens around it (mobile-remote-access FR-048). */
 :root[data-phone] :is(.app-head, .project-screens-host, .app-tabs, .app-foot, .workspace-tools) { display: none !important; }
 :root[data-phone] #app { grid-template: "notice" auto "surface" minmax(0, 1fr) / minmax(0, 1fr); }
-/* No file reaches the computer from there yet. */
-:root[data-phone] .task-files__attach { display: none; }

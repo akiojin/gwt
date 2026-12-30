@@ -1887,6 +1887,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             deciding: "Making a decision",
             waiting: "Waiting for work",
             stalled: "Not receiving wakes",
+            words_wait: "Send or clear the text in its terminal",
           }[windowData.pm_activity] || "Starting";
           return `${PM_WINDOW_TITLE} — ${activity}`;
         }
@@ -2049,6 +2050,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const REPLACED_WINDOWS = { profile: openEnvironmentSets, agent_kanban: () => openTasks() };
 
       function openSettingsScreen(screen) {
+        // Those of this computer are no phone's.
+        if (screen === "machine" && window.gwtPhone) return window.gwtPhone.mayShow("machine");
         chooseSettingsScreen(screen);
         openSurface("settings");
       }
@@ -6055,6 +6058,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // person chose there meanwhile opens now, over what the address names.
       window.gwtPhone?.onOpen(screen => {
         if (screen === "issues") return openTasks();
+        if (screen === "settings") return openSettingsScreen("project");
         if (screen === "specs") projectSpecs.forgetIssue();
         openSurface(screen);
       });

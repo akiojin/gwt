@@ -23,7 +23,7 @@ use gwt::{
         MobileHost,
     },
     mobile_project::MobileProjectRequest,
-    mobile_screen::{MobileScreenRequest, ScreenFiles},
+    mobile_screen::{MobileScreenRequest, ScreenFiles, UploadStep},
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
     project_transport::{ClientHub, ClientScope, OutboundEvent, TransportEvent, TransportState},
@@ -469,9 +469,9 @@ async fn access_token(State(github): State<GitHub>, form: Bytes) -> Json<Value> 
     Json(view)
 }
 
-pub fn hex_digest(text: &str) -> String {
+pub fn hex_digest(data: impl AsRef<[u8]>) -> String {
     use sha2::{Digest as _, Sha256};
-    hex::encode(Sha256::digest(text.as_bytes()))
+    hex::encode(Sha256::digest(data))
 }
 
 pub fn existing_repository(private: bool, description: Option<&str>) -> Value {
@@ -719,6 +719,22 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
         TransportEvent::MobileProject(MobileProjectRequest::ScreenFiles { reply }) => {
             let files = ScreenFiles::new([("/", "<html>"), ("/app.js", "start();")]).unwrap();
             reply.try_send(Arc::new(files)).unwrap();
+        }
+        // It keeps a file under what is in it.
+        TransportEvent::MobileProject(MobileProjectRequest::ScreenUpload { upload, .. }) => {
+            std::thread::spawn(move || {
+                let (mut bytes, mut parts) = (Vec::new(), upload.parts.lock().unwrap());
+                while let Some(part) = parts.blocking_recv() {
+                    bytes.extend(part);
+                    let written = UploadStep::Written(bytes.len() as u64);
+                    upload.steps.blocking_send(written).unwrap();
+                    if bytes.len() as u64 == upload.size {
+                        let kept = format!("{} {}", upload.name, hex_digest(&bytes));
+                        upload.steps.blocking_send(UploadStep::Kept(kept)).unwrap();
+                        return;
+                    }
+                }
+            });
         }
         // The program in the terminal draws itself anew.
         TransportEvent::MobileProject(MobileProjectRequest::Resize {
