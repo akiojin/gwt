@@ -53,7 +53,8 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
       page.on("pageerror", error => errors.push(error.message));
       page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
       page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "terminal_output") outputs.set(event.id,
           (outputs.get(event.id) ?? "") + Buffer.from(event.data_base64, "base64").toString("utf8"));
         if (event.kind === "window_command_error" && created.includes(event.id)) deliveryErrors.push(event.message);
@@ -483,7 +484,8 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
           lastSentAt: null, lastReceivedAt: null } as typeof socketTraffic[number];
         socketTraffic.push(traffic);
         socket.on("framesent", ({ payload }) => {
-          const event = JSON.parse(String(payload));
+          if (typeof payload !== "string") return;
+          const event = JSON.parse(payload);
           sent.set(event.kind, (sent.get(event.kind) ?? 0) + 1);
           traffic.sent[event.kind] = (traffic.sent[event.kind] ?? 0) + 1;
           traffic.lastSentAt = Date.now();
@@ -491,7 +493,8 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         socket.on("close", () => socketEvents.push(`closed: ${socket.url()}`));
         socket.on("socketerror", error => socketEvents.push(`error: ${socket.url()}: ${error}`));
         socket.on("framereceived", ({ payload }) => {
-          const event = JSON.parse(String(payload));
+          if (typeof payload !== "string") return;
+          const event = JSON.parse(payload);
           received.set(event.kind, (received.get(event.kind) ?? 0) + 1);
           traffic.received[event.kind] = (traffic.received[event.kind] ?? 0) + 1;
           traffic.lastReceivedAt = Date.now();

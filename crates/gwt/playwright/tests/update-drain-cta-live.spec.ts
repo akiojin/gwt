@@ -413,7 +413,7 @@ test.describe("Update drain CTA", () => {
     await expect(modal).toContainText("Restart gwt and stop active work?");
     await expect(modal).toContainText("Now: 12 agents, 2 tasks about to start, 1 check of finished work");
     for (const number of issueNumbers) await expect(modal).toContainText(`#${number}`);
-    await expect(modal).toContainText("Restart now stops these agents and interrupts pending claims and verification.");
+    await expect(modal).toContainText("Restart now stops them.");
     await expect(wait).toHaveText("Apply after all agents finish");
     await expect(wait).toHaveClass(/update-modal__btn--primary/);
     await expect(wait).toBeFocused();

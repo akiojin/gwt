@@ -24,7 +24,8 @@ test.describe("Issue #5542 hook transport", () => {
       page.on("pageerror", error => errors.push(error.message));
       page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
       page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "workspace_state") {
           windows = (event.workspace.tabs ?? []).flatMap((tab: any) => tab.workspace?.windows ?? []);
           focusOrder = windows.find(window => window.id === targetId)?.z_index;
