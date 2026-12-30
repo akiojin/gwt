@@ -1,7 +1,9 @@
-//! One specification file, `specs/<area>/<id>.md` (spec-management FR-001,
+//! One specification, whichever form its file has (spec-management FR-001,
 //! FR-003).
 
 use std::collections::BTreeMap;
+
+use crate::spec_file::{id_of_path, is_json, read_json, Header};
 
 /// A specification as its file has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,49 +20,55 @@ pub struct Spec {
     pub criteria: BTreeMap<String, String>,
 }
 
-/// The ID a path has when it is in the place of a specification.
-pub fn id_of_path(path: &str) -> Option<&str> {
-    let (area, file) = path.strip_prefix("specs/")?.split_once('/')?;
-    let id = file.strip_suffix(".md")?;
-    (!area.is_empty() && !id.is_empty() && !id.contains('/')).then_some(id)
-}
-
 /// Reads a specification. `None` when the path is not the place of one, or the
 /// file does not carry the ID of its name.
 pub fn parse(path: &str, text: &str) -> Option<Spec> {
     let id = id_of_path(path)?;
-    let (fields, body) = front_matter(text)?;
-    let one = |key: &str| {
-        fields
-            .get(key)
-            .and_then(|values| values.first())
-            .cloned()
-            .unwrap_or_default()
-    };
-    let numbers = |key: &str| {
-        fields
-            .get(key)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|value| value.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if one("id") != id {
-        return None;
+    if is_json(path) {
+        let (header, body) = read_json(text).ok()?;
+        return (header.id == id).then(|| made(path, header, &body));
     }
-    Some(Spec {
-        id: id.to_string(),
-        title: one("title"),
+    let (fields, body) = front_matter(text)?;
+    let header = header_of(&fields);
+    (header.id == id).then(|| made(path, header, body))
+}
+
+fn made(path: &str, header: Header, body: &str) -> Spec {
+    Spec {
+        id: header.id,
+        title: header.title,
         path: path.to_string(),
-        version: one("version").parse().unwrap_or_default(),
-        current: one("status") != "retired",
+        version: header.version,
+        current: header.status != "retired",
+        issues: header.issues,
+        supersedes_issues: header.supersedes_issues,
+        criteria: criteria(body),
+    }
+}
+
+/// The header of a Markdown specification. What is not there is empty, as the
+/// files of other projects leave some of it out.
+pub(crate) fn header_of(fields: &BTreeMap<String, Vec<String>>) -> Header {
+    let list = |key: &str| fields.get(key).cloned().unwrap_or_default();
+    let one = |key: &str| list(key).into_iter().next().unwrap_or_default();
+    let number = |key: &str| one(key).parse().unwrap_or_default();
+    let numbers = |key: &str| {
+        list(key)
+            .iter()
+            .filter_map(|value| value.parse().ok())
+            .collect()
+    };
+    Header {
+        id: one("id"),
+        title: one("title"),
+        area: one("area"),
+        version: number("version"),
+        revision: number("revision"),
+        status: one("status"),
+        depends_on: list("depends_on"),
         issues: numbers("issues"),
         supersedes_issues: numbers("supersedes_issues"),
-        criteria: criteria(body),
-    })
+    }
 }
 
 fn unquote(value: &str) -> String {
@@ -71,7 +79,7 @@ fn unquote(value: &str) -> String {
     inner.unwrap_or(value).to_string()
 }
 
-fn front_matter(text: &str) -> Option<(BTreeMap<String, Vec<String>>, &str)> {
+pub(crate) fn front_matter(text: &str) -> Option<(BTreeMap<String, Vec<String>>, &str)> {
     let rest = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))?;

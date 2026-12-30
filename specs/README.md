@@ -6,7 +6,8 @@
 
 ## 置き方
 
-- 1仕様1ファイル：`specs/<領域>/<仕様ID>.md`。ファイル名は仕様 ID そのもの。
+- 1仕様1ファイル：`specs/<領域>/<仕様ID>.json`（FR-055）。ファイル名は仕様 ID そのもの。今は Markdown（`.md`）で、この後の PR でまとめて移す。それまでは Markdown のまま直す。
+- JSON の形は `spec.schema.json` のとおり。手で崩れた時は `node scripts/format-specs.mjs` で整える（FR-056）。
 - 版が上がってもファイルは同じ。版はファイル内の版番号と git 履歴で管理する。
 - 仕様 ID は全リポで一意で、版をまたいで不変。一度使った ID は再利用しない。
 - 各ファイルは YAML フロントマター（id／title／area／version／revision／status／depends_on／issues）を持ち、本文は固定見出し（目的と対象範囲／対象外／用語／振る舞い／機能要件／受け入れ基準／非機能要件／依存仕様／変更履歴）で書く。
