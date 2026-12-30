@@ -4258,10 +4258,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
       createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
-        show: (card, notice) => {
-          const source = [projectNoticeName(activeProjectTab()), notice.issue_number && `#${notice.issue_number}`];
-          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => notificationCenter.activate(notice.id) });
-          if (notice.category === "decision") notificationSettings.decisionArrived();
+        show: (card, [notice, ...more]) => {
+          const source = [projectNoticeName(activeProjectTab()), !more.length && notice.issue_number && `#${notice.issue_number}`];
+          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => (more.length ? notificationCenter.open() : notificationCenter.activate(notice.id)) });
+          if ([notice, ...more].some(({ category }) => category === "decision")) notificationSettings.decisionArrived();
         },
       });
       const noticeChanges = createUiStateStore(null);

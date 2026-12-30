@@ -38,24 +38,34 @@ export function shownNotice(row, project) {
   };
 }
 
+const TOGETHER = "notice-together";
 const SHOWN_MS = Object.freeze({ decision: 14_000, report: 8_000 });
 
 /**
  * The corner cards of a project's page (FR-020, FR-027, FR-030): a question,
  * finished work and a failed agent each show once, when they happen. The card
- * leaves when its row was read or is over.
+ * leaves when its row was read or is over. What waited before the page opened
+ * is one card, however many agents it is.
  *
  * @param {object} opts
  * @param {ReturnType<typeof createNoticeList>} opts.list
  * @param {(row: object) => boolean} opts.includes the rows of this page
- * @param {(card: object, row: object) => void} opts.show
+ * @param {(card: object, rows: object[]) => void} opts.show a card and the rows it stands for
  * @param {(id: string) => void} opts.dismiss
  */
 export function createNoticeCards({ list, includes, show, dismiss }) {
   const cardId = row => `notice-${row.id}`;
   const open = row => row.unread && !row.resolved;
   const failed = row => row.level === "error";
-  let before = null;
+  let before = null, together = [];
+  const showTogether = rows => {
+    const lasts = rows.some(failed), count = new Set(rows.map(row => row.window_id)).size;
+    together = rows.map(row => row.id);
+    show({
+      id: TOGETHER, level: lasts ? "error" : "warn", title: `${count} agents ${lasts ? "need a look" : "need you"}`,
+      message: "Open Notifications to see them one by one.", dismissible: true, timeoutMs: lasts ? 0 : SHOWN_MS.decision,
+    }, rows);
+  };
   list.subscribe(rows => {
     const known = before && new Map(before.map(row => [row.id, row]));
     before = list.read().loaded ? rows : null;
@@ -64,15 +74,20 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
     for (const row of known?.values() ?? []) {
       if (open(row) && !(now.has(row.id) && open(now.get(row.id)))) dismiss(cardId(row));
     }
-    for (const row of [...rows].reverse()) {
-      if (!includes(row) || !open(row) || (row.category === "info" && !(failed(row) && row.window_id))) continue;
-      // A page that opens tells only of the agents that need the person now.
-      if (known ? known.get(row.id)?.latest_at === row.latest_at : !row.window_id) continue;
+    if (together.length) {
+      together = together.filter(id => now.has(id) && open(now.get(id)));
+      if (!together.length) dismiss(TOGETHER);
+    }
+    // A page that opens tells only of the agents that need the person now.
+    const fresh = [...rows].reverse().filter(row => includes(row) && open(row) && (row.category !== "info" || failed(row) && row.window_id)
+      && (known ? known.get(row.id)?.latest_at !== row.latest_at : row.window_id));
+    if (!known && new Set(fresh.map(row => row.window_id)).size > 1) return showTogether(fresh);
+    for (const row of fresh) {
       const message = row.window_id && row.details ? `${row.message.replace(/\.$/, "")}: ${row.details}` : row.message;
       show({
         id: cardId(row), level: row.level, title: row.title ?? message, message: row.title ? message : null,
         dismissible: true, timeoutMs: failed(row) ? 0 : SHOWN_MS[row.category],
-      }, row);
+      }, [row]);
     }
   });
 }
