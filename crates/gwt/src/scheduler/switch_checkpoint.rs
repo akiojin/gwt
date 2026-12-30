@@ -297,7 +297,8 @@ pub fn load_switch_resume_source(
             &session,
             project_root,
         )
-        || intent.source_agent_id.as_deref() != Some(session.agent_id.command())
+        || intent.source_agent_id.as_deref()
+            != Some(crate::execution_environments::companies::tool_of_session(&session).as_str())
         || crate::agent_names::registered_session_member_id(&session)?.as_deref()
             != Some(intent.request.member_id.as_str())
         || !matches!(

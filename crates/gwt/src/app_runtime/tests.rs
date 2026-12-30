@@ -2906,6 +2906,7 @@ fn scheduler_autonomous_record(
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
+        left_at_limit: None,
         last_heartbeat: None,
         had_started: false,
         pr_number: None,
