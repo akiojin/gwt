@@ -111,23 +111,54 @@ pub struct MobileTask {
     pub window: Option<String>,
 }
 
+/// A file on its way to an agent, by the name gwt gave it when all of it had
+/// arrived.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileFile {
+    pub upload_id: String,
+    pub filename: String,
+    pub size: u64,
+}
+
 /// What a phone asks of its project. It names no project: that is the
 /// session's.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MobileAsk {
-    Tell { text: String },
-    Choose { question: String, option: usize },
-    Answer { question: String, text: String },
-    Later { question: String },
+    Tell {
+        text: String,
+        /// Files that this phone sent before.
+        #[serde(default)]
+        files: Vec<MobileFile>,
+    },
+    Choose {
+        question: String,
+        option: usize,
+    },
+    Answer {
+        question: String,
+        text: String,
+    },
+    Later {
+        question: String,
+    },
 }
 
 /// What gwt does for an admitted ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MobileDeed {
-    Tell(String),
-    Answer { question: String, text: String },
-    Later { question: String },
+    Tell {
+        text: String,
+        files: Vec<MobileFile>,
+    },
+    Answer {
+        question: String,
+        text: String,
+    },
+    Later {
+        question: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -445,7 +476,14 @@ impl MobileAsk {
             }
         };
         Ok(match self {
-            Self::Tell { text } => MobileDeed::Tell(written(text)?),
+            Self::Tell { text, files } => MobileDeed::Tell {
+                text: match written(text) {
+                    // A picture can say it all.
+                    Err(MobileRefusal::Empty) if !files.is_empty() => String::new(),
+                    text => text?,
+                },
+                files,
+            },
             Self::Choose { question, option } => {
                 let item = find(&question)?;
                 let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;
@@ -696,7 +734,23 @@ mod tests {
         );
         assert_eq!(
             ask(json!({"ask": "tell", "text": "  How far\u{1b}\r are we? "})),
-            Ok(MobileDeed::Tell("How far are we?".into()))
+            Ok(MobileDeed::Tell {
+                text: "How far are we?".into(),
+                files: Vec::new(),
+            })
+        );
+        let file = json!({"upload_id": "u1", "filename": "a.png", "size": 5});
+        assert_eq!(
+            ask(json!({"ask": "tell", "text": " ", "files": [file]})),
+            Ok(MobileDeed::Tell {
+                text: String::new(),
+                files: vec![MobileFile {
+                    upload_id: "u1".into(),
+                    filename: "a.png".into(),
+                    size: 5,
+                }],
+            }),
+            "a picture alone"
         );
         assert_eq!(
             ask(json!({"ask": "later", "question": "name"})),
@@ -738,6 +792,7 @@ mod tests {
         }
         for wrong in [
             json!({"ask": "tell", "text": "Hi", "project": "fedcba9876543210"}),
+            json!({"ask": "tell", "text": "Hi", "files": [{"source": "native_path", "path": "/etc/hosts"}]}),
             json!({"ask": "approve", "question": "send"}),
         ] {
             assert!(serde_json::from_value::<MobileAsk>(wrong).is_err());

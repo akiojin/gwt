@@ -254,7 +254,7 @@ const LEAST_UPLOAD_BYTES: u64 = 64 * 1024;
 /// some were written.
 const UPLOAD_PARTS: usize = 16;
 
-/// A file that a phone sends to one of the pages, for an agent.
+/// A file that a phone sends for an agent.
 pub struct ScreenUpload {
     pub name: String,
     pub mime_type: Option<String>,
@@ -569,7 +569,6 @@ impl ScreenLane {
         self.arriving.clear();
         self.too_long = false;
         self.asked.clear();
-        self.upload = None;
     }
 
     /// Take one part of what the page asks. `Some` when gwt has to do it.
@@ -630,7 +629,9 @@ impl ScreenLane {
         matches!(reach, Reach::Read | Reach::Act | Reach::Question).then_some((client_id, event))
     }
 
-    /// A page is about to get a file. `Some` when it may come.
+    /// A file is about to come, for one of these pages or for the project's
+    /// PM. `Some` when it may. It does not end with the page: who sends it
+    /// takes it back.
     pub(crate) fn begin_upload(
         &mut self,
         id: u64,
@@ -638,7 +639,6 @@ impl ScreenLane {
         mime_type: Option<String>,
         size: u64,
     ) -> Option<ScreenUpload> {
-        self.client.as_ref()?;
         let all = self.uploaded.saturating_add(size.max(LEAST_UPLOAD_BYTES));
         if self.upload.is_some() || size > MAX_UPLOAD_BYTES || all > MAX_UPLOADS_BYTES {
             self.uploaded(id, None);
@@ -1037,9 +1037,17 @@ mod tests {
         let hub = ClientHub::default();
         let project = ProjectKey::parse("0123456789abcdef").unwrap();
         let mut lane = ScreenLane::default();
-        assert!(lane.begin_upload(1, "a".into(), None, 1).is_none());
-        assert!(lane.next_frame().is_none(), "no page asked for it");
+        // One for the PM needs no page.
+        let upload = lane.begin_upload(1, "a".into(), None, 1).unwrap();
         lane.open(&hub, "phone", &project);
+        lane.sent();
+        lane.close();
+        assert!(
+            !upload.steps.is_closed(),
+            "a page that ends takes none along"
+        );
+        lane.upload_part(1, Vec::new());
+        assert!(upload.steps.is_closed());
         lane.sent();
         let told = |lane: &mut ScreenLane| {
             let frame = lane.next_frame().map(str::to_owned);
@@ -1096,7 +1104,7 @@ mod tests {
         lane.wait().await;
         assert_eq!(told(&mut lane), failed(8));
         let upload = lane.begin_upload(9, "a".into(), None, 20).unwrap();
-        lane.close();
-        assert!(upload.steps.is_closed());
+        drop(lane);
+        assert!(upload.steps.is_closed(), "the connection ended");
     }
 }

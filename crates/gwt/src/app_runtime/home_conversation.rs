@@ -634,11 +634,11 @@ pub(super) fn stage_home_attachments(
         .into_iter()
         .map(|(_, agent_path)| agent_path)
         .collect::<Vec<_>>();
-    Ok(format!(
-        "{}\n\n{}\r",
-        text.trim_end_matches('\r'),
-        super::attachments::format_file_attachment_prompt(&paths)
-    ))
+    let files = super::attachments::format_file_attachment_prompt(&paths);
+    Ok(match text.trim_end_matches('\r') {
+        "" => format!("{files}\r"),
+        text => format!("{text}\n\n{files}\r"),
+    })
 }
 
 /// Save uploaded files below `worktree`. Returns where each one is, and how
