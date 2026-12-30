@@ -233,6 +233,9 @@ test("what stands under a rule that was removed takes its place, in every group"
   await answer(rules.slice(1));
   assert.deepEqual(moves.filter(move => move.frames[0].transform).map(move => [move.name.match(/Rule \w/)?.[0], move.frames[0].transform]),
     [["Rule m", "translateY(40px)"], ["Rule g", "translateY(40px)"], [undefined, "translateY(40px)"]]);
+  // These rows take no press on their way, so one there does not keep them on it.
+  root.querySelector("[data-settle]").dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.deepEqual(moves.filter(move => move.frames[0].transform).map(move => move.playState), ["running", "running", "running"]);
 });
 
 for (const [way, options] of [["that slide", {}], ["that are there at once", { reduced: true }]]) {
@@ -300,5 +303,5 @@ test("less motion reaches both themes, and an answer or a rule on its way takes 
   // What the phone's page shows instead of movement is a slow fade.
   const still = read("tokens").split("prefers-reduced-motion: reduce")[1].split("}")[0];
   assert.doesNotMatch(still, /--motion-pulse:/);
-  assert.match(read("components"), /\n\[data-steady\] \[data-moving\] \{ pointer-events: none; \}/);
+  assert.match(read("components"), /\n\[data-settle\] \[data-moving\] \{ pointer-events: none; \}/);
 });

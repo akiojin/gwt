@@ -1462,8 +1462,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* A row on its way to another place (components/MovingRows.jsx). */
 [data-moving] { position: relative; background: var(--color-surface); }
-/* An answer or a rule takes no press on its way: it may be another one than meant. */
-[data-steady] [data-moving] { pointer-events: none; }
+/* An answer, a rule or a notice takes no press on its way: it may be another one than meant. */
+[data-settle] [data-moving] { pointer-events: none; }
 [data-moving="up"] { z-index: 1; }
 /* Rows that stand on the page itself keep its ground. */
 :is(.needs-you, .notification-center) [data-moving]:not(.need-card) { background: none; }

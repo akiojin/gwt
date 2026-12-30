@@ -8,6 +8,7 @@ import { ASKED_MS, rowsChanged, steadyPress } from "../hosts/useSteadyPress.js";
 // asks for other rows, `scene` changes with it and the list is simply redrawn.
 // `items` selects the rows where they are not the children. In a `steady` list a
 // double press never reaches the row that took the place of the pressed one.
+// In that one, and where rows `settle`, a row on its way takes no press.
 //
 // What is pressed stays under the pointer until it is let go: a new order waits
 // so long, and rows on their way stand still.
@@ -42,7 +43,10 @@ export class MovingRows extends Component {
 
   hold = () => {
     this.letGo();
-    const list = this.list.current, goOn = holdMoves(list, this.props.items);
+    const { items, steady, settle } = this.props, list = this.list.current;
+    // Rows that take no press on their way go on, or one press after another
+    // would keep them from ever coming to rest.
+    const goOn = steady || settle ? () => {} : holdMoves(list, items);
     const stop = followPress(list.ownerDocument.defaultView, () => {
       this.letGo();
       if (this.shown !== this.props) this.forceUpdate();
@@ -63,7 +67,7 @@ export class MovingRows extends Component {
   key = event => { if (event.key === "Enter") this.press(); };
 
   render() {
-    const { order: _order, scene: _scene, items: _items, steady, as: List = "div", ...rest } = this.props;
-    return <List ref={this.list} data-steady={steady ? "" : undefined} onPointerDownCapture={this.hold} onClickCapture={this.click} onSubmitCapture={this.press} onKeyDownCapture={this.key} {...rest} />;
+    const { order: _order, scene: _scene, items: _items, steady, settle, as: List = "div", ...rest } = this.props;
+    return <List ref={this.list} data-settle={steady || settle ? "" : undefined} onPointerDownCapture={this.hold} onClickCapture={this.click} onSubmitCapture={this.press} onKeyDownCapture={this.key} {...rest} />;
   }
 }

@@ -1032,7 +1032,9 @@ class MovingRows extends import_react.Component {
   }
   hold = () => {
     this.letGo();
-    const list = this.list.current, goOn = (0, import_motion.holdMoves)(list, this.props.items);
+    const { items, steady, settle } = this.props, list = this.list.current;
+    const goOn = steady || settle ? () => {
+    } : (0, import_motion.holdMoves)(list, items);
     const stop = (0, import_usePressHold.followPress)(list.ownerDocument.defaultView, () => {
       this.letGo();
       if (this.shown !== this.props) this.forceUpdate();
@@ -1057,8 +1059,8 @@ class MovingRows extends import_react.Component {
     if (event.key === "Enter") this.press();
   };
   render() {
-    const { order: _order, scene: _scene, items: _items, steady, as: List = "div", ...rest } = this.props;
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, "data-steady": steady ? "" : void 0, onPointerDownCapture: this.hold, onClickCapture: this.click, onSubmitCapture: this.press, onKeyDownCapture: this.key, ...rest });
+    const { order: _order, scene: _scene, items: _items, steady, settle, as: List = "div", ...rest } = this.props;
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { ref: this.list, "data-settle": steady || settle ? "" : void 0, onPointerDownCapture: this.hold, onClickCapture: this.click, onSubmitCapture: this.press, onKeyDownCapture: this.key, ...rest });
   }
 }
 });
@@ -12113,7 +12115,7 @@ function NotificationCenter({
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map((category) => [category, categoryLabels[category], categoryCounts[category]])];
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { as: "section", order: shown.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { settle: true, as: "section", order: shown.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "notification-center__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "notification-center-title", children: COPY.title }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lead })
