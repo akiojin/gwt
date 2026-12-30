@@ -18,6 +18,7 @@ const FILE_PART = 12_000;
 const FILE_PARTS = 16;
 const MOST_FILE = 50 * 1024 * 1024;
 const AWAY_MS = 30_000;
+const FILE_NAME_BYTES = 200;
 /// How often the pages may start anew by themselves before they are left alone.
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
@@ -87,6 +88,14 @@ class Parts {
   }
 }
 
+/// The end of a long name, with what kind of file it is. A computer counts the
+/// bytes of a name, and some letters have four.
+function fileName(name) {
+  const letters = [...name.slice(-FILE_NAME_BYTES)];
+  while (new TextEncoder().encode(letters.join("")).length > FILE_NAME_BYTES) letters.shift();
+  return letters.join("");
+}
+
 export class ScreenFrame {
   /// `place` names the computer and its project, `project` is the key of that
   /// project there, and `screens` the names of the screens that the computer
@@ -150,7 +159,8 @@ export class ScreenFrame {
   /// They look at something else, often only for a moment.
   away(after = AWAY_MS) {
     clearTimeout(this.leaving);
-    if (this.shown) this.leaving = setTimeout(() => this.rest(), after);
+    // A file that is on its way arrives first.
+    if (this.shown) this.leaving = setTimeout(() => this.sending.length ? this.away(after) : this.rest(), after);
   }
 
   /// They look at something else for longer, so the computer sends nothing.
@@ -254,7 +264,7 @@ export class ScreenFrame {
   upload(id, file, name) {
     if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: "Not connected to the computer." });
     if (file.size > MOST_FILE) return this.toldOf(id, { problem: "A phone can send files of up to 50 MB." });
-    this.sending.push({ id, file, name: String(name).slice(-200), sent: 0 });
+    this.sending.push({ id, file, name: fileName(String(name)), sent: 0 });
     if (this.sending.length === 1) this.sendNext();
   }
 
