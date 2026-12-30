@@ -1049,7 +1049,8 @@ the previous status or acting on open work.
   when they press, so never ask them for a yes in the conversation, never send
   it a second time, and do nothing when their answer to that card reaches you.
   If they answer in other words, write a new post that follows them. What waits
-  is listed under `unsent`. The side that asked closes
+  is listed under `unsent`; to take it back, withdraw its card with
+  `decision.withdraw`. The side that asked closes
   with `action:{kind:"close",question:"<id>",ending:"resolved",text:"..."}`, or
   `withdrawn` or `escalated`. When `agent_replies_left` is 0, stop and tell the
   person where the question stands; only a comment of a person in the

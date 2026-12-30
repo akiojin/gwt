@@ -19699,6 +19699,7 @@ const ACTS = {
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
+  not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };

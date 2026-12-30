@@ -20,16 +20,16 @@ use sha2::{Digest, Sha256};
 use super::{
     people::{self, Talk},
     questions,
+    record::{self, Act, Role},
 };
 use crate::board_read_receipts::project_store;
 
 const SCOPE: &str = "pm.team_question.send";
 const DO_NOT_SEND: &str = "Don't send";
 
-/// One finished post and the card that asks about it.
+/// One finished post. The card that asks about it names it by [`scope`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Waiting {
-    card: String,
     to: String,
     entry: BoardEntry,
 }
@@ -154,6 +154,13 @@ pub(super) fn show(
         }
         _ => "It is written in the repository's Discussions, where everybody can read it. In a public repository gwt shows you each post before it goes.".to_string(),
     });
+    // A card without its post would do nothing when it is pressed. A post
+    // without its card is dropped on the next look.
+    waiting.push(Waiting {
+        to: to.to_string(),
+        entry: entry.clone(),
+    });
+    save(root, &waiting).map_err(failed)?;
     let card = queue::register_start_question(
         root,
         &StartQuestion {
@@ -165,14 +172,12 @@ pub(super) fn show(
             options: &[send, DO_NOT_SEND],
             reason: &reasons.join(" "),
         },
-    )
-    .map_err(|error| error.to_string())?;
-    waiting.push(Waiting {
-        card: card.id,
-        to: to.to_string(),
-        entry,
-    });
-    save(root, &waiting).map_err(failed)
+    );
+    if card.is_err() {
+        waiting.pop();
+        save(root, &waiting).map_err(failed)?;
+    }
+    card.map(drop).map_err(|error| error.to_string())
 }
 
 /// What still waits, oldest first.
@@ -196,9 +201,11 @@ enum Press {
 
 /// Only this person's own press on the card gwt wrote for this very post.
 fn press(cards: &[DecisionItem], one: &Waiting) -> Press {
-    let card = cards.iter().find(|card| card.id == one.card);
+    let scope = scope(&one.entry);
+    let card = cards
+        .iter()
+        .find(|card| card.confirms.as_ref() == Some(&scope));
     match card {
-        Some(card) if card.confirms.as_ref() != Some(&scope(&one.entry)) => Press::Drop,
         Some(card) if card.status == DecisionStatus::Open => Press::Waits,
         Some(card)
             if card.status == DecisionStatus::Answered
@@ -239,6 +246,14 @@ pub fn send_agreed(root: &Path) -> io::Result<()> {
             Press::Send => {
                 if let Err(reason) = send(root, one)? {
                     tracing::warn!(%reason, "a post the person agreed to was not sent");
+                    record::add(
+                        root,
+                        &record::Entry {
+                            with: Some(one.to.clone()),
+                            issue: questions::issue_of(&one.entry.related_owners),
+                            ..record::Entry::here(Act::NotSent, Role::Pm)
+                        },
+                    );
                 }
             }
             Press::Drop => {}
