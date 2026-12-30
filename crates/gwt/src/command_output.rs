@@ -162,6 +162,50 @@ mod tests {
         );
     }
 
+    /// What is kept of a line is made short before the page hides more of it.
+    #[test]
+    fn a_very_long_line_hides_as_much_as_a_short_one() {
+        use gwt_core::process_console::console_text;
+        let page = |line: &str| {
+            let kept = console_text(line);
+            shown(&ProcessLine::new(
+                ProcessKind::Gh,
+                1,
+                ProcessStream::Stdout,
+                kept,
+            ))
+            .text
+        };
+        let rows = "{\"title\":\"a task\"},".repeat(500);
+        for field in [
+            "\"signature\":\"hunter\"",
+            "\"jwt\":\"hunter\"",
+            "\"otp\":\"hunter\"",
+            "\"pin\":\"hunter\"",
+            "\"auth\":\"hunter\"",
+            "\"sig\":\"hunter\"",
+            "\"bearer\":\"hunter\"",
+            "\"tokens\":[\"hunter\"]",
+        ] {
+            let line = format!("{{{field},\"rows\":[{rows}{{}}]}}");
+            assert!(!page(&line).contains("hunter"), "{field}");
+        }
+        let long = format!("https://hunter:{}@example.test/", "7".repeat(6500));
+        for (value, secret) in [
+            ("wJalrXUtnFEMIK7MDENGbPxRfiCYzEXAMPLEKEY9a", "wJalrX"),
+            ("hunter.two@example-company.test", "hunter"),
+            (&long, "hunter"),
+        ] {
+            for at in 1850..1950 {
+                for gap in [" ", "\0"] {
+                    let before = "w".repeat(at % 2) + &format!("{gap}w").repeat(at / 2);
+                    let line = format!("{before}{gap}{value}{gap}{}", before.repeat(9));
+                    assert!(!page(&line).contains(secret), "{at} {gap:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_answer_is_no_bigger_than_its_limit_as_it_is_sent() {
         let hub = ProcessConsoleHub::new();

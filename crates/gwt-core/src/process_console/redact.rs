@@ -75,23 +75,31 @@ pub fn redact_line(line: &str) -> String {
 }
 
 /// What the Console keeps of one line that a command printed: no control
-/// sequence and no secret, and only the start of a line that is very long. All
-/// files of a worktree (`git ls-files -z`) are one line of megabytes, and the
-/// Logs window shows 2,000 characters of a line at most.
+/// sequence and no secret. All files of a worktree (`git ls-files -z`) are one
+/// line of megabytes, and the Logs window shows 2,000 characters of a line at
+/// most, so of a long list that NUL separates only the first entries are kept.
+///
+/// Any other line stays whole. The window hides more than this does, by the
+/// names in a JSON answer for example, and half an answer has no such names.
 pub fn console_text(line: &str) -> String {
     const LOOKED_AT: usize = 8000;
     // With what is said of the rest this stays below 2,000.
     const KEPT: usize = 1900;
-    // A secret may be cut where the looked at part ends, and then looks like none.
-    const NOT_SHOWN: usize = 2048;
     let clean = |text| redact_line(&super::strip_ansi(text));
-    let Some((end, _)) = line.char_indices().nth(LOOKED_AT) else {
+    let long = line.char_indices().nth(LOOKED_AT);
+    let Some((start, rest)) = long
+        .map(|(end, _)| line.split_at(end))
+        .filter(|(start, _)| start.contains('\0'))
+    else {
         return clean(line);
     };
-    let (start, rest) = line.split_at(end);
     let mut text = clean(start);
-    let kept = text.chars().count().saturating_sub(NOT_SHOWN).min(KEPT);
-    let cut = text.char_indices().nth(kept).map_or(0, |(at, _)| at);
+    let kept = text
+        .char_indices()
+        .nth(KEPT)
+        .map_or(text.len(), |(at, _)| at);
+    // Part of an entry could be part of a secret, which looks like none.
+    let cut = text[..kept].rfind('\0').map_or(0, |at| at + 1);
     let left_out = text[cut..].chars().count() + rest.chars().count();
     text.truncate(cut);
     text.push_str(&format!("… ({left_out} more characters left out)"));
@@ -144,17 +152,27 @@ mod tests {
 
     /// Cut before it is looked for, a secret would no longer look like one.
     #[test]
-    fn no_part_of_a_secret_stays_where_a_line_is_cut() {
-        let secret = format!("ghp_{}", "S".repeat(36));
-        for before in (1850..1950).chain(7950..8050) {
-            for colour in ["", "\x1b[31m"] {
-                let coloured = colour.repeat(before / 6);
-                let plain = "x".repeat(before - coloured.len());
-                let line = format!("{coloured}{plain} {secret} {}", "y".repeat(9000));
-                let kept = console_text(&line);
-                assert!(!kept.contains("ghp_") && !kept.contains('S'), "{before}");
+    fn no_part_of_an_entry_stays_where_a_list_is_cut() {
+        // Nobody can tell the second one from a file name.
+        for secret in [format!("ghp_{}", "S".repeat(36)), "S".repeat(3000)] {
+            for before in (1850..1950).chain(7950..8050) {
+                for colour in ["", "\x1b[31m"] {
+                    let coloured = colour.repeat(before / 6);
+                    let plain = "x\0".repeat((before - coloured.len()) / 2);
+                    let line = format!("{coloured}{plain}{secret}\0{}", "y\0".repeat(9000));
+                    let kept = console_text(&line);
+                    let whole = kept.contains(&secret) && !secret.starts_with("ghp_");
+                    assert!(whole || !kept.contains('S'), "{before}");
+                    assert!(kept.chars().count() < 2000);
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_long_answer_in_one_line_stays_whole() {
+        let answer = format!("{{\"rows\":[{}0]}}", "1,".repeat(9000));
+        assert_eq!(console_text(&answer), answer);
     }
 
     #[test]
