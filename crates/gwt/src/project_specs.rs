@@ -819,7 +819,7 @@ mod tests {
         );
         assert_eq!(
             (sample.issues.as_slice(), sample.requirements),
-            (&[8153][..], 6)
+            (&[8153][..], 7)
         );
         assert_eq!(
             (beta.requirements, beta.acceptance),

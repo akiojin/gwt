@@ -180,8 +180,9 @@ export function jsonProblems(text) {
 
 /** What a rule says of itself in its keys, for a text that does not. */
 function mark(entry, text) {
-  const successors = (entry.replaced_by ?? []).filter((id) => !text.includes(id));
-  const said = /廃止|欠番|取り下げ|撤回/.test(text);
+  // `other-spec FR-010` is named where its number is.
+  const successors = (entry.replaced_by ?? []).filter((id) => !text.includes(id.split(" ").at(-1)));
+  const said = /廃止|欠番|取り下げ|撤回/.test(`${entry.title ?? ""}${text}`);
   if (!entry.status || (said && !successors.length)) return "";
   const name = entry.status === "unused" ? "欠番" : "廃止済み";
   return `（${name}${successors.length ? `：後継は ${successors.join("、")}` : ""}）`;
@@ -263,7 +264,7 @@ export function parseFrontMatter(text) {
       }
       continue;
     }
-    const item = /^\s+-\s*(.+)$/.exec(line);
+    const item = /^\s*-\s+(.+)$/.exec(line);
     if (item && key && Array.isArray(fields[key])) fields[key].push(unquote(item[1]));
   }
   return { fields, body: text.slice(match[0].length) };

@@ -12,6 +12,7 @@
 //! - is a new specification near one there is already ([`Corpus`]).
 
 pub mod change;
+mod convert;
 mod links;
 mod reference;
 mod similar;
@@ -20,10 +21,11 @@ mod spec;
 mod spec_file;
 mod statement;
 
+pub use convert::to_json;
 pub use links::{Dangling, Links, Place, Specs};
 pub use reference::{is_read, named_in_prose, references, Reference, Subject};
 pub use similar::{Corpus, Similar, SIMILAR};
 pub use source::{role, test_lines, Role};
 pub use spec::{parse, Spec};
-pub use spec_file::{id_of_path, is_json, read_json, spec_name, words, Header};
+pub use spec_file::{format, id_of_path, is_json, read_json, spec_name, words, Header};
 pub use statement::{is_reason, Statement};

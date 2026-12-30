@@ -130,6 +130,9 @@ criteria:
       - scripts/spec-file.mjs
       - crates/gwt/src/project_specs.rs
       - crates/gwt/src/spec_code.rs
+  FR-060:
+    impl:
+      - crates/gwt-spec-links/src/convert.rs
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -300,3 +303,6 @@ criteria:
   AC-046:
     verify:
       - scripts/spec-file.test.mjs
+  AC-047:
+    verify:
+      - crates/gwt-spec-links/tests/spec_file_test.rs

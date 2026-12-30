@@ -54,10 +54,11 @@ const countBy = (values) => values.reduce((counts, value) => counts.set(value, (
 
 /**
  * What a person reads: neither the bindings nor the blank lines. For a spec
- * that goes from Markdown to JSON, the marks around its numbers are the form.
+ * that goes from Markdown to JSON, the marks around a number and its title are
+ * the form.
  */
 function wording({ fields, body }, form) {
-  const read = (line) => (form ? line.replace(/[*:：\s]/g, "") : line.trim());
+  const read = (line) => (form ? line.replace(/^\s*[-*]\s|[*:：（）()—\s]/g, "") : line.trim());
   const header = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
   return [...header, ...body.split("\n").map(read)].filter((line) => line && !/: $/.test(line)).join("\n");
 }

@@ -122,12 +122,18 @@
           "id": "FR-006",
           "status": "retired",
           "replaced_by": [
-            "FR-002"
+            "other FR-002"
           ],
           "text": [
             "廃止済み。",
-            "後継は FR-002。"
+            "後継は specs/core/other.md FR-002。"
           ]
+        },
+        {
+          "id": "FR-007",
+          "title": "廃止済み",
+          "status": "retired",
+          "text": "題が言う。"
         }
       ]
     },

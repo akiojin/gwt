@@ -7015,8 +7015,8 @@ def _parse_spec_json(content: str) -> Optional[tuple[Dict[str, Any], str]]:
                 start, key = "", "text"
             text = joined(entry[key])
             if "status" in entry:
-                successors = [name for name in entry.get("replaced_by", []) if name not in text]
-                if successors or not re.search("廃止|欠番|取り下げ|撤回", text):
+                successors = [name for name in entry.get("replaced_by", []) if name.split(" ")[-1] not in text]
+                if successors or not re.search("廃止|欠番|取り下げ|撤回", entry.get("title", "") + text):
                     name = "欠番" if entry["status"] == "unused" else "廃止済み"
                     text += f"（{name}{'：後継は ' + '、'.join(successors) if successors else ''}）"
             item = start.startswith("- ")
