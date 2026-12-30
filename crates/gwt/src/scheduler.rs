@@ -129,7 +129,7 @@ pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
 pub use work_settings::{
     first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, IssueWorkView, WorkSettingsAuthor,
+    IssueWorkSettingsRecord, IssueWorkView, Raised, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;
@@ -1210,6 +1210,9 @@ pub struct SchedulerPriorityReasonNote {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerPrefs {
+    /// Only where work is about to start; see [`Self::take_up_boost`].
+    #[serde(skip)]
+    pub boosted: Option<crate::boosted_start::BoostedStart>,
     #[serde(skip)]
     pub agent_registry_revision: Option<u64>,
     #[serde(skip)]
@@ -1660,6 +1663,7 @@ pub struct SchedulerTerminalQueue {
 impl Default for SchedulerPrefs {
     fn default() -> Self {
         Self {
+            boosted: None,
             agent_registry_revision: None,
             agent_registry_project_key: None,
             agent_registry_profiles: BTreeMap::new(),
@@ -10684,6 +10688,7 @@ impl SchedulerState {
         #[cfg(test)]
         PREFS_BUILDS.set(PREFS_BUILDS.get() + 1);
         let mut prefs = SchedulerPrefs {
+            boosted: None,
             agent_registry_revision: self.agent_registry_revision,
             agent_registry_project_key: self.agent_registry_project_key.clone(),
             agent_registry_profiles: self.agent_registry_profiles.clone(),

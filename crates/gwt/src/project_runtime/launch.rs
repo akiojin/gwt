@@ -623,6 +623,9 @@ pub fn prepare_agent_launch(
             config.execution_account_switch_reason,
         );
         session.set_account_choice(account_choice);
+        if let Some(boost) = &config.boost {
+            session.boost = Some(boost.id.clone());
+        }
         // Keep a separate observation identity if the resumed authority
         // cannot be installed. Never overwrite the coordinator's Session.
         let unbound_session_id = session.id.clone();

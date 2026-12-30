@@ -14749,6 +14749,7 @@ mod tests {
             kind: None,
             level: Some(crate::agent_names::Proficiency::Level2),
             sent_back: false,
+            boosted: false,
             limited: Vec::new(),
             queued_at: None,
             chosen: None,

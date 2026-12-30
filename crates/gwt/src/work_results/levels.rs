@@ -52,7 +52,7 @@ fn starts<'a>(
     lines: &'a [Line],
     issue_number: u64,
     end: Option<&str>,
-) -> Vec<(&'a str, Option<Proficiency>, bool)> {
+) -> Vec<(&'a str, Option<Proficiency>, bool, bool)> {
     let mut starts = Vec::new();
     for line in lines
         .iter()
@@ -60,8 +60,11 @@ fn starts<'a>(
     {
         match &line.event {
             Event::Started {
-                level, sent_back, ..
-            } => starts.push((line.at.as_str(), *level, *sent_back)),
+                level,
+                sent_back,
+                boosted,
+                ..
+            } => starts.push((line.at.as_str(), *level, *sent_back, *boosted)),
             Event::Landed { .. } if Some(line.at.as_str()) == end => break,
             Event::Landed { .. } => starts.clear(),
             _ => {}
@@ -85,12 +88,16 @@ fn fit(
         let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
             continue;
         };
+        // A boost started it higher than its level says.
+        if starts.iter().any(|(.., boosted)| *boosted) {
+            continue;
+        }
         fit.landed += 1;
         let raised = first.1 < last.1;
         fit.raised += usize::from(raised);
         fit.at_first_level += usize::from(!raised);
         // The first start says it when the work before it was returned.
-        fit.sent_back += usize::from(starts.iter().any(|(_, _, sent_back)| *sent_back));
+        fit.sent_back += usize::from(starts.iter().any(|(_, _, sent_back, _)| *sent_back));
     }
     fit.gave_up = gave_up
         .iter()
@@ -121,6 +128,7 @@ mod tests {
                 kind: None,
                 level: Some(level),
                 sent_back,
+                boosted: false,
                 limited: Vec::new(),
                 queued_at: None,
                 chosen: None,

@@ -3818,10 +3818,16 @@ pub(crate) fn prepare_owner_agent_admission(
                 && config.session_mode == gwt_agent::SessionMode::Normal
         })
         .map(|member_id| {
-            let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
-                input.project_root,
-            ))
+            let mut prefs = crate::load_scheduler_prefs(
+                &crate::scheduler_prefs_path_for_repo_path(input.project_root),
+            )
             .map_err(|error| error.to_string())?;
+            // As the choice of the launch did, which then has to match.
+            if let Some(number) =
+                scheduler_issue_number.filter(|_| !config.launch_route.is_attended())
+            {
+                prefs.take_up_boost(input.project_root, number);
+            }
             if !prefs.environment_allows_tool(&companies::tool_of(
                 config.agent_id.command(),
                 config.model.as_deref(),
@@ -3896,12 +3902,14 @@ pub(crate) fn prepare_owner_agent_admission(
                     |candidate| candidate.eq_ignore_ascii_case(tool),
                 )
             };
+            let mut boost = None;
             let matches = candidate.is_some_and(|profile| {
-                let profile = crate::execution_environments::candidate_as_started(
+                let (profile, boosted) = crate::execution_environments::candidate_with_boost(
                     prefs,
                     profile,
                     Some(issue_number),
                 );
+                boost = boosted;
                 if !profile
                     .agent_id
                     .eq_ignore_ascii_case(config.agent_id.command())
@@ -3938,6 +3946,7 @@ pub(crate) fn prepare_owner_agent_admission(
             if !matches {
                 return Err(SCHEDULER_SPAWN_ADMISSION_STALE.into());
             }
+            config.boost = boost;
         }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let monitor = &mut prepared.monitor;
@@ -4425,7 +4434,10 @@ pub(crate) fn prepare_owner_agent_admission(
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
             let store = crate::execution_environments::load_for_work().ok();
             let own = config.agent_id.command();
-            let work = prefs.work_to_start(store.as_ref(), number, Some(own));
+            let mut work = prefs.work_to_start(store.as_ref(), number, Some(own));
+            if config.boost.is_some() {
+                work.level = crate::agent_names::Proficiency::Level3;
+            }
             let chosen = store.map(|store| {
                 let tool = companies::tool_of(own, config.model.as_deref());
                 let by_hand = config.launch_route.is_attended();
@@ -4474,6 +4486,7 @@ pub(crate) fn prepare_owner_agent_admission(
                 kind: work.as_ref().and_then(|start| start.work.kind),
                 level: work.as_ref().map(|start| start.work.level),
                 sent_back,
+                boosted: config.boost.is_some(),
                 queued_at: work.as_ref().and_then(|start| start.queued_at.clone()),
                 chosen: work.as_ref().and_then(|start| start.chosen.clone()),
                 limited: work.map(|start| start.limited).unwrap_or_default(),
@@ -6164,6 +6177,202 @@ mod owner_admission_tests {
             "the launch Issues selected must pass the owner re-check: {:?}",
             result.err()
         );
+    }
+
+    /// The boost specification, AC-007 and AC-008, with this computer's own
+    /// files: what the choice raised passes the check of the owner, starts on
+    /// the account that the person said yes to, and is refused once the boost
+    /// is over.
+    #[test]
+    fn a_boosted_start_passes_the_owner_while_the_boost_runs() {
+        use gwt_core::{
+            boost::{boost_record_path, Boost, BoostEnd, BoostReason, BoostRecord, BoostScope},
+            timestamp::UtcTimestamp,
+            usage::{
+                codex, snapshot_store, CodexCredits, ProviderUsage, UsageProvider, UsageState,
+                UsageWindow, WindowKind,
+            },
+        };
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/fixture.git",
+            ],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let codex_home = temp.path().join(".codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let plan = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"sample","account_id":"a"}}"#;
+        std::fs::write(codex_home.join("auth.json"), plan).unwrap();
+        crate::execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let id = roster.members[0].agent_member_id.clone();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.execution_environments = ["claude", "codex"]
+                .map(|tool| crate::ProjectExecutionEnvironment {
+                    environment_id: tool.into(),
+                    tool: tool.into(),
+                    ..Default::default()
+                })
+                .to_vec();
+            Ok(())
+        })
+        .unwrap();
+        let now = UtcTimestamp::now();
+        let after = |hours| now.checked_add(time::Duration::hours(hours)).unwrap();
+        let identity = codex::read_auth_account_identity(&codex_home);
+        let row = ProviderUsage {
+            pool_account_id: Some("codex".into()),
+            account_id: identity.clone(),
+            windows: vec![UsageWindow::new(WindowKind::Weekly, 50.0, Some(after(9)))],
+            credits: Some(CodexCredits::default()),
+            fetched_at: Some(now),
+            ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::Ok)
+        };
+        let snapshot = snapshot_store::provider_usage_snapshot_path();
+        snapshot_store::write_provider_usage_snapshot(&snapshot, &[row], now).unwrap();
+        let boost = Boost {
+            id: "boost-a".into(),
+            project_key: gwt_core::project_execution_policy::project_key(&root),
+            decision_id: "a".into(),
+            reason: BoostReason::Spare,
+            scope: BoostScope::Queue,
+            provider: UsageProvider::Codex,
+            account: "codex".into(),
+            identity: identity.unwrap(),
+            started_at: now,
+            ends_at: after(3),
+            week_percent_at_start: 50.0,
+            week_resets_at: after(9),
+            budget_percent: 15.0,
+            left_out: Vec::new(),
+            ended: None,
+        };
+        BoostRecord::start(&boost_record_path(), boost).unwrap();
+
+        let mut prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
+        let usual = prefs.clone();
+        prefs.take_up_boost(&root, 44);
+        assert!(prefs.boosted.is_some(), "it runs for this task");
+        let on = |prefs: &crate::SchedulerPrefs| {
+            let candidate = prefs
+                .member_launch_candidate_with_tool_filter(&id, Some(44), |_| true)
+                .unwrap();
+            crate::execution_environments::candidate_as_started(prefs, candidate, Some(44))
+        };
+        let selected = on(&prefs);
+        assert_eq!(selected.agent_id, "codex");
+        assert_ne!(selected, on(&usual));
+        let build = || {
+            let mut builder = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+                .working_dir(&root)
+                .runtime_target(selected.runtime_target)
+                .codex_speed(selected.codex_speed)
+                .skip_permissions(selected.skip_permissions);
+            if let Some(model) = selected.model.clone() {
+                builder = builder.model(model);
+            }
+            if let Some(reasoning) = selected.reasoning.clone() {
+                builder = builder.reasoning_level(reasoning);
+            }
+            let mut config = builder.build();
+            config.branch = Some("work/issue-44".into());
+            config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            config
+        };
+        let roots = || Ok(vec![root.clone()]);
+        let known = std::collections::HashSet::new();
+        let runtime_handles = std::collections::HashMap::new();
+        let admit = |config: &mut gwt_agent::LaunchConfig| {
+            prepare_owner_agent_admission(
+                OwnerAgentAdmissionInput {
+                    project_root: &root,
+                    sessions_dir: &sessions,
+                    issue_link_cache_dir: temp.path(),
+                    window_id: "pane",
+                    materializer_id: "test",
+                    load_host_project_roots: &roots,
+                    snapshot: crate::SchedulerWindowSnapshot {
+                        project_tab_id: "tab".into(),
+                        observed_at: now.to_rfc3339(),
+                        windows: vec![],
+                    },
+                    snapshot_tabs: Default::default(),
+                    runtime_handles: &runtime_handles,
+                    known_names: &known,
+                    metadata: OwnerLaunchMetadata {
+                        selected_agent_member_id: Some(id.clone()),
+                        launch_feedback_context: Some(LaunchFeedbackContext {
+                            client_id: "test".into(),
+                            title: "test".into(),
+                            scheduler_issue_number: Some(44),
+                            scheduler_delivery_id: None,
+                            scheduler_project_root: Some(root.clone()),
+                            scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                            scheduler_autonomous_handoff: None,
+                            scheduler_autonomous_submit_started: false,
+                            scheduler_review_dispatch: false,
+                            pending_review_dispatch: None,
+                        }),
+                        ..Default::default()
+                    },
+                    is_continue_work: false,
+                    restore_source: None,
+                },
+                config,
+            )
+            .map(|_| ())
+        };
+        BoostRecord::leave_out(&boost_record_path(), "boost-a", 45).unwrap();
+
+        let mut config = build();
+        admit(&mut config).unwrap();
+        assert_eq!(config.boost.as_ref().unwrap().account, "codex");
+        let launch = |config: &mut gwt_agent::LaunchConfig| {
+            crate::account_switch::pool_account_for_launch(config, Some(&root), None, &root, |_| {})
+        };
+        let started = launch(&mut config).unwrap().unwrap();
+        assert_eq!(started.account.account_id, "codex");
+
+        // What was right when it was chosen is asked again, up to the start.
+        BoostRecord::end(&boost_record_path(), "boost-a", BoostEnd::Person, now, None).unwrap();
+        assert_eq!(
+            launch(&mut config).err().as_deref(),
+            Some(SCHEDULER_SPAWN_ADMISSION_STALE)
+        );
+        assert_eq!(
+            admit(&mut build()).err().as_deref(),
+            Some(SCHEDULER_SPAWN_ADMISSION_STALE)
+        );
+        // The next choice is the usual one, and all of it was read anew, as by
+        // a gwt that was opened again.
+        let mut after_it = crate::load_scheduler_prefs(&prefs_path).unwrap();
+        after_it.take_up_boost(&root, 44);
+        assert_eq!(after_it.boosted, None);
+        assert_eq!(on(&after_it), on(&usual));
     }
 
     #[test]

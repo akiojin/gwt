@@ -515,6 +515,10 @@ pub struct Session {
     pub execution_binding: Option<SessionExecutionBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_account: Option<ExecutionAccount>,
+    /// The boost its work started with. It goes on after the boost is over,
+    /// but moves by itself only to an account that a boost may use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<String>,
     /// Read it with [`Session::account_choice`]. `None` for a session from
     /// before gwt kept it, or without an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -824,6 +828,7 @@ impl Session {
             docker_runtime_binding: None,
             execution_binding: None,
             execution_account: None,
+            boost: None,
             execution_account_choice: None,
             execution_account_took_turn: false,
             account_switches: Vec::new(),
