@@ -467,3 +467,23 @@ test("only a key that went down in the terminal is typed into it", () => {
   field.typed();
   assert.deepEqual(typed, [false, true, true, false, false]);
 });
+
+// The field gets such a letter after it is sent, and the timer of the key that
+// began the conversion then finds it there.
+test("a Space or a capital right after a conversion on a busy page is sent once", async () => {
+  for (const [line, letter] of [["日本語", " "], ["OK", "K"], ["OK", "A"]]) {
+    const field = createField();
+    field.key("", 229);
+    field.start(); field.write(line); field.end();
+    field.press(letter); field.press(letter); await field.idle();
+    assert.equal(field.sent.join(""), line + letter + letter);
+  }
+});
+
+test("a conversion taken back after a letter sends that letter no second time", async () => {
+  const field = createField();
+  field.press("K");
+  field.start(); field.write(""); field.end();
+  field.key("b", 66); await field.idle();
+  assert.equal(field.sent.join(""), "Kb");
+});
