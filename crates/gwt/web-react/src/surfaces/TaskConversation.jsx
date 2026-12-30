@@ -548,6 +548,8 @@ function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
   const asking = view.asking.find(({ sessionId }) => sessionId === selected.id);
   const live = output.state === "live", id = selected.windowId ?? selected.id;
+  // A phone's page has a terminal of its own, which knows its keyboard.
+  const elsewhere = live && actions.openElsewhere;
   return (
     <div className="task-talk__terminal">
       {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
@@ -559,18 +561,19 @@ function Terminal({ view, actions, openTerminal }) {
         <p><b>Needs your answer</b>{asking.questions[0].question}</p>
         <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
       </section> : null}
-      {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
+      {elsewhere ? <div className="task-talk__elsewhere"><button type="button" className="wizard-button" data-action="open-terminal" onClick={() => elsewhere(id)}>Open the terminal</button></div> : null}
+      {!elsewhere && actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
         {live && actions.selectKey ? <span className="task-talk__hint">Hold {actions.selectKey} to select text</span> : null}
         <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => actions.copyOutput(id)}>Copy</button>
         {live && actions.pasteText ? <button type="button" className="text-button" data-action="paste-text" title="Paste the text or the picture you copied" onClick={() => actions.pasteText(id)}>Paste</button> : null}
         {live ? <button type="button" className="text-button" data-action="attach-files" title="Attach files to this agent" onClick={() => actions.attachFiles(id)}>Attach</button> : null}
       </div> : null}
-      {live || output.state === "ready"
+      {elsewhere ? null : live || output.state === "ready"
         ? <TerminalHost key={live ? "live" : "output"} id={id} sessionId={selected.id} windowId={live ? id : undefined}
           open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
         : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
           : output.state === "error" ? output.message : "This agent left no output."}</p>}
-      {live && actions.sendKey ? <div className="task-talk__keys" role="group" aria-label="Keys"><TerminalKeys onKey={data => actions.sendKey(id, data)} /></div> : null}
+      {live && !elsewhere && actions.sendKey ? <div className="task-talk__keys" role="group" aria-label="Keys"><TerminalKeys onKey={data => actions.sendKey(id, data)} /></div> : null}
     </div>
   );
 }

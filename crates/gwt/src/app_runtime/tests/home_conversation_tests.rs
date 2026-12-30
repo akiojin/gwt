@@ -570,6 +570,29 @@ fn a_phone_reads_and_answers_only_its_own_project() {
     let seen = view(&project).unwrap();
     assert_eq!(seen.questions.len(), 2);
 
+    // The computer's own page on the phone may answer no more than this.
+    let screen = |project, request_id, decision: &str, allowed: bool| {
+        let event = FrontendEvent::AnswerDecision {
+            id: "home".into(),
+            request_id,
+            decision_id: decision.into(),
+            answer: "2. Rename".into(),
+        };
+        let passed = runtime.carry_out_screen(project, "home".into(), event, move || allowed);
+        assert!(passed.is_none(), "it is not answered as a page of the PC");
+        run();
+        let mut results = decision_results(&recorded).into_iter();
+        results
+            .find(|result| result["request_id"] == request_id)
+            .map(|result| result["error"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(screen(&project, 11, &name, false), None);
+    assert_eq!(screen(&other, 12, &name, true), None);
+    let error = screen(&project, 13, &report, true).unwrap();
+    assert!(error.contains("on your computer"), "{error}");
+    let error = screen(&project, 14, "gone", true).unwrap();
+    assert!(error.contains("no longer waits"), "{error}");
+
     let choose = |question: &str| MobileAsk::Choose {
         question: question.into(),
         option: 1,
