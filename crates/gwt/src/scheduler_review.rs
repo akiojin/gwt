@@ -496,6 +496,14 @@ pub fn build_review_prompt(
          invalid input and security regressions. List each concrete failure path and\n\
          evidence as a string in \"findings\". Use [] if none. Any finding requires\n\
          overall fail, even if all criteria pass.\n\n\
+         Check too that the diff does only what the Issue asks for. A finding is\n\
+         also a change that no criterion needs: an unrelated file or feature, removed\n\
+         code, a weakened or skipped test, a changed check. Name the file and say why\n\
+         nothing in the Issue needs it. Tests, specs, docs, generated files, the\n\
+         repair of a cause that a criterion depends on, the same defect in another\n\
+         place and the repair of a failure you would list yourself or that a check of\n\
+         this pull request reported belong to the work and are no finding. Where only\n\
+         an id is listed above, read the Issue before you judge.\n\n\
          Emit ONLY a JSON object conforming to schema {REVIEW_VERDICT_SCHEMA:?}:\n\
          {{\"schema\":{REVIEW_VERDICT_SCHEMA:?},\"overall\":\"pass\"|\"fail\",\
          \"criteria\":[{{\"id\":\"AC-..\",\"verdict\":\"pass\"|\"fail\",\"evidence\":\"..\"}}],\"findings\":[]}}\n\
@@ -662,7 +670,8 @@ pub fn build_slice_review_prompt(spec_number: u64, scope: &SliceReviewScope) -> 
             "This PR delivers one slice of SPEC #{spec_number}, but its slice could not be \
              identified. Judge criterion {id:?} against code defects in the diff \
              (correctness, regressions, missing tests) and against whether the PR body \
-             declares its slice. The parent SPEC's acceptance criteria (AC-*) are NOT the \
+             declares its slice. There is nothing to compare the scope with, so a change is \
+             no finding for being outside of it. The parent SPEC's acceptance criteria (AC-*) are NOT the \
              pass criteria of this slice PR: never FAIL it only because parent criteria \
              remain unchecked. If the PR body has no `Slice: T-…` line naming the slice it \
              delivers, FAIL {id:?} with evidence asking the PR body to add one. Report \
@@ -965,6 +974,28 @@ mod tests {
         assert!(
             prompt.contains(REVIEW_VERDICT_SCHEMA),
             "demands the strict schema"
+        );
+    }
+
+    /// issue-monitor-autonomous-mode FR-013 (ii) and (iii): work that nobody
+    /// asked for is a finding, and what the asked work needs is none.
+    #[test]
+    fn review_prompt_asks_for_changes_that_no_criterion_needs() {
+        let prompt = build_review_prompt(&req(&["AC-1"]), "abc123", "some diff");
+        for part in [
+            "a change that no criterion needs",
+            "a weakened or skipped test",
+            "belong to the work",
+        ] {
+            assert!(prompt.contains(part), "{part} is missing: {prompt}");
+        }
+        let unknown = SliceReviewScope {
+            slice_id: UNDECLARED_SLICE_CRITERION.into(),
+            section: "body".into(),
+        };
+        assert!(
+            build_slice_review_prompt(6476, &unknown).contains("nothing to compare the scope with"),
+            "without a slice every change would be one that nobody asked for"
         );
     }
 

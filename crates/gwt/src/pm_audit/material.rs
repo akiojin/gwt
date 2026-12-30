@@ -144,6 +144,7 @@ pub(super) fn collect(
         .chain(operations(project_root, from)?)
         .chain(reports(project_root)?)
         .chain(replies(project_root)?)
+        .chain(handed_on(project_root)?)
         .filter(|entry| entry.at.is_some_and(|at| at > from && at <= until))
         .collect();
     records.sort_by_key(|entry| entry.at);
@@ -169,7 +170,7 @@ pub(super) fn collect(
         last.unwrap_or(until)
     };
 
-    let (mut rules, older_rules_left_out) = rules(&instructions, &decisions, from)?;
+    let (mut rules, older_rules_left_out) = rules(project_root, &instructions, &decisions, from)?;
     let mut facts = facts(project_root, &records)?;
     for (letter, entries) in [("S", &mut rules), ("R", &mut records), ("F", &mut facts)] {
         for (index, entry) in entries.iter_mut().enumerate() {
@@ -293,8 +294,24 @@ fn told(instruction: &UserInstruction) -> Option<Entry> {
     } else {
         instruction.actions.join(" / ")
     };
+    // Only this line of a standing one reaches the conversations after it.
+    let kept = if instruction.rule.is_some() {
+        format!(
+            "\nThe rule they then approved, word for word: {}",
+            instruction.summary
+        )
+    } else if instruction.kind == UserInstructionKind::Standing
+        && instruction.summary.trim() != instruction.original.trim()
+    {
+        format!(
+            "\nKept as a standing instruction, which every later conversation reads as: {}",
+            clipped(&instruction.summary, DETAIL_CHARS)
+        )
+    } else {
+        String::new()
+    };
     let text = format!(
-        "The user said: {}\nThe Project Manager answered: {}\nWhat it did: {}",
+        "The user said: {}{kept}\nThe Project Manager answered: {}\nWhat it did: {}",
         clipped(&instruction.original, TEXT_CHARS),
         clipped(&instruction.answer, TEXT_CHARS),
         clipped(&done, TEXT_CHARS),
@@ -405,15 +422,50 @@ fn replies(project_root: &Path) -> io::Result<Vec<Entry>> {
         .collect())
 }
 
+/// What one conversation of the Project Manager told the next: the way on which
+/// something it made up itself becomes a rule.
+fn handed_on(project_root: &Path) -> io::Result<Vec<Entry>> {
+    let Some(session) = crate::pm_evaluation::registered_session(project_root)? else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::conversation_move::notes_handed_on(session)
+        .into_iter()
+        .map(|(at, notes)| {
+            let text: Vec<_> = [
+                ("Decided", notes.decisions),
+                ("Disputed", notes.disputes),
+                ("Not finished", notes.unfinished),
+            ]
+            .into_iter()
+            .filter(|(_, written)| !written.trim().is_empty())
+            .map(|(part, written)| format!("{part}: {}", clipped(&written, TEXT_CHARS)))
+            .collect();
+            Entry::new(
+                Some(at),
+                "What the Project Manager told its next conversation",
+                &text.join("\n"),
+                3 * TEXT_CHARS,
+            )
+            .by_pm(true)
+        })
+        .collect())
+}
+
 /// Standing instructions, when the user may be asked, and what the user
 /// decided lately; and how many of the older ones did not fit.
 fn rules(
+    project_root: &Path,
     instructions: &[UserInstruction],
     decisions: &[&DecisionItem],
     from: UtcTimestamp,
 ) -> io::Result<(Vec<Entry>, usize)> {
     let everywhere =
         instruction::load_from(&instruction::every_project_path()).map_err(io::Error::other)?;
+    // What the user told the overall Project Manager holds for this one too.
+    let overall = match crate::overall_pm::standing_instructions_for(project_root) {
+        Some(path) => instruction::load_from(&path).map_err(io::Error::other)?,
+        None => Vec::new(),
+    };
     let mut rules = vec![Entry::new(
         None,
         "When the Project Manager may ask the user",
@@ -424,14 +476,17 @@ fn rules(
         instructions
             .iter()
             .chain(&everywhere)
+            .chain(overall.iter().filter(|entry| entry.rule.is_none()))
             .filter(|entry| entry.is_active_standing())
             .map(|entry| {
-                Entry::new(
-                    Some(entry.created_at),
-                    "A standing instruction of the user",
-                    &entry.original,
-                    TEXT_CHARS,
-                )
+                // The user approved the words of a rule. The message it was
+                // made from says less, and not whether it allows or forbids.
+                let (label, text) = if entry.rule.is_some() {
+                    ("A rule the user approved", &entry.summary)
+                } else {
+                    ("A standing instruction of the user", &entry.original)
+                };
+                Entry::new(Some(entry.created_at), label, text, TEXT_CHARS)
             }),
     );
     let since = from - time::Duration::days(EARLIER_ANSWERS_DAYS);

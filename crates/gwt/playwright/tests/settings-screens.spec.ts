@@ -522,8 +522,8 @@ test.describe("Machine settings", () => {
     await wait.selectOption("1440");
     await rounds.fill("2");
     await rounds.press("Enter");
-    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
-      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    const kind = "set_issue_monitor_delivery_limits";
+    expect(await sent(page, kind)).toEqual([{ kind, merge_wait_minutes: 1440 }, { kind, fix_rounds: 2 }]);
     await status(1440, 2);
     await expect(wait).toHaveValue("1440");
     await expect(rounds).toHaveValue("2");

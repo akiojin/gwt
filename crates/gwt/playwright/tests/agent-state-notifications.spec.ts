@@ -348,7 +348,7 @@ test.describe("Notification center touch targets", () => {
         left: box.left, right: box.right, width: box.width, height: box.height };
     }));
     const dismissHeight = async () => (await measure()).find(control => control.name === "Dismiss notification")!.height;
-    // A row that still moves into place can measure a hair off its size.
+    // A row still on its way to its place measures a hair under its size.
     await expect.poll(dismissHeight, { message: "601px keeps the desktop control sizes" }).toBe(24);
     for (const [width, height] of [[320, 568], [390, 844]]) {
       await page.setViewportSize({ width, height });
