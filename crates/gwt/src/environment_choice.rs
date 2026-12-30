@@ -78,6 +78,9 @@ pub(crate) struct Place {
     pub open: bool,
     /// How likely the draw takes it, next to the others (FR-035).
     pub weight: f64,
+    /// Whether it takes part only where no other place is open: all it can
+    /// start with is a key that was in use before gwt drew.
+    pub last_resort: bool,
 }
 
 /// The number one start is drawn with. The same start has the same ticket, so
@@ -110,6 +113,13 @@ fn number_of<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
     u64::from_be_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
 }
 
+/// The ones of `places` that the draw is among.
+pub(crate) fn in_the_draw(places: &[Place]) -> impl Iterator<Item = &Place> {
+    let open = || places.iter().filter(|place| place.open);
+    let another = open().any(|place| !place.last_resort);
+    open().filter(move |place| !(another && place.last_resort))
+}
+
 /// The place to start work on. The tool the Project Manager asked for wins
 /// while it is open; otherwise it is drawn.
 ///
@@ -121,19 +131,20 @@ pub(crate) fn choose<'a>(
     wanted: Option<&str>,
     ticket: Ticket,
 ) -> Option<&'a Place> {
-    let open = || places.iter().filter(|place| place.open);
-    if let Some(place) = open().find(|place| Some(place.tool.as_str()) == wanted) {
+    let named = |place: &&Place| place.open && Some(place.tool.as_str()) == wanted;
+    if let Some(place) = places.iter().find(named) {
         return Some(place);
     }
     let time = |place: &Place| -ticket.number_for(&place.tool).ln() / place.weight;
-    open().min_by(|one, other| time(one).total_cmp(&time(other)))
+    in_the_draw(places).min_by(|one, other| time(one).total_cmp(&time(other)))
 }
 
-/// How likely the draw takes each of `open`, in percent.
-pub(crate) fn chances(open: &[Place]) -> std::collections::BTreeMap<String, u32> {
-    let all: f64 = open.iter().map(|place| place.weight).sum();
+/// How likely the draw takes each of `places`, in percent. One that it is not
+/// among is left out.
+pub(crate) fn chances(places: &[Place]) -> std::collections::BTreeMap<String, u32> {
+    let all: f64 = in_the_draw(places).map(|place| place.weight).sum();
     let share = |place: &Place| (place.weight / all * 100.0).round() as u32;
-    open.iter()
+    in_the_draw(places)
         .map(|place| (place.tool.clone(), share(place)))
         .collect()
 }
@@ -310,6 +321,7 @@ mod tests {
             room: None,
             open: true,
             weight,
+            last_resort: false,
         }
     }
 
@@ -414,6 +426,22 @@ mod tests {
             .all(|ticket| { chosen(&places, Some("codex"), ticket).as_deref() == Some("codex") }));
         places[1].open = false;
         assert_eq!(chosen(&places, Some("codex"), 1).as_deref(), Some("claude"));
+    }
+
+    /// tools-and-accounts AC-059: a key from before the update takes part only
+    /// where nothing else is open, unless the Project Manager named its tool.
+    #[test]
+    fn a_last_resort_is_drawn_only_when_nothing_else_is_open() {
+        let mut places = [place("claude", 1.0), place("codex", 1.0)];
+        places[1].last_resort = true;
+        assert_eq!(drawn(&places), [3000, 0]);
+        assert_eq!(chances(&places), [("claude".to_string(), 100)].into());
+        assert_eq!(chosen(&places, Some("codex"), 1).as_deref(), Some("codex"));
+        places[0].open = false;
+        assert_eq!(drawn(&places), [0, 3000]);
+        places[0].open = true;
+        places[0].last_resort = true;
+        assert!(drawn(&places).iter().all(|starts| *starts > 1400));
     }
 
     #[test]

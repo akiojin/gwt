@@ -69,6 +69,8 @@ pub(super) struct AccountSwitchState {
     /// has ended.
     task_files: Vec<std::sync::Arc<tempfile::TempPath>>,
     replay: Option<String>,
+    /// What the person asked last, where the replay holds more than one question.
+    replay_ends_with: Option<String>,
     replay_incarnation: Option<u64>,
     /// The replay on its way to the terminal, until the write has ended.
     replay_sent: Option<(u64, String)>,
@@ -127,6 +129,7 @@ impl AccountSwitchState {
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
+            self.input.behind = by != InputBy::Wake && self.input.turn_runs;
         }
         if self
             .request
@@ -135,6 +138,7 @@ impl AccountSwitchState {
         {
             if self.replay.is_none() {
                 self.replay = self.input.submitted.clone();
+                self.replay_ends_with = None;
             } else if submits {
                 self.hold_what_was_asked_next();
             }
@@ -149,10 +153,14 @@ impl AccountSwitchState {
             return;
         };
         let before = waits.trim_end();
-        if self.input.by_gwt || waits == GO_ON || before.ends_with(next.trim_end()) {
+        let last = (self.replay_ends_with.as_deref())
+            .filter(|last| before.ends_with(last))
+            .unwrap_or(before);
+        if self.input.by_gwt || waits == GO_ON || last == next.trim_end() {
             return;
         }
         *waits = format!("{before}\n\n{next}");
+        self.replay_ends_with = Some(next.trim_end().into());
     }
 
     fn start_turn_was_heard(&mut self) {
@@ -169,8 +177,33 @@ impl AccountSwitchState {
     }
 
     fn mark_turn_completed(&mut self, completed: Instant) {
+        // Typed while another turn went on and not read in it, it is the turn
+        // that comes next. That one may begin without a word.
+        self.input.turn_runs = std::mem::take(&mut self.input.behind);
+        if self.input.turn_runs {
+            return;
+        }
         self.turn_completed_at = Some(completed);
         self.input.submitted = None;
+    }
+
+    /// Claude Code tells of a prompt when it is typed, also behind a turn that
+    /// runs, so this says nothing on whose turn it is.
+    fn prompt_was_heard(&mut self) {
+        self.input.turn_runs = true;
+    }
+
+    /// What was typed meanwhile is read after a tool, in the same turn.
+    fn tool_ended(&mut self) {
+        self.input.behind = false;
+    }
+
+    /// The person cut the turn off, and what was asked in it with it.
+    fn forget_what_was_cut_off(&mut self) {
+        self.input.turn_runs = std::mem::take(&mut self.input.behind);
+        if self.request.is_none() && !self.input.turn_runs {
+            self.input.submitted = None;
+        }
     }
 
     fn take_replay(&mut self, incarnation: u64) -> Option<String> {
@@ -255,6 +288,11 @@ struct SubmittedInput {
     submitted: Option<String>,
     /// gwt wrote what was submitted, to wake the Project Manager.
     by_gwt: bool,
+    /// The person submitted it while another turn went on, and no tool of that
+    /// turn has ended since.
+    behind: bool,
+    /// As far as the tool tells. One that never does is taken to rest.
+    turn_runs: bool,
     pasting: bool,
 }
 
@@ -537,6 +575,19 @@ impl OwnerState {
             });
         if !quota_pending {
             state.mark_turn_completed(Instant::now());
+        }
+    }
+
+    /// The tool told of a hook that says how far what was typed has got.
+    pub(super) fn account_input_was_told(&mut self, id: &str, source_event: Option<&str>) {
+        let Some(state) = self.account_switches.get_mut(id) else {
+            return;
+        };
+        match source_event {
+            Some("UserPromptSubmit") => state.prompt_was_heard(),
+            Some("PostToolUse") => state.tool_ended(),
+            Some("Interrupt") => state.forget_what_was_cut_off(),
+            _ => {}
         }
     }
 
@@ -1266,6 +1317,7 @@ impl OwnerState {
             attempts: old.attempts,
             task_files: old.task_files,
             replay: old.replay,
+            replay_ends_with: old.replay_ends_with,
             ..Default::default()
         };
         self.account_switches.insert(id.into(), state);
@@ -2524,7 +2576,8 @@ mod tests {
         state.account_switches.insert(
             "waits".into(),
             AccountSwitchState {
-                replay: Some("go on".into()),
+                replay: Some("go on\n\nin English".into()),
+                replay_ends_with: Some("in English".into()),
                 retired: Some(super::RetiredAccountPane {
                     source,
                     cols: 80,
@@ -2539,7 +2592,13 @@ mod tests {
         assert!(!state.account_switches.contains_key("waits"));
         assert!(state.stands_at_a_limit("opened"));
         let opened = state.account_switches.get_mut("opened").unwrap();
-        assert_eq!(opened.take_replay(7).as_deref(), Some("go on"));
+        // What was asked last is not asked twice.
+        opened.input.submitted = Some("in English".into());
+        opened.hold_what_was_asked_next();
+        assert_eq!(
+            opened.take_replay(7).as_deref(),
+            Some("go on\n\nin English")
+        );
     }
 
     #[test]
@@ -2754,6 +2813,22 @@ mod tests {
         // The same question, and a wake by gwt, add nothing.
         let one = Some("one?".to_string());
         assert_eq!(after(Some("one?"), &[(first, InputBy::Text)]), one);
+        assert_eq!(
+            after(
+                None,
+                &[
+                    (first, InputBy::Text),
+                    (next, InputBy::Text),
+                    (next, InputBy::Text)
+                ]
+            ),
+            both
+        );
+        // Another question that the one before happens to end with.
+        assert_eq!(
+            after(Some("one? two?"), &[(next, InputBy::Text)]).as_deref(),
+            Some("one? two?\n\ntwo?")
+        );
         assert_eq!(after(Some("one?"), &[(b"wake\r", InputBy::Wake)]), one);
         assert_eq!(
             after(Some(super::GO_ON), &[(first, InputBy::Text)]).as_deref(),
@@ -2793,6 +2868,68 @@ mod tests {
         }
         let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);
         assert_eq!(typed.input.submitted.as_deref(), Some("by hand"));
+    }
+
+    /// The Project Manager looks around when the person asks. Its turn ends,
+    /// and the limit refuses the turn of the question. A tool tells of a prompt
+    /// when it is typed, when its turn begins, or not at all.
+    #[test]
+    fn a_question_typed_in_the_turn_of_a_wake_outlives_that_turn() {
+        for told in ["when typed", "when its turn begins", "never"] {
+            let mut state = AccountSwitchState::default();
+            let tell = |state: &mut AccountSwitchState, text: &[u8], by| {
+                state.record_input(1, text, by, Instant::now());
+            };
+            tell(&mut state, b"wake\r", InputBy::Wake);
+            if told != "never" {
+                state.prompt_was_heard();
+            }
+            state.tool_ended();
+            tell(&mut state, b"a question\r", InputBy::Text);
+            if told == "when typed" {
+                state.prompt_was_heard();
+            }
+            state.mark_turn_completed(Instant::now());
+            // A tool that never says when a turn begins is taken as before.
+            let waits = (told != "never").then_some("a question");
+            assert_eq!(state.input.submitted.as_deref(), waits, "{told}");
+            if told == "when its turn begins" {
+                state.prompt_was_heard();
+            }
+            // Its own turn ends it.
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted, None, "{told}");
+        }
+    }
+
+    /// It was answered in that turn, so it is not asked again.
+    #[test]
+    fn a_question_read_in_the_turn_of_a_wake_ends_with_that_turn() {
+        for heard in [true, false] {
+            let mut state = AccountSwitchState::default();
+            state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+            if heard {
+                state.prompt_was_heard();
+            }
+            state.record_input(1, b"a question\r", InputBy::Text, Instant::now());
+            state.tool_ended();
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted, None, "{heard}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_the_person_cut_off_is_not_asked_again() {
+        let mut state = AccountSwitchState::default();
+        state.record_input(1, b"a question\r", InputBy::Text, Instant::now());
+        state.prompt_was_heard();
+        // What waits behind the turn goes on.
+        state.record_input(1, b"another\r", InputBy::Text, Instant::now());
+        state.forget_what_was_cut_off();
+        assert_eq!(state.input.submitted.as_deref(), Some("another"));
+        state.forget_what_was_cut_off();
+        state.record_input(1, b"wake\r", InputBy::Wake, Instant::now());
+        assert_eq!(state.input.submitted.as_deref(), Some("wake"));
     }
 
     #[test]

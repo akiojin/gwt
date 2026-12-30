@@ -31,13 +31,13 @@ const TEST_WORKFLOW: &str = "test.yml";
 const RELEASE_WORKFLOW: &str = "release.yml";
 /// The workflows that run post-merge CI on a develop push (Issue #5169).
 const POST_MERGE_CALLERS: &[&str] = &["test.yml", "lint.yml", "build.yml"];
-/// `(release.yml job, workflow it calls, whether the candidate waits for it)`
+/// `(release.yml job, workflow it calls)`
 /// (pr-ci-throughput FR-024): the three that a develop push runs through the
 /// release run, so a candidate is published only from a tree that passed.
-const CANDIDATE_CHECKS: &[(&str, &str, bool)] = &[
-    ("verify-build", "build.yml", true),
-    ("verify-test", "test.yml", true),
-    ("verify-lint", "lint.yml", false),
+const CANDIDATE_CHECKS: &[(&str, &str)] = &[
+    ("verify-build", "build.yml"),
+    ("verify-test", "test.yml"),
+    ("verify-lint", "lint.yml"),
 ];
 /// FR-023: true for every event but a pull request to develop.
 const NOT_A_DEVELOP_PULL_REQUEST: &str = "github.base_ref != 'develop'";
@@ -46,8 +46,6 @@ const UNLESS_A_DEPENDENCY_UPDATE: &str =
     "(github.base_ref != 'develop' || github.event.pull_request.user.login == 'dependabot[bot]')";
 /// True for a develop push and a merge group, false for every pull request.
 const CANDIDATE_ONLY: &str = "github.base_ref == ''";
-/// FR-030: a retired check whose name branch protection still waits for.
-const NEVER_RUNS: &str = "${{ false }}";
 const PUSH_KEEPS_RUNNING: &str = "${{ github.event_name != 'push' }}";
 /// Issue #5170: the file classification lives in the one Test gate job. A
 /// separate gate job waited for its own runner and enqueued the jobs reading
@@ -61,7 +59,6 @@ const DOCS_ONLY_OUTPUT: &str = "needs.source-sync.outputs.docs_only";
 /// skipped job as passing, so a required check gated by the path filter would
 /// let a PR merge without ever running it.
 const REQUIRED_CHECKS: &[&str] = &[
-    "Commit Message Lint",
     "Clippy & Rustfmt",
     "Test (Rust)",
     "Build",
@@ -576,9 +573,9 @@ fn required_ci_workflows_run_on_develop_pushes() {
     let release = workflow(RELEASE_WORKFLOW);
     for name in POST_MERGE_CALLERS {
         let doc = workflow(name);
-        let (id, _, _) = CANDIDATE_CHECKS
+        let (id, _) = CANDIDATE_CHECKS
             .iter()
-            .find(|(_, file, _)| file == name)
+            .find(|(_, file)| file == name)
             .unwrap();
         assert!(
             triggers(&doc).get("push").is_none() && triggers(&doc).get("workflow_call").is_some(),
@@ -618,9 +615,9 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
         assert!(needs(upload).iter().any(|need| need == build));
     }
     let mut groups = Vec::new();
-    for (id, file, blocks) in CANDIDATE_CHECKS {
+    for (id, file) in CANDIDATE_CHECKS {
         let check = job(&release, id);
-        if *blocks {
+        if *id != "verify-lint" {
             assert_eq!(
                 condition(check),
                 "needs.create-tag.outputs.prerelease == 'true'"
@@ -641,11 +638,8 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
             Some("read"),
             "{id}: the checks must not inherit the release run's write access"
         );
-        assert_eq!(
-            gate.contains(&format!("needs.{id}.result == 'success'")),
-            *blocks
-        );
-        assert_eq!(needs(upload).iter().any(|need| need == id), *blocks);
+        assert!(gate.contains(&format!("needs.{id}.result == 'success'")));
+        assert!(needs(upload).iter().any(|need| need == id));
 
         // Called workflows share the caller's `github.workflow`. Without a
         // literal of their own they would cancel each other's pending run.
@@ -808,7 +802,7 @@ fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
                     "(github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false')"
                 ));
                 running.push(id);
-            } else if condition == NEVER_RUNS || condition.contains(CANDIDATE_ONLY) {
+            } else if condition.contains(CANDIDATE_ONLY) {
                 continue;
             } else if condition.contains("github.base_ref") {
                 assert!(
@@ -1318,10 +1312,9 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "scripts/validate-specs.test.mjs",
 ];
 
-/// `required_status_checks.contexts` of develop on 2026-12-10
+/// `required_status_checks.contexts` of develop on 2026-12-30
 /// (`gh api repos/akiojin/gwt/branches/develop/protection`).
 const PROTECTED_CONTEXTS: &[&str] = &[
-    "Commit Message Lint",
     "Clippy & Rustfmt",
     "Test (Rust)",
     "Build",
@@ -1331,7 +1324,6 @@ const PROTECTED_CONTEXTS: &[&str] = &[
     "Check (Windows)",
     "Check (macOS)",
     "Test (Windows agent launch)",
-    "Flake detection (changed test targets)",
     "coverage / Rust Coverage",
     "Test (Frontend + WebView E2E)",
 ];
@@ -1826,40 +1818,52 @@ fn nothing_outside_the_reviewed_list_mentions_the_specs_directory() {
     );
 }
 
-/// AC-023 (4): every protected context is still the name of a job, so a
-/// skipped one reports under the name branch protection waits for.
+/// AC-023 (4): every protected context is the name of a job in a workflow
+/// that a pull request to that branch starts, so a skipped one reports under
+/// the name branch protection waits for. A name nobody reports holds back
+/// every pull request to the branch, the release pull request included.
 #[test]
 fn every_protected_context_is_still_reported_by_a_job() {
-    let mut names = Vec::new();
-    for (file, doc) in workflows() {
-        for (id, body) in jobs(&doc) {
-            let id = id.as_str().expect("job ids are strings");
-            let display = body.get("name").and_then(Value::as_str).unwrap_or(id);
-            names.push(display.to_string());
-            if file == "coverage-ci.yml" && body.get("uses").is_some() {
-                for (inner_id, inner) in jobs(&workflow("coverage.yml")) {
-                    let inner_id = inner_id.as_str().expect("job ids are strings");
-                    let inner = inner
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(inner_id);
-                    names.push(format!("{display} / {inner}"));
+    for (base, contexts) in [("develop", PROTECTED_CONTEXTS), ("main", MAIN_CONTEXTS)] {
+        let mut names = Vec::new();
+        for (file, doc) in workflows() {
+            let starts = triggers(&doc).get("pull_request").is_some_and(|event| {
+                let branches = event.get("branches").and_then(Value::as_sequence);
+                event.get("paths").is_none()
+                    && event.get("paths-ignore").is_none()
+                    && branches.is_none_or(|names| names.iter().any(|b| b.as_str() == Some(base)))
+            });
+            if !starts {
+                continue;
+            }
+            for (id, body) in jobs(&doc) {
+                let id = id.as_str().expect("job ids are strings");
+                let display = body.get("name").and_then(Value::as_str).unwrap_or(id);
+                names.push(display.to_string());
+                if file == "coverage-ci.yml" && body.get("uses").is_some() {
+                    for (inner_id, inner) in jobs(&workflow("coverage.yml")) {
+                        let inner_id = inner_id.as_str().expect("job ids are strings");
+                        let inner = inner
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(inner_id);
+                        names.push(format!("{display} / {inner}"));
+                    }
                 }
             }
         }
+        let missing: Vec<&&str> = contexts
+            .iter()
+            .filter(|context| !names.iter().any(|name| name == **context))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "no job reports these required checks for a pull request to {base}: {missing:?}"
+        );
     }
-    let missing: Vec<&&str> = PROTECTED_CONTEXTS
-        .iter()
-        .filter(|context| !names.iter().any(|name| name == **context))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "no job reports these protected contexts: {missing:?}"
-    );
 }
 
-/// `required_status_checks.contexts` of main, without the retired commit
-/// message check and with the two checks FR-030 adds.
+/// `required_status_checks.contexts` of main on 2026-12-30.
 const MAIN_CONTEXTS: &[&str] = &[
     "Clippy & Rustfmt",
     "Test (Rust)",
@@ -1948,8 +1952,7 @@ fn every_check_that_runs_can_stop_a_change() {
             }
             let runs = |body: &Value| {
                 let condition = condition(body);
-                condition != NEVER_RUNS
-                    && !condition.contains(CANDIDATE_ONLY)
+                !condition.contains(CANDIDATE_ONLY)
                     && !condition.contains("github.event_name == 'push' && failure()")
                     && !(base == "develop" && condition.contains(NOT_A_DEVELOP_PULL_REQUEST))
             };

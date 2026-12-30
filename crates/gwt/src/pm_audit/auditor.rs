@@ -192,7 +192,6 @@ fn with_room(
         tool.command(),
         model.as_deref().unwrap_or_default(),
         |_| PROJECT_MANAGER_SHARE,
-        None,
         now,
     );
     let account = store.account(Some(account).filter(|account| account.open)?.id)?;

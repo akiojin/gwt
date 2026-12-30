@@ -356,17 +356,9 @@ fn account_for_launch(
             .accounts
             .retain(|account| !refused.contains(&account.id));
     }
-    let account_to_start = |kept: &dyn Fn(&str) -> f32, last: Option<&str>| {
-        crate::usage_reading::account_to_start(
-            &crate::usage_reading::accounts(),
-            &store,
-            tool,
-            config.model.as_deref().unwrap_or_default(),
-            kept,
-            last,
-            UtcTimestamp::now(),
-        )
-    };
+    let rows = crate::usage_reading::accounts();
+    let model = config.model.as_deref().unwrap_or_default();
+    let now = UtcTimestamp::now();
     // Only new work takes a turn, and only where nobody named an account
     // (launch-resolver FR-031).
     let takes_turn = !is_project_manager(config)
@@ -376,17 +368,20 @@ fn account_for_launch(
     let next = if is_project_manager(config) {
         // It would go on from a fuller one right after (Issue #9052).
         let kept = |_: &str| crate::environment_choice::PROJECT_MANAGER_SHARE;
-        account_to_start(&kept, None)
+        crate::usage_reading::account_to_start(&rows, &store, tool, model, kept, now)
     } else {
         let kept = crate::usage_reading::kept_for_project_managers(tool);
+        let for_work = |last: Option<&str>| {
+            crate::usage_reading::account_for_work(&rows, &store, tool, model, &kept, last, now)
+        };
         if takes_turn {
             let pick = |last: Option<&str>| {
-                let next = account_to_start(&kept, last);
+                let next = for_work(last);
                 (next.id.to_owned(), next)
             };
             crate::account_turns::take(tool, pick).1
         } else {
-            account_to_start(&kept, None)
+            for_work(None)
         }
     };
     let selected = choose_account(&store, tool, previous, preferred, next.id, |account| {
@@ -1010,8 +1005,7 @@ mod tests {
         assert_eq!(start(None), Ok(Some(second.id.clone())));
         // Its room is that of the account that starts.
         let now = UtcTimestamp::now();
-        let next =
-            crate::usage_reading::account_to_start(&[], &store, "codex", "", |_| 0.0, None, now);
+        let next = crate::usage_reading::account_to_start(&[], &store, "codex", "", |_| 0.0, now);
         assert_eq!(next.id, second.id);
         assert_eq!(pm().as_deref(), Some(second.id.as_str()));
         assert_eq!(start(Some("codex")), first, "chosen by name");
@@ -1744,6 +1738,7 @@ mod tests {
                 id: next,
                 room: None,
                 open,
+                last_resort: false,
             };
             choice_from_pool(store, "codex", chosen, next, turn)
         };

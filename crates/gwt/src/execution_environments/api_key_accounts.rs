@@ -201,19 +201,65 @@ mod tests {
         let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
         assert_eq!(places, expected, "the Project Manager");
         let now = gwt_core::timestamp::UtcTimestamp::now();
-        let first = crate::usage_reading::account_to_start(
-            &[],
-            &store,
-            "codex",
-            "any",
-            |_| 20.0,
-            None,
-            now,
-        );
-        assert_eq!(first.id, expected[0], "new work");
+        let first =
+            crate::usage_reading::account_to_start(&[], &store, "codex", "any", |_| 20.0, now);
+        assert_eq!(first.id, expected[0], "the first start");
+        // New work starts there too, and then with the next one each time.
+        let mut last = None;
+        for turn in expected.iter().chain(expected) {
+            let next = work_starts_with(&store, &[], last.as_deref());
+            assert_eq!(&next, turn, "new work");
+            last = Some(next);
+        }
         let pool = store.accounts_in_order("codex").into_iter();
         let pool: Vec<_> = pool.map(|account| account.id.clone()).collect();
         assert_eq!(pool, expected, "what a limit goes on to");
+    }
+
+    fn work_starts_with(
+        store: &crate::execution_environments::Store,
+        rows: &[gwt_core::usage::ProviderUsage],
+        last: Option<&str>,
+    ) -> String {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        crate::usage_reading::account_for_work(rows, store, "codex", "any", |_| 20.0, last, now)
+            .id
+            .to_owned()
+    }
+
+    /// tools-and-accounts AC-023 and AC-059: a key that was on before gwt drew
+    /// gets new work only while no plan has room, also at the second start.
+    #[test]
+    fn a_key_from_before_the_update_takes_no_turn_while_a_plan_has_room() {
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let key = add_checked(&keys, "codex", KEY, taken).unwrap().id;
+        let (_, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
+        let folder = std::path::PathBuf::from(plan.credential_home.unwrap());
+        let auth = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        std::fs::write(folder.join("auth.json"), auth).unwrap();
+        mutate(|store| Ok(store.running_work_may_take.clear())).unwrap();
+        let used = |percent: f32| {
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z");
+            [ProviderUsage {
+                pool_account_id: Some(plan.id.clone()),
+                windows: vec![UsageWindow::new(WindowKind::Weekly, percent, reset)],
+                ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::Ok)
+            }]
+        };
+        let store = load().unwrap();
+        for last in [None, Some(plan.id.as_str()), Some(key.as_str())] {
+            assert_eq!(work_starts_with(&store, &used(10.0), last), plan.id);
+            assert_eq!(work_starts_with(&store, &used(90.0), last), key);
+        }
+        for on in [false, true] {
+            crate::execution_environments::set_account_used(&key, on).unwrap();
+        }
+        let store = load().unwrap();
+        let after_the_plan = work_starts_with(&store, &used(10.0), Some(&plan.id));
+        assert_eq!(after_the_plan, key, "it takes its turn");
     }
 
     #[test]

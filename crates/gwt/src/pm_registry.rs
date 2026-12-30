@@ -538,8 +538,7 @@ pub(crate) fn project_manager_places(
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
                 let kept = |_: &str| least;
-                crate::usage_reading::account_to_start(&rows, store, &tool, model, kept, None, now)
-                    .room
+                crate::usage_reading::account_to_start(&rows, store, &tool, model, kept, now).room
             });
             places.push(ProjectManagerPlace {
                 tool,
