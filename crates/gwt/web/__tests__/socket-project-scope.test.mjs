@@ -74,6 +74,7 @@ function fixture({ routeProjectKey = null } = {}) {
     messageStorageConnected() {},
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
+    signal: { aborted: false }, sinceOpened: () => 1,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,
     createUiStateStore,
     opened, renderRouteNotFound() {
@@ -96,7 +97,7 @@ function fixture({ routeProjectKey = null } = {}) {
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
-    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} },
+    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} }, gwtAnswered() {}, pageReplaced() {},
     advisoryResyncs: [], phoneGrids: { reconnect() {} }, resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],
@@ -652,7 +653,7 @@ test("native foreground recovery does not require an observed hidden event", () 
   const reconnects = [];
   const reports = [];
   const refresh = () => { refreshes++; };
-  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      });")[0] + "\n}";
+  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      }, { signal });")[0] + "\n}";
   const context = {
     document,
     projectViewReadiness: { visible() {} },
@@ -826,14 +827,14 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
-      performance: { now: () => 887.5 },
+      sinceOpened: () => 887.5,
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    // Issue #8105: the page reports its own time since navigation with readiness.
+    // Issue #8105: the page reports the time since its project was asked for with readiness.
     if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
@@ -1183,4 +1184,21 @@ test("a press that changes what runs is refused while disconnected and never rep
   const kinds = next.sent.map(message => message.kind);
   assert.ok(kinds.includes("load_logs"));
   for (const press of [...presses, ...quiet]) assert.ok(!kinds.includes(press.kind), press.kind);
+});
+
+// project-per-browser-tab FR-048: the most dangerous mistake of a page that
+// goes from one project to the next is to act on the wrong one.
+test("a project that another one took the page from sends nothing, on no connection", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  for (const socket of sockets) socket.open();
+  assert.equal(context.send({ kind: "terminal_input", id: "agent-1", data: "y" }), "sent");
+  const sent = sockets.map(socket => socket.sent.length);
+  context.signal.aborted = true;
+  for (const message of [
+    { kind: "terminal_input", id: "agent-1", data: "rm" }, { kind: "pane_send_input", id: "agent-1", text: "go" },
+    { kind: "close_window", id: "agent-1" }, { kind: "list_settings", id: "settings" },
+  ]) assert.equal(context.send(message), "unavailable", message.kind);
+  assert.deepEqual(sockets.map(socket => socket.sent.length), sent);
+  assert.equal(context.pendingMessages?.length ?? 0, 0, "and keeps nothing for a later connection");
 });

@@ -13,7 +13,7 @@ use fs2::FileExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::{GwtError, Result};
+use crate::{user_rule::Rule, GwtError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +56,10 @@ pub struct UserInstruction {
     pub authorizations: Vec<crate::pm_authorization::OperationScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<InstructionAuthority>,
+    /// What AI may do, when the user approved it as a rule (FR-3431-R9). Only
+    /// the user's own press writes, changes or ends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,15 +93,40 @@ pub fn load_from(path: &Path) -> Result<Vec<UserInstruction>> {
             )
             .into()
         }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !is_missing(path) => {
+            Ok(Vec::new())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the record that held the user's rules is missing",
+        )
+        .into()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// There while the record beside it holds a rule in use, so that a record that
+/// went missing is not taken for one that never was.
+fn holds_rules(path: &Path) -> PathBuf {
+    path.with_extension("holds-rules")
+}
+
+/// The record held rules, and its file is not there any more.
+pub fn is_missing(path: &Path) -> bool {
+    holds_rules(path).exists() && !path.exists()
+}
+
+fn no_rules_held(path: &Path) -> io::Result<()> {
+    match fs::remove_file(holds_rules(path)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
 /// A single publication saves the instruction, its Q&A report source and all
 /// explicit supersession links. The separate lock survives snapshot replacement.
 pub fn record(repo_path: &Path, input: UserInstructionInput) -> Result<UserInstruction> {
-    record_inner(&instructions_path(repo_path), input, None)
+    record_inner(&instructions_path(repo_path), input, Written::ByPm(None))
 }
 
 /// The caller must first match the original against the captured human prompt.
@@ -118,12 +147,43 @@ pub fn record_from_prompt(
         turn_id: turn_id.into(),
         prompt_sha256: crate::pm_authorization::digest(input.original.as_bytes()),
     };
-    record_inner(&instructions_path(repo_path), input, Some(authority))
+    record_inner(
+        &instructions_path(repo_path),
+        input,
+        Written::ByPm(Some(authority)),
+    )
+}
+
+/// Keep a rule the user approved, instead of `replaces` when it is there.
+pub(crate) fn record_rule(
+    path: &Path,
+    rule: &Rule,
+    original: &str,
+    answer: &str,
+    replaces: Option<&str>,
+) -> Result<UserInstruction> {
+    if let Some(id) = replaces {
+        find_active(path, id)?;
+    }
+    record_inner(
+        path,
+        UserInstructionInput {
+            original: original.into(),
+            summary: rule.summary(),
+            answer: answer.into(),
+            actions: Vec::new(),
+            issue_numbers: Vec::new(),
+            kind: UserInstructionKind::Standing,
+            supersedes: replaces.into_iter().map(str::to_owned).collect(),
+            authorizations: Vec::new(),
+        },
+        Written::ByUser(Some(rule)),
+    )
 }
 
 /// The longest instruction the settings take. The PM gets it whole.
 pub const LONGEST_ADDED: usize = 1000;
-const ADDED: &str = "Added in the settings.";
+pub(crate) const ADDED: &str = "Added in the settings.";
 
 impl UserInstruction {
     pub fn is_active_standing(&self) -> bool {
@@ -167,18 +227,21 @@ pub fn add_standing(path: &Path, text: &str) -> Result<UserInstruction> {
             supersedes: Vec::new(),
             authorizations: Vec::new(),
         },
-        None,
+        Written::ByUser(None),
     )
+}
+
+fn find_active(path: &Path, id: &str) -> Result<UserInstruction> {
+    load_from(path)?
+        .into_iter()
+        .find(|entry| entry.id == id && entry.is_active_standing())
+        .ok_or_else(|| GwtError::Config("This instruction is not in use any more.".into()))
 }
 
 /// End a standing instruction. Nothing is deleted: the withdrawal is a record
 /// of its own, and the instruction stays as superseded by it.
 pub fn withdraw_standing(path: &Path, id: &str) -> Result<()> {
-    let summary = load_from(path)?
-        .into_iter()
-        .find(|entry| entry.id == id && entry.is_active_standing())
-        .ok_or_else(|| GwtError::Config("This instruction is not in use any more.".into()))?
-        .summary;
+    let summary = find_active(path, id)?.summary;
     record_inner(
         path,
         UserInstructionInput {
@@ -191,16 +254,84 @@ pub fn withdraw_standing(path: &Path, id: &str) -> Result<()> {
             supersedes: vec![id.into()],
             authorizations: Vec::new(),
         },
-        None,
+        Written::ByUser(None),
     )
     .map(drop)
+}
+
+/// Put a record that cannot be read beside a new, empty one, on the user's own
+/// press. Nothing is deleted. The answer is where the old one is now, unless it
+/// is missing.
+pub fn start_anew(path: &Path) -> Result<Option<PathBuf>> {
+    let _lock = locked(path)?;
+    if load_from(path).is_ok() {
+        return Err(GwtError::Config(
+            "The record can be read again, so it stays as it is.".into(),
+        ));
+    }
+    if is_missing(path) {
+        no_rules_held(path)?;
+        return Ok(None);
+    }
+    // The time leads the name, so the newest is the last.
+    let kept = path.with_extension(format!(
+        "{UNREADABLE}{:020}-{}.json",
+        UtcTimestamp::now().timestamp_millis(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::rename(path, &kept)?;
+    no_rules_held(path)?;
+    Ok(Some(kept))
+}
+
+const UNREADABLE: &str = "unreadable-";
+
+/// The record that [`start_anew`] put aside last, while its file is there.
+/// Nothing in it is in use.
+pub fn put_aside(path: &Path) -> Option<PathBuf> {
+    let stem = format!("{}.{UNREADABLE}", path.file_stem()?.to_str()?);
+    fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|file| {
+            file.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&stem) && name.ends_with(".json"))
+        })
+        .max()
+}
+
+fn locked(path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().expect("instruction store parent"))?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock_exclusive()?;
+    Ok(lock)
+}
+
+/// Whose act a record is.
+enum Written<'a> {
+    /// The PM wrote down what it was told, with the message it came from.
+    ByPm(Option<InstructionAuthority>),
+    /// The user pressed it on a gwt screen.
+    ByUser(Option<&'a Rule>),
 }
 
 fn record_inner(
     path: &Path,
     input: UserInstructionInput,
-    authority: Option<InstructionAuthority>,
+    written: Written<'_>,
 ) -> Result<UserInstruction> {
+    let by_user = matches!(written, Written::ByUser(_));
+    let (authority, rule) = match written {
+        Written::ByPm(authority) => (authority, None),
+        Written::ByUser(rule) => (None, rule.cloned()),
+    };
     if !input.authorizations.is_empty()
         && (authority.is_none() || input.kind == UserInstructionKind::Question)
     {
@@ -221,14 +352,7 @@ fn record_inner(
             "user instruction original, summary and answer must be nonempty".into(),
         ));
     }
-    fs::create_dir_all(path.parent().expect("instruction store parent"))?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = locked(path)?;
     let mut records = load_from(path)?;
     if let Some(authority) = &authority {
         if let Some(previous) = records.iter().find(|entry| {
@@ -266,6 +390,7 @@ fn record_inner(
         superseded_by: None,
         authorizations,
         authority,
+        rule,
     };
     for id in input.supersedes {
         let previous = records
@@ -280,15 +405,34 @@ fn record_inner(
                      The user withdraws the ones for every project in gwt's settings, under PM."
                 ))
             })?;
+        if previous.rule.is_some() && !by_user {
+            return Err(GwtError::Config(format!(
+                "{id} is a rule the user approved, and only the user changes or ends it. \
+                 Propose the change with `pm.rule.propose`; the user answers it on a card."
+            )));
+        }
         previous.superseded_by = Some(saved.id.clone());
     }
     records.push(saved.clone());
+    let bytes = serde_json::to_vec(&records)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let holds = records
+        .iter()
+        .any(|entry| entry.rule.is_some() && entry.is_active_standing());
+    // The mark comes before the first rule and goes after the last one, so no
+    // rule is ever without it.
+    let marked = holds_rules(path).exists();
+    if holds && !marked {
+        crate::workspace_projection::write_atomic(&holds_rules(path), b"")?;
+    }
     // The existing Work publisher syncs both the payload and its parent.
-    crate::workspace_projection::write_atomic(
-        path,
-        &serde_json::to_vec(&records)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-    )?;
+    let written = crate::workspace_projection::write_atomic(path, &bytes);
+    if (written.is_ok() && !holds) || (written.is_err() && !marked) {
+        if let Err(error) = no_rules_held(path) {
+            tracing::warn!(%error, "the mark of the user's rules could not be taken away");
+        }
+    }
+    written?;
     Ok(saved)
 }
 
@@ -306,10 +450,14 @@ pub fn standing_context_within(
     overall: Option<&Path>,
     room: usize,
 ) -> Result<String> {
-    let own = load(repo_path)?;
+    let mut own = load(repo_path)?;
     let mut everywhere = load_from(&every_project_path())?;
     if let Some(path) = overall {
         everywhere.extend(load_from(path)?);
+    }
+    // The rules reach the agents too, so they come apart from these.
+    for list in [&mut own, &mut everywhere] {
+        list.retain(|record| record.rule.is_none());
     }
     let ended = own
         .iter()

@@ -190,6 +190,7 @@ impl MobileAccess {
 /// Questions whose answer makes gwt act or publish.
 fn on_computer(item: &DecisionItem) -> bool {
     item.confirms.is_some()
+        || item.rule.is_some()
         || item.target.starts_with("pm-operation:")
         || item.target.starts_with(FEEDBACK_TARGET_PREFIX)
 }

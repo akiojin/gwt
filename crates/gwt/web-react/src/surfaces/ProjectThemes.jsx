@@ -4,6 +4,8 @@ import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { ProgressRing } from "../components/ProgressRing.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { dateOf } from "../../../web/time-format.js";
@@ -85,16 +87,8 @@ const formatDate = value => dateOf(value) || value;
 
 function Progress({ theme }) {
   return (
-    <div
-      className="project-themes__bar"
-      role="progressbar"
-      aria-label={COPY.progress(theme)}
-      aria-valuemin={0}
-      aria-valuemax={theme.total}
-      aria-valuenow={theme.completed}
-    >
-      <i style={{ width: `${theme.percent}%` }} />
-    </div>
+    <ProgressRing percent={theme.percent} className="project-themes__ring" role="progressbar" aria-label={COPY.progress(theme)}
+      aria-valuemin={0} aria-valuemax={theme.total} aria-valuenow={theme.completed} />
   );
 }
 
@@ -209,7 +203,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
       <section className="project-themes__group">
         <div className="project-themes__tasks"><h2>{COPY.issues}</h2>
           <div data-theme-progress>{theme.total ? <Progress theme={theme} /> : null}<span className="project-themes__meta">{COPY.progress(theme)}</span>{theme.total || theme.state ? <Badge status={theme.status} /> : null}</div></div>
-        <ul className="project-themes__list" data-theme-issues>
+        <MovingRows as="ul" order={theme.issues.map(issue => issue.number).join()} className="project-themes__list" data-theme-issues>
           {theme.issues.map(issue => {
             const now = issue.completed ? null : view.states[issue.number];
             const text = (
@@ -239,7 +233,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
               </li>
             );
           })}
-        </ul>
+        </MovingRows>
         {theme.issues.length ? null : <p className="project-themes__hint" data-theme-no-issues>{COPY.noIssues}</p>}
         {theme.total > theme.issues.length ? <p className="project-themes__hint">{COPY.issuesPartial(theme.issues.length, theme.total)}</p> : null}
       </section>

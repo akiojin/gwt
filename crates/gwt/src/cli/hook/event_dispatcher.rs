@@ -132,6 +132,18 @@ fn handle_with_observation(
     let result = result.map(|output| match IntentBoundaryEvent::from_name(event) {
         Some(intent_event) => {
             let output = append_pm_standing_context(output, intent_event, worktree_root, is_pm);
+            let rules = (intent_event != IntentBoundaryEvent::Stop
+                && matches!(
+                    output,
+                    HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+                ))
+            .then(|| {
+                run_value(event, "user-rules", || {
+                    super::user_rules::context(event, worktree_root, current_session)
+                })
+            })
+            .flatten();
+            let output = with_rules(output, intent_event, rules);
             let context = is_pm
                 .then(|| {
                     run_value(event, "overall-pm-context", || {
@@ -186,7 +198,11 @@ fn handle_with_observation(
             let kept = (!is_a_sub_agents_call(input))
                 .then(|| crate::pm_held_messages::hand_over(worktree_root, event))
                 .flatten();
-            append_boundary_advisory(output, event, kept)
+            let output = append_boundary_advisory(output, event, kept);
+            let rules = (!is_a_sub_agents_call(input))
+                .then(|| super::user_rules::context(event, worktree_root, current_session))
+                .flatten();
+            append_boundary_advisory(output, event, rules)
         } else {
             output
         }
@@ -1179,6 +1195,20 @@ fn additional_context_bytes(output: &HookOutput) -> usize {
         | HookOutput::HermesContext(_)
         | HookOutput::Silent
         | HookOutput::StopBlock { .. } => 0,
+    }
+}
+
+/// Of a text that is too long an agent is shown only the start, and nothing
+/// makes what comes with a prompt fit. So the rules lead there. At the start of
+/// a session the top is what makes room, so there they stand behind.
+fn with_rules(output: HookOutput, event: IntentBoundaryEvent, rules: Option<String>) -> HookOutput {
+    match (event, rules, output) {
+        (
+            IntentBoundaryEvent::UserPromptSubmit,
+            Some(rules),
+            HookOutput::HookSpecificAdditionalContext { event, text },
+        ) => HookOutput::hook_specific_additional_context(event, format!("{rules}\n\n{text}")),
+        (_, rules, output) => append_additional_context(output, event, rules),
     }
 }
 
@@ -4215,6 +4245,38 @@ mod tests {
             append_pm_standing_context(stop.clone(), IntentBoundaryEvent::Stop, &repo, true),
             stop
         );
+    }
+
+    /// AC-R9-3: a PM with many instructions is shown only the start of what
+    /// comes with a prompt, and the rules are in it.
+    #[test]
+    fn the_rules_lead_a_prompt_that_is_too_long_to_show() {
+        use gwt_core::{user_instruction, user_rule};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        let store = user_instruction::instructions_path(&repo);
+        for index in 0..50 {
+            let text = format!("{index} {}", "報告には判断理由も記載する。".repeat(15));
+            user_instruction::add_standing(&store, &text).unwrap();
+        }
+        let rule = user_rule::Rule::new(user_rule::RuleKind::Never, "Force push", &[]).unwrap();
+        user_rule::set_in_settings(&store, &rule, None).unwrap();
+        let told = |event| {
+            let output = append_pm_standing_context(HookOutput::Silent, event, &repo, true);
+            match with_rules(output, event, user_rule::context(&repo).unwrap()) {
+                HookOutput::HookSpecificAdditionalContext { text, .. } => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let prompt = told(IntentBoundaryEvent::UserPromptSubmit);
+        assert!(prompt.chars().count() > 10_000);
+        let shown: String = prompt.chars().take(2_000).collect();
+        assert!(shown.contains("- Force push ("), "{shown}");
+        // What does not fit at a start is cut from the top.
+        let start = told(IntentBoundaryEvent::SessionStart);
+        assert!(start.rfind("- Force push (") > start.rfind("# Active user instructions"));
     }
 
     /// AC-1/AC-2: the decision policy reaches the agent at every intent

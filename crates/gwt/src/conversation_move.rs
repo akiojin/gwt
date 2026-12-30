@@ -574,7 +574,7 @@ impl Handover {
     /// Decisions, disputes and questions posted to the Board. For an Issue the
     /// decisions come with its own context.
     fn add_board(&mut self, before: &Session, worktree: &Path) {
-        let entries = match crate::board_provider::load_entries_since_for_scope(
+        let mut entries = match crate::board_provider::load_entries_since_for_scope(
             worktree,
             // Disputes about an Issue can be older than this Session.
             if before.linked_issue_number.is_some() {
@@ -590,6 +590,7 @@ impl Handover {
                 return;
             }
         };
+        crate::request_task_sharing::questions::hide_held(worktree, &mut entries);
         let owner = before.linked_issue_number.map(|number| number.to_string());
         let about = |owners: &[String]| {
             owner.as_ref().is_none_or(|owner| {
@@ -1557,5 +1558,38 @@ mod tests {
                 io::ErrorKind::PermissionDenied
             );
         }
+    }
+
+    #[test]
+    fn the_handover_names_no_held_question() {
+        use gwt_core::coordination::{
+            AuthorKind, BoardDiscussionAct, BoardEntryDraft, PersonQuestion,
+        };
+        isolated!(root);
+        let session = claude_session(root.path(), 10, &[("assistant", "Done.")]);
+        crate::board_discussions::turn_on_for_test(&session.worktree_path);
+        let mut draft = BoardEntryDraft::new(
+            AuthorKind::Agent,
+            "Claude",
+            BoardEntryKind::Question,
+            "Which port?",
+        );
+        draft.discussion = Some(BoardDiscussionAct::AskQuestion);
+        let mut entry = draft.finalize().unwrap();
+        entry.person_question = Some(PersonQuestion {
+            question_id: entry.id.clone(),
+            to: Some("sota".into()),
+        });
+        crate::board_discussions::receive_for_test(&session.worktree_path, &entry, "Mio");
+        let mut handover = Handover::default();
+        handover.add_board(&session, &session.worktree_path);
+        assert!(
+            handover
+                .unfinished
+                .iter()
+                .all(|line| !line.contains("port")),
+            "{:?}",
+            handover.unfinished
+        );
     }
 }

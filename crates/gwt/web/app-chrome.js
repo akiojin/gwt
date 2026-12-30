@@ -258,8 +258,10 @@ function chromeView(shown, handlers) {
 
 // `handlers` maps a destination id to the function that opens its screen.
 // A page without a project passes none, which disables every such entry.
-// `currentKey` is the project the page shows, if any.
-export function createAppChrome({ document, handlers = {}, currentKey = null }) {
+// `currentKey` is the project the page shows, if any. A page that goes from one
+// project to the next lends the same frame to each (`show`).
+export function createAppChrome({ document, handlers: ownHandlers = {}, currentKey: ownKey = null }) {
+  let handlers = ownHandlers, currentKey = ownKey;
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
@@ -267,6 +269,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     url: document.defaultView?.location?.origin ?? "",
     navigationHidden: readNavigationHidden(document.defaultView),
   };
+  let waiting = {};
   setNavigationHidden(document, state.navigationHidden);
   const model = createUiStateStore(chromeView(state, handlers));
   const set = patch => {
@@ -303,14 +306,20 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   // Of several browser tabs, the one looked at last counts.
   const keepPlace = surface => { if (surface) keepLastPlace(document.defaultView, currentKey, surface); };
   document.defaultView.addEventListener?.("focus", () => keepPlace(state.surface));
-  const closeOnEscape = () => document.addEventListener("keydown", event => {
-    if (event.key === "Escape") setNavigationOpen(false);
-  });
+  // The frame is drawn anew for a page of another kind; the key stays one.
+  let closesOnEscape = false;
+  const closeOnEscape = () => {
+    if (closesOnEscape) return;
+    closesOnEscape = true;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") setNavigationOpen(false);
+    });
+  };
   const mount = (name, container, props = {}) => {
     mountIsland(name, container, { ...props, store: model, side: sideList.store, onChoose: choose, onFollow: follow, onToggleNavigation: toggleNavigation });
     return container;
   };
-  return {
+  const chrome = {
     // A page that ships the frame's skeleton in its HTML mounts only the
     // parts that change. It draws its project's screens itself.
     mountNav: container => {
@@ -343,6 +352,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {
+      waiting = counts;
       sideList.setWaiting(counts);
       const needs = counts[currentKey] ?? null;
       if (currentKey && needs !== state.needs) set({ needs });
@@ -378,4 +388,36 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     setNotice: notice => { if (JSON.stringify(notice) !== JSON.stringify(state.notice)) set({ notice }); },
     setVersion: version => set({ version: version || "" }),
   };
+  // Lends the frame to a project until `signal` ends. What the frame says of
+  // gwt and of every project stays; what it said of the project before goes.
+  // Whatever that one still sends changes nothing any more.
+  chrome.show = ({ signal, handlers: next, currentKey: nextKey }) => {
+    handlers = next;
+    currentKey = nextKey;
+    sideList.setCurrent(nextKey);
+    const row = sideList.store.read().projects.find(project => project.current);
+    set({
+      project: row ? { name: row.name } : null, ownPm: row?.pm ?? null, needs: waiting[nextKey] ?? null,
+      sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, page: null,
+    });
+    const until = work => (...given) => (signal.aborted ? undefined : work(...given));
+    const watch = subscribe => until((select, changed) => {
+      const stop = subscribe(select, changed);
+      signal.addEventListener("abort", stop);
+      return stop;
+    });
+    return {
+      ...Object.fromEntries(Object.entries(chrome).filter(([name, part]) => name !== "show" && typeof part === "function").map(([name, part]) => [name, until(part)])),
+      side: { ...sideList.store, subscribe: watch(sideList.store.subscribe), subscribeFrame: watch(sideList.store.subscribeFrame) },
+      taskAsked: {
+        of: number => sideList.stateOf(nextKey, number),
+        subscribe: until(change => {
+          const stop = chrome.taskAsked.subscribe(change);
+          signal.addEventListener("abort", stop);
+          return stop;
+        }),
+      },
+    };
+  };
+  return chrome;
 }

@@ -1,12 +1,15 @@
 import { useState } from "react";
+import { useCopied } from "../hosts/useCopied.js";
 import { useNativeChange } from "../hosts/useNativeChange.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
+import { CopyMark } from "./CopyMark.jsx";
 
 export const SettingsButton = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 
 // What copying came to stands on the button that was pressed.
 export function SettingsCopy({ text, onCopy, ...rest }) {
-  const [label, setLabel] = useState("Copy");
-  return <SettingsButton {...rest} onClick={async () => setLabel(await Promise.resolve(onCopy(text)).catch(() => false) ? "Copied" : "Not copied")}>{label}</SettingsButton>;
+  const [said, copy] = useCopied(() => onCopy(text), { failureStays: true });
+  return <SettingsButton {...rest} data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: "Copied", failed: "Not copied" }[said] ?? "Copy"}</SettingsButton>;
 }
 
 // Something the other settings screen decides (FR-038).
@@ -26,7 +29,8 @@ export function SettingsSelect({ value, choices, onChoose, ...rest }) {
 
 // A choice of a few, all of them visible.
 export function SettingsSegment({ label, choices, value, disabled, onChoose, buttonProps = () => {}, ...rest }) {
-  return <div className="settings-segment" role="group" aria-label={label} {...rest}>
+  const list = useSlidingMark('[aria-pressed="true"]');
+  return <div className="settings-segment" role="group" aria-label={label} ref={list} {...rest}>
     {choices.map(([choice, text]) => <button key={choice} type="button" data-choice={choice} aria-pressed={choice === value} disabled={disabled}
       {...buttonProps(choice)} onClick={() => onChoose(choice)}>{text}</button>)}
   </div>;

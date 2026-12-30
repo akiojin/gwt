@@ -3512,7 +3512,7 @@ fn embedded_web_pm_chat_is_bound_to_registered_pm_session() {
     assert!(render_key.contains("windowData?.is_pm"));
     assert!(js.contains("bindPmWindowState(windowData.id, windowData.session_id)"));
     assert!(js.contains("requestPmReports(windowData.id, resync)"));
-    assert!(js.contains("window.setInterval(requestVisiblePmReports, 5000)"));
+    assert!(js.contains("every(requestVisiblePmReports, 5000)"));
     assert!(js.contains("case \"pm_reports\""));
     assert!(
         js.contains("frontendUnits.terminalHost.writeOutput(state.windowId, packet.dataBase64)")

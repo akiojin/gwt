@@ -45,7 +45,7 @@ function dialogIsOpen(document) {
 }
 
 // `run` receives the command. Returns the switch of the list itself.
-export function installShortcuts({ document, container, run, hub = false, commandKey = usesCommandKey(), hotkey = createHotkeyManager({ commandKey }) }) {
+export function installShortcuts({ document, container, run, signal, hub = false, commandKey = usesCommandKey(), hotkey = createHotkeyManager({ commandKey }) }) {
   const store = createUiStateStore({ open: false });
   const close = () => store.update(() => ({ open: false }));
   const toggle = () => {
@@ -71,6 +71,7 @@ export function installShortcuts({ document, container, run, hub = false, comman
   for (const combo of ["cmd+/", "cmd+shift+?", "cmd+shift+/"]) {
     hotkey.register(combo, event => (event.repeat ? true : toggle()), { whileTyping: true });
   }
-  hotkey.attach(document);
+  const detach = hotkey.attach(document);
+  signal?.addEventListener("abort", detach);
   return toggle;
 }

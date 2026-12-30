@@ -123,6 +123,8 @@
   /* Shadow */
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+  /* A card on the page. */
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.26);
 
   /* Layout primitives */
   --space-0-5: 2px;
@@ -137,17 +139,22 @@
   --space-12: 48px;
   --space-16: 64px;
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
+  /* Buttons and chips (operator-design-system FR-054). */
+  --radius-control: var(--radius-pill);
 
   /* Motion */
   --motion-fast: 120ms;
   --motion-medium: 200ms;
+  --motion-roll: 260ms;
   --motion-slow: 360ms;
   --motion-pulse: 1800ms;
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Goes a little past its place and comes back: a knob, a mark. */
+  --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
 }
 
 :root[data-theme="light"] {
@@ -219,6 +226,8 @@
   /* Shadow */
   --shadow-1: 0 1px 2px rgba(20, 26, 38, 0.05);
   --shadow-2: 0 10px 30px rgba(20, 26, 38, 0.10), 0 2px 6px rgba(20, 26, 38, 0.06);
+  /* A card on the page. */
+  --shadow-card: 0 4px 14px rgba(20, 26, 38, 0.07);
 
   /* Layout primitives — match dark for parity */
   --space-0-5: 2px;
@@ -233,17 +242,22 @@
   --space-12: 48px;
   --space-16: 64px;
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
+  /* Buttons and chips (operator-design-system FR-054). */
+  --radius-control: var(--radius-pill);
 
   /* Motion */
   --motion-fast: 120ms;
   --motion-medium: 200ms;
+  --motion-roll: 260ms;
   --motion-slow: 360ms;
   --motion-pulse: 1800ms;
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Goes a little past its place and comes back: a knob, a mark. */
+  --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
 }
 
 /* prefers-reduced-motion: reduce — Living Telemetry / intro fall back to static */
@@ -251,6 +265,7 @@
   :root {
     --motion-fast: 0ms;
     --motion-medium: 0ms;
+    --motion-roll: 0ms;
     --motion-slow: 0ms;
     --motion-pulse: 0ms;
   }
@@ -320,6 +335,7 @@
 
     --shadow-1: none;
     --shadow-2: none;
+    --shadow-card: none;
   }
 }
 

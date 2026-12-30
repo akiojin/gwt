@@ -61,6 +61,7 @@ pub mod skill_plan_spec_stop_check;
 pub mod skill_register_spec_stop_check;
 pub(crate) mod spec_decision_guard;
 pub mod state_file_stop_check;
+mod user_rules;
 pub mod work_event_settlement_stop_check;
 pub mod workflow_policy;
 mod workspace_identity;
