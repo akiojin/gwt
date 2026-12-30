@@ -2766,7 +2766,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().expect("home");
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let env = gwt_core::test_support::ScopedEnvVar::set;
+        let env = gwt_core::test_support::ScopedEnvOverride::set;
         let _url = env(gwt_agent::GWT_HOOK_FORWARD_URL_ENV, "http://127.0.0.1:1");
         let _token = env(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
         let repo = home.path().join("repo");
