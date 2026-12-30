@@ -114,7 +114,7 @@ export class TerminalScreen {
     form.onsubmit = event => {
       event.preventDefault();
       if (this.justCame()) return;
-      endConversion();
+      endConversion(this.line);
       this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
       this.line.value = "";
       this.kept.lines.delete(this.shown);
@@ -398,8 +398,11 @@ export class TerminalScreen {
     this.shown = id;
     if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
-    endConversion();
-    this.line.value = this.kept.lines.get(id) ?? "";
+    const words = this.kept.lines.get(id) ?? "";
+    if (words !== this.line.value || !id) {
+      endConversion(this.line);
+      this.line.value = words;
+    }
     this.line.readOnly = !id;
     this.draw();
   }
@@ -423,7 +426,7 @@ export class TerminalScreen {
 
   draw() {
     // In the terminal itself, not in the line below it.
-    if (this.converting) endConversion();
+    endConversion(this.view);
     this.late = this.converting = this.anew = false;
     // A terminal that is drawn anew keeps the keyboard.
     const typing = Boolean(this.terminal?.textarea) && this.terminal.textarea === document.activeElement;

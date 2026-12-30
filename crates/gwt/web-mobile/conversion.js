@@ -5,25 +5,39 @@
 
 let field = null;
 const heard = (kind, take) => globalThis.addEventListener?.(kind, take, true);
-// The words after a conversion that the page ended come without a start.
-for (const kind of ["compositionstart", "compositionupdate"]) heard(kind, event => (field = event.target));
+heard("compositionstart", event => (field = event.target));
+// The words after a conversion that the page ended come without a start. The
+// terminal and the questions wait for one, so they get it first.
+heard("compositionupdate", event => {
+  if (field !== event.target) event.target.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  field = event.target;
+});
 heard("compositionend", () => (field = null));
 
-/// Before a field is emptied, locked or removed. What is written in it stays.
-export function endConversion() {
+/// Before a field is emptied, locked, hidden or removed. What is written in it
+/// stays. One that goes on outside of `within` is spared.
+export function endConversion(within) {
   const converting = field;
+  if (!converting || !within.contains(converting)) return;
   field = null;
-  if (!converting?.isConnected) return;
-  const { value } = converting;
-  const left = document.activeElement !== converting;
+  const { value } = converting, before = document.activeElement;
   // Nothing changes for the page.
   const unheard = event => event.stopImmediatePropagation();
   addEventListener("input", unheard, true);
-  converting.select();
-  // Only a change by the editor ends it, and one that leaves other words.
-  document.execCommand("delete");
-  document.execCommand("insertText", false, value);
-  removeEventListener("input", unheard, true);
+  try {
+    converting.select();
+    // The editor writes where the keyboard is. A field that is out of sight does
+    // not get it, and its words must not go into another one.
+    if (document.activeElement === converting) {
+      // Only a change by the editor ends it, and one that leaves other words.
+      document.execCommand("delete");
+      document.execCommand("insertText", false, value);
+    }
+  } finally {
+    removeEventListener("input", unheard, true);
+  }
   if (converting.value !== value) converting.value = value;
-  if (left) converting.blur();
+  if (document.activeElement === before) return;
+  converting.blur();
+  before?.focus({ preventScroll: true });
 }

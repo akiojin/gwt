@@ -121,7 +121,7 @@ function put(main, actions) {
 /// The keyboard goes away with the field it was open for. iOS otherwise leaves
 /// the page moved, and a press then lands beside the button that is seen.
 function settle() {
-  endConversion();
+  endConversion(document);
   if (document.activeElement !== document.body) document.activeElement?.blur();
   scrollTo(0, 0);
 }

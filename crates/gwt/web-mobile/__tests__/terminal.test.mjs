@@ -516,13 +516,14 @@ test("a line sent or put away in the middle of a conversion ends it first, whole
   screen.show("a");
   const { line } = screen, ended = [];
   line.select = line.blur = () => {};
+  Object.defineProperty(document, "activeElement", { get: () => line });
   document.execCommand = (command, _ui, text) => {
     if (command === "insertText") ended.push([line.value, text]);
     return true;
   };
   for (const leave of [send, () => screen.show("b")]) {
     write("日本語");
-    page.compositionupdate({ target: line });
+    page.compositionstart({ target: line });
     leave();
     // The field still held it all.
     assert.deepEqual(ended.pop(), ["日本語", "日本語"]);
