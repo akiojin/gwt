@@ -3,7 +3,7 @@ id: boost
 title: ブースト — 余った枠を、本人の判断で一時的に使う
 area: monitor
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - provider-usage-and-rate-limits
@@ -115,3 +115,4 @@ supersedes_issues: []
 ## 変更履歴
 
 - v1 r1（2026-12-30）：初版。この版と一緒に入るコードは、余り、ゲージ、約束の量の計算と、記録、終わりの決まりまで（FR-001・FR-002・FR-005・FR-006・FR-007 の計算の部分）。まだどこからも呼ばれず、gwt の動きは変わらない。
+- v1 r2（2026-12-30）：意味は変えない。使ってよいアカウントを決める部分（FR-008 の 1・2、AC-007 の判定）のコードを足した。まだどこからも呼ばれない。
