@@ -10,7 +10,7 @@
 //! were set.
 
 use crate::agent_names::Proficiency;
-use gwt_agent::AgentId;
+use gwt_agent::{model_connection::OtherCompany, AgentId};
 
 /// Names the table in Session records. Change it with any row.
 pub(crate) const MODEL_RANKS_REVISION: &str = "2026-12-29";
@@ -45,6 +45,8 @@ const OTHER_MODELS: [(&str, Proficiency); 10] = [
 /// model that is not in the table, a smaller edition of one included.
 pub(crate) fn level_of_model(model: &str) -> Option<Proficiency> {
     let name = model.trim().to_ascii_lowercase();
+    // `glm-5.3[1m]` is the same model with a longer context.
+    let name = name.split('[').next().unwrap_or_default();
     let name = name.rsplit('/').next().unwrap_or_default();
     let level = |series: [&str; 3], word: &str| {
         let index = series.iter().position(|name| *name == word)?;
@@ -86,8 +88,32 @@ fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
             .map_or(RankedModel::Unavailable { series: None }, |(model, _)| {
                 RankedModel::Model((*model).to_string())
             }),
+        AgentId::Antigravity => google_models()
+            .into_iter()
+            .find(|model| google_level(&model.id) == Some(level))
+            .map_or(RankedModel::Unavailable { series: None }, |model| {
+                RankedModel::Model(model.id)
+            }),
         _ => RankedModel::ToolChooses,
     }
+}
+
+/// The models of the signed-in Google account in the order of the table: the
+/// strongest first, and of one level the one to use first. The order the tool
+/// lists them in says nothing.
+pub(super) fn google_models() -> Vec<gwt_agent::AntigravityModel> {
+    let mut models = gwt_agent::antigravity_models();
+    models.sort_by_key(|model| {
+        let place = OTHER_MODELS.iter().position(|(name, _)| *name == model.id);
+        place.unwrap_or(OTHER_MODELS.len())
+    });
+    models
+}
+
+/// The models of other makers in Antigravity draw on a small limit of their
+/// own, so gwt picks none of them.
+fn google_level(model: &str) -> Option<Proficiency> {
+    level_of_model(model).filter(|_| model.starts_with("gemini-"))
 }
 
 /// The newest model of the level Codex offers. It lists them in its own
@@ -106,6 +132,12 @@ fn codex_model(level: Proficiency) -> RankedModel {
 
 /// The model `tool` starts for `level`. No other level ever stands in for it.
 pub(crate) fn model_for(tool: &str, level: Proficiency) -> RankedModel {
+    if let Some(company) = OtherCompany::from_tool(tool) {
+        return crate::execution_environments::companies::model_for(company, level).map_or(
+            RankedModel::Unavailable { series: None },
+            RankedModel::Model,
+        );
+    }
     gwt_agent::resolve_agent_id(tool)
         .map_or(RankedModel::ToolChooses, |tool| at_level(&tool, level))
 }
@@ -139,9 +171,7 @@ pub(crate) fn level_unavailable(tool: &str, level: Proficiency) -> Option<String
     let RankedModel::Unavailable { series } = model_for(tool, level) else {
         return None;
     };
-    let name = gwt_agent::resolve_agent_id(tool)?
-        .display_name()
-        .to_string();
+    let name = crate::execution_environments::tool_name(tool);
     let level = level as usize + 1;
     Some(match series {
         Some(series) => format!("{name} lists no {series} model, which Level {level} needs"),
@@ -165,8 +195,7 @@ pub(crate) fn rank_record(
     level: Proficiency,
     model: Option<&str>,
 ) -> Option<RankRecord> {
-    let tool = gwt_agent::resolve_agent_id(tool)?;
-    let substituted_for = match at_level(&tool, level) {
+    let substituted_for = match model_for(tool, level) {
         RankedModel::Unavailable { series } if model.is_none() => series,
         RankedModel::Model(name) if Some(name.as_str()) == model => None,
         _ => return None,
@@ -206,9 +235,36 @@ mod tests {
             models("grok"),
             vec![RankedModel::Model("grok-4.7".into()), none.clone(), none]
         );
-        for tool in ["agy", "opencode", "my-codex-wrapper", ""] {
+        for tool in ["opencode", "my-codex-wrapper", ""] {
             assert_eq!(models(tool), vec![RankedModel::ToolChooses; 3], "{tool}");
         }
+    }
+
+    /// tools-and-accounts FR-049: the plan of the account decides what there is.
+    #[test]
+    fn antigravity_starts_what_its_account_lists() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let none = RankedModel::Unavailable { series: None };
+        assert_eq!(models("agy"), vec![none.clone(); 3], "signed out");
+        let model = |id: &str| RankedModel::Model(id.into());
+        let lists = crate::antigravity_cli::tests::signed_in_with;
+        lists(&[
+            "gemini-9-new-high",
+            "gemini-4-hydrogen-high",
+            "claude-fable-5-2",
+        ]);
+        let hydrogen = model("gemini-4-hydrogen");
+        assert_eq!(models("agy"), vec![none.clone(), hydrogen.clone(), none]);
+        // The table says which one of a level comes first, not the tool.
+        lists(&[
+            "gemini-4-argon-low",
+            "gemini-4-carbon-high",
+            "gemini-4-hydrogen-high",
+            "gemini-4-neon-high",
+        ]);
+        let all = vec![model("gemini-4-argon"), hydrogen, model("gemini-4-neon")];
+        assert_eq!(models("agy"), all);
     }
 
     #[test]

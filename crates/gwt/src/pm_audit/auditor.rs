@@ -140,10 +140,10 @@ pub(super) fn choose(
 ) -> Result<Auditor, Nobody> {
     // Nothing that is billed by use starts by itself for an audit.
     let mut store = store.clone();
-    let billed = store.accounts_paid_by_use();
+    let billed = store.accounts_found_on_a_key();
     store
         .accounts
-        .retain(|account| !account.uses_api_key() && !billed.contains(&account.id));
+        .retain(|account| !account.uses_api_key() && !billed.contains_key(&account.id));
     let can: Vec<&AgentId> = READ_ONLY
         .iter()
         .filter(|tool| {

@@ -2358,6 +2358,8 @@ const NO_AGENT_READY_REFUSAL: &str =
 /// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
 /// room again by itself.
 const AT_ITS_LIMIT: &str = "is at its usage limit";
+/// gwt tries it again by itself after some hours (tools-and-accounts FR-045).
+const REFUSED_WITHOUT_A_TIME: &str = "refused the last work and gave no time to wait for";
 const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
 const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
 
@@ -2373,9 +2375,14 @@ pub fn no_agent_ready_refusal(tools: &str) -> String {
 /// Whether a start was refused only until a tool has room again.
 pub fn waits_for_room(message: &str) -> bool {
     message.starts_with(NO_AGENT_READY_REFUSAL)
-        && [AT_ITS_LIMIT, NOTHING_LEFT, KEPT_FOR_THE_PM]
-            .iter()
-            .any(|reason| message.contains(reason))
+        && [
+            AT_ITS_LIMIT,
+            REFUSED_WITHOUT_A_TIME,
+            NOTHING_LEFT,
+            KEPT_FOR_THE_PM,
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
 }
 
 /// Why gwt put a task back whose sign-in is there again.
@@ -2404,7 +2411,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
-    message.contains(crate::execution_environments::PAID_USE_WAITS)
+    message.contains(crate::execution_environments::WAITS_FOR_A_YES)
 }
 
 /// Last attempt, last successful readback, and last failure remain inspectable
@@ -4827,7 +4834,7 @@ impl SchedulerPrefs {
         if self.provider_quota_holds.is_empty() {
             return BTreeMap::new();
         }
-        crate::execution_environments::load().map_or_else(
+        crate::execution_environments::load_for_work().map_or_else(
             |_| self.provider_quota_holds.clone(),
             |store| self.holds_by_account(&store),
         )
@@ -5771,6 +5778,8 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        "agy" => Some(UsageProvider::Antigravity),
+        tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
 }
@@ -5859,9 +5868,7 @@ pub fn select_launch_profile(
         .filter(|profile| profile.agent_member_id.is_some())
         .and_then(|profile| normalize_scheduler_provider(&profile.agent_id));
     for (index, profile) in pool.iter().enumerate() {
-        if !gwt_agent::resolve_agent_id(&profile.agent_id)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
-        {
+        if !crate::execution_environments::takes_work(&profile.agent_id) {
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
@@ -6020,6 +6027,12 @@ pub(crate) fn provider_auth_state_now(
 ) -> ProviderAuthState {
     let state = provider_auth_state(agent_id, probe);
     let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::GrokBuild) => {
+            return match crate::account_homes::grok_is_signed_out() {
+                true => ProviderAuthState::Unauthenticated,
+                false => state,
+            };
+        }
         Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
         Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
         _ => return state,
@@ -6037,6 +6050,9 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
     let provider = match usage_provider_for_agent(agent_id) {
         Some(gwt_core::usage::UsageProvider::Codex) => "Codex",
         Some(gwt_core::usage::UsageProvider::ClaudeCode) => "Claude Code",
+        _ if gwt_agent::resolve_agent_id(agent_id) == Some(gwt_agent::AgentId::GrokBuild) => {
+            "Grok Build"
+        }
         _ => agent_id,
     };
     format!(
@@ -7217,6 +7233,11 @@ pub struct AutonomousIssueRecord {
     /// authorize a healthy-provider bypass by deadline coincidence alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hold_provider: Option<String>,
+    /// The tool whose usage limit stopped this work last. Unlike the hold, a
+    /// new launch keeps it: while that limit holds, the work goes on with the
+    /// next tool in the machine's order (launch-resolver FR-024).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at_limit: Option<String>,
     /// SPEC #3200 T-044/T-045/FR-013: RFC3339 of the last observed liveness
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
@@ -8268,6 +8289,7 @@ impl AutonomousIssueRecord {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -15347,7 +15369,8 @@ impl SchedulerState {
             .registered_launch_profiles_for_issue(issue_number);
         let profile =
             registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
-        let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
+        let started = crate::execution_environments::companies::started_now(&profile.agent_id);
+        let agent_id = gwt_agent::resolve_agent_id(&started)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
             // not `None` for the agent: without `skip_permissions_args` the
@@ -15523,12 +15546,46 @@ impl SchedulerState {
         first
     }
 
+    /// tools-and-accounts FR-045: a company that refused a key for its money,
+    /// its plan or the key itself says no time. The person mends that in gwt,
+    /// which ends the wait, or at the company, which nobody tells gwt.
+    fn try_companies_again(&mut self, now: &str) {
+        const AT_THE_COMPANY: time::Duration = time::Duration::hours(6);
+        use crate::execution_environments::companies;
+        let Some(at) = parse_rfc3339_utc(now) else {
+            return;
+        };
+        let held = self
+            .provider_quota_holds
+            .iter()
+            .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
+        let over: Vec<String> = held
+            .filter_map(|(tool, _)| {
+                // These give no time either.
+                let silent = matches!(
+                    gwt_agent::resolve_agent_id(tool),
+                    Some(gwt_agent::AgentId::GrokBuild | gwt_agent::AgentId::Antigravity)
+                );
+                (silent || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                    .then_some(())?;
+                let evidence = self.provider_quota_hold_evidence.get(tool)?;
+                let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
+                let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
+                (mended || at >= refused + AT_THE_COMPANY).then(|| tool.clone())
+            })
+            .collect();
+        for tool in over {
+            self.clear_provider_quota_hold(&tool, "it may have room again", now);
+        }
+    }
+
     /// Scheduler FR-044: with no candidate left and no reset to wait for, let
     /// one provider be tried again, less and less often.
     fn retry_unknown_quota_hold(&mut self, now: &str) {
         if !self.config.enabled {
             return;
         }
+        self.try_companies_again(now);
         let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
             self.unknown_quota_retry(now)
                 .filter(|(_, due, _)| *due <= now)
@@ -26139,7 +26196,9 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("gwt switched the tool from {preferred} to {selected}"),
+                        crate::execution_environments::companies::switch_notice(
+                            &preferred, &selected,
+                        ),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -28334,6 +28393,9 @@ impl SchedulerState {
         let record = self.autonomous_record_mut(issue_number);
         record.retry_not_before = floor;
         record.retry_hold_reason = reason;
+        if retry_hold_provider.is_some() {
+            record.left_at_limit.clone_from(&retry_hold_provider);
+        }
         record.retry_hold_provider = retry_hold_provider;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
@@ -37014,6 +37076,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37157,6 +37220,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
             had_started: false,
             pr_number: None,
@@ -37246,6 +37310,7 @@ mod tests {
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
+                left_at_limit: None,
                 last_heartbeat: None,
                 had_started: false,
                 pr_number: None,
@@ -37335,6 +37400,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37413,6 +37479,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -48504,6 +48571,7 @@ mod tests {
         successor_disk.autonomous_records = vec![AutonomousIssueRecord {
             phase: AutonomousPhase::Implementing,
             retry_hold_provider: None,
+            left_at_limit: None,
             ..AutonomousIssueRecord::new(42)
         }];
         let mut observer = test_monitor_with_prefs(SchedulerConfig::default(), durable_reopen);
@@ -52726,7 +52794,7 @@ mod tests {
             // Each use of the tool is billed and nobody has said yes to that.
             format!(
                 "{}.",
-                crate::execution_environments::paid_use_reason("codex")
+                crate::execution_environments::waits_for_a_yes_reason("codex")
             ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
@@ -63829,6 +63897,54 @@ mod tests {
         }
     }
 
+    /// tools-and-accounts FR-045.
+    #[test]
+    fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
+        use crate::execution_environments::{companies::tests::computer_with, model_servers};
+        let home = tempfile::tempdir().unwrap();
+        let key = "model-server-key";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", true)]);
+        let at = |minutes: i64| {
+            (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
+                .to_rfc3339()
+        };
+        let held = |refused: String| {
+            let evidence = SchedulerProviderQuotaHoldEvidence {
+                recorded_at: refused,
+                ..quota_hold_evidence_fixture()
+            };
+            test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    enabled: true,
+                    provider_quota_holds: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
+                    )]),
+                    provider_quota_hold_evidence: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        evidence,
+                    )]),
+                    ..SchedulerPrefs::default()
+                },
+            )
+        };
+        let waits =
+            |monitor: &SchedulerState| monitor.provider_quota_holds.contains_key("company-zai");
+        let mut monitor = held(at(-10));
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(waits(&monitor), "nothing was done for the key");
+        model_servers::turn_on(key).unwrap();
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(!waits(&monitor));
+
+        let mut monitor = held(at(10));
+        monitor.retry_unknown_quota_hold(&at(11));
+        assert!(waits(&monitor));
+        monitor.retry_unknown_quota_hold(&at(10 + 6 * 60));
+        assert!(!waits(&monitor), "the person may have mended it there");
+    }
+
     /// Issue #3923 AC-1 / AC-2 / AC-4: a hold is listed with the evidence it
     /// was formed from, and an explicit operator release removes the
     /// provider-wide hold and readmits every issue it was holding.
@@ -68967,6 +69083,8 @@ mod tests {
             hold.contains("waits to start") && hold.contains(&kept(4)),
             "{hold}"
         );
+        // The key of another company may be refused without a time.
+        assert_eq!(tries(&|_| format!("Z.ai {REFUSED_WITHOUT_A_TIME}")).0, 0);
         // What no limit explains still counts, and stops after three.
         assert_eq!(tries(&|_| String::new()).0, 3);
     }

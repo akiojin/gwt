@@ -2875,6 +2875,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
     ]);
     prefs.autonomous_records.push(AutonomousIssueRecord {
         issue_number: 45,
+        left_at_limit: None,
         phase: AutonomousPhase::NeedsHuman,
         active_launch_id: None,
         attempts: 6,

@@ -554,7 +554,9 @@ fn capture_switch_source(
     if stop.execution_identity != identity || !stop_matches_source(&preview.source, &stop) {
         return Err("Source runtime changed before switch request".into());
     }
-    Ok((stop, session.agent_id.command().to_owned()))
+    // The key of another company is a tool of its own (tools-and-accounts FR-042).
+    let tool = crate::execution_environments::companies::tool_of_session(&session);
+    Ok((stop, tool))
 }
 
 /// Issue #9165: ask the seat of one Issue to save its work and end. Answers the

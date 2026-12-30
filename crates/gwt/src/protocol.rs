@@ -3808,6 +3808,10 @@ pub struct PoolAccountProviderView {
     pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The tool keeps one account and it is signed in, so a new sign-in takes
+    /// its place (tools-and-accounts FR-048).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_account_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -3927,6 +3931,9 @@ pub struct ModelServerView {
     /// Why no work can start with it, when none can.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<String>,
+    /// The models gwt starts work with by itself, for a key of another company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starts_with: Vec<String>,
 }
 
 /// What the person is told about a server before adding it.
@@ -3937,6 +3944,10 @@ pub struct ModelServerLookView {
     pub tools: Vec<ModelServerToolView>,
     /// Another computer, without encryption: a key would be readable on the way.
     pub sends_in_clear: bool,
+    /// The models gwt would start work with by itself, for a key of another
+    /// company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starts_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4112,9 +4123,15 @@ pub struct ExecutionEnvironmentsView {
     pub account_order: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
-    /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
-    /// One that waits for the user's yes to that is also among `accounts_off`.
-    pub accounts_paid_by_use: std::collections::BTreeSet<String>,
+    /// The sign-ins gwt found on a key instead of a plan (tools-and-accounts
+    /// FR-008), with the end of the key or nothing. One the user did not turn
+    /// on yet is also among `accounts_off`.
+    pub accounts_found_on_a_key: std::collections::BTreeMap<String, String>,
+    /// The ones that new work uses and running work does not move to.
+    pub accounts_only_new_work_takes: std::collections::BTreeSet<String>,
+    /// The sign-ins that gwt only found (tools-and-accounts FR-051), which
+    /// wait for that yes too.
+    pub accounts_found: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.

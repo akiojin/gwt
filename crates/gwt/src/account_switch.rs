@@ -194,7 +194,7 @@ fn account_for_launch(
             if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -257,7 +257,7 @@ fn account_for_launch(
             if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -334,7 +334,7 @@ fn account_for_launch(
     if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
-            execution_environments::paid_use_reason(tool)
+            execution_environments::waits_for_a_yes_reason(tool)
         ));
     }
     let left_out_paid = ones_of_tool(&store) < had;
@@ -419,7 +419,7 @@ fn account_for_launch(
     })
     .map_err(|error| match left_out_paid {
         // Signing in again is one way on, and allowing the other is one.
-        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
+        true => format!("{error} {}.", execution_environments::waits_for_a_yes_reason(tool)),
         false => error,
     })?;
     let Some((account, credentials)) = selected else {
@@ -483,7 +483,7 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
     }
     Err(format!(
         "{}.",
-        execution_environments::paid_use_reason(tool)
+        execution_environments::waits_for_a_yes_reason(tool)
     ))
 }
 
@@ -511,16 +511,52 @@ fn model_server_for_launch(
         .and_then(|session| session.execution_account.as_ref())
         .filter(|account| account.is_model_server())
         .map(|account| account.account_id.as_str());
+    // Work that starts by itself with a model of another company takes the key
+    // that company's models need (tools-and-accounts FR-046). A conversation
+    // that goes on, and what a person starts by hand, name theirs.
+    let decided_by_model = config.execution_account_id.is_none()
+        && before.is_none()
+        && config.session_mode == gwt_agent::SessionMode::Normal
+        && !started_by_hand(config);
+    let by_model = decided_by_model.then(|| {
+        execution_environments::companies::key_for_launch(
+            config.agent_id.command(),
+            config.model.as_deref(),
+            project_root,
+        )
+    });
+    let by_model = by_model.flatten();
+    // Its key was turned off or deleted between the choice and the start. An
+    // account of the tool's own maker has no such model; a service that the
+    // person set up by hand can have it.
+    if decided_by_model && by_model.is_none() && !config.env_vars.contains_key("ANTHROPIC_BASE_URL")
+    {
+        if let Some(company) = execution_environments::companies::registered_for(
+            config.agent_id.command(),
+            config.model.as_deref(),
+        ) {
+            return Err(format!(
+                "The model belongs to {}, and no key of {} is in use here.",
+                company.full_name(),
+                company.name()
+            ));
+        }
+    }
     let Some(id) = config
         .execution_account_id
         .as_deref()
         .or(before)
+        .or(by_model.as_deref())
         .filter(|id| id.starts_with(model_servers::ID_PREFIX))
+        .map(str::to_owned)
     else {
         return Ok(None);
     };
+    let id = id.as_str();
     let choice = if before == Some(id) {
         AccountChoice::Conversation
+    } else if by_model.is_some() {
+        AccountChoice::Only
     } else {
         AccountChoice::Asked
     };
@@ -1126,7 +1162,7 @@ mod tests {
             choose(&[&key]).unwrap();
             assert!(by_hand(Some(&root)).unwrap().is_none());
 
-            // A plan added later comes first.
+            // A plan added later comes first until the person orders them.
             let (_, plan) =
                 execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
             let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
@@ -1249,6 +1285,20 @@ mod tests {
         turn(false);
         let on_zai = || new(AgentId::ClaudeCode, Some("model-server-zai"));
         assert!(start(&mut on_zai(), None).is_err());
+        // tools-and-accounts FR-046: work chosen before that does not start
+        // with a model that the account of the tool lacks.
+        let by_itself = |model: &str| {
+            let mut config = new(AgentId::ClaudeCode, None);
+            config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            config.model = Some(model.to_owned());
+            start(&mut config, None)
+        };
+        let refused = by_itself("glm-5.4").err().unwrap();
+        assert!(refused.contains("belongs to Z.ai GLM"), "{refused}");
+        // Nor once the key is deleted. No key of Kimi was ever here.
+        let refused = by_itself("kimi-k3.1-pro").err().unwrap();
+        assert!(refused.contains("no key of Moonshot AI"), "{refused}");
+        assert!(by_itself("opus").unwrap().is_none());
         let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
         assert!(start(&mut going_on, Some(&earlier)).is_err());
         turn(true);
