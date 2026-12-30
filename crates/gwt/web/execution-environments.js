@@ -342,11 +342,15 @@ export function connectionRows(view, pools, environments) {
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
+      endsAt: account.tool === "claude" && view?.accounts_found_on_a_key?.[account.id] == null ? ENDS_AT_ANTHROPIC : null,
       keyMaker: keys.has(account.id) ? MAKERS[account.tool] || services.get(account.id) : null,
     }));
   });
 }
 
+// Where a sign-in that left this computer ends for good. Only Anthropic says
+// how to end one of them (multi-account-pool-proxy FR-026).
+const ENDS_AT_ANTHROPIC = "To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.";
 // Who gives out the accounts of each tool.
 const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", muse: "Meta" };
 
