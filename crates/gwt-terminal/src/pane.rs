@@ -1786,7 +1786,7 @@ mod tests {
         // first, by itself, and what comes after it goes next.
         pane.process_bytes(draw(&input_line("")).as_bytes());
         let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
-        let part = draw(&input_line(&wake[..78]));
+        let part = draw(&input_line(&wake[wake.len() - 78..]));
         let reservation = pty.reserve_input_transaction().unwrap();
         reservation.write_input(wake.as_bytes()).unwrap();
         pane.process_bytes(menu.as_bytes());
@@ -1802,6 +1802,43 @@ mod tests {
             typing.join().unwrap().unwrap();
         });
         wanted += "last";
+        until(&wanted);
+
+        // Behind the turn of a wake no other wake is typed: its Enter would wait
+        // for the end of that turn, and it would be the next one left there.
+        reservation.write_input(b"\r").unwrap();
+        pane.process_bytes(draw(&input_line("")).as_bytes());
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        wanted += &format!("\r{wake}");
+        until(&wanted);
+        pane.process_bytes(part.as_bytes());
+        std::thread::scope(|scope| {
+            let next = wake.replace("1:2", "3:4");
+            let reservation = &reservation;
+            let typing = scope.spawn(move || reservation.write_input(next.as_bytes()));
+            wanted += "\r";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            let refused = typing.join().unwrap().unwrap_err();
+            assert!(refused
+                .to_string()
+                .contains(crate::submit::A_WAKE_WENT_FIRST));
+        });
+        // A person typed two lines behind one, and Ctrl+U took away the last.
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pty.write_input(b"mine\x1b\rmore\x15").unwrap();
+        wanted += &format!("{wake}mine\x1b\rmore\x15");
+        until(&wanted);
+        let mine = format!("{}mine", &wake[wake.len() - 74..]);
+        pane.process_bytes(draw(&input_line(&mine)).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        let refused = reservation.write_input(b"next").unwrap_err();
+        assert!(refused.to_string().contains(crate::submit::WORDS_WAIT));
         until(&wanted);
         drop(reservation);
         let _ = pane.kill();

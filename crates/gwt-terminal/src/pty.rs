@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use crate::{
     seat_host::SeatHostLaunch,
-    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
+    submit::{LeftBehind, TypedText, A_WAKE_WENT_FIRST, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
     TerminalError,
 };
 
@@ -1516,15 +1516,15 @@ impl PtyHandle {
             return Ok(false);
         }
         self.ensure_not_for_a_menu(next)?;
-        let words_wait = || {
+        let waits = |details: &str| {
             Err(TerminalError::PtyIoError {
-                details: WORDS_WAIT.into(),
+                details: details.into(),
             })
         };
         let length = match left_behind() {
             LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
-            LeftBehind::Mixed => return words_wait(),
+            LeftBehind::Mixed => return waits(WORDS_WAIT),
             LeftBehind::Wake => {
                 self.ensure_not_for_a_menu(b"\r")?;
                 None
@@ -1554,11 +1554,15 @@ impl PtyHandle {
         let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
         while std::time::Instant::now() < until {
             if is_gone() {
-                return Ok(false);
+                return if length.is_none() && TypedText::new(next).is_wake() {
+                    waits(A_WAKE_WENT_FIRST)
+                } else {
+                    Ok(false)
+                };
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        words_wait()
+        waits(WORDS_WAIT)
     }
 
     /// Note what gwt is about to type, at the moment it is typed.

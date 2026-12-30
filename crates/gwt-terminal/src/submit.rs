@@ -44,6 +44,9 @@ pub(crate) struct TypedText {
     alone: bool,
     /// The same, and all of it is drawn.
     in_full: bool,
+    /// The input line has no room for all of it, and shows its last part and
+    /// nothing else: whatever a person types stands behind it.
+    is_end: bool,
     /// The input line holds any words.
     has_words: bool,
     /// Other words stand before this text in its input line.
@@ -58,7 +61,7 @@ pub(crate) enum LeftBehind {
     Same,
     /// It goes first, with this many keys.
     Other(usize),
-    /// A wake of gwt that the screen does not show whole, so gwt does not take it
+    /// A wake of gwt that has more lines than its room, so gwt does not take it
     /// away. It is for the agent, and goes first with Enter.
     Wake,
     /// Something else stands there with it.
@@ -68,8 +71,16 @@ pub(crate) enum LeftBehind {
 /// What every wake of the Project Manager ends with.
 const WAKE_MARK: &str = " [gwt-delivery:";
 
+/// Why gwt types no wake behind the one that it sent just now. The turn of that
+/// one begins before the Enter of the next, which would stay there in its place.
+pub(crate) const A_WAKE_WENT_FIRST: &str = "An earlier wake of gwt was still in the agent's input line. gwt sent that one now, and the next one waits.";
+
 /// Why gwt types nothing behind words that wait in the input line.
 pub(crate) const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
+
+fn is_wake(text: &str) -> bool {
+    text.trim_end().ends_with(']') && text.contains(WAKE_MARK)
+}
 
 impl TypedText {
     pub(crate) fn new(text: &[u8]) -> Self {
@@ -80,7 +91,7 @@ impl TypedText {
             text: shape(text),
             whole: text.into(),
             is_command: text.starts_with('!'),
-            is_wake: text.trim_end().ends_with(']') && text.contains(WAKE_MARK),
+            is_wake: is_wake(text),
             ..Self::default()
         }
     }
@@ -92,22 +103,25 @@ impl TypedText {
     pub(crate) fn left_behind(&self, next: &[u8], wrote: bool, recalled: bool) -> LeftBehind {
         let is_there = self.at == Some(0) && self.closed && !self.menu;
         let waits = is_there && (!self.entered || (recalled && self.in_full));
+        let is_end = self.is_end && !self.entered && !recalled;
         if !(waits || recalled || (!self.entered && self.has_words && wrote)) {
             LeftBehind::Nothing
-        } else if wrote || !waits {
+        } else if wrote || !waits || !(self.alone || is_end) {
             LeftBehind::Mixed
-        } else if !self.alone {
-            if self.is_wake && !self.entered && !recalled && !self.behind_words {
-                LeftBehind::Wake
-            } else {
-                LeftBehind::Mixed
-            }
         } else if self.whole == Self::new(next).whole {
             LeftBehind::Same
+        } else if !self.alone && self.is_wake {
+            LeftBehind::Wake
+        } else if !self.alone {
+            LeftBehind::Mixed
         } else {
             // One key takes away one letter, or more of a drawn one.
             LeftBehind::Other(self.whole.chars().count())
         }
+    }
+
+    pub(crate) fn is_wake(&self) -> bool {
+        self.is_wake
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -231,6 +245,7 @@ impl TypedText {
         });
         self.alone = is_there && !self.menu && self.fills(&rows, pointers[0]);
         self.in_full = self.alone && self.is_drawn_in_full(&rows, pointers[0]);
+        self.is_end = is_there && !self.menu && !self.alone && self.ends_with(&rows, pointers[0]);
         self.seen = true;
     }
 
@@ -261,6 +276,13 @@ impl TypedText {
 
     fn is_drawn_in_full(&self, rows: &[&str], at: usize) -> bool {
         end_of_input(rows, at).is_some_and(|end| input_from(rows, at, end) == drawn(&self.whole))
+    }
+
+    fn ends_with(&self, rows: &[&str], at: usize) -> bool {
+        end_of_input(rows, at).is_some_and(|end| {
+            let shown = input_from(rows, at, end);
+            shown.chars().count() >= TAIL && drawn(&self.whole).ends_with(&shown)
+        })
     }
 
     /// The letters of `row`, or its signs where gwt typed nothing but signs.
@@ -607,10 +629,11 @@ mod tests {
         ] {
             assert_eq!(left("Go on.", screen), LeftBehind::Nothing, "{screen}");
         }
-        // A long wake can have more lines than its room. It is sent, not deleted,
-        // where nobody typed since. Any other text of gwt stays.
+        // A long wake can have more lines than its room, which shows the last ones.
+        // It is sent, not deleted, where nobody typed since. Any other text stays.
         let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
-        let part = format!("❯ {}\n────", &wake[..78]);
+        let end = &wake[wake.len() - 78..];
+        let part = format!("❯ {end}\n────");
         let waits = typed(&wake, &[&part]);
         assert_eq!(waits.left_behind(b"next", false, false), LeftBehind::Wake);
         for (wrote, recalled) in [(true, false), (false, true), (true, true)] {
@@ -625,7 +648,24 @@ mod tests {
         let behind = format!("❯ mine {wake}\n────");
         assert_eq!(left(&wake, &behind), LeftBehind::Mixed);
         let other = wake.replace(" [gwt-delivery:1:2]", "");
-        assert_eq!(left(&other, &part), LeftBehind::Mixed);
+        let other_part = format!("❯ {}\n────", &other[other.len() - 78..]);
+        assert_eq!(left(&other, &other_part), LeftBehind::Mixed);
+        // The same one again is there already.
+        for (text, part) in [(&wake, &part), (&other, &other_part)] {
+            let again = typed(text, &[part]).left_behind(text.as_bytes(), false, false);
+            assert_eq!(again, LeftBehind::Same);
+        }
+        // Ctrl+U takes away one line of what a person typed behind it, and no key
+        // tells of the others. Nor does the start of a text, or its middle.
+        for shown in [
+            format!("{end} and mine"),
+            format!("{end}\n  mine\n"),
+            wake[..78].to_string(),
+            wake[9..90].to_string(),
+        ] {
+            let screen = format!("❯ {shown}\n────");
+            assert_ne!(left(&wake, &screen), LeftBehind::Wake, "{screen}");
+        }
         // A person typed since, and the screen may not show it yet.
         for (screen, means) in [
             ("❯ Go on.\n────", LeftBehind::Mixed),
