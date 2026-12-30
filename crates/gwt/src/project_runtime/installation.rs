@@ -683,15 +683,41 @@ fn monitor_row_refusal(root: &Path, restore: &OwnerSavedSessionRestore) -> Optio
     if restore.placeholders.is_empty() {
         return None;
     }
-    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
-    else {
+    let window_id = |row: &crate::PersistedWindowState| {
+        format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id)
+    };
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
         return None;
     };
-    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
-    let Some(issue_number) = restore.placeholders.iter().find_map(|row| {
-        let id = format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id);
-        super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
-    }) else {
+    let issue_of = |prefs| {
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+        let issue = restore.placeholders.iter().find_map(|row| {
+            let id = window_id(row);
+            super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
+        });
+        (monitor, issue)
+    };
+    let (mut monitor, mut issue) = issue_of(prefs);
+    let own = |row: &&crate::PersistedWindowState| {
+        row.session_id.as_deref() == Some(restore.source.id.as_str())
+    };
+    if issue.is_none()
+        && restore.placeholders.iter().filter(own).any(|row| {
+            crate::scheduler::take_back_seat_at_a_limit(root, &window_id(row), row).unwrap_or_else(
+                |error| {
+                    tracing::warn!(%error, "a seat that waits at a limit was not taken back");
+                    false
+                },
+            )
+        })
+    {
+        let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
+            return None;
+        };
+        (monitor, issue) = issue_of(prefs);
+    }
+    let Some(issue_number) = issue else {
         return Some("no_monitor_row");
     };
     match crate::scheduler::admit_issue_restore(root, &monitor, issue_number) {

@@ -46,8 +46,6 @@ const UNLESS_A_DEPENDENCY_UPDATE: &str =
     "(github.base_ref != 'develop' || github.event.pull_request.user.login == 'dependabot[bot]')";
 /// True for a develop push and a merge group, false for every pull request.
 const CANDIDATE_ONLY: &str = "github.base_ref == ''";
-/// FR-030: a retired check whose name branch protection still waits for.
-const NEVER_RUNS: &str = "${{ false }}";
 const PUSH_KEEPS_RUNNING: &str = "${{ github.event_name != 'push' }}";
 /// Issue #5170: the file classification lives in the one Test gate job. A
 /// separate gate job waited for its own runner and enqueued the jobs reading
@@ -61,7 +59,6 @@ const DOCS_ONLY_OUTPUT: &str = "needs.source-sync.outputs.docs_only";
 /// skipped job as passing, so a required check gated by the path filter would
 /// let a PR merge without ever running it.
 const REQUIRED_CHECKS: &[&str] = &[
-    "Commit Message Lint",
     "Clippy & Rustfmt",
     "Test (Rust)",
     "Build",
@@ -808,7 +805,7 @@ fn a_develop_pull_request_runs_only_the_checks_that_stop_changes() {
                     "(github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false')"
                 ));
                 running.push(id);
-            } else if condition == NEVER_RUNS || condition.contains(CANDIDATE_ONLY) {
+            } else if condition.contains(CANDIDATE_ONLY) {
                 continue;
             } else if condition.contains("github.base_ref") {
                 assert!(
@@ -1318,10 +1315,9 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "scripts/validate-specs.test.mjs",
 ];
 
-/// `required_status_checks.contexts` of develop on 2026-12-10
+/// `required_status_checks.contexts` of develop on 2026-12-30
 /// (`gh api repos/akiojin/gwt/branches/develop/protection`).
 const PROTECTED_CONTEXTS: &[&str] = &[
-    "Commit Message Lint",
     "Clippy & Rustfmt",
     "Test (Rust)",
     "Build",
@@ -1331,7 +1327,6 @@ const PROTECTED_CONTEXTS: &[&str] = &[
     "Check (Windows)",
     "Check (macOS)",
     "Test (Windows agent launch)",
-    "Flake detection (changed test targets)",
     "coverage / Rust Coverage",
     "Test (Frontend + WebView E2E)",
 ];
@@ -1826,40 +1821,52 @@ fn nothing_outside_the_reviewed_list_mentions_the_specs_directory() {
     );
 }
 
-/// AC-023 (4): every protected context is still the name of a job, so a
-/// skipped one reports under the name branch protection waits for.
+/// AC-023 (4): every protected context is the name of a job in a workflow
+/// that a pull request to that branch starts, so a skipped one reports under
+/// the name branch protection waits for. A name nobody reports holds back
+/// every pull request to the branch, the release pull request included.
 #[test]
 fn every_protected_context_is_still_reported_by_a_job() {
-    let mut names = Vec::new();
-    for (file, doc) in workflows() {
-        for (id, body) in jobs(&doc) {
-            let id = id.as_str().expect("job ids are strings");
-            let display = body.get("name").and_then(Value::as_str).unwrap_or(id);
-            names.push(display.to_string());
-            if file == "coverage-ci.yml" && body.get("uses").is_some() {
-                for (inner_id, inner) in jobs(&workflow("coverage.yml")) {
-                    let inner_id = inner_id.as_str().expect("job ids are strings");
-                    let inner = inner
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(inner_id);
-                    names.push(format!("{display} / {inner}"));
+    for (base, contexts) in [("develop", PROTECTED_CONTEXTS), ("main", MAIN_CONTEXTS)] {
+        let mut names = Vec::new();
+        for (file, doc) in workflows() {
+            let starts = triggers(&doc).get("pull_request").is_some_and(|event| {
+                let branches = event.get("branches").and_then(Value::as_sequence);
+                event.get("paths").is_none()
+                    && event.get("paths-ignore").is_none()
+                    && branches.is_none_or(|names| names.iter().any(|b| b.as_str() == Some(base)))
+            });
+            if !starts {
+                continue;
+            }
+            for (id, body) in jobs(&doc) {
+                let id = id.as_str().expect("job ids are strings");
+                let display = body.get("name").and_then(Value::as_str).unwrap_or(id);
+                names.push(display.to_string());
+                if file == "coverage-ci.yml" && body.get("uses").is_some() {
+                    for (inner_id, inner) in jobs(&workflow("coverage.yml")) {
+                        let inner_id = inner_id.as_str().expect("job ids are strings");
+                        let inner = inner
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(inner_id);
+                        names.push(format!("{display} / {inner}"));
+                    }
                 }
             }
         }
+        let missing: Vec<&&str> = contexts
+            .iter()
+            .filter(|context| !names.iter().any(|name| name == **context))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "no job reports these required checks for a pull request to {base}: {missing:?}"
+        );
     }
-    let missing: Vec<&&str> = PROTECTED_CONTEXTS
-        .iter()
-        .filter(|context| !names.iter().any(|name| name == **context))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "no job reports these protected contexts: {missing:?}"
-    );
 }
 
-/// `required_status_checks.contexts` of main, without the retired commit
-/// message check and with the two checks FR-030 adds.
+/// `required_status_checks.contexts` of main on 2026-12-30.
 const MAIN_CONTEXTS: &[&str] = &[
     "Clippy & Rustfmt",
     "Test (Rust)",
@@ -1948,8 +1955,7 @@ fn every_check_that_runs_can_stop_a_change() {
             }
             let runs = |body: &Value| {
                 let condition = condition(body);
-                condition != NEVER_RUNS
-                    && !condition.contains(CANDIDATE_ONLY)
+                !condition.contains(CANDIDATE_ONLY)
                     && !condition.contains("github.event_name == 'push' && failure()")
                     && !(base == "develop" && condition.contains(NOT_A_DEVELOP_PULL_REQUEST))
             };

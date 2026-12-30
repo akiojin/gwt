@@ -372,6 +372,32 @@ fn consolidated_environment_helpers_use_the_shared_core_lock() {
 /// The `test:` job body: from its header up to the next top-level job.
 /// A regression step needs its prebuilt binaries and nothing else, so one run
 /// reports every failure instead of hiding the later ones behind the first.
+const LIBRARY_STEP: &str = "Run the Windows launch, terminal and file tests";
+const RUNTIME_STEP: &str = "Run the Windows start, restore, update and hook tests";
+const OTHER_CRATES_STEP: &str =
+    "Run the tests of the worktree, settings, skill, record and container crates";
+/// Taking one of these away needs a reason in the spec, like adding one.
+const LIBRARY_FILTERS: &str =
+    "home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: \
+    launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: \
+    pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: \
+    persistence:: account_homes:: account_switch:: project_runtime:: \
+    project_work_events:: execution_environments:: environment_choice:: index_worker:: \
+    pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: \
+    cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: \
+    docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: \
+    setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: \
+    usage_collection::";
+const RUNTIME_FILTERS: &str =
+    "update_front_door app_runtime::settings_update:: app_runtime::launch \
+    app_runtime::pty_io:: app_runtime::persist_dispatcher:: \
+    app_runtime::terminal_convergence:: app_runtime::first_run_setup:: \
+    app_runtime::execution_environments:: app_runtime::project_tabs:: \
+    app_runtime::tests::agent_maintenance_tests:: \
+    app_runtime::tests::terminal_lifecycle_tests:: \
+    app_runtime::tests::restore_launch_tests:: \
+    app_runtime::tests::project_navigation_tests:: \
+    app_runtime::tests::workspace_watcher_tests::";
 const AFTER_BUILD: &str = "${{ !cancelled() && steps.build.outcome == 'success' }}";
 
 /// A module-wide filter must fail when tests disappear or are ignored, but a
@@ -789,7 +815,7 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 9);
+    assert_eq!(flows.matches("  test(\"").count(), 10);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 
@@ -833,6 +859,79 @@ fn the_required_python_job_gates_the_real_model_search_route_budget() {
     // The test finds the index venv under this HOME.
     for (key, value) in steps[model]["env"].as_mapping().unwrap() {
         assert_eq!(&steps[gate]["env"][key], value, "{key:?}");
+    }
+}
+
+/// pr-ci-throughput FR-032 / AC-035: what a Windows installation starts,
+/// updates and replaces on disk stands before a candidate is published.
+#[test]
+fn the_required_windows_check_starts_updates_and_replaces_files() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let required = &workflow["jobs"]["test-windows-required"];
+    for (job, step, (filters_of, expected), crates) in [
+        (
+            "test-windows-rust-lib",
+            LIBRARY_STEP,
+            ("gwt lib gwt ", LIBRARY_FILTERS),
+            &["gwt-agent lib", "gwt-terminal lib"][..],
+        ),
+        (
+            "test-windows-rust-lib",
+            OTHER_CRATES_STEP,
+            ("", ""),
+            &[
+                "gwt-git",
+                "gwt-config",
+                "gwt-skills",
+                "gwt-records",
+                "gwt-docker",
+                "gwt-github",
+            ][..],
+        ),
+        (
+            "test-windows-rust",
+            RUNTIME_STEP,
+            ("gwt bin gwt ", RUNTIME_FILTERS),
+            &["gwt test hook_contracts"][..],
+        ),
+    ] {
+        assert!(required["needs"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|need| need == job));
+        let step = workflow["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == step)
+            .unwrap_or_else(|| panic!("{job}: missing `{step}`"));
+        assert_eq!(step["if"].as_str(), Some(AFTER_BUILD));
+        assert!(step.get("continue-on-error").is_none());
+        let run = step["run"].as_str().unwrap();
+        for name in crates {
+            assert!(run.contains(name), "{job}: {name}");
+        }
+        if filters_of.is_empty() {
+            continue;
+        }
+        // A filter that names nothing runs nothing and passes.
+        let filters = run
+            .split_once(filters_of)
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        assert_eq!(filters, expected, "{job}: a filter came or went");
+        for filter in filters.split_whitespace() {
+            let module = filter.trim_end_matches("::").replace("::", "/");
+            let src = repo_root().join("crates/gwt/src").join(&module);
+            assert!(
+                src.with_extension("rs").is_file() || src.join("mod.rs").is_file(),
+                "{job}: no module `{filter}`"
+            );
+        }
     }
 }
 
@@ -1116,8 +1215,10 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             let Some(run) = step["run"].as_str() else {
                 continue;
             };
-            assert!(
-                !run.contains("cargo test"),
+            // The other crates have no filters: each is built and run once.
+            assert_eq!(
+                run.contains("cargo test"),
+                step["name"] == OTHER_CRATES_STEP,
                 "filters execute prebuilt binaries"
             );
             for capture in invocation.captures_iter(run) {
@@ -1144,7 +1245,11 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 assert_eq!(&capture[1], command);
                 let filter = &capture[2];
                 assert_eq!(filter.split_whitespace().nth(1) == Some("lib"), lib);
-                actual_filters.push(filter.to_owned());
+                // `the_required_windows_check_starts_updates_and_replaces_files`
+                // looks at these two steps.
+                if step["name"] != LIBRARY_STEP && step["name"] != RUNTIME_STEP {
+                    actual_filters.push(filter.to_owned());
+                }
             }
         }
     }

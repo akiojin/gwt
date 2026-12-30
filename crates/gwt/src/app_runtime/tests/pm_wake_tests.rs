@@ -116,7 +116,8 @@ fn paused_pm_blocks_queued_and_pending_wakes_but_accepts_direct_input() {
 }
 
 /// A wake that waited behind a busy PM is dropped once the person writes to
-/// it. What the wake was for is still news then.
+/// it, and one is lost with the pane that it was for. What the wake was for is
+/// still news then.
 #[test]
 fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
     let _env_lock = env_test_lock()
@@ -146,6 +147,25 @@ fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
         panic!("a change wakes the PM");
     };
     assert_eq!(tick.reason(&repo, now), None, "it is being told");
+    // The answer comes from a pane that is gone.
+    let context = runtime.test_context();
+    let _ = runtime.pm_wake_delivery_complete(crate::app_runtime::pm::PmWakeDelivery {
+        context,
+        decision: wake.clone(),
+        owner_pane_id: pm_id.clone(),
+        incarnation: 1,
+        owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity {
+            pid: 1,
+            host_started_at: 1,
+            host_instance_id: "gone".into(),
+        },
+        result: Err("pane incarnation mismatch".into()),
+        detail: None,
+    });
+    assert_eq!(tick.reason(&repo, now), Some(gwt::pm_quiet::Reason::Round));
+
+    tick.woken(&repo, &gwt::pm_quiet::Reason::Round, now)
+        .unwrap();
     runtime
         .project_state_for_root_mut(&repo)
         .unwrap()

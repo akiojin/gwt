@@ -414,6 +414,8 @@ if (args.includes('--version') || args.includes('-V')) {
 if (args.length === 2 && args[0] === 'login' && args[1] === 'status') {
   console.log('Logged in using ChatGPT'); process.exit(0);
 }
+// gwt asks Codex for its limits through its own server; that is no session.
+if (args.includes('app-server')) process.exit(1);
 // Configuration preflight is not an interactive provider session.
 const configOptions = ['--config','-c','--profile','-p','--enable','--disable'];
 let configEnd = 0;
