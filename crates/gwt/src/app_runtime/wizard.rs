@@ -1039,6 +1039,7 @@ fn scheduler_preparation_choice(
         None,
         auth_probe,
         None,
+        false,
     )?;
     let preferred_profile = choice.profiles.preferred_profile();
     let config_error = codex_preflight.check(preferred_profile, || {
@@ -1054,6 +1055,7 @@ fn scheduler_preparation_choice(
         Some(&config_error),
         auth_probe,
         None,
+        false,
     )
 }
 
@@ -4166,6 +4168,7 @@ impl AppRuntime {
                 None,
                 self.scheduler_provider_auth_probe,
                 avoid,
+                is_review,
             )
         };
         // A review looks with other eyes where it can: on another tool than the
@@ -9629,6 +9632,7 @@ mod execution_environment_choice_tests {
                 None,
                 auth_probe,
                 None,
+                false,
             )
         }
     }
@@ -9724,6 +9728,7 @@ mod execution_environment_choice_tests {
                 None,
                 signed_in,
                 None,
+                false,
             );
             match expected {
                 Some(member) => assert_eq!(
@@ -9931,6 +9936,7 @@ fn scheduler_owner_launch_profile_choice(
     codex_config_error: Option<&str>,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
     avoid: Option<&str>,
+    is_review: bool,
 ) -> Result<SchedulerLaunchProfileChoice, String> {
     use gwt::scheduler::ProviderAuthState;
 
@@ -9938,6 +9944,9 @@ fn scheduler_owner_launch_profile_choice(
     let issue_number = request.issue_number;
     let prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
     let mut prefs = gwt::load_scheduler_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    if !is_review {
+        prefs.take_up_boost(project_root, issue_number);
+    }
     let mut nominee = None;
     if request.launch_session_strategy == gwt::SchedulerLaunchSessionStrategy::ExplicitAlongside
         && request.delivery_id.is_none()

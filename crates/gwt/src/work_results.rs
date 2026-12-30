@@ -69,6 +69,10 @@ enum Event {
         /// The Project Manager or a person returned the work before it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sent_back: bool,
+        /// It started with a boost, so it says nothing about what the level or
+        /// the tool usually does (the boost specification, FR-010).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boosted: bool,
         /// Tools at their usage limit then. Work that leaves one of them did
         /// not fail.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -199,6 +203,7 @@ pub(crate) struct WorkStart<'a> {
     pub kind: Option<PresetKind>,
     pub level: Option<Proficiency>,
     pub sent_back: bool,
+    pub boosted: bool,
     pub limited: Vec<String>,
     pub queued_at: Option<String>,
     pub chosen: Option<ToolChoice>,
@@ -215,6 +220,7 @@ pub(crate) fn record_start(
         kind: start.kind,
         level: start.level,
         sent_back: start.sent_back,
+        boosted: start.boosted,
         limited: start.limited,
         queued_at: start.queued_at,
         chosen: start.chosen,
@@ -500,6 +506,7 @@ struct Worker {
     model: Option<String>,
     kind: Option<PresetKind>,
     level: Option<Proficiency>,
+    boosted: bool,
 }
 
 /// One Issue's work since it last landed.
@@ -537,6 +544,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                 kind,
                 level,
                 sent_back,
+                boosted,
                 limited,
                 ..
             } => {
@@ -550,6 +558,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                     model: model.clone(),
                     kind: *kind,
                     level: *level,
+                    boosted: *boosted,
                 };
                 let before = runs.remove(&line.issue_number);
                 // Work that starts again after it landed was returned too.
@@ -557,7 +566,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                 let goes_on = before.as_ref().is_some_and(|run| !run.landed);
                 tally(&worker, &|tally| tally.started += u32::from(!goes_on));
                 if let Some(run) = &before {
-                    let raised = goes_on && run.worker.level < worker.level;
+                    let raised = goes_on && !boosted && run.worker.level < worker.level;
                     tally(&run.worker, &|tally| {
                         tally.sent_back += u32::from(returned);
                         tally.raised += u32::from(raised);
@@ -614,6 +623,7 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
     }
     tallies
         .into_iter()
+        .filter(|(worker, _)| !worker.boosted)
         .map(|(worker, mut tally)| {
             tally.minutes.sort_unstable();
             WorkResultRow {
@@ -651,6 +661,7 @@ mod tests {
                 kind: Some(PresetKind::Implementation),
                 level: Some(Proficiency::Level2),
                 sent_back: false,
+                boosted: false,
                 limited: Vec::new(),
                 queued_at: None,
                 chosen: None,
@@ -846,6 +857,7 @@ mod tests {
             kind,
             level: Some(Proficiency::Level3),
             sent_back: false,
+            boosted: false,
             limited: Vec::new(),
             queued_at: None,
             chosen: None,
@@ -874,5 +886,40 @@ mod tests {
                 median_minutes: Some(0),
             }]
         );
+    }
+
+    /// The boost specification, FR-010: work that a boost started says nothing
+    /// about its tool and its level, also where it did well.
+    #[test]
+    fn work_that_a_boost_started_is_not_counted() {
+        let boost = |mut line: Line| {
+            if let Event::Started { boosted, .. } = &mut line.event {
+                *boosted = true;
+            }
+            line
+        };
+        let lines = [
+            boost(started(1, 0, "codex")),
+            landed(1, 10),
+            started(2, 20, "codex"),
+            boost(started(2, 30, "codex")),
+            landed(2, 40),
+            started(3, 50, "codex"),
+            landed(3, 60),
+        ];
+        let rows = rows(&lines, &[1]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].started,
+                rows[0].done,
+                rows[0].raised,
+                rows[0].gave_up
+            ),
+            (2, 1, 0, 0)
+        );
+        let kept = serde_json::to_string(&lines[0]).unwrap();
+        assert_eq!(serde_json::from_str::<Line>(&kept).unwrap(), lines[0]);
+        assert!(!serde_json::to_string(&lines[2]).unwrap().contains("boost"));
     }
 }

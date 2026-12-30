@@ -118,9 +118,12 @@ fn works(lines: &[Line]) -> Works {
                 model,
                 level,
                 sent_back,
+                boosted,
                 ..
             } => {
                 let tool = tool_of(tool, model.as_deref());
+                // Without a level it counts for none.
+                let level = &level.filter(|_| !boosted);
                 let mut before = works.now.remove(&number);
                 if let Some(work) = &mut before {
                     // Work that starts again after it landed was returned too.
@@ -507,6 +510,7 @@ mod tests {
                 kind: None,
                 level: Some(LEVEL),
                 sent_back,
+                boosted: false,
                 limited: Vec::new(),
                 queued_at: None,
                 chosen: None,
@@ -731,6 +735,7 @@ mod tests {
                 kind: None,
                 level: Some(LEVEL),
                 sent_back: false,
+                boosted: false,
                 limited: Vec::new(),
                 queued_at: None,
                 chosen: None,

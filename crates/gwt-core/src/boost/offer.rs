@@ -344,6 +344,7 @@ impl BoostRecord {
                 week_percent_at_start: reading.week_percent,
                 week_resets_at: reading.week_resets_at,
                 budget_percent,
+                left_out: Vec::new(),
                 ended: None,
             };
             match record.push(boost.clone()) {

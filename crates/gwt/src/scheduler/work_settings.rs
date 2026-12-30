@@ -99,6 +99,33 @@ pub struct IssueWorkSettings {
     /// What its next start is drawn with (launch-resolver FR-030).
     #[serde(skip)]
     pub ticket: crate::environment_choice::Ticket,
+    /// The boost that raised the level and the reasoning above.
+    #[serde(skip)]
+    pub boosted: Option<Raised>,
+}
+
+/// A boost raises work on one tool only, so what it had before is kept for the
+/// others (the boost specification, FR-004).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raised {
+    pub tool: String,
+    pub from: (Proficiency, TraitReasoningLevel),
+}
+
+impl IssueWorkSettings {
+    /// What it starts with on `tool`.
+    pub(crate) fn on(mut self, tool: &str) -> Self {
+        if self
+            .boosted
+            .as_ref()
+            .is_some_and(|raised| raised.tool != tool)
+        {
+            if let Some(raised) = self.boosted.take() {
+                (self.level, self.reasoning) = raised.from;
+            }
+        }
+        self
+    }
 }
 
 /// The settings of one Issue as its screen shows them, with who decided them.
@@ -220,6 +247,7 @@ impl SchedulerPrefs {
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
             ticket: Default::default(),
+            boosted: None,
         }
     }
 

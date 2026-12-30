@@ -511,6 +511,14 @@ pub enum ManualLaunchSuccessorPredecessor {
     ExactTerminalActive,
 }
 
+/// A boost that one start belongs to, and the task it is for.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchBoost {
+    pub id: String,
+    pub account: String,
+    pub issue_number: u64,
+}
+
 /// Final configuration used to spawn an agent process.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LaunchConfig {
@@ -543,6 +551,10 @@ pub struct LaunchConfig {
     pub execution_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_account_switch_reason: Option<crate::AccountSwitchReason>,
+    /// The boost this work starts with. It starts on the account of the boost
+    /// or not at all (the boost specification, FR-008).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boost: Option<LaunchBoost>,
     pub skip_permissions: bool,
     pub fast_mode: bool,
     /// Legacy Codex-only compatibility field. Explicit Codex selections use
@@ -1368,6 +1380,7 @@ impl AgentLaunchBuilder {
             predecessor_session_id,
             execution_account_id: None,
             execution_account_switch_reason: None,
+            boost: None,
             skip_permissions,
             fast_mode,
             codex_fast_mode,

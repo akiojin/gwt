@@ -156,6 +156,10 @@ pub struct Boost {
     pub week_resets_at: UtcTimestamp,
     /// The share of the week it may use.
     pub budget_percent: f32,
+    /// Tasks that start as usual all the same: right before the start,
+    /// something there did not fit a boost (FR-008).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<EndedBoost>,
 }
@@ -173,6 +177,16 @@ pub enum BoostStanding {
 }
 
 impl Boost {
+    /// Whether work on `issue_number` of the project belongs to it.
+    pub fn is_for(&self, project_key: &str, issue_number: u64) -> bool {
+        self.project_key == project_key
+            && !self.left_out.contains(&issue_number)
+            && match self.scope {
+                BoostScope::Issue { number } => number == issue_number,
+                BoostScope::Queue => true,
+            }
+    }
+
     /// Every rule that ends a boost is here, and nowhere else. The answer
     /// `Ended` holds from then on: [`BoostRecord::settle`] writes it down.
     pub fn standing(&self, now: UtcTimestamp, reading: Option<&BoostReading>) -> BoostStanding {
@@ -379,6 +393,20 @@ impl BoostRecord {
         })
     }
 
+    /// Start the work on `issue_number` as usual while the boost `id` runs.
+    pub fn leave_out(path: &Path, id: &str, issue_number: u64) -> io::Result<()> {
+        Self::change(path, |record| {
+            let running = record
+                .boosts
+                .last_mut()
+                .filter(|boost| boost.id == id && boost.ended.is_none());
+            if let Some(boost) = running.filter(|boost| !boost.left_out.contains(&issue_number)) {
+                boost.left_out.push(issue_number);
+            }
+            Ok(())
+        })
+    }
+
     fn close(
         &mut self,
         now: UtcTimestamp,
@@ -465,6 +493,7 @@ mod tests {
             week_percent_at_start: 50.0,
             week_resets_at: t(9 * HOUR),
             budget_percent: 15.0,
+            left_out: Vec::new(),
             ended: None,
         }
     }
@@ -900,5 +929,27 @@ mod tests {
         assert_eq!(record.boosts()[0].id, "boost-3");
         // Who is signed in is a fingerprint, never an address or a name.
         assert!(!fs::read_to_string(&path).unwrap().contains('@'));
+    }
+
+    #[test]
+    fn a_boost_is_for_its_own_tasks_without_the_ones_left_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("boost.json");
+        let boost = boost();
+        let key = boost.project_key.clone();
+        assert!(boost.is_for(&key, 7) && !boost.is_for("another", 7));
+        let one = Boost {
+            scope: BoostScope::Issue { number: 7 },
+            ..boost.clone()
+        };
+        assert!(one.is_for(&key, 7) && !one.is_for(&key, 8));
+        BoostRecord::start(&path, boost.clone()).unwrap();
+        BoostRecord::leave_out(&path, "another", 7).unwrap();
+        assert!(BoostRecord::read(&path).running().unwrap().is_for(&key, 7));
+        BoostRecord::leave_out(&path, &boost.id, 7).unwrap();
+        BoostRecord::leave_out(&path, &boost.id, 7).unwrap();
+        let record = BoostRecord::read(&path);
+        assert_eq!(record.running().unwrap().left_out, [7]);
+        assert!(!record.running().unwrap().is_for(&key, 7));
     }
 }

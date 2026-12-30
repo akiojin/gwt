@@ -2034,16 +2034,48 @@ pub(crate) fn hold_paid_speed(
 /// never stops a launch.
 pub fn candidate_as_started(
     prefs: &crate::scheduler::SchedulerPrefs,
-    mut profile: crate::scheduler::SchedulerLaunchProfile,
+    profile: crate::scheduler::SchedulerLaunchProfile,
     issue_number: Option<u64>,
 ) -> crate::scheduler::SchedulerLaunchProfile {
+    candidate_with_boost(prefs, profile, issue_number).0
+}
+
+/// The same, and the boost it starts with, if any.
+pub(crate) fn candidate_with_boost(
+    prefs: &crate::scheduler::SchedulerPrefs,
+    profile: crate::scheduler::SchedulerLaunchProfile,
+    issue_number: Option<u64>,
+) -> (
+    crate::scheduler::SchedulerLaunchProfile,
+    Option<gwt_agent::LaunchBoost>,
+) {
+    if let Some(start) = &prefs.boosted {
+        let (started, boosted) = started_candidate(prefs, profile.clone(), issue_number);
+        // Docker brings a sign-in of its own, which gwt cannot look at.
+        if boosted && started.runtime_target == gwt_agent::LaunchRuntimeTarget::Host {
+            return (started, Some(start.launch().clone()));
+        }
+        let mut usual = prefs.clone();
+        usual.boosted = None;
+        return (started_candidate(&usual, profile, issue_number).0, None);
+    }
+    (started_candidate(prefs, profile, issue_number).0, None)
+}
+
+fn started_candidate(
+    prefs: &crate::scheduler::SchedulerPrefs,
+    mut profile: crate::scheduler::SchedulerLaunchProfile,
+    issue_number: Option<u64>,
+) -> (crate::scheduler::SchedulerLaunchProfile, bool) {
     let store = load_for_work();
     let work = prefs.work_to_start(
         store.as_ref().ok(),
         issue_number.unwrap_or_default(),
         Some(&profile.agent_id),
     );
-    let is_agent = profile.agent_member_id.is_some();
+    let work = work.on(&profile.agent_id);
+    let boosted = work.boosted.is_some();
+    let is_agent = profile.agent_member_id.is_some() || boosted;
     let model_is_chosen = is_agent || work.level_decided;
     if model_is_chosen {
         profile.model = match model_for(&profile.agent_id, work.level) {
@@ -2079,7 +2111,8 @@ pub fn candidate_as_started(
                     && prefs.project_crew.traits(member).speed.is_some()
             })
         });
-    let paid_speed_allowed = store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
+    // A boost never pays (the boost specification, FR-008).
+    let paid_speed_allowed = !boosted && store.as_ref().is_ok_and(|store| store.paid_speed_allowed);
     match store {
         Ok(store) => {
             // Issue #4777: Docker services differ by project, so these come
@@ -2124,7 +2157,7 @@ pub fn candidate_as_started(
     if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);
     }
-    profile
+    (profile, boosted)
 }
 
 /// The environment a project's candidate for `tool` runs on: the one the

@@ -130,6 +130,64 @@ pub fn may_boost(
     Ok(reading)
 }
 
+/// Whether nothing that goes with one start leads its tool away from the plan:
+/// the environment it gets, and what the repository says in `folder`. Looser
+/// words than in [`works_with_its_plan`] stop it, because these come from
+/// anybody who writes to the repository.
+pub(crate) fn keeps_to_the_plan(
+    claude: bool,
+    env: &std::collections::HashMap<String, String>,
+    folder: &Path,
+) -> bool {
+    let leads_away = |name: &str| {
+        let name = name.to_ascii_uppercase();
+        let starts: &[&str] = if claude {
+            &[
+                "ANTHROPIC_",
+                "CLAUDE_CODE_USE_",
+                "CLAUDE_CODE_OAUTH_",
+                "CLAUDE_CODE_API_KEY",
+            ]
+        } else {
+            &["OPENAI_", "CODEX_API_", "CHATGPT_"]
+        };
+        starts.iter().any(|start| name.starts_with(start))
+    };
+    if env
+        .iter()
+        .any(|(name, value)| !value.trim().is_empty() && leads_away(name))
+    {
+        return false;
+    }
+    // A file that is there and cannot be read may say anything.
+    let read = |file: &str| match std::fs::read_to_string(folder.join(file)) {
+        Ok(text) => Some(Some(text)),
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then_some(None),
+    };
+    if !claude {
+        return read(".codex/config.toml")
+            .is_some_and(|config| config.is_none_or(|config| codex_keeps_to_the_plan(&config)));
+    }
+    [".claude/settings.json", ".claude/settings.local.json"]
+        .into_iter()
+        .all(|file| match read(file) {
+            None => false,
+            Some(None) => true,
+            Some(Some(settings)) => {
+                serde_json::from_str::<serde_json::Value>(&settings).is_ok_and(|settings| {
+                    let helper = &settings["apiKeyHelper"];
+                    let env = settings["env"].as_object();
+                    (helper.is_null() || helper.as_str() == Some(""))
+                        && (settings["env"].is_null() || env.is_some())
+                        && !env.is_some_and(|env| {
+                            env.iter()
+                                .any(|(name, value)| leads_away(name) && value.as_str() != Some(""))
+                        })
+                })
+            }
+        })
+}
+
 /// Whether nothing leads the tool away from the plan it is signed in to. Its
 /// usage can be read all the same then, so that says nothing.
 fn works_with_its_plan(claude: bool, home: &Path) -> bool {
@@ -168,7 +226,11 @@ fn works_with_its_plan(claude: bool, home: &Path) -> bool {
         };
         return names.iter().all(|name| empty(&settings["env"][name]));
     }
-    let Ok(config) = toml::from_str::<toml::Table>(&settings) else {
+    codex_keeps_to_the_plan(&settings)
+}
+
+fn codex_keeps_to_the_plan(config: &str) -> bool {
+    let Ok(config) = toml::from_str::<toml::Table>(config) else {
         return false;
     };
     let is = |name: &str, usual: &str| {
@@ -182,7 +244,7 @@ fn works_with_its_plan(claude: bool, home: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::execution_environments::Account;
     use gwt_core::usage::{
@@ -193,12 +255,12 @@ mod tests {
     const MINUTE: i64 = 60;
     const HOUR: i64 = 60 * MINUTE;
 
-    fn t(secs: i64) -> UtcTimestamp {
+    pub(crate) fn t(secs: i64) -> UtcTimestamp {
         UtcTimestamp::from_timestamp(1_790_000_000 + secs, 0).unwrap()
     }
 
     /// One Claude Code and one Codex account, each on a plan.
-    fn on_plans(home: &Path) -> Store {
+    pub(crate) fn on_plans(home: &Path) -> Store {
         let sign_in = |tool: &str, file: &str, content: serde_json::Value| {
             let dir = home.join(tool);
             std::fs::create_dir_all(&dir).unwrap();
@@ -233,7 +295,7 @@ mod tests {
     }
 
     /// Both read a minute ago, half of the week used, and no paid use.
-    fn rows(home: &Path) -> Vec<ProviderUsage> {
+    pub(crate) fn rows(home: &Path) -> Vec<ProviderUsage> {
         let of = |provider| match provider {
             UsageProvider::ClaudeCode => {
                 claude::read_profile_account_identity(&home.join("claude"))
@@ -482,5 +544,69 @@ mod tests {
             may_boost(&store, "codex", &rows(home.path()), t(0)),
             Err(NotForBoost::Billed)
         );
+    }
+
+    /// The last look: what the repository and the environment say.
+    #[test]
+    fn a_folder_or_an_environment_that_leads_elsewhere_is_seen() {
+        let none = std::collections::HashMap::new();
+        for (file, text, claude, codex) in [
+            ("none", "", true, true),
+            (".claude/settings.json", "{}", true, true),
+            (
+                ".claude/settings.json",
+                r#"{"env":{"FOO":"1","ANTHROPIC_BASE_URL":""},"apiKeyHelper":""}"#,
+                true,
+                true,
+            ),
+            (
+                ".claude/settings.json",
+                r#"{"env":{"ANTHROPIC_BASE_URL":"https://example.invalid"}}"#,
+                false,
+                true,
+            ),
+            (
+                ".claude/settings.local.json",
+                r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":1}}"#,
+                false,
+                true,
+            ),
+            (
+                ".claude/settings.local.json",
+                r#"{"apiKeyHelper":"./key.sh"}"#,
+                false,
+                true,
+            ),
+            (".claude/settings.json", r#"{"env":["a"]}"#, false, true),
+            (".claude/settings.json", "{", false, true),
+            (".codex/config.toml", "model = \"a\"\n", true, true),
+            (
+                ".codex/config.toml",
+                "model_provider = \"another\"\n",
+                true,
+                false,
+            ),
+            (".codex/config.toml", "profile = \"another\"\n", true, false),
+            (".codex/config.toml", "= =", true, false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            let seen = [true, false].map(|tool| keeps_to_the_plan(tool, &none, folder.path()));
+            assert_eq!(seen, [claude, codex], "{file}: {text}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        for (name, value, claude, codex) in [
+            ("ANTHROPIC_API_KEY", "sample", false, true),
+            ("ANTHROPIC_API_KEY", " ", true, true),
+            ("CLAUDE_CODE_USE_VERTEX", "1", false, true),
+            ("OPENAI_BASE_URL", "https://example.invalid", true, false),
+            ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1", true, true),
+        ] {
+            let env = std::collections::HashMap::from([(name.to_string(), value.to_string())]);
+            let seen = [true, false].map(|tool| keeps_to_the_plan(tool, &env, folder.path()));
+            assert_eq!(seen, [claude, codex], "{name}={value}");
+        }
     }
 }

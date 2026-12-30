@@ -136,14 +136,22 @@ pub(crate) fn pool_account_for_launch(
     cwd: &Path,
     report: impl FnMut(String),
 ) -> Result<Option<PoolAccountLaunch>, String> {
-    account_for_launch(
+    let boost = config.boost.clone();
+    if let Some(boost) = &boost {
+        config.execution_account_id = Some(boost.account.clone());
+    }
+    let launch = account_for_launch(
         config,
         project_root,
         predecessor,
         cwd,
         &OsSecretStore::MODEL_KEYS,
         report,
-    )
+    )?;
+    if let Some(boost) = &boost {
+        crate::boosted_start::last_check(boost, config, project_root, cwd, launch.as_ref())?;
+    }
+    Ok(launch)
 }
 
 fn account_for_launch(
@@ -758,6 +766,7 @@ pub(crate) fn record_launch_account(
 ) {
     session.execution_account = account;
     if let Some(predecessor) = predecessor {
+        session.boost.clone_from(&predecessor.boost);
         session
             .account_switches
             .clone_from(&predecessor.account_switches);

@@ -608,7 +608,23 @@ impl SchedulerPrefs {
             .environment_tools_in(store)
             .unwrap_or_else(|| own_tool.map(str::to_string).into_iter().collect());
         work.level = self.level_that_can_start(store, &tools, work.level);
+        if let Some(boost) = self.boosted.as_ref() {
+            boost.raise(issue_number, &mut work);
+        }
         work
+    }
+
+    /// Whether `tool` is the project's and can start the strongest work now.
+    pub(crate) fn may_start_strongest(
+        &self,
+        store: &Store,
+        tool: &str,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> bool {
+        self.tools_for_work(store)
+            .is_some_and(|tools| tools.iter().any(|item| item == tool))
+            && hold_reset_after(&self.holds_by_account(store), tool, now).is_none()
+            && matches!(model_for(tool, Proficiency::Level3), RankedModel::Model(_))
     }
 
     /// The tools among `tools` that may do this work: not held by a limit, and
@@ -684,7 +700,7 @@ impl SchedulerPrefs {
     ///
     /// Issue #7647 (SPEC #7007 items 82 and 243): a registered agent is not
     /// tied to a tool.
-    pub(super) fn agent_environment_tool(
+    pub(crate) fn agent_environment_tool(
         &self,
         store: &Store,
         work: Option<IssueWorkSettings>,
@@ -694,6 +710,10 @@ impl SchedulerPrefs {
         let Some(work) = work else {
             return tools.into_iter().find(|tool| usable(tool));
         };
+        if let Some(raised) = work.boosted.as_ref().filter(|raised| usable(&raised.tool)) {
+            return Some(raised.tool.clone());
+        }
+        let work = work.on("");
         let places = self.places(store, tools, &work, &mut usable);
         self.tool_of_places(store, &places, &work, usable)
     }
@@ -2142,6 +2162,7 @@ mod tests {
                 kind: None,
                 level: Some(Proficiency::Level2),
                 sent_back,
+                boosted: false,
                 limited: Vec::new(),
                 queued_at: None,
                 chosen: None,

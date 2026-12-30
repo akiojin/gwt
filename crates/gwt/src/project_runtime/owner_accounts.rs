@@ -1028,6 +1028,12 @@ impl OwnerState {
         let reason = request.reason;
         let current = request.account_id.clone();
         let list_other_tools = reason == AccountSwitchReason::Manual;
+        // Work of a boost moves by itself only where a boost may work (the
+        // boost specification, FR-008). Otherwise it waits for the reset.
+        let boosted = reason == AccountSwitchReason::RateLimit
+            && (self.runtimes.get(id))
+                .and_then(|runtime| runtime.agent.as_ref())
+                .is_some_and(|agent| agent.snapshot.boost.is_some());
         request.probing = true;
         let waiting = self.account_switches[id].scheduled.clone();
         let issue = (reason == AccountSwitchReason::RateLimit)
@@ -1053,16 +1059,32 @@ impl OwnerState {
                 store.for_project(&root)
             });
             let pool = store.map(|store| {
-                let without_model = accounts_without_model(
+                let mut without_model = accounts_without_model(
                     &store.accounts,
                     &tool,
                     &current,
                     model.as_deref(),
                     |account| models_of_account(account, now),
                 );
+                let missing_model = model.filter(|_| !without_model.is_empty());
+                if boosted {
+                    let rows = crate::usage_reading::accounts();
+                    let others = store
+                        .accounts
+                        .iter()
+                        .filter(|account| account.id != current);
+                    without_model.extend(
+                        others
+                            .filter(|account| {
+                                crate::boost_account::may_boost(&store, &account.id, &rows, now)
+                                    .is_err()
+                            })
+                            .map(|account| account.id.clone()),
+                    );
+                }
                 AccountPoolProbe {
                     asked_for: reason,
-                    missing_model: model.filter(|_| !without_model.is_empty()),
+                    missing_model,
                     other_tool_is_free: issue.is_some_and(|issue| {
                         another_tool_can_start(&root, issue, &tool, signed_out)
                     }),
