@@ -223,11 +223,15 @@ impl AppRuntime {
         // Issue #5379: while the worker evaluates queued restores, the PM
         // ensure waits for the drain's tail so a restored PM Session is seen
         // as live by the singleton gate before a fresh PM is spawned.
-        if self.agent_maintenance.busy || !self.startup_admission_session_ids.is_empty() {
+        if self.every_start_waits_for_agent_updates()
+            || !self.startup_admission_session_ids.is_empty()
+        {
             if !self.pending_startup_pm_tabs.contains(&context.tab_id) {
                 self.pending_startup_pm_tabs.push(context.tab_id.clone());
             }
-        } else if !self.start_pm_after_seat_wait(&context.tab_id) {
+        } else if !self.start_pm_after_seat_wait(&context.tab_id)
+            && !self.pm_start_waits_for_update(&context.tab_id)
+        {
             events.extend(
                 self.ensure_pm_agent_for_tab(&context.tab_id, pm::PmEnsureTrigger::Automatic),
             );

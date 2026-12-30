@@ -1237,6 +1237,28 @@ impl AppRuntime {
         }
     }
 
+    /// Whether the automatic start of this PM waits for an agent update. The
+    /// saved conversation goes on in the tool it runs on; a new one chooses its
+    /// tool later, in [`Self::spawn_prepared_pm_agent`].
+    pub(super) fn pm_start_waits_for_update(&mut self, tab_id: &str) -> bool {
+        if !self.agent_maintenance.busy {
+            return false;
+        }
+        let waits = self.every_start_waits_for_agent_updates()
+            || self
+                .tab(tab_id)
+                .map(|tab| pm_registry::pm_prefs_path_for_repo_path(&tab.project_root))
+                .and_then(|path| pm_registry::load_pm_prefs(&path).ok())
+                .and_then(|prefs| prefs.registration)
+                .is_some_and(|registration| {
+                    self.start_waits_for_agent_update(Some(&registration.agent_id))
+                });
+        if waits {
+            self.hold_pm_for_agent_update(tab_id);
+        }
+        waits
+    }
+
     /// Drop a recorded block once the gate reaches a live, resumed, or
     /// spawning PM, so it never outlives its cause.
     fn clear_pm_start_block(project_root: &Path) {
@@ -3952,6 +3974,16 @@ impl AppRuntime {
         let Some(context) = self.project_context(tab_id) else {
             return Vec::new();
         };
+        if self.start_waits_for_agent_update(Some(config.agent_id.command())) {
+            if let (Some(source), Some(state)) = (
+                restart_source,
+                self.project_state_for_root_mut(project_root),
+            ) {
+                state.pm_fallback_restarts.deferred_source = Some(source.to_string());
+            }
+            self.hold_pm_for_agent_update(tab_id);
+            return Vec::new();
+        }
         let mut events = Vec::new();
         if let Some(reason) = &fallback {
             events.push(Self::pm_restart_notice(&context, reason, false));

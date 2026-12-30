@@ -21,14 +21,17 @@ pub(crate) struct AgentMaintenanceState {
     pub(super) catalog_generation: u64,
     saved_auto_update: Option<bool>,
     pub(super) deferred_startup_ready: bool,
+    /// Projects whose PM waits for the update of its tool.
+    held_pm_tabs: Vec<String>,
     /// Tools the running worker may replace. `None` while `busy` holds every
     /// agent launch.
     scope: Option<MaintenanceScope>,
 }
 
 enum MaintenanceScope {
-    Only(String),
-    /// Startup auto-update: every tool but the ones skipped as in use.
+    Only(Vec<String>),
+    /// Startup auto-update before it knows which tools have a newer version:
+    /// every tool gwt can update but the ones skipped as in use.
     AllExcept(Vec<String>),
 }
 
@@ -250,13 +253,82 @@ impl AppRuntime {
             return None;
         }
         let untouched = match (&self.agent_maintenance.scope, catalog_tool(agent)) {
-            (Some(MaintenanceScope::Only(target)), Some(tool)) => tool != target,
+            (Some(MaintenanceScope::Only(targets)), Some(tool)) => {
+                !targets.iter().any(|target| target == tool)
+            }
             (Some(MaintenanceScope::AllExcept(skipped)), Some(tool)) => {
                 skipped.iter().any(|skipped| skipped == tool)
+                    || gwt_agent::builtin_agent_descriptor_for_command(tool)
+                        .is_some_and(|descriptor| !supports_updates(descriptor))
             }
             _ => false,
         };
         (!untouched).then_some(AGENT_MAINTENANCE_BUSY)
+    }
+
+    /// Whether every automatic start waits, because nobody has said yet which
+    /// tools the maintenance concerns. True asks for another drain when it ends.
+    pub(super) fn every_start_waits_for_agent_updates(&mut self) -> bool {
+        let waits = self.agent_maintenance.busy && self.agent_maintenance.scope.is_none();
+        self.agent_maintenance.deferred_startup_ready |= waits;
+        waits
+    }
+
+    /// Whether an automatic start of this tool waits for its update. True asks
+    /// for another drain when the update ends.
+    pub(super) fn start_waits_for_agent_update(&mut self, agent: Option<&str>) -> bool {
+        let waits = self.agent_maintenance_launch_block(agent).is_some();
+        self.agent_maintenance.deferred_startup_ready |= waits;
+        waits
+    }
+
+    /// Whether some tool may still be replaced.
+    pub(super) fn agent_updates_are_running(&self) -> bool {
+        self.agent_maintenance.busy
+            && !matches!(
+                &self.agent_maintenance.scope,
+                Some(MaintenanceScope::Only(targets)) if targets.is_empty()
+            )
+    }
+
+    pub(super) fn hold_pm_for_agent_update(&mut self, tab_id: &str) {
+        self.agent_maintenance.deferred_startup_ready = true;
+        if !self.pm_waits_for_agent_update(tab_id) {
+            self.agent_maintenance.held_pm_tabs.push(tab_id.to_string());
+        }
+    }
+
+    pub(super) fn pm_waits_for_agent_update(&self, tab_id: &str) -> bool {
+        self.agent_maintenance
+            .held_pm_tabs
+            .iter()
+            .any(|held| held == tab_id)
+    }
+
+    /// Queue the held PMs again. The ones whose tool is still being updated
+    /// are held once more.
+    pub(super) fn requeue_held_pms(&mut self) {
+        for tab_id in std::mem::take(&mut self.agent_maintenance.held_pm_tabs) {
+            if !self.pending_startup_pm_tabs.contains(&tab_id) {
+                self.pending_startup_pm_tabs.push(tab_id);
+            }
+        }
+    }
+
+    /// The worker still replaces these tools and no other, so everything that
+    /// runs on another tool starts now.
+    pub(crate) fn handle_agent_update_targets(
+        &mut self,
+        targets: Vec<String>,
+    ) -> Vec<OutboundEvent> {
+        if !self.agent_maintenance.busy {
+            return Vec::new();
+        }
+        self.agent_maintenance.scope = Some(MaintenanceScope::Only(targets));
+        if std::mem::take(&mut self.agent_maintenance.deferred_startup_ready) {
+            return self.startup_auto_resume_ready_events();
+        }
+        Vec::new()
     }
 
     pub(super) fn maintain_supported_agent_events(
@@ -383,10 +455,12 @@ impl AppRuntime {
             .expect("supported agent catalog generation exhausted");
         self.agent_maintenance.busy = true;
         self.agent_maintenance.scope = Some(match &manual {
-            Some((tool, _)) => MaintenanceScope::Only(tool.clone()),
+            Some((tool, _)) => MaintenanceScope::Only(vec![tool.clone()]),
             None => MaintenanceScope::AllExcept(skipped.clone()),
         });
         let spawn = self.blocking_tasks.try_spawn(move || {
+            // The commands themselves leave no line in the log.
+            let started = std::time::Instant::now();
             let fallback = manual
                 .clone()
                 .unwrap_or_else(|| ("auto-update".into(), MaintenanceAction::Update));
@@ -397,7 +471,6 @@ impl AppRuntime {
                         cache.refresh_agent_options_for_profile(&config_path, &cwd);
                         let catalog = supported_agent_catalog(&cache, &config_path, &cwd);
                         let targets = tools_to_update(&catalog, &skipped);
-                        // The PM and every restored agent wait for this worker.
                         // With nothing to replace, what it has read is enough.
                         if targets.is_empty() {
                             return AgentMaintenanceCompletion {
@@ -406,12 +479,26 @@ impl AppRuntime {
                                 catalog: Some(catalog),
                             };
                         }
+                        let tools: Vec<_> = targets.iter().map(|(tool, _)| tool.clone()).collect();
+                        tracing::info!(
+                            ?tools,
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            "automatic agent update: replacing tools"
+                        );
+                        proxy.send(UserEvent::AgentUpdateTargets(tools));
                         targets
                     }
                 };
+                let mut waiting: Vec<_> = targets.iter().map(|(tool, _)| tool.clone()).collect();
                 let results = targets
                     .into_iter()
-                    .map(|(id, action)| run_maintenance(&id, action, &config_path, &cwd))
+                    .map(|(id, action)| {
+                        let result = run_maintenance(&id, action, &config_path, &cwd);
+                        // Updated or not, nothing touches this tool any more.
+                        waiting.retain(|tool| *tool != id);
+                        proxy.send(UserEvent::AgentUpdateTargets(waiting.clone()));
+                        result
+                    })
                     .collect();
                 cache.refresh_agent_options_for_profile(&config_path, &cwd);
                 let catalog = supported_agent_catalog(&cache, &config_path, &cwd);
@@ -430,6 +517,16 @@ impl AppRuntime {
                 cache: None,
                 catalog: None,
             });
+            let updated: Vec<_> = completion
+                .results
+                .iter()
+                .map(|result| (result.agent_id.as_str(), result.success))
+                .collect();
+            tracing::info!(
+                results = ?updated,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "agent maintenance finished"
+            );
             proxy.send(UserEvent::SupportedAgentMaintenanceComplete(Box::new(
                 completion,
             )));
