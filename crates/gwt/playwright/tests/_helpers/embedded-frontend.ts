@@ -105,6 +105,7 @@ const ROOT_MODULES = new Set([
   "github-apps.js",
   "github-sign-in.js",
   "supported-agents.js",
+  "agent-tools.js",
   "project-autonomy.js",
   "qr-code.js",
   "project-execution-policy-model.js",

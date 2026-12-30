@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect id="tile" width="512" height="512" rx="112" fill="#3a3178"/>
+  <g id="branch" fill="#8ab8ff" stroke="#8ab8ff">
+    <g fill="none" stroke-width="64">
+      <path d="M100 256H160C222 256 230 128 304 128H404"/>
+      <path d="M160 256C222 256 230 384 304 384H404"/>
+    </g>
+    <circle cx="100" cy="256" r="54"/>
+    <circle cx="404" cy="128" r="54"/>
+    <circle cx="404" cy="384" r="54"/>
+  </g>
+  <path id="line" d="M320 256H404" fill="none" stroke="#d0b0ff" stroke-width="64" stroke-linecap="round"/>
+</svg>

@@ -12,6 +12,7 @@ pub(crate) mod antigravity_cli;
 pub mod assignment_scope;
 pub mod docker_launch;
 pub mod launch_runtime;
+pub mod official_install;
 pub mod owner_recovery;
 pub mod pane_runtime;
 pub mod session_finalizer;
