@@ -98,6 +98,8 @@ pub(super) struct Corpus {
     pub(super) sessions: Names,
     by_line: Option<HashMap<u64, Vec<EntryId>>>,
     by_shard: Option<HashMap<[u8; 32], Vec<EntryId>>>,
+    /// Events that were added under a shard name which another one has.
+    pub(super) namesakes: usize,
 }
 
 /// Identity of the corpus a ledger was written against.
@@ -121,6 +123,7 @@ impl Corpus {
             sessions: Names::default(),
             by_line: None,
             by_shard: None,
+            namesakes: 0,
         }
     }
 
@@ -267,6 +270,7 @@ impl Corpus {
                 return Ok(None);
             }
         }
+        self.index_shards();
         let start = self.text.len();
         let id = self.push_entry(start, start + line.len(), line)?;
         self.text.push_str(line);
@@ -276,7 +280,9 @@ impl Corpus {
         }
         if let Some(index) = self.by_shard.as_mut() {
             let shard = self.entries[id as usize].shard;
-            index.entry(shard).or_default().push(id);
+            let of_this_name = index.entry(shard).or_default();
+            self.namesakes += usize::from(!of_this_name.is_empty());
+            of_this_name.push(id);
         }
         Ok(Some(id))
     }

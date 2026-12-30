@@ -16,6 +16,7 @@ mod worktree_status;
 
 pub(super) use worktree_status::WorktreeStatusCache;
 
+use gwt::project_work_events::store_watch::StoreWatch;
 use notify::Watcher;
 use sha2::{Digest, Sha256};
 
@@ -59,6 +60,17 @@ pub(super) struct WorkScanInputs {
     external: Option<ExternalGitInputs>,
     /// What moved since the roots and the external inputs were last taken in.
     changes: Arc<Mutex<StatusChanges>>,
+    /// What moved in the event stores, for the intake of the Work history.
+    stores: Option<WatchedStores>,
+}
+
+/// Ends with the watches that tell it what moved.
+struct WatchedStores(Arc<StoreWatch>);
+
+impl Drop for WatchedStores {
+    fn drop(&mut self) {
+        self.0.end();
+    }
 }
 
 /// Which `git status` answers a change can alter, numbered in arrival order.
@@ -263,12 +275,15 @@ impl WorkScanInputs {
             self.healthy = Arc::new(AtomicBool::new(true));
             self.changes = Arc::default();
             self.watched = Arc::new(RwLock::new(Some(Arc::new(roots.index()))));
+            let stores = StoreWatch::begin(project_root);
+            self.stores = Some(WatchedStores(Arc::clone(&stores)));
             let paths = roots.stamps.iter().map(|stamp| stamp.path.as_path());
             let folders = folders_to_watch(&outermost(paths), SHARED_FOLDER_FROM);
             let Some(watcher) = folders.as_ref().and_then(|folders| self.watch(folders)) else {
                 self.clear();
                 return None;
             };
+            stores.cover(&roots.worktrees, &roots.worktrees);
             self.roots = Some(roots);
             self.watchers = vec![watcher];
             self.watching = stamps_of_folders(folders.unwrap_or_default());
@@ -328,11 +343,11 @@ impl WorkScanInputs {
         if !added.is_empty() && self.watchers.len() > MAX_ADDED_WATCHES {
             return false;
         }
-        let new_worktrees = roots
+        let new_worktrees: Vec<_> = roots
             .worktrees
             .iter()
             .filter(|worktree| !known.worktrees.contains(worktree) || lost.contains(*worktree))
-            .map(|worktree| StatusScope::Worktree(worktree.clone()))
+            .cloned()
             .collect();
         // First the roots, so that no notice of the new watch is misread.
         *self.watched.write().unwrap_or_else(PoisonError::into_inner) =
@@ -347,8 +362,12 @@ impl WorkScanInputs {
         // It may have been scanned before, with nobody looking since.
         {
             let mut changes = self.status_changes();
-            changes.note(new_worktrees);
+            let scopes = new_worktrees.iter().cloned();
+            changes.note(scopes.map(StatusScope::Worktree).collect());
             changes.lost.retain(|root| !lost.contains(root));
+        }
+        if let Some(WatchedStores(stores)) = &self.stores {
+            stores.cover(&new_worktrees, &roots.worktrees);
         }
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.roots = Some(roots.clone());
@@ -360,6 +379,7 @@ impl WorkScanInputs {
         let revision = Arc::clone(&self.revision);
         let healthy = Arc::clone(&self.healthy);
         let watched = Arc::clone(&self.watched);
+        let stores = self.stores.as_ref().map(|stores| Arc::clone(&stores.0));
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let roots = watched
                 .read()
@@ -368,6 +388,9 @@ impl WorkScanInputs {
             let Some(roots) = roots else {
                 return;
             };
+            if let Some(stores) = &stores {
+                stores.note(&event, RESCANS_ARE_LOCAL);
+            }
             let lost = event
                 .as_ref()
                 .map_or_else(|_| Vec::new(), |event| roots.lost(event));
@@ -424,6 +447,7 @@ impl WorkScanInputs {
         self.watching.clear();
         self.roots = None;
         self.external = None;
+        self.stores = None;
     }
 }
 
@@ -1157,29 +1181,54 @@ fn takes_away(event: &notify::Event) -> bool {
 #[derive(Clone, PartialEq, Eq)]
 struct RootStamp {
     path: PathBuf,
+    /// Unix may give the number of a folder that is gone to a new one. Windows
+    /// gives a new folder the time of one that just stood at the same path.
     created: Option<SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
+    /// The volume and the number of the folder on it.
+    folder: (u64, u64),
 }
 
 impl RootStamp {
     fn capture(path: PathBuf) -> Option<Self> {
-        let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
+        let (metadata, folder) = Self::look(&path)?;
+        metadata.is_dir().then(|| Self {
             path,
             created: metadata.created().ok(),
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
+            folder,
         })
+    }
+
+    #[cfg(unix)]
+    fn look(path: &Path) -> Option<(fs::Metadata, (u64, u64))> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(path).ok()?;
+        let folder = (metadata.dev(), metadata.ino());
+        Some((metadata, folder))
+    }
+
+    #[cfg(windows)]
+    fn look(path: &Path) -> Option<(fs::Metadata, (u64, u64))> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            },
+        };
+        // Opened as `fs::metadata` does it, without a right to anything.
+        let folder = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .ok()?;
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for the call, which only writes `information`.
+        unsafe { GetFileInformationByHandle(HANDLE(folder.as_raw_handle()), &mut information) }
+            .ok()?;
+        let number =
+            (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+        let volume = information.dwVolumeSerialNumber.into();
+        Some((folder.metadata().ok()?, (volume, number)))
     }
 }
 
@@ -1537,6 +1586,60 @@ mod tests {
             fs::write(repo.join(".git/refs/heads").join(name), "first\n").unwrap();
             dunce::canonicalize(worktree).unwrap()
         })
+    }
+
+    /// `work-history-intake` FR-005f: the operating system itself tells of what
+    /// is written to an event store, also in folders that were not there before.
+    #[test]
+    fn the_watch_tells_the_intake_what_moved_in_an_event_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let mut inputs = WorkScanInputs::default();
+        let stores = |inputs: &WorkScanInputs| Arc::clone(&inputs.stores.as_ref().unwrap().0);
+        inputs
+            .observe_roots(&repo, std::slice::from_ref(&one))
+            .expect("watch worktrees");
+        let first = stores(&inputs);
+        let told = |write: &dyn Fn()| {
+            let before = first.position().expect("the watch goes on");
+            write();
+            // test-hygiene: allow-wall-clock-deadline Real OS notify integration must prove delivery; this only bounds a hung probe.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while first.position().expect("the watch goes on") == before {
+                // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+                assert!(Instant::now() < deadline, "the write was not told");
+                thread::sleep(Duration::from_millis(100));
+            }
+            // What belongs to the same write may still come.
+            thread::sleep(Duration::from_millis(500));
+        };
+        let write = |worktree: &Path, place: &str| {
+            let path = worktree.join(place);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}\n").unwrap();
+        };
+        told(&|| write(&one, ".gwt/work/events/0a/0a.jsonl"));
+        told(&|| write(&one, ".gwt/work/events/0a/0b.jsonl"));
+        told(&|| write(&one, ".gwt/work/events.jsonl"));
+        told(&|| fs::remove_file(one.join(".gwt/work/events/0a/0b.jsonl")).unwrap());
+
+        // A worktree that came later is watched by the same watch.
+        inputs
+            .observe_roots(&repo, &[one.clone(), two.clone()])
+            .expect("follow the new worktree");
+        assert!(Arc::ptr_eq(&first, &stores(&inputs)));
+        told(&|| write(&two, ".gwt/work/events/0a/0a.jsonl"));
+
+        // A watch that ended vouches for nothing, and a new one starts empty.
+        inputs.clear();
+        assert_eq!(first.position(), None);
+        inputs
+            .observe_roots(&repo, &[one, two])
+            .expect("watch again");
+        assert!(stores(&inputs).position().is_some());
+        assert!(first.position().is_none());
     }
 
     /// Issue #8121: one seat writes to its worktree all day, and every write
@@ -1926,8 +2029,13 @@ mod tests {
         let away = temp.path().join("away");
         let before = inputs.current_revision().unwrap();
         fs::rename(&two, &away).unwrap();
-        wait_for_change(&inputs, before);
+        // Windows does not tell that a watched folder itself was moved. Its
+        // watch goes along, and tells what happens in it.
+        if !cfg!(windows) {
+            wait_for_change(&inputs, before);
+        }
         fs::write(away.join("edited"), "elsewhere").unwrap();
+        wait_for_change(&inputs, before);
         fs::rename(&away, &two).unwrap();
         assert_eq!(scan(&mut inputs, &[&one, &two]), ["two"]);
         // The new watch sees what happens there now.
@@ -1941,6 +2049,46 @@ mod tests {
         wait_for_change(&inputs, before);
         assert!(scan(&mut inputs, &[&one, &two]).is_empty());
         assert!(inputs.current_revision().is_some());
+    }
+
+    /// Windows does not tell of it, and may give the new folder the creation
+    /// time of the one that stood there: the watch stayed with the old one.
+    #[test]
+    fn another_folder_in_the_place_of_a_root_is_watched() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let paths = [one, two.clone()];
+        let new = temp.path().join("new");
+        fs::create_dir(&new).unwrap();
+        fs::copy(two.join(".git"), new.join(".git")).unwrap();
+        // It does so only sometimes.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+            use windows::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            let created = fs::metadata(&two).unwrap().created().unwrap();
+            let folder = fs::OpenOptions::new()
+                .access_mode(FILE_WRITE_ATTRIBUTES.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                .open(&new)
+                .unwrap();
+            let times = fs::FileTimes::new().set_created(created);
+            folder.set_times(times).unwrap();
+        }
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+
+        fs::rename(&two, temp.path().join("away")).unwrap();
+        fs::rename(&new, &two).unwrap();
+        inputs.observe_roots(&repo, &paths).expect("watch");
+
+        let before = inputs.current_revision().unwrap();
+        fs::write(two.join("edited"), "in the new folder").unwrap();
+        wait_for_change(&inputs, before);
     }
 
     /// Issue #8631: `work/a` was cleaned up, `work/a/b` came, and nobody

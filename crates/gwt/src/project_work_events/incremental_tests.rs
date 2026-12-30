@@ -734,3 +734,279 @@ fn link_dir(target: &Path, link: &Path) {
         .arg(link)
         .arg(target));
 }
+
+/// FR-005f, AC-019: a store that stood still under the watch is not looked at,
+/// and whatever moved, is new, or is not vouched for is.
+#[test]
+fn a_store_that_stood_still_under_the_watch_is_not_looked_at() {
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    let two = project.worktree("two", "work/two");
+    write_shard(&one, "evt-1", "work-1");
+    let of_two = portable_line("evt-2", "work-2", "work/two");
+    write_shard_line(&two, "evt-2", &of_two);
+    let empty = project.worktree("empty", "work/empty");
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+
+    let watch = StoreWatch::begin(&project.repo);
+    let mut watched = vec![one.clone(), two.clone(), empty.clone()];
+    watch.cover(&watched, &watched);
+    let moved = |path: &Path| {
+        let kind = notify::EventKind::Create(notify::event::CreateKind::Any);
+        watch.note(&Ok(notify::Event::new(kind).add_path(path.into())), true);
+    };
+    let ids = || {
+        let mut ids: Vec<_> = project.items().into_iter().map(|item| item.id).collect();
+        ids.sort();
+        ids
+    };
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2"]);
+
+    // Untold on purpose: a pass that sees none of it did not look.
+    let shards = [
+        write_shard(&one, "evt-3", "work-3"),
+        write_shard(&two, "evt-4", "work-4"),
+        write_shard(&empty, "evt-5", "work-5"),
+    ];
+    assert_eq!(project.pass().sources_ingested, 0);
+    assert_eq!(ids(), ["work-1", "work-2"]);
+
+    // A new worktree is taken in, and still no other is looked at.
+    let new = project.worktree("new", "work/new");
+    write_shard(&new, "evt-6", "work-6");
+    assert_eq!(project.pass().sources_ingested, 1);
+    assert_eq!(ids(), ["work-1", "work-2", "work-6"]);
+
+    // Its own work, or a folder that came whole with what it holds.
+    moved(&shards[0]);
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2", "work-3", "work-6"]);
+    moved(&empty.join(".gwt"));
+    project.pass();
+    assert_eq!(ids(), ["work-1", "work-2", "work-3", "work-5", "work-6"]);
+
+    // A worktree that left the branch leaves the work, without a look at it.
+    let place = || {
+        let containers = project.item("work-2").execution_containers;
+        containers[0].worktree_path.clone()
+    };
+    assert_eq!(place(), Some(two.clone()));
+    run(gwt_core::process::hidden_command("git")
+        .args(["checkout", "-q", "-b", "work/elsewhere"])
+        .current_dir(&two));
+    project.pass();
+    assert_eq!(place(), None);
+    assert!(!ids().contains(&"work-4".to_owned()));
+
+    // A new worktree is spared too once it was looked at under the watch.
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    watched.push(new.clone());
+    watch.cover(std::slice::from_ref(&new), &watched);
+    project.pass();
+    let shard = write_shard(&new, "evt-7", "work-7");
+    project.pass();
+    assert!(!ids().contains(&"work-7".to_owned()));
+    moved(&shard);
+    project.pass();
+    assert!(ids().contains(&"work-7".to_owned()));
+
+    // A worktree that is gone is given up, whatever was found in it.
+    project.git(&["worktree", "remove", "--force", empty.to_str().unwrap()]);
+    let summary = project.pass();
+    assert_eq!(summary.load_error, None);
+    assert!(!ids().contains(&"work-4".to_owned()));
+
+    // Nobody watches any more, so every store is looked at.
+    watch.end();
+    project.pass();
+    assert!(ids().contains(&"work-4".to_owned()));
+    // The history keeps the work of a worktree that is gone.
+    let mut answer = project.answer();
+    let works = answer.as_array_mut().unwrap();
+    works.retain(|item| item["id"] != "work-5");
+    assert_eq!(answer, project.complete_answer());
+}
+
+/// AC-019: what a pass found counts only for the history that holds it.
+#[test]
+fn a_lost_history_is_taken_in_again_from_stores_that_stood_still() {
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    write_shard(&one, "evt-1", "work-1");
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    let watch = StoreWatch::begin(&project.repo);
+    watch.cover(std::slice::from_ref(&one), std::slice::from_ref(&one));
+    project.pass();
+    assert_eq!(project.pass().sources_ingested, 0);
+    std::fs::remove_dir_all(project.temp.path().join("state")).unwrap();
+    project.pass();
+    assert_eq!(project.item("work-1").id, "work-1");
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005h, AC-021: an event in one bucket has only that bucket matched again,
+/// and the answer is the one of the complete engine all the same.
+#[test]
+fn only_the_bucket_that_moved_is_matched_again() {
+    let settle = || std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    let bucket_of = |shard: &Path| shard.parent().unwrap().to_path_buf();
+    let mut buckets = HashSet::new();
+    for number in 0..40 {
+        let shard = write_shard(&one, &format!("evt-{number}"), &format!("work-{number}"));
+        buckets.insert(bucket_of(&shard));
+    }
+    assert!(buckets.len() > 20);
+    let matched = |project: &Project| {
+        MATCHED_SHARDS.set(0);
+        project.pass();
+        MATCHED_SHARDS.get()
+    };
+    settle();
+    assert_eq!(matched(&project), 40);
+    // Each was opened, and is found by its name from now on.
+    write_shard(&one, "evt-a", "work-a");
+    assert_eq!(matched(&project), 41);
+    settle();
+    let shard = write_shard(&one, "evt-b", "work-b");
+    let beside = std::fs::read_dir(bucket_of(&shard)).unwrap().count();
+    // The bucket of `evt-a` had not come to rest, or its file was new.
+    let of_a = matched(&project) - beside;
+    assert!(of_a < 10, "{of_a}");
+    assert_eq!(project.answer(), project.complete_answer());
+
+    // Another history gives its events other numbers.
+    std::fs::remove_dir_all(project.temp.path().join("state")).unwrap();
+    let two = project.worktree("a-worktree-before", "work/two");
+    write_shard(&two, "evt-0-first", "work-0-first");
+    assert!(matched(&project) >= 42);
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005h: a name and a size settle what a file holds only until another event
+/// of that name and size is known.
+#[test]
+fn a_bucket_is_matched_again_when_one_of_its_names_means_two_events() {
+    let project = Project::new();
+    let line = |work: &str| portable_line("evt-x", work, "work/two");
+    write_shard_line(
+        &project.worktree("one", "work/one"),
+        "evt-x",
+        &line("work-a"),
+    );
+    project.pass();
+    let two = project.worktree("two", "work/two");
+    write_shard_line(&two, "evt-x", &line("work-b"));
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    project.pass();
+    assert!(project.items().iter().all(|item| item.id != "work-b"));
+
+    project.origin_branch_of("work/far", || {
+        vec![write_shard_line(&project.repo, "evt-x", &line("work-b"))]
+    });
+    project.pass();
+    write_shard(&two, "evt-y", "work-y");
+    project.pass();
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// FR-005h: a sidecar waits until its store stands still, and a gwt that ends
+/// before finds everything with the one that is there.
+#[test]
+fn a_sidecar_is_written_when_its_store_came_to_rest() {
+    let settle = || std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    let project = Project::new();
+    let one = project.worktree("one", "work/one");
+    write_shard(&one, "evt-1", "work-1");
+    settle();
+    let watch = StoreWatch::begin(&project.repo);
+    watch.cover(std::slice::from_ref(&one), std::slice::from_ref(&one));
+    let written = || {
+        let scans = project
+            .works()
+            .with_file_name("work-history/worktree-scans");
+        let mut files: Vec<_> = std::fs::read_dir(scans)
+            .unwrap()
+            .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+            .filter(|file| file.contains("group"))
+            .collect();
+        assert_eq!(files.len(), 1);
+        files.remove(0)
+    };
+    let another = |id: &str, work: &str| {
+        let shard = write_shard(&one, id, work);
+        settle();
+        let kind = notify::EventKind::Create(notify::event::CreateKind::File);
+        watch.note(&Ok(notify::Event::new(kind).add_path(shard)), true);
+    };
+    project.pass();
+    let first = written();
+    another("evt-2", "work-2");
+    assert_eq!(project.pass().sources_ingested, 1);
+    another("evt-3", "work-3");
+    assert_eq!(project.pass().sources_ingested, 1);
+    assert_eq!(written(), first, "something happens in the store");
+    project.pass();
+    let second = written();
+    assert_ne!(second, first, "it came to rest");
+    project.pass();
+    assert_eq!(written(), second);
+
+    another("evt-4", "work-4");
+    project.pass();
+    // As a gwt that ends here.
+    for (_, sidecar) in unsaved().drain() {
+        sidecar.forget();
+    }
+    watch.end();
+    assert_eq!(written(), second);
+    project.pass();
+    assert_ne!(written(), second);
+    assert_eq!(project.pass().sources_ingested, 0);
+    assert_eq!(project.answer(), project.complete_answer());
+}
+
+/// macOS is asked for all buckets of a store in one go, and says what each of
+/// them says on its own (FR-005g).
+#[test]
+fn the_buckets_of_a_store_are_the_same_however_they_are_asked() {
+    use super::super::{buckets_stand_as, settled_buckets, shard_buckets_digest};
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = temp.path().join("events");
+    let both = |expected: Option<usize>| {
+        let buckets = settled_buckets(&store);
+        #[cfg(target_os = "macos")]
+        assert!(buckets == super::super::settled_buckets_in_one_go(&store));
+        assert_eq!(buckets.as_ref().map(|buckets| buckets.len()), expected);
+        let digest = buckets.map(|buckets| shard_buckets_digest(&buckets));
+        assert!(digest.is_none_or(|digest| buckets_stand_as(&digest, &store)));
+    };
+    both(None);
+    for bucket in 0..256 {
+        std::fs::create_dir_all(store.join(format!("{bucket:02x}"))).unwrap();
+    }
+    for shard in 0..300 {
+        std::fs::write(store.join("0a").join(format!("{shard}.jsonl")), "{}\n").unwrap();
+    }
+    both(None);
+    std::thread::sleep(super::super::SHARD_DIR_MEMO_SETTLE);
+    both(Some(256));
+    std::fs::write(store.join("出来事 'の' 控え.txt"), "").unwrap();
+    both(Some(256));
+    let before = shard_buckets_digest(&settled_buckets(&store).unwrap());
+    std::fs::remove_dir(store.join("ff")).unwrap();
+    both(Some(255));
+    assert!(!buckets_stand_as(&before, &store));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("0a", store.join("ff")).unwrap();
+        both(None);
+        std::fs::remove_file(store.join("ff")).unwrap();
+        both(Some(255));
+    }
+    std::fs::create_dir(store.join("not-a-bucket")).unwrap();
+    both(None);
+}

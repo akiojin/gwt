@@ -526,6 +526,25 @@ fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
     );
 }
 
+/// The candidate rule reads the published releases through `gh`, which refuses
+/// to run inside Actions without a token. The second of the two steps that ask
+/// had none, so no formal release could be prepared.
+#[test]
+fn every_step_that_asks_the_candidate_rule_has_a_token() {
+    let workflow = prepare_release_workflow();
+    let steps: Vec<_> = workflow
+        .split("\n      - name: ")
+        .filter(|step| step.contains("python3 scripts/release_candidate.py"))
+        .collect();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        assert!(
+            step.contains("\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"),
+            "{step}"
+        );
+    }
+}
+
 /// Every signature of the release goes through the one script, which never
 /// signs without Apple's time stamp. The checks after it stay.
 #[test]
