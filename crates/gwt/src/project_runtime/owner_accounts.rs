@@ -339,6 +339,15 @@ const ACCOUNT_READ_RETRY: time::Duration = time::Duration::minutes(1);
 
 const LIMIT_DETAIL: &str = "Agent requires provider recovery";
 
+/// The account a person asked for, or without one the first other account.
+fn asked_for_by_hand<'a>(
+    mut signed_in: impl Iterator<Item = &'a str>,
+    current: &str,
+    chosen: Option<&str>,
+) -> Option<&'a str> {
+    signed_in.find(|account| *account != current && chosen.is_none_or(|chosen| *account == chosen))
+}
+
 fn next_account_check(reset: Option<UtcTimestamp>, now: UtcTimestamp) -> UtcTimestamp {
     let recheck = now + ACCOUNT_RECHECK;
     reset.map_or(recheck, |reset| reset.min(recheck))
@@ -357,6 +366,8 @@ struct SwitchRequest {
     refusal: Option<crate::SchedulerFailure>,
     /// The tool has no second account, so only another tool can go on.
     no_other_account: bool,
+    /// The account the person chose. A limit that comes first keeps it.
+    chosen: Option<String>,
 }
 
 struct RetiredAccountPane {
@@ -460,6 +471,7 @@ impl OwnerState {
         id: &str,
         incarnation: u64,
         deleted: Option<&str>,
+        chosen: Option<String>,
     ) -> Result<(), String> {
         let runtime = self.exact(id, incarnation)?;
         let agent = runtime
@@ -478,6 +490,9 @@ impl OwnerState {
         let state = self.account_switches.entry(id.into()).or_default();
         if let Some(request) = &mut state.request {
             request.account_deleted |= deleted.is_some();
+            if request.selected.is_none() {
+                request.chosen = chosen.or(request.chosen.take());
+            }
         } else {
             state.request = Some(SwitchRequest {
                 incarnation,
@@ -489,6 +504,7 @@ impl OwnerState {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen,
             });
             state.next_check = None;
             state.replay = None;
@@ -572,6 +588,10 @@ impl OwnerState {
             .request
             .as_ref()
             .is_some_and(|request| request.incarnation == incarnation && request.account_deleted);
+        // Who chose an account shortly before the limit still goes there.
+        let chosen = (state.request.take())
+            .filter(|request| request.incarnation == incarnation)
+            .and_then(|request| request.chosen);
         state.request = Some(SwitchRequest {
             incarnation,
             account_id,
@@ -582,6 +602,7 @@ impl OwnerState {
             read_failed: false,
             refusal: Some(failure.clone()),
             no_other_account,
+            chosen,
         });
         state.next_check = None;
         state.replay_incarnation = None;
@@ -1087,19 +1108,28 @@ impl OwnerState {
             return;
         }
         let signed_in = pool.signed_in.iter().map(String::as_str);
-        // An explicit request looks at the configured priority. A quota
-        // refusal instead walks forward from the account that was refused.
+        // An explicit request goes to the account it names, or else looks at the
+        // configured priority. A quota refusal instead walks forward from the
+        // account that was refused.
         request.selected = match request.reason {
-            AccountSwitchReason::Manual => signed_in
-                .clone()
-                .find(|account| *account != request.account_id),
+            AccountSwitchReason::Manual => asked_for_by_hand(
+                signed_in.clone(),
+                &request.account_id,
+                request.chosen.as_deref(),
+            )
+            .map(str::to_owned),
             AccountSwitchReason::RateLimit => {
-                state
-                    .attempts
-                    .next_account(signed_in.clone(), &request.account_id, now)
+                let next = |pool: Vec<&str>| {
+                    let next = state.attempts.next_account(pool, &request.account_id, now);
+                    next.map(str::to_owned)
+                };
+                // The account the person chose first, while it has room.
+                let chosen = signed_in
+                    .clone()
+                    .filter(|account| Some(*account) == request.chosen.as_deref());
+                next(chosen.collect()).or_else(|| next(signed_in.clone().collect()))
             }
-        }
-        .map(str::to_owned);
+        };
         let missing_conversation = request.account_deleted
             && state.retired.is_none()
             && !(request.reason == AccountSwitchReason::RateLimit
@@ -2173,6 +2203,7 @@ mod tests {
                         evidence: None,
                     }),
                     no_other_account,
+                    chosen: None,
                 }),
                 ..Default::default()
             };
@@ -2293,6 +2324,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_person_chooses_among_three_accounts() {
+        let to = |chosen| super::asked_for_by_hand(["a", "b", "c"].into_iter(), "a", chosen);
+        assert_eq!(to(None), Some("b"));
+        assert_eq!(to(Some("c")), Some("c"));
+        // It was signed out, or the agent is on it by now.
+        assert_eq!(to(Some("d")), None);
+        assert_eq!(to(Some("a")), None);
+    }
+
     /// An agent that goes on by itself is not moved for a limit it no longer
     /// waits for.
     #[test]
@@ -2311,6 +2352,7 @@ mod tests {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen: None,
             }),
             ..Default::default()
         };
@@ -2385,6 +2427,7 @@ mod tests {
                         read_failed: false,
                         refusal: None,
                         no_other_account: false,
+                        chosen: None,
                     }),
                     ..Default::default()
                 },
@@ -2477,6 +2520,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 ..Default::default()
             },
@@ -2533,6 +2577,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 ..Default::default()
             },
@@ -2676,6 +2721,28 @@ mod tests {
         assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
         let replay = state.account_switches["pane"].replay.as_deref();
         assert_eq!(replay, Some("Please continue the work.\r"));
+
+        // The limit comes before the turn ends after which it was to move: it
+        // still goes to the account the person chose, not to the next one.
+        state.account_switches.clear();
+        state
+            .request_account_switch("pane", 1, None, Some("chosen".into()))
+            .unwrap();
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        state.runtimes.get_mut("pane").unwrap().hook_status =
+            Some(super::WindowProcessStatus::Idle);
+        state.input_jobs += 1;
+        let pool = super::AccountPoolProbe {
+            asked_for: gwt_agent::AccountSwitchReason::RateLimit,
+            signed_in: vec![plan.id.clone(), "next".into(), "chosen".into()],
+            missing_model: None,
+            other_environments: Vec::new(),
+            other_tool_is_free: false,
+            task_is_over: false,
+        };
+        state.account_pool_probed("pane", 1, Ok(pool));
+        let request = state.account_switches["pane"].request.as_ref().unwrap();
+        assert_eq!(request.selected.as_deref(), Some("chosen"));
     }
 
     /// agent-interruption-lifecycle FR-084: a limit opens its menu a moment
@@ -2844,6 +2911,7 @@ mod tests {
                 evidence: None,
             }),
             no_other_account: false,
+            chosen: None,
         };
         let retire = |state: &mut super::OwnerState| {
             state.account_switches.insert(
@@ -2939,6 +3007,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 retired: Some(super::RetiredAccountPane {
                     source: gwt_agent::Session::new(
@@ -3190,6 +3259,7 @@ mod tests {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen: None,
             }),
             replay: replay.map(str::to_owned),
             ..Default::default()

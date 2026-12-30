@@ -378,7 +378,7 @@ test("an account's own page has the tasks that use it, and names the account the
     document, definitionsModel, usageModel: store({ providers: PROVIDERS, accounts: [] }), getAccountUsage: () => ({}), send: message => { sent.push(message); },
     taskUrl: (key, issue) => `/p/${key}?issue=${issue}`, scheduleFrame: run => run(),
   });
-  const session = (id, account, next) => ({ id, title: `Task of ${id}`, is_pm: false, execution_account: { account_id: account }, account_switches: [], issue_number: 7, project_key: "0123456789abcdef", ...(next && { next_account_id: next }) });
+  const session = (id, account, next) => ({ id, title: `Task of ${id}`, is_pm: false, execution_account: { account_id: account }, account_switches: [], issue_number: 7, project_key: "0123456789abcdef", ...(next && { other_account_ids: [next] }) });
   definitionsModel.update(state => ({ ...state, view: { ...pooled().view, active_sessions: [session("one", "claude", "claude-2"), session("two", "codex", null)] } }));
   document.querySelector("main").append(screen.element);
   screen.open("detail", "claude");
@@ -389,7 +389,7 @@ test("an account's own page has the tasks that use it, and names the account the
   const button = rows[0].querySelector("button");
   assert.match(button.textContent, /^Go on with .*Claude Code 2/);
   button.click();
-  assert.deepEqual(sent.at(-1), { kind: "resume_next_pool_account", id: "one" });
+  assert.deepEqual(sent.at(-1), { kind: "resume_next_pool_account", id: "one", account_id: "claude-2" });
   screen.open("detail", "codex");
   await settle();
   assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);

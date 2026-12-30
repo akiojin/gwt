@@ -5065,8 +5065,14 @@ impl OwnerState {
                 id,
                 incarnation,
                 deleted_account_id,
+                to_account_id,
             } => self
-                .request_account_switch(&id, incarnation, deleted_account_id.as_deref())
+                .request_account_switch(
+                    &id,
+                    incarnation,
+                    deleted_account_id.as_deref(),
+                    to_account_id,
+                )
                 .map(|()| json!({"ok":true})),
 
             OwnerCommand::InvalidateProjectObservation { .. }
