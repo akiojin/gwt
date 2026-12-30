@@ -1884,6 +1884,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             deciding: "Making a decision",
             waiting: "Waiting for work",
             stalled: "Not receiving wakes",
+            words_wait: "Send or clear the text in its terminal",
           }[windowData.pm_activity] || "Starting";
           return `${PM_WINDOW_TITLE} — ${activity}`;
         }

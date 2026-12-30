@@ -18,6 +18,8 @@ pub enum PmActivity {
     /// Issue #7922 AC-4: the periodic wake has not reached the live PM for
     /// several loop intervals, so its last operation no longer describes it.
     Stalled,
+    /// The same, because of words in its terminal that a person did not send.
+    WordsWait,
 }
 
 impl PmActivity {
@@ -63,10 +65,16 @@ pub(crate) fn record_operation(
 }
 
 /// Issue #7922 AC-4: whether the wake owner has recorded a PM wake stall for
-/// this project. A missing or unreadable record reads as no stall.
-pub fn pm_wake_stalled(project_root: &Path) -> bool {
-    pm_registry::load_pm_wake_stall(&pm_registry::pm_wake_stall_path_for_repo_path(project_root))
-        .is_some()
+/// this project, and what it is. A missing or unreadable record reads as no
+/// stall.
+pub fn pm_wake_stalled(project_root: &Path) -> Option<PmActivity> {
+    let path = pm_registry::pm_wake_stall_path_for_repo_path(project_root);
+    let stall = pm_registry::load_pm_wake_stall(&path)?;
+    Some(if stall.reason == pm_registry::PM_WAKE_STALL_INPUT {
+        PmActivity::WordsWait
+    } else {
+        PmActivity::Stalled
+    })
 }
 
 /// An absent or previous PTY's activity always returns the PM's initial label.
@@ -75,7 +83,7 @@ pub fn for_window(
     prefs: &PmPrefs,
     session_id: Option<&str>,
     runtime_started_at_ms: Option<u64>,
-    wake_stalled: bool,
+    wake_stalled: Option<PmActivity>,
 ) -> Option<PmActivity> {
     let session_id = session_id?;
     if !prefs
@@ -85,8 +93,8 @@ pub fn for_window(
     {
         return None;
     }
-    if wake_stalled {
-        return Some(PmActivity::Stalled);
+    if wake_stalled.is_some() {
+        return wake_stalled;
     }
     Some(
         prefs
@@ -197,24 +205,24 @@ mod tests {
 
         assert!(record_operation(&path, "resident-pm", "pr.ready", 2000).unwrap());
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
-        assert_eq!(for_window(&prefs, Some("worker"), Some(1000), false), None);
+        assert_eq!(for_window(&prefs, Some("worker"), Some(1000), None), None);
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), Some(1000), false),
+            for_window(&prefs, Some("resident-pm"), Some(1000), None),
             Some(PmActivity::DrivingPr)
         );
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), Some(3000), false),
+            for_window(&prefs, Some("resident-pm"), Some(3000), None),
             Some(PmActivity::Starting)
         );
         assert_eq!(
-            for_window(&prefs, Some("resident-pm"), None, false),
+            for_window(&prefs, Some("resident-pm"), None, None),
             Some(PmActivity::Starting)
         );
 
         pm_registry::try_register_pm(&path, registration("successor-pm"), |_| false).unwrap();
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
         assert_eq!(
-            for_window(&prefs, Some("successor-pm"), Some(1000), false),
+            for_window(&prefs, Some("successor-pm"), Some(1000), None),
             Some(PmActivity::Starting)
         );
     }
@@ -241,7 +249,7 @@ mod tests {
         .unwrap();
         assert!(record_operation(&path, "resident-pm", "scheduler.status", 2000).unwrap());
         let prefs = pm_registry::load_pm_prefs(&path).unwrap();
-        assert!(!pm_wake_stalled(&repo));
+        assert_eq!(pm_wake_stalled(&repo), None);
         assert_eq!(
             for_window(
                 &prefs,
@@ -264,7 +272,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(pm_wake_stalled(&repo));
+        assert_eq!(pm_wake_stalled(&repo), Some(PmActivity::Stalled));
         assert_eq!(
             for_window(
                 &prefs,
@@ -275,10 +283,15 @@ mod tests {
             Some(PmActivity::Stalled)
         );
         assert_eq!(
-            for_window(&prefs, Some("worker"), Some(1000), true),
+            for_window(&prefs, Some("worker"), Some(1000), pm_wake_stalled(&repo)),
             None,
             "only the registered PM window carries PM activity"
         );
+
+        let mut stall = pm_registry::load_pm_wake_stall(&stall_path).unwrap();
+        stall.reason = pm_registry::PM_WAKE_STALL_INPUT.into();
+        pm_registry::save_pm_wake_stall(&stall_path, &stall).unwrap();
+        assert_eq!(pm_wake_stalled(&repo), Some(PmActivity::WordsWait));
 
         pm_registry::clear_pm_wake_stall(&stall_path);
         assert_eq!(
