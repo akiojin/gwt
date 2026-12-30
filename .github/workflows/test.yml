@@ -551,6 +551,9 @@ jobs:
       fail-fast: false
       matrix:
         half: [1, 2]
+    # It runs gwt and the page. It has nothing to write on GitHub.
+    permissions:
+      contents: read
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-${{ matrix.half }}-test-linux-live-gwt
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
