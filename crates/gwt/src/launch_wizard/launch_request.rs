@@ -1899,9 +1899,13 @@ mod tests {
                         .command_args_override
                         .as_ref()
                         .expect("command args override");
+                    // On Windows the command names its own shell, which becomes
+                    // the program and leaves the script as an argument.
+                    let command = antigravity_install_command();
                     assert!(
-                        args.iter()
-                            .any(|arg| arg.contains(&antigravity_install_command())),
+                        args.iter().any(|arg| arg.contains(&command)
+                            || (arg.contains("antigravity.google")
+                                && command.contains(arg.as_str()))),
                         "{args:?}"
                     );
                     assert!(config.command_override.is_some());

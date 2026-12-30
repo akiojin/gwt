@@ -15076,8 +15076,33 @@ mod tests {
     /// that a live daemon is still serving must refuse to start instead of
     /// unlinking the live socket and clobbering / deleting the live daemon's
     /// endpoint descriptor.
+    ///
+    /// The daemon's log stays for the rest of the process, and other tests say
+    /// what gwt does without one, so this start gets a process of its own.
     #[test]
     fn serve_blocking_refuses_to_clobber_a_live_daemon_socket() {
+        const OWN_PROCESS: &str = "GWT_TEST_DAEMON_LOG_PROCESS";
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            let module = module_path!().split_once("::").expect("a module").1;
+            let output = gwt_core::process::resolved_command(
+                gwt_core::process::ProcessPlanRequest::new(std::env::current_exe().unwrap()),
+            )
+            .unwrap()
+            .arg("--exact")
+            .arg(format!(
+                "{module}::serve_blocking_refuses_to_clobber_a_live_daemon_socket"
+            ))
+            .env(OWN_PROCESS, "1")
+            .output()
+            .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
