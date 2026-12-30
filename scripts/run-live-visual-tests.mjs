@@ -5,10 +5,13 @@
 //   cargo build -p gwt --bin gwt --bin gwtd
 //   node scripts/run-live-visual-tests.mjs chrome.spec.ts … [-- <playwright options>]
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import pm from "../crates/gwt/playwright/tests/_helpers/pm-state.cjs";
 import { open } from "../crates/gwt/tests/rehearsal/rig.mjs";
+
+const { seedFixturePm } = pm;
 
 const root = resolve(import.meta.dirname, "..");
 const split = process.argv.indexOf("--"), specs = process.argv.slice(2, split < 0 ? undefined : split), options = split < 0 ? [] : process.argv.slice(split + 1);
@@ -32,11 +35,11 @@ const plain = text => text.replace(/\x1b\[[0-9;]*m/g, "");
 const out = mkdtempSync(join(tmpdir(), "gwt-live-specs-")), count = {};
 for (const named of specs) {
   // `file:12:34` runs the tests at those lines alone.
-  const [spec, ...at] = named.split(":"), from = Date.now(), report = join(out, `${spec}.json`), own = !/GWT_PLAYWRIGHT_BASE_URL/.test(readFileSync(join(root, "crates/gwt/playwright/tests", spec), "utf8"));
+  const [spec, ...at] = named.split(":"), from = Date.now(), report = join(out, `${spec}.json`), text = readFileSync(join(root, "crates/gwt/playwright/tests", spec), "utf8"), own = !/GWT_PLAYWRIGHT_BASE_URL/.test(text);
   let rig, env = OWN, trouble = "";
   try {
     if (!own) {
-      rig = await open({ codex: folder => `[projects.${JSON.stringify(folder("rehearsal"))}]\ntrust_level = "trusted"\n` });
+      rig = await open({ home: mkdtempSync(join(tmpdir(), "gwt-fresh-home.")), files: text.includes("Cargo.toml") ? { "Cargo.toml": readFileSync(join(root, "Cargo.toml"), "utf8") } : {}, codex: folder => `[projects.${JSON.stringify(folder("rehearsal"))}]\ntrust_level = "trusted"\n` });
       const { hash } = JSON.parse(await new Promise((done, fail) => {
         const child = spawn(join(root, "target/debug/gwtd"), [], { cwd: rig.project, env: rig.env, stdio: ["pipe", "pipe", "ignore"] });
         let text = ""; child.stdout.on("data", data => { text += data; }); child.once("error", fail); child.once("close", () => done(text));
@@ -45,13 +48,18 @@ for (const named of specs) {
       const state = rig.at(`.gwt/projects/${hash}/project-state`);
       mkdirSync(state, { recursive: true });
       // Neither the PM nor work of its own starts under the test.
-      writeFileSync(join(state, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+      seedFixturePm(state);
       writeFileSync(join(state, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [] }));
-      writeFileSync(rig.at(".gwt/session.json"), JSON.stringify({ tabs: [{ id: "live", title: "rehearsal", project_root: rig.project, kind: "git" }], recent_projects: [] }));
       await rig.start();
-      const { hub } = await rig.until("the project is listed", () => rig.messages.findLast(row => row.kind === "hub_state" && (row.hub.projects[0] || row.hub.recent_projects[0]?.project_key)));
+      // As a person does it at the first look, or its question covers the page.
+      const key = await rig.openProject(), found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
+      rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
+      await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+      rig.page.close();
+      // What some of these specs ask for, to be sure that this home is theirs to change.
+      for (const [name] of text.matchAll(/issue-\d+-isolated\.json/g)) writeFileSync(rig.at(name), JSON.stringify({ project: rig.project, repo_hash: hash, url: rig.url }));
       env = { ...OWN, GWT_PLAYWRIGHT_BASE_URL: rig.url, GWT_PLAYWRIGHT_CHECK_HOME: rig.home, GWT_PLAYWRIGHT_PROJECT_ROOT: rig.project, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root, GWT_PLAYWRIGHT_PROJECT_HASH: hash,
-        GWT_PLAYWRIGHT_PROJECT_KEY: hub.projects[0]?.project_key ?? hub.recent_projects[0].project_key, GWT_PLAYWRIGHT_PROJECT_STATE: state, GWT_PLAYWRIGHT_MONITOR_PREFS: join(state, "issue-monitor.json"),
+        GWT_PLAYWRIGHT_PROJECT_KEY: key, GWT_PLAYWRIGHT_PROJECT_STATE: state, GWT_PLAYWRIGHT_MONITOR_PREFS: join(state, "issue-monitor.json"),
         GWT_PLAYWRIGHT_BRANCH_NAME: "develop", GWT_PLAYWRIGHT_GWTD: join(root, "target/debug/gwtd"), GWT_PLAYWRIGHT_PID: String(rig.gwt.child.pid) };
     }
     const code = await run(at.length ? at.map(line => `${spec}:${line}`) : [spec], env, report);
@@ -66,7 +74,7 @@ for (const named of specs) {
     console.log(`${{ expected: "PASS", skipped: "SKIP", unexpected: "FAIL", flaky: "FLAKY" }[row.status]} ${row.line} ${row.theme.replace("chromium-", "")} ${(row.ms / 1000).toFixed(1)}s ${row.title.slice(0, 160)}${row.skip ? ` | ${row.skip}` : ""}`);
     if (row.status === "unexpected") console.log(plain(row.error ?? "").split("\n").filter(line => line.trim()).slice(0, 14).map(line => `    ${line.slice(0, 220)}`).join("\n"));
   }
-  if (rig) { await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
+  if (rig) { if (trouble && existsSync(rig.at("gwt.log"))) console.log(readFileSync(rig.at("gwt.log"), "utf8").slice(-1500)); await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
 }
 console.log(`\nTOTAL ${JSON.stringify(count)}`);
 process.exitCode = count.unexpected || count.trouble ? 1 : 0;

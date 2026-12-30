@@ -1,0 +1,209 @@
+diff --git a/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts b/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
+index 63745174c9..256df5ec02 100644
+--- a/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
++++ b/crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
+@@ -120,6 +120,19 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
+   const sent = await chunks();
+   expect(sent.filter(chunk => chunk.includes(phrase))).toEqual([phrase]);
+   await expect.poll(() => page.evaluate(() => window.__imeFixture.echoes.length)).toBeGreaterThan(0);
++  // A page too busy to run its timers between two events still sends the whole
++  // conversion, once, before the Enter that follows it.
++  const cdp = await page.context().newCDPSession(page);
++  const from = (await chunks()).length;
++  for (const line of ["日本語", "日本語", "ははは"]) {
++    const busy = page.evaluate(() => { const until = performance.now() + 400; while (performance.now() < until); });
++    await Promise.all([busy,
++      cdp.send("Input.imeSetComposition", { text: line, selectionStart: line.length, selectionEnd: line.length }),
++      cdp.send("Input.insertText", { text: line }),
++      page.keyboard.press("Enter")]);
++  }
++  await expect.poll(async () => (await chunks()).slice(from).join("")).toBe("日本語\r日本語\rははは\r");
++  await cdp.detach();
+   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+   const screenshot = info.outputPath("ime-commit-once.png");
+   await page.screenshot({ path: screenshot });
+diff --git a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
+index 23eed337c9..739e9e4cdd 100644
+--- a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
++++ b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
+@@ -278,3 +278,97 @@ test("app.js takes text typed into an ended agent to its conversation before it
+   assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
+   assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
+ });
++
++// The part of the shipped xterm that turns conversions into data, in a field
++// with the listeners in the order the page has them.
++function createField() {
++  const source = readFileSync(resolve(here, "../vendor/xterm/xterm.mjs"), "utf8");
++  const start = source.lastIndexOf("class{", source.indexOf("compositionstart(){"));
++  let end = start;
++  for (let depth = 0; ; end += 1) {
++    if (source[end] === "{") depth += 1;
++    else if (source[end] === "}" && (depth -= 1) === 0) break;
++  }
++  const Helper = new Function("Yi", `return ${source.slice(start, end + 1)}`)({ DEL: "\x7f" });
++  const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
++  const gate = createTerminalInputCommitGate();
++  const emit = data => {
++    const settled = gate.accept(data);
++    if (settled.forward && settled.data) sent.push(settled.data);
++  };
++  const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
++  helper.updateCompositionElements = () => {};
++  gate.attach(field);
++  return {
++    sent,
++    idle: () => new Promise(done => setTimeout(done, 5)),
++    start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
++    write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
++    end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
++    key(data, keyCode = 13) {
++      parent.dispatch("keydown", "capture");
++      if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
++      field.dispatch("keydown", "bubble");
++    },
++  };
++}
++
++// `busy` runs a whole step with no turn for a timer in it, as a page does that
++// was too busy to take its events one by one.
++const PACES = [["idle", field => field.idle()], ["busy", () => {}]];
++
++for (const [name, turn] of PACES) {
++  const convert = async (field, ...steps) => {
++    field.start();
++    for (const text of steps) { field.write(text); await turn(field); }
++    field.end(); await turn(field);
++  };
++
++  test(`${name}: a conversion and Enter send the whole line once`, async () => {
++    const field = createField();
++    await convert(field, "に", "にほ", "日本語");
++    field.key("\r"); await field.idle();
++    assert.equal(field.sent.join(""), "日本語\r");
++  });
++
++  test(`${name}: the same line again, and a letter that repeats, are sent as often as written`, async () => {
++    const field = createField();
++    for (let line = 0; line < 3; line += 1) { await convert(field, "は", "はは", "ははは"); field.key("\r"); await turn(field); }
++    await field.idle();
++    assert.equal(field.sent.join(""), "ははは\r".repeat(3));
++  });
++
++  test(`${name}: a conversion taken back sends nothing, and a shortened one no more than is left`, async () => {
++    const field = createField();
++    await convert(field, "に", "日本", "");
++    field.key("\r"); await turn(field);
++    await convert(field, "日本語", "日本");
++    field.key("\r"); await field.idle();
++    assert.equal(field.sent.join(""), "\r日本\r");
++  });
++
++  test(`${name}: a conversion begun right after another keeps both, in order`, async () => {
++    const field = createField();
++    await convert(field, "今日は", "今日は");
++    await convert(field, "は", "晴れ");
++    field.key("\r"); await turn(field);
++    await convert(field, "晴れ");
++    field.key("\r"); await field.idle();
++    assert.equal(field.sent.join(""), "今日は晴れ\r晴れ\r");
++  });
++
++  test(`${name}: Enter in the middle of the next conversion sends each text once`, async () => {
++    const field = createField();
++    await convert(field, "今日は");
++    field.start(); field.write("は"); await turn(field); field.write("晴れ"); await turn(field);
++    field.key("\r"); field.end(); await field.idle();
++    assert.equal(field.sent.join(""), "今日は晴れ\r");
++  });
++
++  test(`${name}: a letter typed after a conversion follows it`, async () => {
++    const field = createField();
++    await convert(field, "に", "日本");
++    field.key("a", 65); await field.idle();
++    assert.equal(field.sent.join(""), "日本a");
++  });
++}
+diff --git a/crates/gwt/web/terminal-input-commit.js b/crates/gwt/web/terminal-input-commit.js
+index 8adc36f590..825eae099d 100644
+--- a/crates/gwt/web/terminal-input-commit.js
++++ b/crates/gwt/web/terminal-input-commit.js
+@@ -4,6 +4,10 @@
+ // so the PTY receives each phrase twice. The keydown commit is the one the
+ // user confirmed. The later timeout is an echo, except when it carries extra
+ // characters the keydown send did not include.
++//
++// The keydown commit can also be short. xterm notes the end of a conversion in
++// a timer after each change, and cuts the text there: a key that comes before
++// the timer sends "日本" of "日本語", or nothing. The field holds it whole.
+ 
+ export function createTerminalInputCommitGate({ schedule } = {}) {
+   const enqueue = typeof schedule === "function"
+@@ -17,6 +21,12 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+   let nextId = 1;
+   /** @type {{ id: number, text: string, closed: boolean }[]} */
+   let pending = [];
++  // What xterm has not sent yet of its field: from where, and where the last
++  // conversion of it begins. A conversion may start before the one that ended
++  // is sent.
++  /** @type {{ from: number, last: number } | null} */
++  let unsent = null;
++  let field = null;
+ 
+   function retireLater(ids) {
+     if (ids.length === 0) return;
+@@ -40,9 +50,36 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+       }
+     }
+     retireLater(ids);
++    // The timer that xterm sets now sends what no key has sent before it.
++    const ended = unsent?.last;
++    enqueue(() => enqueue(() => sentUpTo(ended)));
++  }
++
++  // The conversion that began at `last` is with the PTY, and those before it.
++  function sentUpTo(last) {
++    if (!unsent || last === undefined) return;
++    if (unsent.last === last) unsent = null;
++    else unsent.from = Math.max(unsent.from, unsent.last);
++  }
++
++  function wholeCommit(text) {
++    if (!unsent) return text;
++    const written = String(field?.value ?? "");
++    if (!inKeydown) {
++      // What the timer sends ends where a conversion begun since then starts.
++      if (text && !composing && text === written.slice(unsent.from)) unsent = null;
++      else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
++      return text;
++    }
++    // The first data of a key is xterm's cut of the field, wherever its two
++    // ends stood, and only then the key itself.
++    const { from } = unsent;
++    unsent = null;
++    return written.includes(text) ? written.slice(from) : text;
+   }
+ 
+   function attach(target) {
++    field = target;
+     // xterm 6 registers keydown on the textarea during capture, and it does
+     // that inside terminal.open(), before this gate can attach. A second
+     // capture listener on the same node therefore runs after the synchronous
+@@ -62,6 +99,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+     };
+     const onCompositionStart = () => {
+       composing = true;
++      const last = (target.value ?? "").length;
++      unsent = { from: unsent?.from ?? last, last };
+     };
+     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
+     target.addEventListener("keydown", onKeydownBubble, false);
+@@ -80,7 +119,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+   }
+ 
+   function accept(data) {
+-    const text = typeof data === "string" ? data : "";
++    const text = wholeCommit(typeof data === "string" ? data : "");
+     if (inKeydown && composing && text.length > 0) {
+       pending.push({ id: nextId, text, closed: false });
+       nextId += 1;

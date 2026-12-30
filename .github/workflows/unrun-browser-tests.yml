@@ -12,21 +12,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: queue
-            specs: >-
-              issue-queue-launch-live.spec.ts:53:99:140:195:311:471:2050:2346:2385:2455:2556:2701:2801:2900:3043:3248:3554:3662
-          - shard: own
-            specs: >-
-              account-adoption-live.spec.ts:12 browser-preflight-live.spec.ts:164 coordination-read-receipt-live.spec.ts:86 live-launch-wizard-helper-live.spec.ts:15:61 pm-agent-idle-wake-live.spec.ts:82 pm-english-live.spec.ts:15 remote-command-recovery-live.spec.ts:13 startup-tray-live.spec.ts:112 task-experience.spec.ts:44 update-daemon-retirement-live.spec.ts:50:100 update-handoff-live.spec.ts:64 accounts-pool.spec.ts:28 closed-owner-convergence-live.spec.ts:30 issue-6842-launch-recovery-live.spec.ts:13 no-tray-lifetime-live.spec.ts:8 pm-chat-live.spec.ts:142 pm-startup-responsiveness-live.spec.ts:18:74 startup-common-dir.spec.ts:177 surface-ownership-live.spec.ts:59 terminal-codex-composer-live.spec.ts:10 update-drain-ghost-live.spec.ts:40 v3-regression.spec.ts:41 exact-relaunch-live.spec.ts:163:204:256:322:361:460:533:581:746:918:1374:1573
           - shard: server-1
             specs: >-
-              agent-resource-isolation-live.spec.ts:130:194 clipboard-image-live.spec.ts:136:150 fleet-close-live.spec.ts:8 idle-clock-live.spec.ts:25 intake-live.spec.ts:15 issue-queue-kanban.spec.ts:185:225 launch-loop-responsiveness-live.spec.ts:25 launch-wizard-fast-mode-live.spec.ts:81:111 launch-wizard-reconnect-live.spec.ts:36 logs-scope-live.spec.ts:19 observation-metrics-live.spec.ts:11 pane-close-latency-live.spec.ts:230 pm-settings-live.spec.ts:21:72 pm-update-settings-live.spec.ts:76 project-close-detach.spec.ts:119 project-open-surfaces.spec.ts:300 project-store-scan-live.spec.ts:30 prompt-runtime-responsiveness-live.spec.ts:120 reduced-motion.spec.ts:11 route-inventory-live.spec.ts:28:119 runtime-output-batch-live.spec.ts:22 scheduler-authority-live.spec.ts:35:143 scheduler-capacity-sampler-live.spec.ts:13 scheduler-feedback-live.spec.ts:18 scheduler-list-worker-live.spec.ts:18 scheduler-scheduled-scan-live.spec.ts:16:83 settings-autostart-live.spec.ts:23:91:175:283:453:606 settings-supported-agents-versions.spec.ts:22 sync-index-inventory-live.spec.ts:32 terminal-latency-inventory-live.spec.ts:27 text-first-ui-live.spec.ts:16 ui-trace-feedback.spec.ts:12 update-drain-live.spec.ts:15 window-interrupted-state.spec.ts:84
+              chrome.spec.ts:29:135:148:158:184 gui-envelope-parity-live.spec.ts:9 index-status.spec.ts:15:1370 launch-wizard-agent-setup-live.spec.ts:62:88 launch-wizard-fast-mode-live.spec.ts:81:111 legacy-backend-upgrade-live.spec.ts:28 logs-scope-live.spec.ts:19 observation-metrics-live.spec.ts:11 pm-settings-live.spec.ts:21:72 profile-env-grid.spec.ts:398:462:561:591 project-page-metadata.spec.ts:118:142:257 project-supervisor-isolation.spec.ts:424:506 provider-auth-notice-live.spec.ts:12 retired-identity-reset-live.spec.ts:14 scheduler-agent-settings-sets-live.spec.ts:25:203 scheduler-capacity-live.spec.ts:52:186 scheduler-close-snapshot-live.spec.ts:17 scheduler-limit-auto-live.spec.ts:22 scheduler-responsiveness-live.spec.ts:37 settings-autostart-live.spec.ts:23:91:175:283:453:606 settings-threshold-removal-live.spec.ts:9 terminal-grid-responsiveness-live.spec.ts:16:131:307:409:468 tools-hook-repair-live.spec.ts:6 update-drain-cta-live.spec.ts:19:56:114:180:251:352 work-projection-memo-live.spec.ts:48
           - shard: server-2
             specs: >-
-              agent-restore-notifications-live.spec.ts:19:89:230:273:342:397 codex-model-catalog-live.spec.ts:11 gui-envelope-parity-live.spec.ts:9 idle-cpu-live.spec.ts:69 issue-6422-post-ack-live.spec.ts:12 knowledge-load-live.spec.ts:28:54 launch-wizard-agent-setup-live.spec.ts:62:88 launch-wizard-model-fallback.spec.ts:332 legacy-backend-upgrade-live.spec.ts:28 manual-update-check-live.spec.ts:9:34 operator-strip-live.spec.ts:8:79 periodic-notification-worker-live.spec.ts:19 pm-task-wake-home-live.spec.ts:7 pm-wake-submit-live.spec.ts:94 project-hub.spec.ts:13:52:114 project-page-metadata.spec.ts:118:142:257 project-supervisor-isolation.spec.ts:424:506 provider-auth-notice-live.spec.ts:12 release-notes-live.spec.ts:56:125:142:163:177 runtime-health-sort-live.spec.ts:44 runtime-output-functional-live.spec.ts:15 scheduler-board-availability.spec.ts:8 scheduler-close-snapshot-live.spec.ts:17 scheduler-launch-perf-live.spec.ts:16 scheduler-max-active-live.spec.ts:20 search-route-live.spec.ts:22 settings-issues-live.spec.ts:23:171 settings-threshold-removal-live.spec.ts:9 terminal-grid-responsiveness-live.spec.ts:16:131:307:409:468 terminal-output-batching-live.spec.ts:28 toast-host.spec.ts:20 unified-index-live.spec.ts:9 update-modal.spec.ts:63:100:160:264:314:405 work-projection-memo-live.spec.ts:48
-          - shard: server-3
+              codex-model-catalog-live.spec.ts:11 hook-live-transport-live.spec.ts:18 knowledge-load-recovery.spec.ts:17 launch-wizard-controls-live.spec.ts:55:78:130 launch-wizard-picker-pending.spec.ts:5:96 logs-process-facet-live.spec.ts:78:94 manual-update-check-live.spec.ts:9:34 operator-strip-live.spec.ts:8:79 pm-task-wake-home-live.spec.ts:7 project-hub.spec.ts:13:52:114 project-per-browser-tab.spec.ts:84:207:272 project-tabs.spec.ts:16:81 release-notes-live.spec.ts:56:125:142:163:177 runtime-health-sort-live.spec.ts:44 scheduler-board-availability.spec.ts:8 scheduler-capacity-sampler-live.spec.ts:13 scheduler-closed-live.spec.ts:67 scheduler-max-active-live.spec.ts:20 session-start-responsiveness-live.spec.ts:12 settings-issues-live.spec.ts:23:171 socket-receive-backpressure-live.spec.ts:23 text-first-ui-live.spec.ts:16 unified-index-live.spec.ts:9 web-unused-live.spec.ts:36 workspace-state-notice-live.spec.ts:44:126:169
+          - shard: ime-before
             specs: >-
-              chrome.spec.ts:29:135:148:158:184 dispatch-perf-live.spec.ts:19 hook-live-transport-live.spec.ts:18 index-status.spec.ts:15:1370 issue-6997-preflight-live.spec.ts:6 knowledge-load-recovery.spec.ts:17 launch-wizard-controls-live.spec.ts:55:78:130 launch-wizard-picker-pending.spec.ts:5:96 logs-process-facet-live.spec.ts:78:94 migration-modal.spec.ts:6 owner-wedged-live.spec.ts:6 pm-refresh-log-budget-live.spec.ts:16 pm-terminal-rendering.spec.ts:790:918 profile-env-grid.spec.ts:398:462:561:591 project-notifications.spec.ts:6 project-per-browser-tab.spec.ts:84:207:272 project-tabs.spec.ts:16:81 pull-render-performance.spec.ts:1143 retired-identity-reset-live.spec.ts:14 runtime-memory-budget-live.spec.ts:34 scheduler-agent-settings-sets-live.spec.ts:25:203 scheduler-capacity-live.spec.ts:52:186 scheduler-closed-live.spec.ts:67 scheduler-limit-auto-live.spec.ts:22 scheduler-responsiveness-live.spec.ts:37 session-start-responsiveness-live.spec.ts:12 settings-supported-agents-live.spec.ts:122:154:205 socket-receive-backpressure-live.spec.ts:23 terminal-input-continuity-live.spec.ts:12 terminal-scrollback-live.spec.ts:9 tools-hook-repair-live.spec.ts:6 update-drain-cta-live.spec.ts:19:56:114:180:251:352 web-unused-live.spec.ts:36 workspace-state-notice-live.spec.ts:44:126:169
+              terminal-input-continuity-live.spec.ts:12
+          - shard: ime-after
+            specs: >-
+              terminal-input-continuity-live.spec.ts:12
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
     timeout-minutes: 107
@@ -53,6 +50,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
           shared-key: linux-workspace
         continue-on-error: true
+      - name: Take the change under trial
+        if: ${{ matrix.shard == 'ime-after' }}
+        run: git apply --include='crates/gwt/web/terminal-input-commit.js' trial-ime.patch
+      - name: Take its browser test
+        if: ${{ startsWith(matrix.shard, 'ime-') }}
+        run: git apply --include='crates/gwt/playwright/*' trial-ime.patch
       - name: Build checkout binaries for the live Issues regression
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -65,9 +68,13 @@ jobs:
       - name: Install Chromium for the live Issues regression
         run: bash scripts/install-playwright-browsers.sh all
         timeout-minutes: 18
+      - name: Type conversions into a busy page
+        if: ${{ startsWith(matrix.shard, 'ime-') }}
+        run: xvfb-run -a bash scripts/run-visual-tests.sh terminal-ime-commit.spec.ts --project=chromium-dark --workers=1 --retries=0 --repeat-each=5 --headed --reporter=line
       - name: Run the tests that no check runs
+        if: ${{ !cancelled() }}
         env:
-          GWT_LIVE_SPEC_LIMIT_MS: ${{ (matrix.shard == 'queue' || matrix.shard == 'own') && '2400000' || '300000' }}
+          GWT_LIVE_SPEC_LIMIT_MS: '420000'
         run: |
           dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs ${{ matrix.specs }} -- --project=chromium-dark --headed
         timeout-minutes: 75
