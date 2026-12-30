@@ -13372,47 +13372,60 @@ mod agent_failure_source_contract_tests {
     /// that was put back. That report was refused, and the task never went on.
     #[test]
     fn an_agent_can_fail_before_a_scan_finds_that_its_task_was_put_back() {
-        let temp = TempDir::new().expect("tempdir");
-        let _home = ScopedGwtHome::set(temp.path());
-        let window_id = "tab-1::agent-42";
-        let mut monitor = monitor_with_launch("claim-old", window_id);
-        monitor.set_autonomous_mode(true);
-        let source = SchedulerAgentFailureSource::Bound {
-            issue_number: 42,
-            identity: monitor.launch_identity(42),
-        };
-        let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
-            issue_number: Some(42),
-            window_id: window.into(),
-            message: "Please sign in".into(),
-            failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
-                provider: "claude".into(),
-                lost: Some(crate::sign_in_losses::LostSignIn {
-                    tool: "claude".into(),
-                    home: "/home/a".into(),
-                    since: since.into(),
+        for scanned in [false, true] {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path());
+            let window_id = "tab-1::agent-42";
+            let mut monitor = monitor_with_launch("claim-old", window_id);
+            monitor.set_autonomous_mode(true);
+            let source = SchedulerAgentFailureSource::Bound {
+                issue_number: 42,
+                identity: monitor.launch_identity(42),
+            };
+            let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
+                issue_number: Some(42),
+                window_id: window.into(),
+                message: "Please sign in".into(),
+                failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                    provider: "claude".into(),
+                    lost: Some(crate::sign_in_losses::LostSignIn {
+                        tool: "claude".into(),
+                        home: "/home/a".into(),
+                        since: since.into(),
+                    }),
                 }),
-            }),
-            source: Some(source.clone()),
-        };
-        let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
-        let again = "2026-12-29T06:33:09.200Z";
-        let mut report = |window: &str, since: &str| {
-            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
-        };
-        assert_eq!(report(window_id, first), Some(true));
-        // Until somebody puts it back, a second report changes nothing.
-        assert_eq!(report(window_id, again), Some(false));
-        monitor.requeue_failed_issue(42, "back", now);
-        assert!(!monitor.launch_identity(42).active);
-        let mut report = |window: &str, since: &str| {
-            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
-        };
-        // The old request still stands on the screen.
-        assert_eq!(report(window_id, first), Some(false));
-        assert_eq!(report("tab-1::other", again), Some(false));
-        assert_eq!(report(window_id, again), Some(true));
-        assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+                source: Some(source.clone()),
+            };
+            let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
+            let again = "2026-12-29T06:33:09.200Z";
+            let mut report = |window: &str, since: &str| {
+                super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+            };
+            assert_eq!(report(window_id, first), Some(true));
+            // Until somebody puts it back, a second report changes nothing.
+            assert_eq!(report(window_id, again), Some(false));
+            // Scans go on meanwhile, and forget the window of a task that waits.
+            if scanned {
+                let open = [(window_id.to_string(), 42)].into();
+                monitor.reconcile_launch_bindings(
+                    "tab-1",
+                    &[window_id.to_string()].into(),
+                    &open,
+                    now,
+                );
+                assert!(monitor.prefs().launch_bindings.is_empty());
+            }
+            monitor.requeue_failed_issue(42, "back", now);
+            assert!(!monitor.launch_identity(42).active);
+            let mut report = |window: &str, since: &str| {
+                super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+            };
+            // The old request still stands on the screen.
+            assert_eq!(report(window_id, first), Some(false));
+            assert_eq!(report("tab-1::other", again), Some(false));
+            assert_eq!(report(window_id, again), Some(true));
+            assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+        }
     }
 
     #[test]

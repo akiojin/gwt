@@ -27498,7 +27498,12 @@ impl SchedulerState {
                 .and_then(|release| time(&release.released_at))
                 .zip(time(since))
                 .is_some_and(|(put_back, ended)| ended > put_back)
-            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            // A scan forgets the window of a task that waits for a person, so none
+            // may be known.
+            && self.launch_bindings.get(window_id).map_or_else(
+                || !self.launch_bindings.values().any(|owner| *owner == issue_number),
+                |owner| *owner == issue_number,
+            )
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
             && !self.launched_windows.contains_key(&issue_number)

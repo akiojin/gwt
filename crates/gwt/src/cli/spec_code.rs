@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use super::CliEnv;
 use crate::spec_code::{self, Decision, SpecFiles};
 
+pub(super) mod file;
+pub use file::SpecFileCommand;
+
 /// How many specifications `spec.similar` names.
 const NEAREST: usize = 5;
 

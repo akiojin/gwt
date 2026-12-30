@@ -1311,10 +1311,11 @@ You own the backlog for its whole life, not just at creation.
   the deciding one: a search that returns nothing does not establish that
   no owner exists, because the result turns on the words you happened to
   choose. Only `issue.spec.list` settles the owner.
-- In a project that keeps spec files (`specs/<area>/<id>.md`), run
+- In a project that keeps spec files (`specs/<area>/<id>.json`, or `.md`), run
   `spec.similar` with the title and purpose before you ask for a new one. When
   a file there owns the behavior, the Issue changes that file; two specs of one
-  behavior drift apart. `spec.links` shows the code and tests of a criterion.
+  behavior drift apart. `spec.read` and `spec.find` read a spec by its rules,
+  and `spec.links` shows the code and tests of a criterion.
 - Read the candidate owner's body and `spec` / `plan` / `tasks` sections,
   then all addenda, corrections, and comments. Do not decide from the
   original body or a search snippet alone.

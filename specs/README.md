@@ -7,6 +7,7 @@
 ## 置き方
 
 - 1仕様1ファイル：`specs/<領域>/<仕様ID>.json`（FR-055）。ファイル名は仕様 ID そのもの。今は Markdown（`.md`）で、この後の PR でまとめて移す。それまでは Markdown のまま直す。
+- JSON は手で書かず、gwtd の `spec.read`、`spec.find`、`spec.edit`、`spec.new` で読み書きし、取り込みのぶつかりは `spec.merge` で合わせる（FR-061〜FR-063）。
 - JSON の形は `spec.schema.json` のとおり。手で崩れた時は `node scripts/format-specs.mjs` で整える（FR-056）。
 - 版が上がってもファイルは同じ。版はファイル内の版番号と git 履歴で管理する。
 - 仕様 ID は全リポで一意で、版をまたいで不変。一度使った ID は再利用しない。
