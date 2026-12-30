@@ -40,7 +40,7 @@ Rules:
 
 ## Specifications
 
-<!-- GUIDE: CONDITIONAL. Required when the project keeps spec files (`specs/<area>/<id>.md`) and the PR changes product code without changing a spec file. Keep one of the two forms, each on a line of its own. `spec.decision` returns the lines of this branch. Remove the section otherwise. -->
+<!-- GUIDE: CONDITIONAL. Required when the project keeps spec files (`specs/<area>/<id>.json`, or `.md`) and the PR changes product code without changing a spec file. Keep one of the two forms, each on a line of its own. `spec.decision` returns the lines of this branch. Remove the section otherwise. -->
 
 Spec: specs/{area}/{id}.md {FR-001: the code is brought in line with what the spec already says}
 Spec unchanged: {the reason, in a sentence, when nothing a spec says changes}

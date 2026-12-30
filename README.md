@@ -502,8 +502,10 @@ and gwt runs none for you:
 - A browser on another PC can open the same page. There you paste the code instead
   of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
-  questions that need you, the tasks and the terminals. Questions that let gwt
-  act or publish something are answered on the PC.
+  questions that need you, the tasks and the terminals. **Tasks** is the PC's own
+  screen: you add, start and stop tasks there and write to their agents. Questions
+  that let gwt act or publish something are answered on the PC, and so are sign-ins,
+  updates and settings.
 
 It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical

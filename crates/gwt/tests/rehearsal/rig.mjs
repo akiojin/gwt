@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
-export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+// A stand-in may be writing its last line. It counts once it has its end.
+export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
 export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks } = {}) {

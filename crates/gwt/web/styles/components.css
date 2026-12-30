@@ -1462,8 +1462,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* A row on its way to another place (components/MovingRows.jsx). */
 [data-moving] { position: relative; background: var(--color-surface); }
-/* Until it stands still, a press would meet whatever passes under the pointer. */
-[data-moving] { pointer-events: none; }
+/* An answer, a rule or a notice takes no press on its way: it may be another one than meant. */
+[data-settle] [data-moving] { pointer-events: none; }
 [data-moving="up"] { z-index: 1; }
 /* Rows that stand on the page itself keep its ground. */
 :is(.needs-you, .notification-center) [data-moving]:not(.need-card) { background: none; }
@@ -6541,3 +6541,10 @@ button.workspace-board-ref:focus-visible {
 .project-specs__own { display: inline-block; padding: 0 6px; border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-link); font-size: var(--type-xs); }
 .project-specs [data-own] { background: color-mix(in oklab, var(--color-accent-soft) 40%, transparent); }
 @media (max-width: 600px) { .task-theme, .project-specs .project-specs__task { min-height: 44px; } }
+
+/* On a phone gwt's screens stand in the frame of the phone's page, which has
+   the way to the other screens around it (mobile-remote-access FR-048). */
+:root[data-phone] :is(.app-head, .project-screens-host, .app-tabs, .app-foot, .workspace-tools) { display: none !important; }
+:root[data-phone] #app { grid-template: "notice" auto "surface" minmax(0, 1fr) / minmax(0, 1fr); }
+/* No file reaches the computer from there yet. */
+:root[data-phone] .task-files__attach { display: none; }

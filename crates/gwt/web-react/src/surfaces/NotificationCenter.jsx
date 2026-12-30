@@ -160,7 +160,7 @@ export function NotificationCenter({
   const tabs = useSlidingMark('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
   return (
-    <MovingRows as="section" order={shown.map(row => row.id).join()} scene={filter} items={ROWS} className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
+    <MovingRows settle as="section" order={shown.map(row => row.id).join()} scene={filter} items={ROWS} className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
       <header className="notification-center__header">
         <h2 id="notification-center-title">{COPY.title}</h2>
         <p>{lead}</p>
