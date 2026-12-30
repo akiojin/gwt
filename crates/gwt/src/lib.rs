@@ -12,6 +12,7 @@ pub(crate) mod antigravity_cli;
 pub mod assignment_scope;
 pub mod docker_launch;
 pub mod launch_runtime;
+pub mod official_install;
 pub mod owner_recovery;
 pub mod pane_runtime;
 pub mod session_finalizer;
@@ -93,6 +94,7 @@ pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
 pub mod mobile_project;
+pub mod mobile_screen;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;

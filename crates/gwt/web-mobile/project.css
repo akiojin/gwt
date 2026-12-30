@@ -45,3 +45,11 @@
 .state.error { color: var(--color-state-blocked); }
 .state.running { color: var(--color-state-active); }
 .empty { margin: auto; padding: var(--space-8) var(--space-5); text-align: center; }
+
+/* The computer's own screen, in a frame. Until it is there, the short list
+   stands in its place. */
+.screens { display: none; position: relative; flex: 1; min-height: 0; }
+.own > .screens { display: flex; }
+.own > .tasks { display: none; }
+.screens iframe { flex: 1; width: 100%; border: 0; }
+.screen-note { position: absolute; z-index: 1; inset: auto var(--space-3) var(--space-3); display: flex; gap: var(--space-2); align-items: center; justify-content: space-between; margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-2, 0 4px 16px rgb(0 0 0 / 20%)); }

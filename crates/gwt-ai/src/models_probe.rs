@@ -2,7 +2,7 @@
 //! Anthropic Messages API compatible proxies that expose the OpenAI model
 //! listing endpoint).
 //!
-//! Supports SPEC-1921 FR-061: Settings > Custom Agents > Add from preset >
+//! Supports SPEC-1921 FR-061: Tools and accounts > Custom Agents > Add from preset >
 //! "Claude Code (OpenAI-compat backend)" saves only after a
 //! `GET {base_url}/v1/models` call returns HTTP 200 with parseable JSON
 //! containing `data[].id`.

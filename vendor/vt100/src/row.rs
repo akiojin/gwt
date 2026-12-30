@@ -116,6 +116,16 @@ impl Row {
             })
     }
 
+    /// Whether the text of this row, inside a box, starts with one of `marks`.
+    /// (gwt addition)
+    pub(crate) fn is_marked(&self, marks: &[char]) -> bool {
+        self.cells
+            .iter()
+            .map(|cell| cell.contents().trim())
+            .find(|text| !text.is_empty() && !matches!(*text, "│" | "┃"))
+            .is_some_and(|text| text.starts_with(marks))
+    }
+
     pub(crate) fn snapshot_cells(&self) -> &[crate::Cell] {
         let len = if self.wrapped {
             self.cells.len()

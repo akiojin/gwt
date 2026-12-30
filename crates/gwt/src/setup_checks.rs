@@ -76,8 +76,6 @@ pub enum SignInWay {
     Terminal,
     /// gwt opens the tool itself, which asks on its first start.
     InTool,
-    /// Not from gwt.
-    Elsewhere,
 }
 
 /// What "add an account" does.
@@ -110,11 +108,6 @@ impl ApiKeyWay {
     }
 }
 
-/// The vendor's page, for a tool gwt cannot install.
-pub(crate) fn install_page(tool: &str) -> Option<&'static str> {
-    (tool == "zcode").then_some("https://zcode.z.ai/en/docs/install")
-}
-
 /// What the setup says about one tool beside its state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupTool {
@@ -140,9 +133,6 @@ pub struct SetupTool {
     /// What installing it from gwt does, while it is not installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallPlan>,
-    /// The vendor's page, for a tool gwt cannot install.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_page: Option<String>,
 }
 
 impl SetupTool {
@@ -152,8 +142,7 @@ impl SetupTool {
         Some(Self {
             name: descriptor.display_name.to_owned(),
             sign_in: match tool {
-                "zcode" => SignInWay::Elsewhere,
-                "muse" | "qwen" => SignInWay::InTool,
+                "muse" => SignInWay::InTool,
                 _ => SignInWay::Terminal,
             },
             runs_work: crate::pm_registry::pm_agent_is_supported(tool),
@@ -161,7 +150,6 @@ impl SetupTool {
             add_account: None,
             api_key: ApiKeyWay::of(tool).filter(|_| installed),
             billed_by: None,
-            install_page: install_page(tool).filter(|_| !installed).map(str::to_owned),
             install,
         })
     }
@@ -375,12 +363,7 @@ impl Known for ThisMachine {
     }
 
     fn sign_in(&self, tool: &str) -> Option<SignIn> {
-        let configured = match tool {
-            "hermes" => gwt_skills::hermes_is_configured_global(),
-            "opencode" => gwt_skills::opencode_is_configured_global(),
-            _ => return account_homes::sign_in_state(tool, None),
-        };
-        configured.then_some(SignIn { identity: None })
+        account_homes::sign_in_state(tool, None)
     }
 
     fn accounts(&self, tool: &str) -> Vec<KnownAccount> {
@@ -556,12 +539,6 @@ fn not_run(id: &str, error: &io::Error) -> SetupCheck {
 
 fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     let present = match tool {
-        // Its desktop app puts a command of the same name on PATH, and that
-        // one opens a window.
-        "zcode" => known
-            .installed(tool)
-            .then_some(())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
         // `gh copilot` downloads the tool when it is missing, so ask the tool.
         "gh" => match probe("copilot", &["--version"]) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && known.installed(tool) => {
@@ -616,11 +593,10 @@ fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
                 }
             }
         },
-        // Both document what each exit code means.
-        "agy" => by_exit_code(tool, probe(tool, &["login", "--status"]), &[0]),
-        "openclaw" => by_exit_code(tool, probe(tool, &["models", "status", "--check"]), &[0, 2]),
-        // These keep a sign-in where gwt can see whether there is one.
-        "grok" | "hermes" | "opencode" => match known.sign_in(tool) {
+        // It documents what each exit code means.
+        "agy" => by_exit_code(tool, probe(tool, &["login", "--status"])),
+        // It keeps a sign-in where gwt can see whether there is one.
+        "grok" => match known.sign_in(tool) {
             Some(sign_in) => signed_in(tool, sign_in),
             None => SetupCheck::missing(tool, CheckReason::NotSignedIn),
         },
@@ -640,13 +616,12 @@ fn signed_in(tool: &str, sign_in: SignIn) -> SetupCheck {
     }
 }
 
-/// A status command that exits with one of `ready`, or with 1 when nobody is
-/// signed in.
-fn by_exit_code(tool: &str, answer: io::Result<SpawnOutput>, ready: &[i32]) -> SetupCheck {
+/// A status command that exits with 0, or with 1 when nobody is signed in.
+fn by_exit_code(tool: &str, answer: io::Result<SpawnOutput>) -> SetupCheck {
     match answer {
         Err(error) => not_run(tool, &error),
         Ok(output) => match output.exit_code {
-            Some(code) if ready.contains(&code) => SetupCheck::ready(tool),
+            Some(0) => SetupCheck::ready(tool),
             Some(1) => SetupCheck::missing(tool, CheckReason::NotSignedIn),
             _ => SetupCheck::unknown(tool, CheckReason::CheckFailed),
         },
@@ -661,13 +636,7 @@ pub fn tool_sign_in(tool: &str) -> Result<AccountLogin, String> {
             return account_homes::own_login_command(tool).map_err(|error| error.to_string())
         }
         "gh" => ("copilot", &["login"]),
-        "openclaw" => ("openclaw", &["onboard"]),
-        "hermes" | "opencode" => {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)
-                .ok_or("Choose a supported tool.")?;
-            (descriptor.command, descriptor.setup_args)
-        }
-        "muse" | "qwen" => (tool, &[]),
+        "muse" => (tool, &[]),
         _ => return Err("Sign in to this tool from its own app or command line.".into()),
     };
     Ok(AccountLogin {

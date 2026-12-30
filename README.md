@@ -111,7 +111,7 @@ Back up your gwt configuration and project state before upgrading.
 Legacy Claude Code backend rows are an exception: no released startup path ran
 their automatic migration. **旧 backend 設定は自動移行されません。Settings で provider を再登録してください**
 (Old backend settings are not migrated automatically; re-register the provider in
-Settings → Agent Backends.) Copy the endpoint, API key and model from the old
+Tools and accounts → Tools → Agent Backends.) Copy the endpoint, API key and model from the old
 entry, then select the built-in Claude Code agent with the registered backend.
 The old configuration remains readable and is not rewritten or deleted on launch.
 
@@ -178,7 +178,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   custom agents.
 
   Grok Build is provided by xAI's official `grok` command. Install it with
-  `npm install -g @xai-official/grok`, then authenticate on first launch or set
+  `curl -fsSL https://x.ai/cli/install.sh | bash`, then authenticate on first launch or set
   `XAI_API_KEY` for API-key workflows. For host launches, gwt passes Grok’s
   official `--trust` for the launched Git repository, including its main checkout
   and linked worktrees. This enables project hooks, MCP/LSP, instructions, and
@@ -195,11 +195,6 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
-
-  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
-  same rule. Z.ai publishes ZCode's command-line version as source only: build it
-  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
-  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -231,9 +226,12 @@ implementers. Select the review task to open its terminal.
 
 The **Tools** section of **Tools and accounts** lists every supported tool. Install
 missing CLIs there; press a tool's name for its version. Updates appear when
-official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
-Hermes, Muse Code and ZCode require manual updates because their effective update channel
+official distribution metadata confirms a newer version: npm for Codex and
+Grok, and the platform manifest for Antigravity. gwt installs each
+tool only the way its maker puts first. If one is there another way, or more than
+once, its page shows where, and **Switch to the official one** installs the
+official one, checks that it runs, and only then removes the others. Claude native
+and Muse Code require manual updates because their effective update channel
 cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
@@ -242,7 +240,8 @@ After installation, the completion message shows how to add the detected CLI
 directory to your shell's PATH. gwt's Installed status does not confirm your
 terminal's PATH. If `claude` or another command is not found, follow the displayed
 bash/zsh, fish, or Windows instructions, open a new terminal, and run the command
-with `--version`. gwt does not edit your shell startup files.
+with `--version`. On macOS and Linux, gwt may add one line to your shell startup
+file for a CLI it installed in your home folder; the completion message says so.
 
 Automatic agent updates are off by default. When enabled, gwt checks installed
 agents with a verified update route at the next app startup and updates only known newer versions.
@@ -258,13 +257,8 @@ finishes. Missing agents are never installed automatically.
 | Codex | `codex` |
 | Grok Build | `grok` |
 | Antigravity CLI | `agy` |
-| OpenCode | `opencode` |
-| OpenClaw | `openclaw` |
-| Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| Qwen Code | `qwen` |
-| ZCode | `zcode` |
 
 ## Glossary
 
@@ -428,7 +422,7 @@ of a Claude account.
   chooses the service in **Settings → This project**.
 
 New work on an Issue runs without permission prompts. A tool that cannot skip
-them, such as OpenClaw or a custom agent without skip arguments, is refused there;
+them, such as a custom agent without skip arguments, is refused there;
 it keeps its own prompts when you continue a session or start it without an Issue.
 
 ### Settings
@@ -502,8 +496,10 @@ and gwt runs none for you:
 - A browser on another PC can open the same page. There you paste the code instead
   of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
-  questions that need you, the tasks and the terminals. Questions that let gwt
-  act or publish something are answered on the PC.
+  questions that need you, the tasks and the terminals. **Tasks** is the PC's own
+  screen: you add, start and stop tasks there and write to their agents. Questions
+  that let gwt act or publish something are answered on the PC, and so are sign-ins,
+  updates and settings.
 
 It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical
