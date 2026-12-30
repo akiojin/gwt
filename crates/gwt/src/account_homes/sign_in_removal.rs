@@ -8,14 +8,14 @@
 //! only marks its home. The mark is honored once no session uses the account,
 //! and it survives a restart.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, time::Duration};
 
 use gwt_agent::{resolve_agent_id, AgentId};
 use serde_json::Value;
 
 use super::{
-    account_cli, credential_paths, managed_home, remove_copilot_token, user_home,
-    CODEX_AUTH_OVERRIDES,
+    account_cli, account_cli_in, credential_paths, managed_home, read_json, remove_copilot_token,
+    user_home, CLAUDE_AUTH_OVERRIDES, CODEX_AUTH_OVERRIDES,
 };
 use crate::{
     execution_environments::{api_key_accounts, Account},
@@ -26,6 +26,8 @@ use crate::{
 /// In the home of an account whose API key is in the credential store.
 const API_KEY_MARK: &str = ".gwt-api-key";
 const MARK: &str = ".gwt-remove-sign-in";
+/// Signing out asks the maker over the network to end the sign-in.
+const LOG_OUT_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOLS: [&str; 4] = ["claude", "codex", "grok", "gh"];
 
 /// Ask for the saved sign-in of a deleted account to be removed. A home that is
@@ -65,7 +67,7 @@ pub fn remove_requested_sign_ins(sessions_dir: &Path) -> io::Result<()> {
         {
             continue;
         }
-        if let Err(error) = remove_sign_in(&user_home, tool, &id) {
+        if let Err(error) = remove_sign_in(&user_home, tool, &id, log_out_of_claude) {
             tracing::warn!(account = %id, %error, "Could not remove a deleted account's sign-in; retrying later");
         }
     }
@@ -115,7 +117,12 @@ fn in_use(
     })
 }
 
-fn remove_sign_in(user_home: &Path, tool: &str, id: &str) -> io::Result<()> {
+fn remove_sign_in(
+    user_home: &Path,
+    tool: &str,
+    id: &str,
+    log_out_of_claude: impl Fn(&Path, &Path),
+) -> io::Result<()> {
     let Some((agent, home)) = managed_home(user_home, tool, id, false)? else {
         return Ok(());
     };
@@ -125,6 +132,11 @@ fn remove_sign_in(user_home: &Path, tool: &str, id: &str) -> io::Result<()> {
     }
     match agent {
         AgentId::ClaudeCode => {
+            // Claude Code signs itself out, and tells its maker so. What it
+            // leaves, or all of it where it could not run, goes after that.
+            let owner = keep_claude_owner(&home)?;
+            log_out_of_claude(&home, user_home);
+            put_claude_owner_back(&home, owner)?;
             remove_claude_keychain_items(&home)?;
             remove_file(&home.join(".credentials.json"))?;
             remove_claude_api_keys(&home)?;
@@ -149,6 +161,70 @@ fn remove_sign_in(user_home: &Path, tool: &str, id: &str) -> io::Result<()> {
         }
     }
     remove_file(&home.join(MARK))
+}
+
+/// `claude auth logout` for this home alone. A Console sign-in without a key is
+/// one for the whole computer, outside every home: it is the person's, so this
+/// one is pointed at a place of its own, where there is none.
+fn log_out_of_claude(home: &Path, user_home: &Path) {
+    if ![".credentials.json", ".claude.json"]
+        .iter()
+        .any(|name| home.join(name).is_file())
+    {
+        return;
+    }
+    account_cli_in(
+        &[("ANTHROPIC_CONFIG_DIR", &home.join(".gwt-no-console"))],
+        user_home,
+        LOG_OUT_TIMEOUT,
+        &AgentId::ClaudeCode,
+        Some(home),
+        user_home,
+        "Remove a deleted account's sign-in",
+        &["auth", "logout"],
+        &[CLAUDE_AUTH_OVERRIDES, &["ANTHROPIC_PROFILE"]].concat(),
+    );
+}
+
+/// Signing out also takes the account out of Claude Code's profile, which says
+/// whose conversations these are. The mark keeps it until the end, so a gwt
+/// that stops halfway still has it.
+fn keep_claude_owner(home: &Path) -> io::Result<Option<Value>> {
+    let owner = read_json(&home.join(".claude.json"))
+        .and_then(|profile| profile.get("oauthAccount").cloned())
+        .filter(Value::is_object);
+    let Some(owner) = owner else {
+        return Ok(read_json(&home.join(MARK)).filter(Value::is_object));
+    };
+    let body = serde_json::to_vec(&owner).map_err(io::Error::other)?;
+    let mark = home.join(MARK);
+    crate::scheduler::durable_atomic_write(&mark, &body)?;
+    fs::set_permissions(
+        &mark,
+        fs::metadata(home.join(".claude.json"))?.permissions(),
+    )?;
+    Ok(Some(owner))
+}
+
+fn put_claude_owner_back(home: &Path, owner: Option<Value>) -> io::Result<()> {
+    let path = home.join(".claude.json");
+    let (Some(owner), Some(mut profile)) = (owner, read_json(&path)) else {
+        return Ok(());
+    };
+    match profile.as_object_mut() {
+        Some(profile) if !profile.get("oauthAccount").is_some_and(Value::is_object) => {
+            profile.insert("oauthAccount".into(), owner);
+        }
+        _ => return Ok(()),
+    }
+    write_claude_profile(&path, &profile)
+}
+
+fn write_claude_profile(path: &Path, profile: &Value) -> io::Result<()> {
+    let permissions = fs::metadata(path)?.permissions();
+    let body = serde_json::to_vec_pretty(profile).map_err(io::Error::other)?;
+    crate::scheduler::durable_atomic_write(path, &body)?;
+    fs::set_permissions(path, permissions)
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
@@ -186,10 +262,7 @@ fn remove_claude_api_keys(home: &Path) -> io::Result<()> {
                 .as_object_mut()
                 .is_some_and(|profile| profile.remove("primaryApiKey").is_some())
             {
-                let permissions = fs::metadata(&path)?.permissions();
-                let body = serde_json::to_vec_pretty(&profile).map_err(io::Error::other)?;
-                crate::scheduler::durable_atomic_write(&path, &body)?;
-                fs::set_permissions(&path, permissions)?;
+                write_claude_profile(&path, &profile)?;
             }
         }
     }
@@ -324,6 +397,74 @@ mod tests {
         assert!(path(3, ".credentials.json").exists());
         assert!(own.exists());
         assert!(requested(home.path()).is_empty());
+    }
+
+    /// What `claude auth logout` was seen to do in the home it is given.
+    fn as_claude_logs_out(home: &Path, _: &Path) {
+        let _ = fs::remove_file(home.join(".credentials.json"));
+        let path = home.join(".claude.json");
+        let mut profile = read_json(&path).unwrap();
+        profile.as_object_mut().unwrap().remove("oauthAccount");
+        fs::write(path, profile.to_string()).unwrap();
+    }
+
+    #[test]
+    fn claude_code_signs_the_deleted_account_out_and_its_conversations_keep_their_owner() {
+        let user = tempfile::tempdir().unwrap();
+        let made = |id: &str| {
+            let (_, home) = managed_home(user.path(), "claude", id, true)
+                .unwrap()
+                .unwrap();
+            fs::write(home.join(".credentials.json"), id).unwrap();
+            let profile = serde_json::json!({
+                "oauthAccount": {"accountUuid": id}, "primaryApiKey": "fixture", "theme": "dark",
+            });
+            fs::write(home.join(".claude.json"), profile.to_string()).unwrap();
+            home
+        };
+        let (gone, other) = (made("claude-2"), made("claude-3"));
+        let usual = user.path().join(".claude/.credentials.json");
+        fs::create_dir_all(usual.parent().unwrap()).unwrap();
+        fs::write(&usual, "the person's own").unwrap();
+        let kept = || {
+            let read = |path: &Path| fs::read_to_string(path).unwrap();
+            [
+                read(&usual),
+                read(&other.join(".credentials.json")),
+                read(&other.join(".claude.json")),
+            ]
+        };
+        let before = kept();
+        let owner = |home: &Path| read_json(&home.join(".claude.json")).unwrap();
+        fs::write(gone.join(MARK), b"").unwrap();
+
+        // gwt stops right after Claude Code signed out.
+        let stops = std::panic::AssertUnwindSafe(|| {
+            remove_sign_in(user.path(), "claude", "claude-2", |home, user| {
+                assert_eq!(home, gone);
+                as_claude_logs_out(home, user);
+                panic!("stopped");
+            })
+        });
+        assert!(std::panic::catch_unwind(stops).is_err());
+        assert!(owner(&gone).get("oauthAccount").is_none());
+        assert!(gone.join(MARK).is_file());
+
+        remove_sign_in(user.path(), "claude", "claude-2", as_claude_logs_out).unwrap();
+        let left = serde_json::json!({
+            "oauthAccount": {"accountUuid": "claude-2"}, "theme": "dark",
+        });
+        assert_eq!(owner(&gone), left);
+        assert!(!gone.join(".credentials.json").exists());
+        assert!(!gone.join(MARK).exists());
+        assert_eq!(kept(), before);
+
+        // Claude Code could not run: nothing of the sign-in stays all the same.
+        fs::write(other.join(MARK), b"").unwrap();
+        remove_sign_in(user.path(), "claude", "claude-3", |_, _| ()).unwrap();
+        assert!(!other.join(".credentials.json").exists());
+        assert_eq!(owner(&other)["oauthAccount"]["accountUuid"], "claude-3");
+        assert_eq!(fs::read_to_string(&usual).unwrap(), before[0]);
     }
 
     #[test]

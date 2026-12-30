@@ -144,19 +144,6 @@ fn stable_account_identity(value: &Value) -> Option<String> {
     ))
 }
 
-/// Whether the file Claude Code keeps a sign-in in holds one. Only the answer
-/// leaves this function, never the sign-in.
-fn file_holds_a_sign_in(home: &Path) -> bool {
-    fs::read(home.join(".credentials.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-        .is_some_and(|file| {
-            file["claudeAiOauth"]["accessToken"]
-                .as_str()
-                .is_some_and(|token| !token.is_empty())
-        })
-}
-
 /// The Keychain item Claude Code keeps its OAuth credentials in. With
 /// `CLAUDE_CONFIG_DIR` set, Claude Code suffixes the item with the first 8 hex
 /// digits of the directory's SHA-256, so every credential home has its own
@@ -173,9 +160,14 @@ pub fn claude_keychain_service(config_dir: Option<&Path>) -> String {
 
 /// When Claude Code last wrote the sign-in of `home` (`config_dir` as for
 /// [`claude_keychain_service`]). Only the date is read, never the sign-in.
+/// `file_counts` is false when Claude Code said that its file holds none.
 /// `None` when this computer does not tell it.
-pub fn sign_in_written_at(home: &Path, config_dir: Option<&Path>) -> Option<UtcTimestamp> {
-    let file = file_holds_a_sign_in(home)
+pub fn sign_in_written_at(
+    home: &Path,
+    config_dir: Option<&Path>,
+    file_counts: bool,
+) -> Option<UtcTimestamp> {
+    let file = file_counts
         .then(|| fs::metadata(home.join(".credentials.json")).ok())
         .flatten()
         .and_then(|file| file.modified().ok())
@@ -562,12 +554,11 @@ mod tests {
     #[test]
     fn only_a_file_with_a_sign_in_tells_when_it_was_written() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
-        let file = home.path().join(".credentials.json");
-        fs::write(&file, "{}").unwrap();
-        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
-        fs::write(&file, r#"{"claudeAiOauth":{"accessToken":"token"}}"#).unwrap();
-        assert!(sign_in_written_at(home.path(), Some(home.path())).is_some());
+        let written = |counts| sign_in_written_at(home.path(), Some(home.path()), counts);
+        assert_eq!(written(true), None);
+        fs::write(home.path().join(".credentials.json"), "not opened").unwrap();
+        assert_eq!(written(false), None);
+        assert!(written(true).is_some());
     }
 
     // Issue #7841 T-301: an added account's home has a Keychain item of its

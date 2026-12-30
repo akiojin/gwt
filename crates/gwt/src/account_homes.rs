@@ -319,7 +319,16 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
     if home.is_some() && !isolated_credentials(&agent, effective_home) {
         return None;
     }
-    let signed_in = has_file_sign_in(tool, effective_home) || cli_sign_in(&agent, home, &user_home);
+    let signed_in = if agent == AgentId::ClaudeCode {
+        // Claude Code says it itself. It is asked once for each version of its
+        // file; one that does not answer is not signed out by that.
+        claude_file_says(effective_home) == Some(true)
+            || cli_sign_in(&agent, home, &user_home)
+                .unwrap_or_else(|| claude_file_looks_signed_in(effective_home))
+    } else {
+        has_file_sign_in(tool, effective_home)
+            || cli_sign_in(&agent, home, &user_home) == Some(true)
+    };
     signed_in.then_some(SignIn { identity: None })
 }
 
@@ -352,6 +361,60 @@ pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
     }
 }
 
+/// One version of the file Claude Code keeps a sign-in in. The file is Claude
+/// Code's own: gwt never opens it, and asks `claude auth status` what it is.
+type ClaudeFile = (Option<std::time::SystemTime>, u64);
+
+/// Whether the file at each home holds the sign-in of a plan, as Claude Code
+/// said of that version of it.
+static CLAUDE_FILES: Mutex<BTreeMap<PathBuf, (ClaudeFile, bool)>> = Mutex::new(BTreeMap::new());
+
+fn claude_file(home: &Path) -> Option<ClaudeFile> {
+    let file = fs::metadata(home.join(".credentials.json")).ok()?;
+    file.is_file().then(|| (file.modified().ok(), file.len()))
+}
+
+/// `None` while Claude Code was not asked about this version of the file.
+pub(crate) fn claude_file_says(home: &Path) -> Option<bool> {
+    let Some(file) = claude_file(home) else {
+        return Some(false);
+    };
+    let known = CLAUDE_FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (of, plan) = known.get(home)?;
+    (*of == file).then_some(*plan)
+}
+
+/// What `claude auth status` said about the file that is there now.
+#[cfg(test)]
+pub(crate) fn claude_said(home: &Path, answer: &str) {
+    let answer = serde_json::from_str(answer).unwrap();
+    note_claude_file(home, claude_file(home).unwrap(), &answer);
+}
+
+/// Whether what Claude Code's file is needs no more asking. While it does, it
+/// is asked in the background, for whoever looks next.
+pub(crate) fn claude_file_is_known(home: &Path) -> bool {
+    let known = claude_file_says(home).is_some();
+    if !known {
+        let usual = usual_home("claude").is_some_and(|usual| usual == home);
+        ask_claude_in_the_background((!usual).then_some(home), home);
+    }
+    known
+}
+
+/// What the files show where Claude Code cannot be asked: it has a sign-in
+/// file, and its profile names an account. Signing out takes both away.
+fn claude_file_looks_signed_in(home: &Path) -> bool {
+    // The usual home's profile is beside it.
+    let profile = read_json(
+        &match home.file_name().is_some_and(|name| name == ".claude") {
+            true => home.with_file_name(".claude.json"),
+            false => home.join(".claude.json"),
+        },
+    );
+    claude_file(home).is_some() && profile.is_none_or(|profile| profile["oauthAccount"].is_object())
+}
+
 fn has_file_sign_in(tool: &str, home: &Path) -> bool {
     let read = |name| {
         let path = home.join(name);
@@ -362,10 +425,9 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         serde_json::from_slice::<Value>(&bytes).ok()
     };
     match resolve_agent_id(tool) {
-        Some(AgentId::ClaudeCode) => read(".credentials.json").is_some_and(|auth| {
-            has_secret(&auth["claudeAiOauth"]["accessToken"])
-                || has_secret(&auth["claudeAiOauth"]["refreshToken"])
-        }),
+        Some(AgentId::ClaudeCode) => {
+            claude_file_says(home).unwrap_or_else(|| claude_file_looks_signed_in(home))
+        }
         Some(AgentId::Codex) => {
             home.join("auth.json").is_file()
                 && matches!(
@@ -502,7 +564,7 @@ pub(crate) fn learn_how_it_is_billed(account: &crate::execution_environments::Ac
     };
     if account.tool != "claude"
         || account.uses_api_key()
-        || has_file_sign_in("claude", &used)
+        || claude_file_says(&used) == Some(true)
         || claude_said_billed(&used).is_some_and(|(_, at)| at.elapsed() < CLAUDE_SAID_IS_FRESH)
     {
         return;
@@ -551,7 +613,8 @@ fn claude_is_billed_by_use(
         })
     };
     let said = claude_said_billed(used);
-    let on_a_plan = has_file_sign_in("claude", used) || said.is_some_and(|(billed, _)| !billed);
+    // Only Claude Code's own word lets work go on beside a key.
+    let on_a_plan = claude_file_says(used) == Some(true) || said.is_some_and(|(billed, _)| !billed);
     if let Some(key) = env("ANTHROPIC_API_KEY").filter(|key| says(key)) {
         // Beside a plan it counts once the person let Claude Code use it.
         let end: Vec<char> = key.trim().chars().rev().take(20).collect();
@@ -581,18 +644,25 @@ fn claude_is_billed_by_use(
 /// Work waits for this: nobody asked yet, or a person may have signed in to a
 /// plan since.
 fn ask_claude_in_the_background(home: Option<&Path>, used: &Path) {
-    static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+    type Ask = (Instant, Option<ClaudeFile>);
+    static ASKED: Mutex<BTreeMap<PathBuf, Ask>> = Mutex::new(BTreeMap::new());
     if cfg!(test) {
         return;
     }
     let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    // A file it did not answer about yet keeps work waiting too.
+    let again = match claude_file_says(used) {
+        Some(_) => CLAUDE_ASKED_AGAIN,
+        None => CLAUDE_SAID_IS_FRESH,
+    };
+    let file = claude_file(used);
     if asked
         .get(used)
-        .is_some_and(|at| at.elapsed() < CLAUDE_ASKED_AGAIN)
+        .is_some_and(|(at, of)| *of == file && at.elapsed() < again)
     {
         return;
     }
-    asked.insert(used.to_path_buf(), Instant::now());
+    asked.insert(used.to_path_buf(), (Instant::now(), file));
     let home = home.map(Path::to_path_buf);
     gwt_core::named_thread::spawn("gwt-sign-in-look", move || {
         sign_in_state("claude", home.as_deref())
@@ -665,49 +735,64 @@ fn has_secret(value: &Value) -> bool {
     value.as_str().is_some_and(|value| !value.trim().is_empty())
 }
 
-fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
+/// `None` where the tool cannot be asked, or did not answer.
+fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> Option<bool> {
     let (args, credential_overrides): (&[&str], &[&str]) = match agent {
         AgentId::ClaudeCode => (&["auth", "status", "--json"], CLAUDE_AUTH_OVERRIDES),
         AgentId::Codex => (&["login", "status"], CODEX_AUTH_OVERRIDES),
-        _ => return false,
+        _ => return None,
     };
     // On Claude Code an auth-status request can initialize a missing
     // configuration. Only probe a home with existing Claude state.
-    if agent == &AgentId::ClaudeCode && !home.unwrap_or(user_home).join(".claude.json").is_file() {
-        return false;
+    let asked = home.map_or_else(|| user_home.join(".claude"), Path::to_path_buf);
+    let file = claude_file(&asked);
+    if agent == &AgentId::ClaudeCode
+        && file.is_none()
+        && !home.unwrap_or(user_home).join(".claude.json").is_file()
+    {
+        return None;
     }
-    account_cli(
+    let output = account_cli(
         agent,
         home,
         user_home,
         "Check local CLI sign-in",
         args,
         credential_overrides,
-    )
-    .is_some_and(|output| {
-        if agent != &AgentId::ClaudeCode {
-            return output.success();
-        }
-        let said = serde_json::from_str::<Value>(&output.stdout)
-            .ok()
-            .filter(|body| output.success() && body["loggedIn"].as_bool() == Some(true));
-        if let (Some(body), Some(used)) = (
-            &said,
-            home.map(Path::to_path_buf).or_else(|| usual_home("claude")),
-        ) {
+    )?;
+    if agent != &AgentId::ClaudeCode {
+        return Some(output.success());
+    }
+    let body = serde_json::from_str::<Value>(&output.stdout).ok()?;
+    let signed_in = body["loggedIn"].as_bool()?;
+    if let Some(file) = file {
+        note_claude_file(&asked, file, &body);
+    }
+    if signed_in {
+        if let Some(used) = home.map(Path::to_path_buf).or_else(|| usual_home("claude")) {
             CLAUDE_SAID_BILLED
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(
                     used,
                     (
-                        crate::setup_checks::claude_billed_by(body).is_some(),
+                        crate::setup_checks::claude_billed_by(&body).is_some(),
                         Instant::now(),
                     ),
                 );
         }
-        said.is_some()
-    })
+    }
+    Some(signed_in)
+}
+
+/// Keep what `claude auth status` said about `file`, the version that was
+/// there when it was asked.
+fn note_claude_file(home: &Path, file: ClaudeFile, said: &Value) {
+    let plan = said["loggedIn"] == true && said["authMethod"] == "claude.ai";
+    CLAUDE_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(home.to_path_buf(), (file, plan));
 }
 
 /// The accounts a tool is being asked about, by its command and their home.
@@ -763,6 +848,7 @@ fn claude_usage(home: Option<&Path>) -> Option<String> {
     let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
     fs::create_dir_all(&nowhere).ok()?;
     account_cli_in(
+        &[],
         &nowhere,
         USAGE_TIMEOUT,
         &AgentId::ClaudeCode,
@@ -829,6 +915,7 @@ fn account_cli(
     credential_overrides: &[&str],
 ) -> Option<process_console::SpawnOutput> {
     account_cli_in(
+        &[],
         user_home,
         PROBE_TIMEOUT,
         agent,
@@ -842,6 +929,7 @@ fn account_cli(
 
 #[allow(clippy::too_many_arguments)]
 fn account_cli_in(
+    env: &[(&str, &Path)],
     folder: &Path,
     timeout: Duration,
     agent: &AgentId,
@@ -868,6 +956,9 @@ fn account_cli_in(
     };
     for key in credential_overrides {
         options = options.env_remove(key);
+    }
+    for (key, value) in env {
+        options = options.env(*key, value);
     }
     spawn_logged_blocking_with_deadline(
         &process_console::global(),
@@ -1923,14 +2014,42 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_itself_says_whether_its_file_is_a_sign_in() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let write = |name: &str, text: &str| fs::write(home.join(name), text).unwrap();
+        let signed_in = || has_file_sign_in("claude", home);
+        assert_eq!(claude_file_says(home), Some(false), "there is no file");
+        // Nobody asked yet: the file and the profile beside it stand in, and
+        // the file is not opened for it.
+        write(".credentials.json", "not json");
+        assert!(signed_in());
+        write(".claude.json", "{}");
+        assert!(!signed_in(), "signing out takes the account away");
+        write(".claude.json", r#"{"oauthAccount":{"accountUuid":"one"}}"#);
+        assert!(signed_in());
+        assert_eq!(claude_file_says(home), None);
+
+        for (answer, plan) in [
+            (r#"{"loggedIn":true,"authMethod":"claude.ai"}"#, true),
+            // A key, or the computer's one Console sign-in, is no plan.
+            (r#"{"loggedIn":true,"authMethod":"api_key"}"#, false),
+            (r#"{"loggedIn":true,"authMethod":"oauth_token"}"#, false),
+            (r#"{"loggedIn":false,"authMethod":"none"}"#, false),
+        ] {
+            claude_said(home, answer);
+            assert_eq!(claude_file_says(home), Some(plan), "{answer}");
+            assert_eq!(signed_in(), plan, "{answer}");
+        }
+        // Another version of the file is asked about anew.
+        write(".credentials.json", "written again");
+        assert_eq!(claude_file_says(home), None);
+    }
+
+    #[test]
     fn signed_in_files_are_positive_evidence_without_the_cli() {
         let home = tempfile::tempdir().unwrap();
         let cases = [
-            (
-                "claude",
-                ".credentials.json",
-                r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
-            ),
             (
                 "codex",
                 "auth.json",
@@ -2093,6 +2212,8 @@ mod tests {
         assert!(billed());
         let plan = r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#;
         fs::write(own.join(".credentials.json"), plan).unwrap();
+        assert!(billed(), "nothing says yet that this is a plan");
+        claude_said(&own, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
         assert!(!billed(), "a plan is used first");
         for (settings, expected) in [
             (r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#, true),
