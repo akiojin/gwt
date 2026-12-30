@@ -27,6 +27,7 @@ import {
   decodeTerminalSnapshotBoundary,
   elementHasLayoutBox,
   gateTerminalInputForReadiness,
+  holdTypedEarly,
   takeTypedEarly,
   rearmRefreshOnVisible,
   runTerminalActivationSequence,
@@ -2688,14 +2689,18 @@ test("a key typed before the first fit is held on its own terminal, sent once, a
   for (const [runtime, letters] of [[ended, "ls"], [next, "a\r"]]) for (const data of letters) {
     const gate = gateTerminalInputForReadiness({ runtime, data, typed: true });
     assert.deepEqual(gate, { forward: false, hold: true, reason: "typed-before-ready" });
-    (runtime.typedEarly ??= []).push(data);
+    holdTypedEarly(runtime, data, 100);
   }
   // The first never became ready: what was typed there stays there.
-  assert.equal(takeTypedEarly(next), "a\r");
-  assert.equal(takeTypedEarly(next), "");
+  assert.equal(takeTypedEarly(next, 2_100), "a\r");
+  assert.equal(takeTypedEarly(next, 2_100), "");
   assert.equal(takeTypedEarly({ isReady: false }), "");
+  // By now the program may ask something else. All of it goes, never a part.
+  holdTypedEarly(next, "y", 3_000);
+  holdTypedEarly(next, "\r", 4_900);
+  assert.equal(takeTypedEarly(next, 5_001), "");
   // app.js holds it on that runtime alone, and sends it when it is ready.
-  assert.match(appSource, /if \(gate\.hold\) \{\s*\(current\.typedEarly \?\?= \[\]\)\.push\(settled\.data\);\s*return;/);
+  assert.match(appSource, /if \(gate\.hold\) \{\s*holdTypedEarly\(current, settled\.data\);\s*return;/);
   assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);/);
 });
 

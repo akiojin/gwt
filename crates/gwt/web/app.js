@@ -152,6 +152,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         decodeTerminalSnapshotBoundary,
         elementHasLayoutBox,
         gateTerminalInputForReadiness,
+        holdTypedEarly,
         takeTypedEarly,
         mergeTerminalActivationIntent,
         observeTerminalFontMetricsReady,
@@ -3413,7 +3414,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             return;
           }
           if (gate.hold) {
-            (current.typedEarly ??= []).push(settled.data);
+            holdTypedEarly(current, settled.data);
             return;
           }
           console.debug("[gwt_input_trace:onData]", {

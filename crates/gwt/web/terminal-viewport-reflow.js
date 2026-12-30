@@ -1051,8 +1051,8 @@ export function runTerminalActivationSequence({
  *
  * What a person types is no contaminant. On a page that was busy while it
  * opened, a key can come before the first fit; it is `typed`, and held on the
- * runtime itself until takeTypedEarly, so it ends with a terminal that never
- * becomes ready and reaches no other.
+ * runtime itself (holdTypedEarly) until takeTypedEarly, so it ends with a
+ * terminal that never becomes ready and reaches no other.
  *
  * Returns `{ forward: true }` when the byte stream should be sent to PTY,
  * `{ forward: false, hold: true, reason: <slug> }` when it is to be held, and
@@ -1073,11 +1073,21 @@ export function gateTerminalInputForReadiness({ runtime, data: _data, typed = fa
   return { forward: true };
 }
 
-/** What was typed into `runtime` before it was ready, once and in order. */
-export function takeTypedEarly(runtime) {
-  const typed = (runtime.typedEarly ?? []).join("");
+// A terminal has its size a few frames after it opens. When that took longer,
+// its program may ask something else by now, and what was typed is no answer.
+const TYPED_EARLY_MS = 2_000;
+
+/** Holds what a person typed into `runtime` before it was ready. */
+export function holdTypedEarly(runtime, data, now = performance.now()) {
+  runtime.typedEarly ??= { since: now, data: "" };
+  runtime.typedEarly.data += data;
+}
+
+/** What was typed into `runtime` before it was ready, once and whole, or nothing when it is old. */
+export function takeTypedEarly(runtime, now = performance.now()) {
+  const typed = runtime.typedEarly;
   runtime.typedEarly = null;
-  return typed;
+  return typed && now - typed.since <= TYPED_EARLY_MS ? typed.data : "";
 }
 
 const SMALLEST_LETTERS = 5;
