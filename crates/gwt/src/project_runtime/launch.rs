@@ -302,6 +302,9 @@ pub fn prepare_agent_launch(
     // the next regression is read from the perf stream, not guessed.
     let mut phases = gwt::perf::RoutePhaseClock::start(gwt::perf::PerfRoute::PaneCreate);
     let mut result: AgentLaunchResult = (|| {
+        if let Some(notice) = config.agent_id.retired_notice() {
+            return Err(notice.into());
+        }
         if pm_launch && (member_reservation.is_none() || pm_profile_revision.is_none()) {
             return Err(
                 "PM launch requires its exact owner-prepared member and profile reservation".into(),
@@ -367,6 +370,9 @@ pub fn prepare_agent_launch(
         environment
             .with_project_root(&worktree_path)
             .apply_to_config(&mut config);
+        if !pm_launch {
+            config.leave_out_own_memory();
+        }
         let predecessor = (config.execution_account_switch_reason.is_some()
             || matches!(
                 config.session_mode,

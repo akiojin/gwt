@@ -374,9 +374,9 @@ test("System Settings receivers update the shared model and reject bypass render
 
 test("Agent Backend receivers commit model data and reject bypass rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const settings = readFileSync(new URL('../settings-surface.js', import.meta.url), 'utf8');
+  const tools = readFileSync(new URL('../agent-tools.js', import.meta.url), 'utf8');
   const findings = source => scanModule(source, 'crates/gwt/web/app.js', {
-    modules: new Map([['crates/gwt/web/settings-surface.js', settings]]),
+    modules: new Map([['crates/gwt/web/agent-tools.js', tools]]),
   }).filter(finding => finding.root === 'receive'
     && /\/agent_backend_(list|saved|deleted|error)(\||$)/.test(finding.context));
   assert.deepEqual(findings(app), []);
@@ -388,9 +388,9 @@ test("Agent Backend receivers commit model data and reject bypass rendering", ()
 
 test("Custom Agent receivers only commit model data and reject bypass rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const settings = readFileSync(new URL('../settings-surface.js', import.meta.url), 'utf8');
+  const tools = readFileSync(new URL('../agent-tools.js', import.meta.url), 'utf8');
   const findings = source => scanModule(source, 'crates/gwt/web/app.js', {
-    modules: new Map([['crates/gwt/web/settings-surface.js', settings]]),
+    modules: new Map([['crates/gwt/web/agent-tools.js', tools]]),
   }).filter(finding => finding.root === 'receive'
     && /\/(custom_agent_(list|saved|deleted|error)|backend_connection_result)(\||$)/.test(finding.context));
   assert.deepEqual(findings(app), []);

@@ -206,7 +206,7 @@ function Branch({ wizard: w, draft, actions }) {
   );
 }
 
-const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)", qwen: "Qwen Code model id (blank = config)" };
+const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model id, e.g. muse-wonder-1.0 (blank = config)" };
 
 function Model({ wizard: w, send }) {
   const change = model => send({ kind: "set_model", model });

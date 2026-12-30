@@ -1129,15 +1129,9 @@ pub(super) fn agent_install_update_command(
 ) -> Option<String> {
     match descriptor.id {
         gwt_agent::AgentId::ClaudeCode if update => Some("claude update".to_string()),
-        gwt_agent::AgentId::ClaudeCode if cfg!(windows) => Some(
-            r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#
-                .to_string(),
-        ),
-        gwt_agent::AgentId::ClaudeCode => {
-            Some("curl -fsSL https://claude.ai/install.sh | bash".to_string())
-        }
-        gwt_agent::AgentId::Codex => Some("npm install -g @openai/codex".to_string()),
-        _ => descriptor.distribution.install_shell_command(),
+        // Each updates itself the way it was installed.
+        gwt_agent::AgentId::Codex if update => Some("codex update".to_string()),
+        _ => descriptor.official_install_command(),
     }
 }
 
@@ -1173,7 +1167,7 @@ pub fn agent_setup_affordance(
     }
     if !available && !descriptor.distribution.supports_runtime_latest() {
         let title = format!("{name} is not installed");
-        return Some(match descriptor.distribution.install_shell_command() {
+        return Some(match descriptor.official_install_command() {
             Some(command) => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
@@ -1187,17 +1181,11 @@ pub fn agent_setup_affordance(
             None => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
-                detail: if descriptor.id == gwt_agent::AgentId::ZCode {
-                    "Z.ai publishes ZCode's command-line version as source only. Build it from \
-                     https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
-                        .to_string()
-                } else {
-                    format!(
-                        "No distribution route is known. Install `{}` manually, put it on PATH, \
-                         and restart gwt.",
-                        descriptor.command
-                    )
-                },
+                detail: format!(
+                    "No distribution route is known. Install `{}` manually, put it on PATH, \
+                     and restart gwt.",
+                    descriptor.command
+                ),
                 action_label: None,
             },
         });
@@ -1644,17 +1632,17 @@ mod tests {
     fn build_builtin_agent_options_marks_undetected_builtins_unavailable() {
         // SPEC-3864 FR-004: `available` is a detection result, not a label.
         let options = build_builtin_agent_options(vec![gwt_agent::DetectedAgent {
-            agent_id: gwt_agent::AgentId::OpenClaw,
+            agent_id: gwt_agent::AgentId::MuseCode,
             version: Some("2026.1.0".to_string()),
-            path: PathBuf::from("/opt/homebrew/bin/openclaw"),
+            path: PathBuf::from("/opt/homebrew/bin/muse"),
         }]);
-        let openclaw = options
+        let muse = options
             .iter()
-            .find(|option| option.id == "openclaw")
-            .expect("OpenClaw option");
-        assert!(openclaw.available);
-        assert_eq!(openclaw.installed_version.as_deref(), Some("2026.1.0"));
-        assert_eq!(agent_description(openclaw), "Detected · 2026.1.0");
+            .find(|option| option.id == "muse")
+            .expect("Muse Code option");
+        assert!(muse.available);
+        assert_eq!(muse.installed_version.as_deref(), Some("2026.1.0"));
+        assert_eq!(agent_description(muse), "Detected · 2026.1.0");
 
         let agy = options
             .iter()
@@ -1669,7 +1657,7 @@ mod tests {
     /// npm-routed or detected agents surface none.
     #[test]
     fn agent_setup_affordance_covers_preinstall_builtins_when_missing() {
-        for command in ["agy", "hermes", "gh", "muse"] {
+        for command in ["agy", "gh", "muse"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             let affordance = agent_setup_affordance(descriptor, false, false)
@@ -1681,8 +1669,7 @@ mod tests {
                 affordance.title
             );
             let install_command = descriptor
-                .distribution
-                .install_shell_command()
+                .official_install_command()
                 .expect("install command");
             assert!(
                 affordance.detail.contains(&install_command),
@@ -1690,20 +1677,6 @@ mod tests {
                 affordance.detail
             );
             assert!(affordance.action_label.is_some(), "{command}");
-        }
-        for command in ["openclaw", "opencode", "qwen"] {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
-                .expect("built-in descriptor");
-            assert_eq!(
-                agent_setup_affordance(descriptor, false, false),
-                None,
-                "{command} can run latest at launch and needs no install affordance"
-            );
-            assert_eq!(
-                agent_setup_affordance(descriptor, true, false),
-                None,
-                "{command}"
-            );
         }
     }
 
@@ -1820,16 +1793,6 @@ mod tests {
         assert_eq!(affordance.kind, AgentSetupKind::Install);
         assert_eq!(affordance.action_label, None);
         assert!(affordance.detail.contains("omega"), "{}", affordance.detail);
-
-        // Issue #9072: ZCode's detail also says where its source is.
-        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").expect("ZCode");
-        let affordance = agent_setup_affordance(zcode, false, false).expect("install");
-        assert_eq!(affordance.action_label, None);
-        assert!(
-            affordance.detail.contains("github.com/zai-org/ZCode"),
-            "{}",
-            affordance.detail
-        );
     }
 
     #[test]
@@ -1837,21 +1800,12 @@ mod tests {
         let options = build_builtin_agent_options(Vec::new());
         let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
 
-        assert_eq!(
-            ids,
-            vec![
-                "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "muse",
-                "qwen", "zcode"
-            ]
-        );
+        assert_eq!(ids, vec!["claude", "codex", "grok", "agy", "gh", "muse"]);
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
             .iter()
             .any(|option| option.name == "Antigravity CLI"));
         assert!(options.iter().all(|option| !option.id.contains("gemini")));
-        assert!(options.iter().any(|option| option.name == "OpenCode"));
-        assert!(options.iter().any(|option| option.name == "OpenClaw"));
-        assert!(options.iter().any(|option| option.name == "Hermes Agent"));
     }
 
     #[test]
