@@ -35,6 +35,7 @@ use std::{
 };
 
 use gwt_core::{
+    feedback::mask_shared_text,
     operation_deadline::NamedFileLock,
     pm_request_tasks::{
         self, Action, ActorKind, Request, Snapshot, Task, TaskDraft, TaskError, TaskStatus,
@@ -65,6 +66,8 @@ const REUSE_FETCH: Duration = Duration::from_secs(45);
 const PRIVATE_CHECK_SECONDS: i64 = 60 * 60;
 /// How long an earlier confirmation is enough while GitHub cannot be asked.
 const PRIVATE_GRACE_SECONDS: i64 = 24 * 60 * 60;
+/// How every mark of [`mask_shared_text`] begins.
+const HIDDEN: &str = "[REDACTED";
 const MAX_FINISHED: usize = 50;
 const MAX_OUTCOMES: usize = 50;
 
@@ -82,9 +85,10 @@ pub struct SharedTask {
     pub wait_reason: Option<String>,
 }
 
-impl From<&Task> for SharedTask {
-    fn from(task: &Task) -> Self {
-        Self {
+impl SharedTask {
+    /// `task` with its texts as they leave this machine.
+    fn of(task: &Task, project_root: &Path) -> Self {
+        let mut shared = Self {
             draft: task.draft.clone(),
             parent_id: task.parent_id.clone(),
             status: task.status,
@@ -93,8 +97,78 @@ impl From<&Task> for SharedTask {
             review_required: task.review_required,
             next_action: task.next_action.clone(),
             wait_reason: task.wait_reason.clone(),
+        };
+        for text in shared.texts() {
+            *text = mask_shared_text(text, project_root);
         }
+        shared
     }
+
+    fn texts(&mut self) -> impl Iterator<Item = &mut String> {
+        draft_texts(&mut self.draft)
+            .chain(&mut self.next_action)
+            .chain(&mut self.wait_reason)
+    }
+}
+
+fn draft_texts(draft: &mut TaskDraft) -> impl Iterator<Item = &mut String> {
+    [&mut draft.title, &mut draft.purpose]
+        .into_iter()
+        .chain(&mut draft.completion_conditions)
+}
+
+/// What the person or the PM wrote in a change.
+fn action_texts(action: &mut Action) -> Vec<&mut String> {
+    match action {
+        Action::Update { task } => draft_texts(task).collect(),
+        Action::Progress {
+            wait_reason,
+            next_action,
+            ..
+        } => wait_reason.iter_mut().chain([next_action]).collect(),
+        Action::Complete { evidence, .. } => evidence.iter_mut().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Another machine sends back the texts it did not change as it saw them. Here
+/// they stand in full, so they stay what they are. `Err` for a text that was
+/// changed around a part only this machine has.
+fn keep_own_texts(action: &mut Action, task: &Task, project_root: &Path) -> Result<(), ()> {
+    let keep = |text: &mut String, own: &mut Vec<&String>| {
+        let seen = |own: &&String| mask_shared_text(own, project_root);
+        if let Some(index) = own.iter().position(|own| seen(own) == *text) {
+            *text = own.remove(index).clone();
+            return Ok(());
+        }
+        let hidden = own.iter().any(|own| seen(own).contains(HIDDEN));
+        if hidden && text.contains(HIDDEN) {
+            return Err(());
+        }
+        Ok(())
+    };
+    match action {
+        Action::Update { task: draft } => {
+            keep(&mut draft.title, &mut vec![&task.draft.title])?;
+            keep(&mut draft.purpose, &mut vec![&task.draft.purpose])?;
+            let mut own = task.draft.completion_conditions.iter().collect();
+            for condition in &mut draft.completion_conditions {
+                keep(condition, &mut own)?;
+            }
+        }
+        Action::Progress {
+            wait_reason,
+            next_action,
+            ..
+        } => {
+            keep(next_action, &mut task.next_action.iter().collect())?;
+            if let Some(reason) = wait_reason {
+                keep(reason, &mut task.wait_reason.iter().collect())?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A change this machine asked for and what became of it.
@@ -291,7 +365,11 @@ fn version(state: &Snapshot, task: &Task) -> Version {
     }
 }
 
-fn records(state: &Snapshot, me: &MachineId) -> Result<Vec<Record>, SharingError> {
+fn records(
+    state: &Snapshot,
+    me: &MachineId,
+    project_root: &Path,
+) -> Result<Vec<Record>, SharingError> {
     let mut rows = Vec::new();
     for task in state.tasks.values() {
         let receipt = state.receipts.iter().rev().find(|receipt| {
@@ -301,7 +379,8 @@ fn records(state: &Snapshot, me: &MachineId) -> Result<Vec<Record>, SharingError
                 .any(|recorded| recorded.draft.id == task.draft.id)
         });
         let Some(receipt) = receipt else { continue };
-        let body = serde_json::to_value(SharedTask::from(task)).map_err(io::Error::other)?;
+        let body =
+            serde_json::to_value(SharedTask::of(task, project_root)).map_err(io::Error::other)?;
         let actor = Actor {
             person: String::new(),
             machine: me.clone(),
@@ -345,6 +424,7 @@ fn changed_task(action: &Action) -> Option<&str> {
 /// Apply one request of another machine. `Err` means the result is not known
 /// yet and the same request is tried again; it can still take effect only once.
 fn apply(
+    project_root: &Path,
     store: &TaskStore,
     me: &MachineId,
     from: &MachineId,
@@ -387,6 +467,10 @@ fn apply(
         if version(&state, task) != request.seen {
             return refused("the request changed after it was read; look at it again".into());
         }
+        let mut action = action.clone();
+        if keep_own_texts(&mut action, task, project_root).is_err() {
+            return refused("part of the changed text is only on this machine; change it here, or write the whole text anew".into());
+        }
         let result = store.apply(
             &pm_request_tasks::Actor {
                 kind: ActorKind::User,
@@ -396,7 +480,7 @@ fn apply(
                 operation_id: operation_id.clone(),
                 expected_revision: state.revision,
                 reason: "Changed from another machine".into(),
-                action: action.clone(),
+                action,
             },
         );
         match result {
@@ -524,7 +608,7 @@ fn exchange(
             {
                 continue;
             }
-            match apply(&store, me, &from, request) {
+            match apply(project_root, &store, me, &from, request) {
                 Ok(outcome) => {
                     let act = match outcome {
                         ChangeOutcome::Applied { .. } => Act::ChangeMade,
@@ -553,7 +637,7 @@ fn exchange(
         now,
     );
     document.records = match store.read()? {
-        Some(snapshot) => records(&snapshot, me)?,
+        Some(snapshot) => records(&snapshot, me, project_root)?,
         None => Vec::new(),
     };
     issue_work::say(state, &mut document);
@@ -794,6 +878,24 @@ pub fn request_change(
         return Err(invalid(
             "an earlier change to this request is still on its way; wait for its result",
         ));
+    }
+    // What this machine only passes back is already as it left the holder.
+    let mut seen_texts: Option<SharedTask> = state
+        .others
+        .iter()
+        .flat_map(|document| &document.records)
+        .find(|record| record.item == item)
+        .and_then(|record| serde_json::from_value(record.body.clone()).ok());
+    let seen_texts: Vec<String> = seen_texts
+        .iter_mut()
+        .flat_map(SharedTask::texts)
+        .map(|text| text.clone())
+        .collect();
+    let mut action = action.clone();
+    for text in action_texts(&mut action) {
+        if !seen_texts.contains(text) {
+            *text = mask_shared_text(text, project_root);
+        }
     }
     let request = ChangeRequest {
         id: uuid::Uuid::new_v4().to_string(),

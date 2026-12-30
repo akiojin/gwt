@@ -247,18 +247,21 @@ fn a_result_that_was_not_saved_is_found_again_instead_of_repeated() {
     fixture.on("desk", |project| {
         let store = TaskStore::for_repo(project);
         let from = &request.actor.machine;
-        let first = apply(&store, &request.to, from, &request).unwrap();
+        let first = apply(project, &store, &request.to, from, &request).unwrap();
         assert!(matches!(first, ChangeOutcome::Applied { .. }));
-        assert_eq!(apply(&store, &request.to, from, &request).unwrap(), first);
+        assert_eq!(
+            apply(project, &store, &request.to, from, &request).unwrap(),
+            first
+        );
         assert_eq!(store.read().unwrap().unwrap().revision, 2);
         // Another machine cannot reuse the id, and nobody can reach past the item.
         let other = MachineId::generate();
         assert!(matches!(
-            apply(&store, &request.to, &other, &request).unwrap(),
+            apply(project, &store, &request.to, &other, &request).unwrap(),
             ChangeOutcome::Refused { .. }
         ));
         assert!(matches!(
-            apply(&store, &other, from, &request).unwrap(),
+            apply(project, &store, &other, from, &request).unwrap(),
             ChangeOutcome::Refused { .. }
         ));
     });
@@ -369,4 +372,85 @@ fn finished_requests_are_shared_only_as_far_back_as_the_limit() {
         // The open one stays, however old; the oldest finished one goes.
         assert_eq!(shared[..2], ["t000", "t002"]);
     });
+}
+
+/// FR-011: the holder keeps its texts in full whatever comes back.
+#[test]
+fn a_change_from_another_machine_keeps_what_only_the_holder_has() {
+    let fixture = Fixture::new();
+    let conditions = ["tell a@example.com", "tell b@example.com", "it works"];
+    let whole = TaskDraft {
+        title: "Set API_KEY=abc123".into(),
+        completion_conditions: conditions.map(String::from).to_vec(),
+        ..draft("report")
+    };
+    fixture.track("desk", "report");
+    let on_desk = |action: Action, id: &str| {
+        fixture.on("desk", |project| {
+            let store = TaskStore::for_repo(project);
+            let request = Request {
+                operation_id: id.into(),
+                expected_revision: store.read().unwrap().unwrap().revision,
+                reason: "asked".into(),
+                action,
+            };
+            store.apply(&pm(), &request).unwrap();
+        })
+    };
+    let update = |task: TaskDraft| Action::Update { task };
+    on_desk(update(whole.clone()), "whole");
+    on_desk(progress("report", "ask c@example.com"), "next");
+    let held = || {
+        fixture.on("desk", |project| {
+            let state = TaskStore::for_repo(project).read().unwrap().unwrap();
+            state.tasks["report"].clone()
+        })
+    };
+    // One change of the laptop, and what the desk made of it.
+    let ask = |change: &dyn Fn(&SharedTask) -> Action| {
+        fixture.sync("desk");
+        let task = only_task(&fixture.sync("laptop")).clone();
+        let text = serde_json::to_string(&task.task).unwrap();
+        for private in ["abc123", "@example.com"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        fixture.on("laptop", |project| {
+            let asked = request_change(project, &task.item, task.seen, &change(&task.task));
+            let sent = asked.unwrap().change.to_string();
+            assert!(!sent.contains("d@example.com"), "{sent}");
+        });
+        fixture.sync("laptop");
+        fixture.sync("desk");
+        let done = fixture.sync("laptop");
+        fixture.sync("desk");
+        done.settled.last().unwrap().outcome.clone()
+    };
+    let applied = |outcome| matches!(outcome, ChangeOutcome::Applied { .. });
+
+    let goal = "tell d@example.com";
+    assert!(applied(ask(&|seen| update(TaskDraft {
+        purpose: goal.into(),
+        ..seen.draft.clone()
+    }))));
+    let now = held();
+    assert_eq!(now.draft.title, whole.title);
+    assert_eq!(now.draft.completion_conditions, conditions);
+    assert_eq!(now.draft.purpose, "tell [REDACTED MAIL]");
+
+    assert!(applied(ask(&|seen| {
+        progress("report", seen.next_action.as_deref().unwrap())
+    })));
+    assert_eq!(held().next_action.unwrap(), "ask c@example.com");
+
+    // Nobody can say what stood in the part that did not leave the desk.
+    assert!(!applied(ask(&|seen| update(TaskDraft {
+        title: format!("{} now", seen.draft.title),
+        ..seen.draft.clone()
+    }))));
+    assert_eq!(held().draft.title, whole.title);
+    assert!(applied(ask(&|seen| update(TaskDraft {
+        title: "Set the key".into(),
+        ..seen.draft.clone()
+    }))));
+    assert_eq!(held().draft.title, "Set the key");
 }
