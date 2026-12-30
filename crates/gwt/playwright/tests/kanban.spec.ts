@@ -625,6 +625,10 @@ test.describe("Issue Bridge load recovery", () => {
             await nativePage.evaluate(() => document.querySelector('.project-screens [data-surface="settings"]').click());
             await expect.poll(() => nativePage.evaluate(() =>
               document.querySelector(".surface-knowledge").getClientRects().length)).toBe(0);
+            // A screen that opens takes the keyboard a moment later. In a hidden
+            // page that moment can fall into the measurement.
+            await expect.poll(() => nativePage.evaluate(() => document.activeElement?.localName),
+              { message: "the settings have taken the keyboard" }).toBe("main");
           }, observe, { work, nativeHidden })
           : await page.evaluate(observe, { work, nativeHidden });
         await testInfo.attach(nativeHidden ? "native-hidden-related-work.json" : "inactive-related-work.json", {
