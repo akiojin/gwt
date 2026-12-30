@@ -335,6 +335,7 @@ class SpecFileTests(unittest.TestCase):
         (self.root / "specs/core").mkdir()
         (self.root / "specs/core/sample.json").write_text(sample, encoding="utf-8")
         (self.root / "specs/core/cut.json").write_text(sample[:600], encoding="utf-8")
+        (self.root / "specs/core/deep.json").write_text("[" * 200_000, encoding="utf-8")
         (self.root / "specs/rules.json").write_text("{}", encoding="utf-8")
         results, _ = self.search("番号の無い項目")
         self.assertEqual([item["dir_name"] for item in results], ["specs/core/sample.json"])

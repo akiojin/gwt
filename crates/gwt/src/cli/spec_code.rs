@@ -50,12 +50,26 @@ pub(super) fn run<E: CliEnv>(
 fn answer(root: &Path, command: SpecCommand) -> Result<Value, String> {
     let files = SpecFiles::read(root)
         .map_err(|error| format!("the specifications could not be read: {error}"))?;
+    let unreadable: Vec<Value> = files
+        .unreadable
+        .iter()
+        .map(|(path, reason)| json!({ "path": path, "reason": reason }))
+        .collect();
     if files.is_empty() {
-        return Err(
-            "This project keeps no specification files (`specs/<area>/<id>.json`). Its specifications are Issues: see `issue.spec.list`."
-                .to_string(),
-        );
+        let mut none = "This project keeps no specification files (`specs/<area>/<id>.json`). Its specifications are Issues: see `issue.spec.list`.".to_string();
+        if !unreadable.is_empty() {
+            none.push_str(&format!(" These cannot be read: {}", json!(unreadable)));
+        }
+        return Err(none);
     }
+    let mut found = answer_from(root, files, command)?;
+    if !unreadable.is_empty() {
+        found["unreadable"] = json!(unreadable);
+    }
+    Ok(found)
+}
+
+fn answer_from(root: &Path, files: SpecFiles, command: SpecCommand) -> Result<Value, String> {
     let read_links = |specs| {
         spec_code::read_links(root, specs)
             .map_err(|error| format!("the code could not be read: {error}"))
@@ -209,6 +223,30 @@ mod tests {
 
     use super::*;
     use crate::cli::hook::{pm_source_guard::tests::git, spec_decision_guard::tests::project};
+
+    #[test]
+    fn a_specification_that_is_not_used_is_named_with_the_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let sample = include_str!("../../../../scripts/fixtures/spec-file/sample.json");
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(temp.path().join(path).parent().unwrap()).unwrap();
+            std::fs::write(temp.path().join(path), text).unwrap();
+        };
+        let near = || SpecCommand::Similar {
+            text: "x".to_string(),
+            path: None,
+        };
+        write("specs/api/other.json", "{\"openapi\": \"3.1.0\"}");
+        let none = answer(temp.path(), near()).unwrap_err();
+        assert!(none.contains("issue.spec.list") && none.contains("specs/api/other.json"));
+        write("specs/core/sample.json", sample);
+        write("specs/core/sample.md", "---\nid: sample\nversion: 1\n---\n");
+        let found = ask(temp.path(), near());
+        assert_eq!(found["unreadable"].as_array().unwrap().len(), 2, "{found}");
+        assert_eq!(found["unreadable"][1]["path"], "specs/core/sample.md");
+        let files = SpecFiles::read(temp.path()).unwrap();
+        assert_eq!(files.specs().by_id["sample"].version, 3);
+    }
 
     fn ask(root: &Path, command: SpecCommand) -> Value {
         answer(root, command).expect("an answer")

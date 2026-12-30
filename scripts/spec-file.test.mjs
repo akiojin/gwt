@@ -135,3 +135,12 @@ test("one specification has one file, and a binding alone raises no version", (t
   const bound = readSpecFile("x.json", SAMPLE.replace('"src/**"', '"src/a.rs"'));
   assert.deepEqual(changeProblems(readSpecFile("x.json", SAMPLE), bound), []);
 });
+
+test("a break is named where it is, and nothing passes that gwt cannot read", () => {
+  const place = (text) => parseSpecJson(text).problem?.split(": ")[0];
+  assert.equal(place('{\n  "id": tru,\n  "title": "x"\n}\n'), "line 2, column 12");
+  assert.equal(place('{\n<<<<<<< HEAD\n  "id": "x"\n}\n'), "line 2, column 1");
+  assert.equal(place('{\n  "id": "x"\n'), "line 3, column 1");
+  assert.match(parseSpecJson(SAMPLE.replace("8153", "-8153")).problem, /"issues" is not a list of whole numbers/);
+  assert.match(parseSpecJson(SAMPLE.replace('"title": "', '"title": "\\ud800')).problem, /"title" is not/);
+});
