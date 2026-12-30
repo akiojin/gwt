@@ -758,7 +758,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
     "another project does not appear in this Issue's output");
 });
 
-test("a task's row says its state, what holds it and which pull request and spec it has", async (t) => {
+test("a task's row says its state, what holds it and which pull request it has", async (t) => {
   const fixture = await makeFixture({
     workspaceWindows: [agentWindow("agent-1", 3671)],
     projection: {
@@ -831,10 +831,10 @@ test("a task's row says its state, what holds it and which pull request and spec
     [3671, "Running", "Waiting on review", "PR #3699"],
     [47, "Stuck", "Resolve blocker", ""],
     [50, "Finished", "", "PR #3699"],
-    [42, "Queued · 1", "", "Spec"],
+    [42, "Queued · 1", "", ""],
     [44, "Queued · 2", "", ""],
     [49, "Not queued", "", ""],
-    [45, "Not queued", "untrusted feedback; PM triage required", "Spec"],
+    [45, "Not queued", "untrusted feedback; PM triage required", ""],
   ]);
   assert.ok(!fixture.body.querySelector(".tasks-screen button button"), "no nested interactive controls");
 });

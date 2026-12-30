@@ -6,7 +6,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // (`load_specs` → `specs`, or `spec_detail` for one of them); this host keeps
 // which spec is open, where the reader came from, and the request each half of
 // the screen is waiting on. It reads when the screen opens, on Refresh, when a
-// spec is opened and once for the first Issue detail; never on a timer.
+// spec is opened, once for the first Issue detail and, for the rules an Issue
+// takes care of, each time one is opened; never on a timer.
 
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 
@@ -36,7 +37,7 @@ const sourceOf = view => view?.source ? {
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, source: null, specs: [], unreadable: [],
   selected: null, showing: false, detail: null, detailLoading: false, detailError: null,
-  notice: null, fromIssue: null,
+  notice: null, fromIssue: null, fromTitle: "",
 });
 
 export function createProjectSpecs({
@@ -50,6 +51,8 @@ export function createProjectSpecs({
   let asked = false;
   let interrupted = false;
   let byIssue = new Map();
+  // The Issue opened last and what it takes care of (`task_specs`).
+  let rules = { requestId: null, number: null, specs: [] };
 
   function request(half, spec, change) {
     const requestId = nextRequestId++;
@@ -84,7 +87,29 @@ export function createProjectSpecs({
     }));
     onSpecsChange();
   }
+  function loadRules(number) {
+    const requestId = nextRequestId++;
+    const again = rules.number === Number(number);
+    const sent = send({ kind: "load_specs", request_id: requestId, issue: Number(number) }) !== "unavailable";
+    // Not sent is not answered: it is asked once the connection is back.
+    interrupted ||= !sent;
+    rules = { requestId, number: Number(number), specs: again ? rules.specs : [] };
+  }
+  // The specs that name the Issue, then any other the Issue takes rules on from.
+  function specsForIssue(number) {
+    const named = byIssue.get(Number(number)) || [];
+    const claimed = rules.number === Number(number) ? rules.specs : [];
+    return [...named, ...claimed.filter(spec => !named.some(({ id }) => id === spec.id))]
+      .map(({ id, title, status, retired = status === "retired" }) => ({ id, title, retired, rules: claimed.find(spec => spec.id === id)?.rules || [] }));
+  }
+
   function applyReply(reply) {
+    if (reply && reply.request_id === rules.requestId) {
+      // Without an answer the names of the specs are still there.
+      rules = { ...rules, requestId: null, specs: reply.kind === "task_specs" ? reply.specs || [] : rules.specs };
+      if (reply.kind === "task_specs") onSpecsChange();
+      return;
+    }
     const half = !reply ? null
       : reply.request_id === waiting.list ? "list"
         : reply.request_id === waiting.detail ? "detail" : null;
@@ -126,8 +151,8 @@ export function createProjectSpecs({
     showList: () => model.update(state => ({ ...state, showing: false })),
     openIssue: number => onOpenIssue(number),
     backToIssue: () => {
+      // The spec stays read in its task: the browser's Back finds it that way.
       const { fromIssue } = model.read();
-      model.update(state => ({ ...state, fromIssue: null }));
       if (fromIssue != null) onOpenIssue(fromIssue);
     },
     askProjectManager: ({ id, title }) => onAskProjectManager({ id, title }),
@@ -138,21 +163,24 @@ export function createProjectSpecs({
   return {
     element: container,
     reload,
-    // A spec opened from an Issue offers the way back to that Issue.
-    openSpec: (id, { fromIssue = null } = {}) => select(id, { fromIssue }),
-    // The rail opens the screen itself, with no Issue to go back to.
-    forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null })),
+    // A spec opened from a task is read there: without the list, with the way back.
+    openSpec: (id, { fromIssue = null, fromTitle = "" } = {}) => select(id, { fromIssue, fromTitle }),
+    fromTask: () => model.read().fromIssue != null,
+    // The rail opens the screen itself, at its list, with no Issue to go back to.
+    forgetIssue: () => model.update(state => (state.fromIssue == null ? state : { ...state, fromIssue: null, showing: false })),
     loadOnce: () => { if (!asked) loadList(); },
-    specsForIssue: number => byIssue.get(Number(number)) || [],
+    specsForIssue,
+    loadRules,
     updateConnection(connected) {
       if (!connected) {
-        interrupted ||= waiting.list !== null || waiting.detail !== null;
+        interrupted ||= waiting.list !== null || waiting.detail !== null || rules.requestId !== null;
         return;
       }
       if (!interrupted) return;
       interrupted = false;
       if (waiting.list !== null) loadList();
       if (waiting.detail !== null) loadDetail(model.read().selected);
+      if (rules.requestId !== null) loadRules(rules.number);
     },
     dispose() {
       release();

@@ -2,6 +2,7 @@ import { memo, useRef } from "react";
 import { IssueAction, IssueMenu, QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
 import { explainedProps } from "../components/explained.js";
+import { ThemeKind } from "../components/ThemeKind.jsx";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
@@ -62,7 +63,7 @@ function Tabs({ begun, actions }) {
     {begun && <div className="task-talk__tabs" role="group" aria-label="View">
       {[["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) =>
         <button key={id} type="button" data-task-view={id} aria-pressed={false} onClick={() => actions.openTask(id)}>{label}</button>)}
-      <button type="button" data-task-view="issue" aria-pressed={true}>Issue</button>
+      <button type="button" data-task-view="issue" aria-pressed={true}>Details</button>
     </div>}
   </header>;
 }
@@ -103,6 +104,7 @@ function Provenance({ queuedBy }) {
 function Header({ view, actions }) {
   const { status, home } = view;
   return <div className="knowledge-detail-header issue-detail-header">
+    {view.theme && <button type="button" className="task-theme" data-action="open-theme" onClick={() => actions.openTheme(view.theme.number)}><ThemeKind />{view.theme.title}<span aria-hidden="true">›</span></button>}
     <div className="issue-detail-id">
       <span className="knowledge-detail-subtitle issue-detail-number">{`#${view.number}`}</span>
       {view.branch && <span className="issue-detail-branch">{view.branch}</span>}
@@ -131,7 +133,7 @@ function Header({ view, actions }) {
       {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer in Needs you</CompactButton>}
       <CompactButton action="ask-pm" onClick={actions.askPm}>Ask the PM about this</CompactButton>
       {view.github && <ExternalLink className="wizard-button is-compact" data-action="open-on-github" href={view.github}>Open on GitHub</ExternalLink>}
-      {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>Close issue</CompactButton>}
+      {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>Close task</CompactButton>}
     </div>
   </div>;
 }
@@ -256,22 +258,26 @@ const HowItRuns = ({ rows, number, actions }) => (
   </section>
 );
 
-function ThemeProgress({ theme, actions }) {
-  return <Progress label="Theme progress" items={[]} done={theme.done} total={theme.total}>
-    <div className="issue-detail-theme">
-      <CompactButton action="open-theme" aria-label={`Open the theme ${theme.title}`} onClick={() => actions.openTheme(theme.number)}>{theme.title}</CompactButton>
-      <ExternalLink href={theme.url}>{`#${theme.number} on GitHub`}</ExternalLink>
-    </div>
-  </Progress>;
-}
+// A long rule is cut after a few lines, and many are folded: the spec is one press away.
+const RULES_SHOWN = 4;
+const Rules = ({ rules }) => <ul className="task-spec__rules">
+  {rules.map((rule, index) => <li key={index}><span className="issue-detail-ac-id">{rule.id}</span><MarkdownTree nodes={rule.nodes} /></li>)}
+</ul>;
 
+// The rules this task keeps to, read where the task is.
 function Specs({ specs, actions }) {
-  return <section className="knowledge-section issue-detail-specs">
-    <div className="knowledge-section-title">Specs</div>
-    {specs.map(spec => <button key={spec.id} type="button" className="issue-detail-spec" data-open-spec={spec.id} onClick={() => actions.openSpec(spec.id)}>
-      <span>{spec.title}</span>
-      <span className="issue-detail-spec-meta">{`${spec.id} · v${spec.version}${spec.retired ? " · Retired" : ""}`}</span>
-    </button>)}
+  return <section className="task-spec" aria-label="Spec">
+    {specs.map(({ rules = [], ...spec }) => <div key={spec.id}>
+      <div className="task-spec__head">
+        <span className="issue-detail-ac-title">{`Spec: ${spec.title}${spec.retired ? " · Retired" : ""}`}</span>
+        <button type="button" className="text-button" data-open-spec={spec.id} aria-label={`Read the whole spec: ${spec.title}`} onClick={() => actions.openSpec(spec.id)}>Read the whole spec ›</button>
+      </div>
+      {rules.length > 0 && <>
+        <p>{`This task takes care of ${rules.length === 1 ? "this rule" : `these ${rules.length} rules`}.`}</p>
+        <Rules rules={rules.slice(0, RULES_SHOWN)} />
+        {rules.length > RULES_SHOWN && <details><summary>{`${rules.length - RULES_SHOWN} more`}</summary><Rules rules={rules.slice(RULES_SHOWN)} /></details>}
+      </>}
+    </div>)}
   </section>;
 }
 
@@ -385,8 +391,6 @@ function Body({ view, actions }) {
     {view.together.length > 0 && <Together view={view} actions={actions} />}
     <Operations view={view} actions={actions} onPastSessions={() => goToSection(related.current)} />
     {view.loading && <div className="knowledge-detail-empty">Loading detail</div>}
-    {view.theme && <ThemeProgress theme={view.theme} actions={actions} />}
-    {view.specs.length > 0 && <Specs specs={view.specs} actions={actions} />}
     <Progress label="Subtasks" {...view.subtasks} onRemove={view.subtasks.editable
       ? item => actions.changeSubtask({ kind: "remove", start: item.remove_at, text: item.text }) : null} />
     {view.subtasks.editable && <SubtaskForm draft={view.subtasks.draft} number={view.number} actions={actions} />}
@@ -465,7 +469,8 @@ function Issue({ view, actions }) {
     {view.record && <OnRecord record={view.record} actions={actions.talk} />}
     {view.startNote && <StartNote note={view.startNote} number={view.number} actions={actions} />}
     {view.failure && <section className="issue-detail-failure" aria-label={`Task #${view.number} failure`}><Facts facts={view.failure} /></section>}
-    <Progress label="Acceptance criteria" {...view.acceptance} />
+    <Progress label="Done when" {...view.acceptance} />
+    {view.specs.length > 0 && <Specs specs={view.specs} actions={actions} />}
     <Body view={view} actions={actions} />
   </>;
 }
