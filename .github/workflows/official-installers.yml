@@ -1,10 +1,11 @@
 name: Official installers
 
 # Runs the real installers of the tools' makers on a machine that is thrown
-# away afterwards. They change without notice and nothing else here reaches
-# them. No secret is given to this workflow.
-# Run it by hand after a change of agent_maintenance.rs. It is not a check of a
-# pull request: what it finds can lie with the makers, so it must not hold one.
+# away afterwards (tools-and-accounts AC-045). They change without notice and
+# nothing else here reaches them. No secret is given to this workflow.
+# Run it by hand after a change of official_install.rs or agent_maintenance.rs.
+# It is not a check of a pull request: what it finds can lie with the makers, so
+# it must not hold one.
 on:
   workflow_dispatch:
 
@@ -58,8 +59,10 @@ jobs:
         run: |
           cargo test --locked -p gwt --lib agent_maintenance
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p gwt --lib official_install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -p gwt-agent --lib environment
         timeout-minutes: 30
-      - name: Install the real tools
-        run: cargo test --locked -p gwt --lib -- --ignored --exact agent_maintenance::tests::an_installed_tool_is_found_and_runs_right_away --nocapture
+      - name: Install, switch from npm, and update
+        run: cargo test --locked -p gwt --lib -- --ignored --exact official_install::real::every_official_installer_works_on_this_machine --nocapture
         timeout-minutes: 25

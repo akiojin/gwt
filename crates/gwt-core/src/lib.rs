@@ -7,6 +7,7 @@
 pub mod atomic_file;
 pub mod board_escalation;
 pub mod board_remote_roots;
+pub mod boost;
 pub mod concern;
 pub mod config;
 pub mod coordination;
