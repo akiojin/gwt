@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use crate::{
     seat_host::SeatHostLaunch,
-    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT},
+    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
     TerminalError,
 };
 
@@ -1394,28 +1394,30 @@ impl PtyHandle {
     }
 
     /// A text whose Enter was refused can still stand in the input line, and
-    /// would go out with the next one. Take it away, but nothing of a person.
-    /// Returns whether `next` stands there already.
+    /// would go out with the next one. It goes away first, or `next` waits when
+    /// a person wrote there too. Returns whether `next` stands there already.
     fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
         let left_behind = || {
-            self.typed_text
-                .lock()
-                .map_or(LeftBehind::Nothing, |typed| typed.left_behind(next))
+            let person_wrote = self.has_unsent_user_input();
+            self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
+                typed.left_behind(next, person_wrote)
+            })
         };
         if next.is_empty() || is_submit(next) {
             return Ok(false);
         }
+        self.ensure_not_for_a_menu(next)?;
+        let words_wait = || {
+            Err(TerminalError::PtyIoError {
+                details: WORDS_WAIT.into(),
+            })
+        };
         let length = match left_behind() {
             LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
+            LeftBehind::Mixed => return words_wait(),
             LeftBehind::Other(length) => length,
         };
-        // The screen can be behind the keys of a person.
-        let person_wrote = self.input_state.try_lock();
-        if person_wrote.map_or(true, |state| state.unsent_user_input) {
-            return Ok(false);
-        }
-        self.ensure_not_for_a_menu(next)?;
         {
             let mut writer = self
                 .writer
@@ -1429,10 +1431,13 @@ impl PtyHandle {
             PtyHandle::write_with_locked_writer(&mut **writer, &vec![0x7f; length], 0)?;
         }
         let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
-        while left_behind() != LeftBehind::Nothing && std::time::Instant::now() < until {
+        while std::time::Instant::now() < until {
+            if left_behind() == LeftBehind::Nothing {
+                return Ok(false);
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(false)
+        words_wait()
     }
 
     /// Note what gwt is about to type, at the moment it is typed.
@@ -2533,7 +2538,20 @@ impl PtyInputState {
         if self.choice_open && matches!(data, [b'0'..=b'9']) {
             return;
         }
-        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, data);
+        // No break inside a paste submits it.
+        let mut framing = self.raw_framing;
+        let mut typed = 0;
+        for at in 0..data.len() {
+            let was_pasted = framing.paste;
+            framing.observe(&data[at..=at]);
+            if was_pasted || framing.paste {
+                self.unsent_user_input =
+                    next_unsent_user_input(self.unsent_user_input, &data[typed..at]);
+                self.unsent_user_input |= was_pasted && framing.prefix == 0 && framing.paste;
+                typed = at + 1;
+            }
+        }
+        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, &data[typed..]);
     }
 }
 
@@ -4751,6 +4769,34 @@ mod tests {
         handle.write_input(b"\x1b[<0;10;4M").unwrap();
         assert!(handle.ordinary_input_revision() > seen, "a click counts");
         handle.kill().unwrap();
+    }
+
+    #[test]
+    fn a_paste_is_unsent_whatever_its_breaks() {
+        let unsent = |chunks: &[&[u8]]| {
+            let mut state = PtyInputState::default();
+            for data in chunks {
+                let mut framing = state.raw_framing;
+                framing.observe(data);
+                state.accept_ordinary(data, true, framing, &Arc::from(*data));
+            }
+            state.unsent_user_input
+        };
+        for chunks in [
+            &[b"\x1b[200~a\nb\n\x1b[201~".as_slice()][..],
+            &[b"\x1b[200~a\r", b"b\r\x1b[201~"],
+            &[b"\x1b[20", b"0~a\r", b"\x1b[20", b"1~"],
+        ] {
+            assert!(unsent(chunks), "{chunks:?}");
+            assert!(!unsent(&[chunks, &[b"\r"]].concat()), "{chunks:?} sent");
+            assert!(
+                !unsent(&[chunks, &[b"\x15"]].concat()),
+                "{chunks:?} cleared"
+            );
+        }
+        assert!(!unsent(&[b"\x1b[200~a\x1b[201~\r"]));
+        assert!(!unsent(&[b"\x1b[200~\x1b[201~"]));
+        assert!(!unsent(&[b"\x1b[A"]));
     }
 
     #[test]

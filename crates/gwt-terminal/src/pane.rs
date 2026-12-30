@@ -1679,37 +1679,49 @@ mod tests {
         pane.process_bytes(draw(&input_line("前の文")).as_bytes());
         // Another one takes its place.
         let reservation = pty.reserve_input_transaction().unwrap();
-        reservation.write_input("次".as_bytes()).unwrap();
-        wanted += "\x7f\x7f\x7f次";
+        std::thread::scope(|scope| {
+            let typing = scope.spawn(|| reservation.write_input("次".as_bytes()));
+            wanted += "\x7f\x7f\x7f";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            typing.join().unwrap().unwrap();
+        });
+        wanted += "次";
         until(&wanted);
         pane.process_bytes(menu.as_bytes());
         assert!(reservation.write_input(b"\r").is_err());
         drop(reservation);
 
-        // Nothing goes away that a person typed beside it.
-        pane.process_bytes(draw(&input_line("次 の下書き")).as_bytes());
-        let reservation = pty.reserve_input_transaction().unwrap();
-        reservation.write_input(b"last").unwrap();
-        pane.process_bytes(draw(&input_line("次 の下書きlast")).as_bytes());
-        reservation.write_input(b"\r").expect("it stands there");
-        wanted += "last\r";
-        until(&wanted);
-        drop(reservation);
-
-        // Nor what a person typed since the screen was drawn.
-        pane.process_bytes(draw(&input_line("")).as_bytes());
-        let reservation = pty.reserve_input_transaction().unwrap();
-        reservation.write_input(b"mine").unwrap();
-        pane.process_bytes(menu.as_bytes());
-        assert!(reservation.write_input(b"\r").is_err());
-        drop(reservation);
-        pane.process_bytes(draw(&input_line("mine")).as_bytes());
-        pty.write_input(b" yours").unwrap();
-        let reservation = pty.reserve_input_transaction().unwrap();
-        reservation.write_input(b"next").unwrap();
-        wanted += "mine yoursnext";
-        until(&wanted);
-        drop(reservation);
+        // A person typed beside it. Nothing goes away, and nothing goes out,
+        // also while the screen does not show it yet.
+        for (keys, line) in [
+            ("!!", "次!!"),
+            ("!!", "次"),
+            ("\x1b[200~a\nb\n\x1b[201~", "[Pasted text #1 +2 lines]"),
+        ] {
+            pane.process_bytes(draw(&input_line("次")).as_bytes());
+            pty.write_input(keys.as_bytes()).unwrap();
+            wanted += keys;
+            pane.process_bytes(draw(&input_line(line)).as_bytes());
+            for next in ["last", "次"] {
+                let reservation = pty.reserve_input_transaction().unwrap();
+                let refused = reservation.write_input(next.as_bytes()).unwrap_err();
+                assert!(
+                    refused.to_string().contains(crate::submit::WORDS_WAIT),
+                    "{line}"
+                );
+            }
+            // The person takes them away, and gwt goes on.
+            pty.write_input(b"\x15").unwrap();
+            wanted += "\x15";
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input("次".as_bytes()).unwrap();
+            wanted += "次";
+            until(&wanted);
+            pane.process_bytes(menu.as_bytes());
+            assert!(reservation.write_input(b"\r").is_err());
+        }
         let _ = pane.kill();
     }
 
