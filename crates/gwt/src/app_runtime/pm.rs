@@ -2698,8 +2698,10 @@ impl AppRuntime {
                 detail: None,
                 reported: false,
             });
-        // The PM title tells of one of the reasons.
-        let is_known = stall.reported && stall.reason == reason;
+        // The PM title tells of this one reason, so it is recorded as it comes and
+        // goes.
+        let tells_of = |reason: &str| reason == pm_registry::PM_WAKE_STALL_INPUT;
+        let is_known = stall.reported && tells_of(stall.reason) == tells_of(reason);
         stall.reason = reason;
         if let Some(detail) = detail {
             stall.detail = Some(detail.to_string());
