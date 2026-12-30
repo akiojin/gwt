@@ -410,7 +410,7 @@ impl AppRuntime {
                     gwt::project_runtime::events::OwnerCommand::Input { .. }
                 )
             });
-        runtime.pending_input_commands = texts;
+        runtime.pending_input_commands = texts.into();
         keys
     }
 
