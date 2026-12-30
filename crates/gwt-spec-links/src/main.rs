@@ -13,7 +13,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use gwt_spec_links::{
     change::{judge, Report},
-    id_of_path, named_in_prose, Role, Statement,
+    id_of_path, named_in_prose, words, Role, Statement,
 };
 
 mod repository;
@@ -76,7 +76,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
             let own = id_of_path(subject).unwrap_or_default();
             Ok(snapshot
                 .corpus
-                .nearest(&text, own, 5)
+                .nearest(&words(subject, &text), own, 5)
                 .iter()
                 .map(|found| format!("{:.2} {} {}\n", found.score, found.path, found.title))
                 .collect())

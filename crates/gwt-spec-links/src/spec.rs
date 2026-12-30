@@ -1,7 +1,9 @@
-//! One specification file, `specs/<area>/<id>.md` (spec-management FR-001,
+//! One specification, whichever form its file has (spec-management FR-001,
 //! FR-003).
 
 use std::collections::BTreeMap;
+
+use crate::spec_file::{id_of_path, is_json, read_json};
 
 /// A specification as its file has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,17 +20,23 @@ pub struct Spec {
     pub criteria: BTreeMap<String, String>,
 }
 
-/// The ID a path has when it is in the place of a specification.
-pub fn id_of_path(path: &str) -> Option<&str> {
-    let (area, file) = path.strip_prefix("specs/")?.split_once('/')?;
-    let id = file.strip_suffix(".md")?;
-    (!area.is_empty() && !id.is_empty() && !id.contains('/')).then_some(id)
-}
-
 /// Reads a specification. `None` when the path is not the place of one, or the
 /// file does not carry the ID of its name.
 pub fn parse(path: &str, text: &str) -> Option<Spec> {
     let id = id_of_path(path)?;
+    if is_json(path) {
+        let (header, body) = read_json(text).ok()?;
+        return (header.id == id).then(|| Spec {
+            id: header.id,
+            title: header.title,
+            path: path.to_string(),
+            version: header.version,
+            current: header.status != "retired",
+            issues: header.issues,
+            supersedes_issues: header.supersedes_issues,
+            criteria: criteria(&body),
+        });
+    }
     let (fields, body) = front_matter(text)?;
     let one = |key: &str| {
         fields

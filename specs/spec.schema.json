@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gwt の仕様（specs/<領域>/<仕様ID>.json、specs/core/spec-management.md FR-055〜FR-059）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "area", "version", "revision", "status", "depends_on", "issues", "supersedes_issues", "intro", "sections"],
+  "properties": {
+    "id": { "$ref": "#/$defs/line", "description": "ファイル名と同じ" },
+    "title": { "$ref": "#/$defs/line" },
+    "area": { "$ref": "#/$defs/line", "description": "フォルダーの名前と同じ" },
+    "version": { "$ref": "#/$defs/count", "description": "意味の変更で1つ上げる" },
+    "revision": { "$ref": "#/$defs/count", "description": "誤字と表現だけの変更で1つ上げる" },
+    "status": { "enum": ["current", "retired"] },
+    "depends_on": { "$ref": "#/$defs/list", "description": "頼っている仕様の ID" },
+    "issues": { "$ref": "#/$defs/numbers" },
+    "supersedes_issues": { "$ref": "#/$defs/numbers" },
+    "intro": { "$ref": "#/$defs/entries" },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["heading", "entries"],
+        "properties": { "heading": { "$ref": "#/$defs/line" }, "entries": { "$ref": "#/$defs/entries" } }
+      }
+    }
+  },
+  "$defs": {
+    "line": { "type": "string", "pattern": "^[^\\n]*$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "list": { "type": "array", "items": { "type": "string" } },
+    "numbers": { "type": "array", "items": { "type": "integer" } },
+    "text": {
+      "description": "Markdown の文。並びは、間に何も足さずにつなぐ",
+      "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/list" }]
+    },
+    "entries": { "type": "array", "items": { "$ref": "#/$defs/entry" } },
+    "entry": {
+      "oneOf": [
+        {
+          "description": "番号の付いた決まり",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "text"],
+          "properties": {
+            "id": { "type": "string", "pattern": "^[A-Z][A-Za-z]*-[A-Za-z0-9.-]*[A-Za-z0-9]$" },
+            "title": { "$ref": "#/$defs/line" },
+            "source": { "$ref": "#/$defs/line", "description": "原典での番号など" },
+            "status": { "enum": ["retired", "unused"], "description": "廃止済み、または欠番。無ければ有効" },
+            "replaced_by": { "$ref": "#/$defs/list", "description": "後継の番号。ほかの仕様なら ID も書く" },
+            "text": { "$ref": "#/$defs/text" },
+            "impl": { "$ref": "#/$defs/list", "description": "満たすコード" },
+            "verify": { "$ref": "#/$defs/list", "description": "確かめる試験（AC だけ）" },
+            "excluded": { "$ref": "#/$defs/line", "description": "紐づけない理由" },
+            "from": { "$ref": "#/$defs/list" },
+            "to": { "$ref": "#/$defs/list" }
+          }
+        },
+        {
+          "description": "変更履歴の1行",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "text"],
+          "properties": {
+            "version": { "$ref": "#/$defs/count" },
+            "revision": { "$ref": "#/$defs/count" },
+            "text": { "$ref": "#/$defs/text" }
+          }
+        },
+        {
+          "description": "小見出し",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["group"],
+          "properties": { "group": { "$ref": "#/$defs/line" } }
+        },
+        {
+          "description": "番号の無い箇条書き",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["item"],
+          "properties": { "item": { "$ref": "#/$defs/text" } }
+        },
+        {
+          "description": "段落、表、引用、コードの囲み",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": { "text": { "$ref": "#/$defs/text" } }
+        }
+      ]
+    }
+  }
+}

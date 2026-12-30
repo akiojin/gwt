@@ -6954,10 +6954,11 @@ def _read_cached_spec_documents(
 
 
 # ---------------------------------------------------------------------
-# SPEC files: `specs/**/*.md` is the canonical text of a specification. The
-# SPEC Issue it was written from keeps the older text, and only that text has
-# vectors. A search shows the file in place of its Issue and reads the files
-# themselves for exact words, so nothing is embedded again.
+# SPEC files: `specs/<area>/<id>.json` (`<id>.md` in a project that began
+# before) is the canonical text of a specification. The SPEC Issue it was
+# written from keeps the older text, and only that text has vectors. A search
+# shows the file in place of its Issue and reads the files themselves for exact
+# words, so nothing is embedded again.
 # ---------------------------------------------------------------------
 
 _SPEC_FILE_CACHE: Dict[str, tuple] = {}
@@ -6987,6 +6988,57 @@ def _parse_spec_front_matter(content: str) -> Optional[tuple[Dict[str, Any], str
     return fields, body.lstrip("-").lstrip("\n")
 
 
+def _parse_spec_json(content: str) -> Optional[tuple[Dict[str, Any], str]]:
+    """The header of a JSON spec, and its text as the Markdown of the older
+    form. crates/gwt-spec-links/src/spec_file.rs and scripts/spec-file.mjs do
+    the same; scripts/fixtures/spec-file/ holds what the three agree on."""
+
+    def joined(text: Any) -> str:
+        return text if isinstance(text, str) else "".join(text)
+
+    def write(out: List[str], entries: List[Dict[str, Any]]) -> None:
+        after_item = False
+        for entry in entries:
+            def label(key: str) -> str:
+                return f"（{entry[key]}）" if key in entry else ""
+
+            if "id" in entry:
+                start, key = f"- **{entry['id']}{label('title')}**{label('source')}: ", "text"
+            elif "version" in entry:
+                revision = f" r{entry['revision']}" if "revision" in entry else ""
+                start, key = f"- v{entry['version']}{revision}", "text"
+            elif "group" in entry:
+                start, key = "### ", "group"
+            elif "item" in entry:
+                start, key = "- ", "item"
+            else:
+                start, key = "", "text"
+            text = joined(entry[key])
+            if "status" in entry:
+                successors = [name for name in entry.get("replaced_by", []) if name not in text]
+                if successors or not re.search("廃止|欠番|取り下げ|撤回", text):
+                    name = "欠番" if entry["status"] == "unused" else "廃止済み"
+                    text += f"（{name}{'：後継は ' + '、'.join(successors) if successors else ''}）"
+            item = start.startswith("- ")
+            if not (item and after_item):
+                out.append("")
+            first, *rest = text.split("\n")
+            out.append(start + first)
+            out.extend(f"  {line}" if item and line else line for line in rest)
+            after_item = item
+
+    try:
+        spec = json.loads(content)
+        lines: List[str] = []
+        write(lines, spec["intro"])
+        for section in spec["sections"]:
+            lines += ["", f"## {section['heading']}"]
+            write(lines, section["entries"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return {key: value for key, value in spec.items() if key not in ("intro", "sections")}, "\n".join(lines) + "\n"
+
+
 def _spec_file_chunks(body: str, limit: int = 1800) -> List[Dict[str, str]]:
     """Section chunks; a list without blank lines is split between its lines."""
     chunks: List[Dict[str, str]] = []
@@ -7012,7 +7064,7 @@ def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
     if root is None or not root.is_dir():
         return []
     paths, signature = [], []
-    for path in sorted(root.rglob("*.md")):
+    for path in sorted([*root.rglob("*.md"), *root.glob("*/*.json")]):
         try:
             stat = path.lstat()
         except OSError:
@@ -7026,7 +7078,8 @@ def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
     specs: List[Dict[str, Any]] = []
     for path in paths:
         try:
-            parsed = _parse_spec_front_matter(path.read_text(encoding="utf-8"))
+            read = _parse_spec_json if path.suffix == ".json" else _parse_spec_front_matter
+            parsed = read(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue
         # READMEs and migration tables live beside the specs without an id.

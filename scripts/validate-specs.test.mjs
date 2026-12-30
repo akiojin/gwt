@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { readSpecFile } from "./spec-file.mjs";
 import { changeProblems, validateSpecs } from "./validate-specs.mjs";
 
 const HEADINGS = ["目的と対象範囲", "対象外", "用語", "振る舞い", "機能要件", "受け入れ基準", "非機能要件", "依存仕様", "変更履歴"];
@@ -80,7 +81,8 @@ test("named files limit the report but still see the whole tree", (t) => {
 const RULES = { 機能要件: "- **FR-001**: a\n- **FR-002（title）**: b", 受け入れ基準: "- **AC-001**: c" };
 const before = (sections = {}, front = {}) => spec({ sections: { ...RULES, ...sections }, front });
 const after = (sections = {}, front = {}) => before(sections, { version: 2, ...front });
-const rulesOf = (was, now) => changeProblems(was, now).map(([rule]) => rule);
+const read = (text) => text && readSpecFile("specs/core/alpha.md", text);
+const rulesOf = (was, now) => changeProblems(read(was), read(now)).map(([rule]) => rule);
 
 const changes = [
   ["criterion-gone", before(), after({ 機能要件: "- **FR-001**: a" })],

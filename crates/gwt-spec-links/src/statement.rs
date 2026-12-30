@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::spec::id_of_path;
+use crate::spec_file::id_of_path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Statement {

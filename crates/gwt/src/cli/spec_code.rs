@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use gwt_github::{client::ApiError, SpecOpsError};
-use gwt_spec_links::{id_of_path, Role, Spec, SIMILAR};
+use gwt_spec_links::{id_of_path, spec_name, words, Role, Spec, SIMILAR};
 use serde_json::{json, Value};
 
 use super::CliEnv;
@@ -52,7 +52,7 @@ fn answer(root: &Path, command: SpecCommand) -> Result<Value, String> {
         .map_err(|error| format!("the specifications could not be read: {error}"))?;
     if files.is_empty() {
         return Err(
-            "This project keeps no specification files (`specs/<area>/<id>.md`). Its specifications are Issues: see `issue.spec.list`."
+            "This project keeps no specification files (`specs/<area>/<id>.json`). Its specifications are Issues: see `issue.spec.list`."
                 .to_string(),
         );
     }
@@ -82,10 +82,8 @@ fn answer(root: &Path, command: SpecCommand) -> Result<Value, String> {
         }
         SpecCommand::OfSpec { spec, criterion } => {
             let specs = files.specs();
-            let spec = specs
-                .by_id
-                .get(id_of_path(&spec).unwrap_or(&spec))
-                .ok_or_else(|| format!("this project has no specification `{spec}`"))?;
+            let id = id_of_path(&spec).unwrap_or(&spec);
+            let spec = specs.by_id.get(id).ok_or_else(|| files.missing(id))?;
             if let Some(missing) = criterion
                 .as_ref()
                 .filter(|criterion| !spec.criteria.contains_key(*criterion))
@@ -129,7 +127,7 @@ fn answer(root: &Path, command: SpecCommand) -> Result<Value, String> {
                 let (code, tests) = of(None);
                 found["as_a_whole"] = json!({ "code": code, "tests": tests });
             }
-            let binding = spec.path.replace(".md", ".bind.yaml");
+            let binding = format!("{}.bind.yaml", spec_name(&spec.path));
             if root.join(&binding).is_file() {
                 found["binding_file"] = json!(binding);
             }
@@ -137,8 +135,11 @@ fn answer(root: &Path, command: SpecCommand) -> Result<Value, String> {
         }
         SpecCommand::Similar { text, path } => {
             let text = match &path {
-                Some(path) => std::fs::read_to_string(root.join(path))
-                    .map_err(|error| format!("{path} could not be read: {error}"))?,
+                Some(path) => {
+                    let text = std::fs::read_to_string(root.join(path))
+                        .map_err(|error| format!("{path} could not be read: {error}"))?;
+                    words(path, &text).into_owned()
+                }
                 None => text,
             };
             let own = path.as_deref().and_then(id_of_path).unwrap_or_default();
