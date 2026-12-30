@@ -72,7 +72,8 @@ fn server(behaviour: Behaviour) -> (String, Arc<Mutex<Behaviour>>) {
                     break;
                 };
                 if name.eq_ignore_ascii_case("authorization") {
-                    key = value.trim().strip_prefix("Bearer ").map(str::to_owned);
+                    let value = value.trim().strip_prefix("Bearer ");
+                    key = value.map(str::to_owned);
                 } else if name.eq_ignore_ascii_case("content-length") {
                     length = value.trim().parse().expect("length");
                 }
@@ -434,4 +435,42 @@ fn a_key_of_another_company_is_added_without_an_address() {
     assert!(unknown.connect(&mut config, Some(KEY)).is_err());
     assert_eq!(config.args, before);
     MODELS_URL.set(None);
+}
+
+/// tools-and-accounts FR-043: the switch alone decides. A key takes work from
+/// when the person adds it, and one from an earlier gwt from when they turn it
+/// on: an update starts no use that nobody asked for.
+#[test]
+fn a_key_takes_work_once_the_person_added_it_or_turned_it_on() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    fs::create_dir_all(path().parent().unwrap()).unwrap();
+    let earlier = serde_json::json!({"schema_version": 1, "servers": [{
+        "id": "model-server-a", "name": "Z.ai …1234", "company": "zai", "key_end": "1234",
+        "model": "glm-5.3"}]});
+    fs::write(path(), earlier.to_string()).unwrap();
+    let keys = Keys::default();
+    let (address, _) = server(Behaviour {
+        models: vec!["glm-5.3"],
+        speaks: "",
+        key: None,
+    });
+    MODELS_URL.set(Some(format!("{address}/v1/models")));
+    let new = NewModelServer {
+        place: Place::Company(OtherCompany::DeepSeek),
+        name: "",
+        key: Some("sk-another-company"),
+        model: Some("glm-5.3"),
+    };
+    let added = add(&keys, &new).expect("add");
+    MODELS_URL.set(None);
+    let state = || -> Vec<(bool, bool)> {
+        let servers = list().expect("list");
+        let state = |key: &ModelServer| (key.takes_work_by_itself(), key.waits_to_be_turned_on());
+        servers.iter().map(state).collect()
+    };
+    assert!(added.takes_work_by_itself());
+    assert_eq!(state(), [(false, true), (true, false)]);
+    turn_on("model-server-a").expect("turned on");
+    assert_eq!(state(), [(true, false); 2]);
 }
