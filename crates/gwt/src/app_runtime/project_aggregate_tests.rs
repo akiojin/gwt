@@ -505,13 +505,14 @@ fn a_draft_that_the_screen_shows_deleted_frees_a_held_wake() {
     let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
     let context = runtime.test_context();
     let identity = runtime.runtimes[&id].owner_identity.clone();
-    for key in ["a", "\x7f", "\x7f"] {
-        runtime.terminal_input_events(&id, key);
-        drain_browser_owner_input(&mut runtime);
-    }
+    let reservation = probe.pty.reserve_input_transaction().unwrap();
+    reservation.write_input(b"go on").unwrap();
+    drop(reservation);
+    runtime.terminal_input_events(&id, "\x7f");
+    drain_browser_owner_input(&mut runtime);
     assert!(runtime.pane_has_unsent_user_input(&id));
     runtime.retain_test_pm_wake(&id, "HELD-WAKE\r");
-    let line = "\x1b[2J\x1b[H❯ ";
+    let line = "\x1b[2J\x1b[H❯ \r\n────────────\r\n  ? for shortcuts";
     probe.pane.lock().unwrap().process_bytes(line.as_bytes());
 
     runtime.handle_project_owner_event(

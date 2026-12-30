@@ -21211,8 +21211,8 @@ mod drop_tests {
         }
     }
 
-    /// agent-interruption-lifecycle FR-086: only the screen tells that one
-    /// Backspace too many left nothing, and the GUI asks no one.
+    /// agent-interruption-lifecycle FR-086: only the screen tells that Backspace
+    /// left nothing of a text that gwt typed, and the GUI asks no one.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_screen_tells_the_gui_that_a_draft_is_gone() {
@@ -21239,7 +21239,7 @@ mod drop_tests {
             gwt_core::daemon::DaemonStartIntent::Standalone,
         );
         // It draws its empty input line for every key.
-        let tool = "stty raw -echo; while :; do printf '\\033[2J\\033[H❯ '; dd bs=1 count=1 >/dev/null 2>&1; done";
+        let tool = "stty raw -echo; while :; do printf '\\033[2J\\033[H❯ \\r\\n────────────\\r\\n  ? for shortcuts'; dd bs=1 count=1 >/dev/null 2>&1; done";
         let receipt = owner
             .request(OwnerRequest {
                 project_key: project_key.clone(),
@@ -21264,9 +21264,10 @@ mod drop_tests {
                 .contains('\u{276f}')
         });
         let mut events = owner.subscribe();
-        for key in [&b"a"[..], b"\x7f", b"\x7f"] {
-            pane.pty.write_input(key).unwrap();
-        }
+        let reservation = pane.pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"go on").unwrap();
+        drop(reservation);
+        pane.pty.write_input(b"\x7f").unwrap();
         // test-hygiene: allow-wall-clock-deadline Only a hang ends this wait; the event is the proof.
         tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
             while !matches!(events.recv().await.unwrap(), OwnerEvent::Invalidated) {}

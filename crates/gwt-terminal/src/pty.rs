@@ -482,6 +482,8 @@ struct PtyInputState {
     menu_open: bool,
     /// The same for a menu without numbers.
     points_at_a_choice: bool,
+    /// Whether a text that gwt typed can still stand in the input line.
+    text_of_gwt: bool,
     raw_framing: RawInputFraming,
     input_line: Arc<InputLine>,
 }
@@ -500,6 +502,22 @@ enum Draft {
     },
     /// Another key, or a paste, was among it.
     Unknown,
+}
+
+/// Whether one Backspace takes this and nothing else away. Others can join with
+/// what is before them, as an accent or the parts of an emoji do.
+fn is_one_letter(key: char) -> bool {
+    matches!(key,
+        ' '..='~'
+        | '\u{a1}'..='\u{24f}'
+        | '\u{370}'..='\u{482}'
+        | '\u{48a}'..='\u{52f}'
+        | '\u{3000}'..='\u{3029}'
+        | '\u{3041}'..='\u{3096}'
+        | '\u{309b}'..='\u{30ff}'
+        | '\u{3400}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{ff01}'..='\u{ff9d}')
 }
 
 /// The input line on the screen, read only while a person deleted what they
@@ -1410,6 +1428,7 @@ impl PtyHandle {
         state.menu_open = self.menu_open.load(Ordering::Acquire);
         state.choice_open = self.choice_open.load(Ordering::Acquire);
         state.points_at_a_choice = self.points_at_a_choice.load(Ordering::Acquire);
+        state.text_of_gwt = self.awaits_typed_text();
     }
 
     /// Whether a person deleted all that they typed into the input line.
@@ -2626,13 +2645,13 @@ impl PtyInputState {
 
     /// Whether the input line can hold words that a person typed and did not send.
     fn has_unsent_input(&self) -> bool {
-        let is_gone = matches!(self.draft, Draft::Deleted { .. })
+        let is_gone = matches!(self.draft, Draft::Deleted { exactly: false })
             && self.input_line.is_empty.load(Ordering::Acquire);
         self.unsent_user_input && !is_gone
     }
 
     fn set_draft(&mut self, draft: Draft) {
-        let is_deleted = |draft| matches!(draft, Draft::Deleted { .. });
+        let is_deleted = |draft| matches!(draft, Draft::Deleted { exactly: false });
         if is_deleted(draft) != is_deleted(self.draft) {
             // Only a screen that is drawn from now on tells.
             self.input_line.is_empty.store(false, Ordering::Release);
@@ -2647,9 +2666,10 @@ impl PtyInputState {
         if keys.is_empty() || is_terminal_report(keys) {
             return self.draft;
         }
+        let was_empty = !self.may_have_recalled.load(Ordering::Acquire);
         let (mut letters, mut exactly) = match self.draft {
             Draft::Letters(letters) => (letters, true),
-            Draft::None if !self.may_have_recalled.load(Ordering::Acquire) => (0, true),
+            Draft::None if was_empty => (0, true),
             Draft::Deleted { exactly } => (0, exactly || !self.has_unsent_input()),
             Draft::None | Draft::Unknown => return Draft::Unknown,
         };
@@ -2659,9 +2679,9 @@ impl PtyInputState {
         for key in keys.chars() {
             match key {
                 '\x7f' if letters > 0 => letters -= 1,
-                '\x7f' => exactly = false,
+                '\x7f' => exactly &= was_empty && !self.text_of_gwt,
                 // What is typed behind the rest of something is no count.
-                key if key.is_control() || !exactly => return Draft::Unknown,
+                key if !is_one_letter(key) || !exactly => return Draft::Unknown,
                 _ => letters += 1,
             }
         }
@@ -5001,8 +5021,11 @@ mod tests {
     /// pm-agent FR-222: Backspace is the usual way to take a draft away.
     #[test]
     fn a_draft_is_gone_once_backspace_took_all_of_it() {
-        let unsent = |keys: &[&str], shows_nothing: bool| {
-            let mut state = PtyInputState::default();
+        let unsent = |keys: &[&str], text_of_gwt: bool, shows_nothing: bool| {
+            let mut state = PtyInputState {
+                text_of_gwt,
+                ..Default::default()
+            };
             for key in keys {
                 let mut framing = state.raw_framing;
                 framing.observe(key.as_bytes());
@@ -5014,31 +5037,36 @@ mod tests {
             }
             state.has_unsent_input()
         };
-        for (keys, gone, gone_on_screen) in [
-            (&["a", "b", "\x7f", "\x7f"][..], true, true),
-            (&["ab\x7f\x7f"], true, true),
-            (&["直して", "\x7f\x7f\x7f"], true, true),
-            (&["go on\r", "a", "\x7f"], true, true),
-            (&["a", "\x7f", "b", "\x7f"], true, true),
-            // One more than they typed can take what stood there before. The
-            // screen tells.
-            (&["a", "\x7f", "\x7f"], false, true),
-            (&["\x7f"], false, true),
+        for (keys, gone) in [
+            (&["a", "b", "\x7f", "\x7f"][..], true),
+            (&["ab\x7f\x7f"], true),
+            (&["直して", "\x7f\x7f\x7f"], true),
+            (&["go on\r", "a", "\x7f"], true),
+            (&["a", "\x7f", "b", "\x7f"], true),
             // Something is left, or nobody can count it.
-            (&["a", "b", "\x7f"], false, false),
-            (&["a", "\x7f", "b"], false, false),
-            (&["a", "\x1b[D", "\x7f"], false, false),
-            (&["a", "\t", "\x7f", "\x7f"], false, false),
-            (&["a", "\\", "\r", "\x7f", "\x7f"], false, false),
-            (&["\x1b[200~a\x1b[201~", "\x7f"], false, false),
-            (&["\x1b[A", "a", "\x7f"], false, false),
+            (&["a", "b", "\x7f"], false),
+            (&["a", "\x7f", "b"], false),
+            (&["a", "\x1b[D", "\x7f"], false),
+            (&["a", "\t", "\x7f", "\x7f"], false),
+            (&["a", "\\", "\r", "\x7f", "\x7f"], false),
+            (&["\x1b[200~a\x1b[201~", "\x7f"], false),
+            (&["\x1b[A", "a", "\x7f"], false),
+            (&["か\u{3099}", "\x7f", "\x7f"], false),
+            (&["❤\u{fe0f}", "\x7f", "\x7f"], false),
         ] {
-            assert_eq!(unsent(keys, false), !gone, "{keys:?}");
-            assert_eq!(
-                unsent(keys, true),
-                !gone_on_screen,
-                "{keys:?} on the screen"
-            );
+            for text_of_gwt in [false, true] {
+                for shows_nothing in [false, true] {
+                    let is_unsent = unsent(keys, text_of_gwt, shows_nothing);
+                    assert_eq!(is_unsent, !gone, "{keys:?}");
+                }
+            }
+        }
+        // One more than they typed can take the end of what gwt typed there.
+        // The screen tells.
+        for keys in [&["a", "\x7f", "\x7f"][..], &["\x7f"], &["a\x7f\x7f"]] {
+            assert!(!unsent(keys, false, false), "{keys:?} in an empty line");
+            assert!(unsent(keys, true, false), "{keys:?} behind a text of gwt");
+            assert!(!unsent(keys, true, true), "{keys:?} on the screen");
         }
     }
 
