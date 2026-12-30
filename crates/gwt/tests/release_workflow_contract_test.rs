@@ -360,23 +360,30 @@ fn every_release_keeps_its_symbols_apart_from_what_ships() {
     assert!(upload.contains("pattern: gwt-*\n") && !upload.contains("symbols"));
 }
 
-/// Only a candidate may trade speed of the program for a shorter build. The
-/// formal release, and any run that is not known to be a candidate, uses the
-/// slow settings that Cargo.toml also states.
+/// What ships is built as the candidate that was tried (release-flow FR-RC5).
+/// The formal release once had settings of its own, and its Windows build ran
+/// out of memory (v9.187.0), which no candidate could show.
 #[test]
-fn the_formal_release_keeps_the_full_link_step() {
+fn a_candidate_and_the_formal_release_are_built_with_the_same_settings() {
     let workflow = release_workflow();
     let build = release_job(&workflow, "build-gwt");
-    for setting in [
-        "CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}",
-        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}",
-    ] {
-        assert!(build.contains(setting), "build-gwt must set: {setting}");
-    }
+    let profile: Vec<_> = build
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("CARGO_PROFILE_") || line.contains("cargo build"))
+        .collect();
+    assert_eq!(
+        profile,
+        [
+            "CARGO_PROFILE_RELEASE_STRIP: none",
+            "CARGO_PROFILE_RELEASE_DEBUG: ${{ runner.os == 'Windows' && 'line-tables-only' || 'none' }}",
+            "run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd",
+        ]
+    );
     let manifest = std::fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
     let profile = manifest.split("\n[profile.release]\n").nth(1).unwrap();
     let profile = profile.split("\n[").next().unwrap();
-    assert!(profile.contains("\nlto = true\n") && profile.contains("\ncodegen-units = 1\n"));
+    assert!(profile.contains("\nlto = \"thin\"\n") && profile.contains("\ncodegen-units = 16\n"));
 }
 
 /// The candidate is built from develop, whose Cargo.toml carries the last

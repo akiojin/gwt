@@ -570,22 +570,6 @@ jobs:
       - name: Verify workspace shards preserve every test exactly once
         run: python3 scripts/ci_workspace_tests.py target/workspace-shards --shards 6
 
-  # pr-ci-throughput FR-030: this check stopped nothing (it ran only on a pull
-  # request to main, where it was not required), so it no longer runs. Branch
-  # protection of develop still waits for the name. Delete the job only after
-  # the name has left the required checks: a required check that no job reports
-  # holds back every pull request.
-  flake-detection:
-    name: Flake detection (changed test targets)
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-flake-detection
-      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
-    needs: source-sync
-    if: ${{ false }}
-    runs-on: ubuntu-slim
-    steps:
-      - run: 'true'
-
   test-python-runner:
     name: Test (Python runner)
     if: ${{ !cancelled() && (github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false') && needs.source-sync.outputs.specs_only != 'true' }}
@@ -1738,7 +1722,7 @@ jobs:
           exit 1
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure
