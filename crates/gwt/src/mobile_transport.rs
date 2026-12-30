@@ -934,6 +934,18 @@ pub enum MobileCommand {
         part: String,
         more: bool,
     },
+    /// A file for one of those pages, and its parts in order. An empty part
+    /// takes it back.
+    ScreenUpload {
+        id: u64,
+        name: String,
+        mime_type: Option<String>,
+        size: u64,
+    },
+    ScreenUploadPart {
+        id: u64,
+        data: Vec<u8>,
+    },
     /// The device key's proof that keeps this session (`auth_challenge`).
     AuthProof {
         challenge_id: String,
@@ -977,6 +989,17 @@ enum WireCommand {
     ScreenAsk {
         part: String,
         more: bool,
+    },
+    ScreenUpload {
+        id: u64,
+        name: String,
+        #[serde(default)]
+        mime_type: Option<String>,
+        size: u64,
+    },
+    ScreenUploadPart {
+        id: u64,
+        data_base64: String,
     },
     AuthProof {
         challenge_id: String,
@@ -1025,6 +1048,23 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
         WireCommand::Screen { on } => Ok(MobileCommand::Screen { on }),
         WireCommand::ScreenFiles { have } => Ok(MobileCommand::ScreenFiles { have }),
         WireCommand::ScreenAsk { part, more } => Ok(MobileCommand::ScreenAsk { part, more }),
+        WireCommand::ScreenUpload {
+            id,
+            name,
+            mime_type,
+            size,
+        } => Ok(MobileCommand::ScreenUpload {
+            id,
+            name,
+            mime_type,
+            size,
+        }),
+        WireCommand::ScreenUploadPart { id, data_base64 } => Ok(MobileCommand::ScreenUploadPart {
+            id,
+            data: STANDARD
+                .decode(data_base64)
+                .map_err(|_| InvalidMobileCommand)?,
+        }),
         WireCommand::AuthProof {
             challenge_id,
             signature,
@@ -1044,7 +1084,9 @@ pub enum MobileInbound {
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
     /// Send the terminals from now on, or not.
-    Terminals { on: bool },
+    Terminals {
+        on: bool,
+    },
     /// Hand to the runtime, which repeats the authorization check.
     ProjectAsk(Box<MobileAskRequest>),
     /// Queue for the Host input path. Its sequence is consumed only by the
@@ -1057,14 +1099,29 @@ pub enum MobileInbound {
         rows: u16,
     },
     /// Register the computer's screens as a client of the Project, or not.
-    Screen { on: bool },
+    Screen {
+        on: bool,
+    },
     /// Send the files of those screens.
-    ScreenFiles { have: Option<String> },
+    ScreenFiles {
+        have: Option<String>,
+    },
     /// Decide about it by its kind, then hand it to the runtime.
     ScreenAsk {
         part: String,
         more: bool,
         access: MobileAccess,
+    },
+    ScreenUpload {
+        id: u64,
+        name: String,
+        mime_type: Option<String>,
+        size: u64,
+        access: MobileAccess,
+    },
+    ScreenUploadPart {
+        id: u64,
+        data: Vec<u8>,
     },
     /// Check against the challenge this session sent last.
     AuthProof {
@@ -1128,6 +1185,21 @@ pub fn admit_command(
                     more,
                     access: access(),
                 }),
+                MobileCommand::ScreenUpload {
+                    id,
+                    name,
+                    mime_type,
+                    size,
+                } => Some(MobileInbound::ScreenUpload {
+                    id,
+                    name,
+                    mime_type,
+                    size,
+                    access: access(),
+                }),
+                MobileCommand::ScreenUploadPart { id, data } => {
+                    Some(MobileInbound::ScreenUploadPart { id, data })
+                }
                 MobileCommand::AuthProof {
                     challenge_id,
                     signature,
@@ -1986,6 +2058,25 @@ async fn run_session(
                             if let Some(request) = pump.screen.take(&part, more, access) {
                                 request_project(request);
                             }
+                        }
+                        Ok(MobileInbound::ScreenUpload {
+                            id,
+                            name,
+                            mime_type,
+                            size,
+                            access,
+                        }) => {
+                            if let Some(upload) =
+                                pump.screen.begin_upload(id, name, mime_type, size)
+                            {
+                                request_project(MobileProjectRequest::ScreenUpload {
+                                    access,
+                                    upload: Arc::new(upload),
+                                });
+                            }
+                        }
+                        Ok(MobileInbound::ScreenUploadPart { id, data }) => {
+                            pump.screen.upload_part(id, data);
                         }
                         Ok(MobileInbound::AuthProof {
                             challenge_id,

@@ -13,6 +13,10 @@ const PART_CHARS = 3_500;
 const MOST_PACKED = 4 * 1024 * 1024;
 const MOST_TEXT = 32 * 1024 * 1024;
 const FILES_MS = 60_000;
+/// A file goes in parts, and more of them once the computer has written these.
+const FILE_PART = 12_000;
+const FILE_PARTS = 16;
+const MOST_FILE = 50 * 1024 * 1024;
 /// How often the pages may start anew by themselves before they are left alone.
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
@@ -97,6 +101,8 @@ export class ScreenFrame {
     this.opened = false;
     this.starts = [];
     this.arriving = { files: new Parts(), events: new Parts() };
+    this.sending = [];
+    this.uploads = 0;
     // What was unpacked first is told first.
     this.turn = Promise.resolve();
     this.note = element("p", { className: "note screen-note", role: "status", hidden: true });
@@ -120,6 +126,7 @@ export class ScreenFrame {
 
   close() {
     this.opened = false;
+    for (const { id } of this.sending.splice(0)) this.toldOf(id, { problem: "The connection was lost before the file arrived. Try again." });
     this.arriving.events = new Parts();
     this.port?.postMessage({ closed: true });
   }
@@ -230,12 +237,70 @@ export class ScreenFrame {
     this.connection.send({ type: "screen", on: true });
   }
 
-  receiveFrom({ started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed }) {
+  toldOf(id, news) {
+    this.port?.postMessage({ file: { id, ...news } });
+  }
+
+  /// A page sends a file to its computer, one after the other.
+  upload(id, file, name) {
+    if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: "Not connected to the computer." });
+    if (file.size > MOST_FILE) return this.toldOf(id, { problem: "A phone can send files of up to 50 MB." });
+    this.sending.push({ id, file, name: String(name).slice(-200), sent: 0 });
+    if (this.sending.length === 1) this.sendNext();
+  }
+
+  sendNext() {
+    const [next] = this.sending;
+    if (!next) return;
+    next.number = ++this.uploads;
+    const { type, size } = next.file;
+    this.connection?.send({ type: "screen_upload", id: next.number, name: next.name, mime_type: type.slice(0, 200) || null, size });
+    this.sendParts(next).catch(() => this.takeBack(next.id, "This phone could not read the file."));
+  }
+
+  async sendParts(next) {
+    const end = next.sent + FILE_PART * FILE_PARTS;
+    const bytes = new Uint8Array(await next.file.slice(next.sent, end).arrayBuffer());
+    if (this.sending[0] !== next) return;
+    for (let at = 0; at < bytes.length; at += FILE_PART) {
+      this.connection?.send({ type: "screen_upload_part", id: next.number, data_base64: btoa(String.fromCharCode(...bytes.subarray(at, at + FILE_PART))) });
+    }
+    next.sent += bytes.length;
+  }
+
+  /// The person no longer wants it there, or it cannot come.
+  takeBack(id, problem) {
+    const at = this.sending.findIndex(file => file.id === id);
+    if (at < 0) return;
+    const [{ number }] = this.sending.splice(at, 1);
+    if (problem) this.toldOf(id, { problem });
+    if (at) return;
+    this.connection?.send({ type: "screen_upload_part", id: number, data_base64: "" });
+    this.sendNext();
+  }
+
+  /// The computer wrote a part, has the whole, or did not take it.
+  uploaded({ id: number, written, upload_id: kept }) {
+    const [now] = this.sending;
+    if (now?.number !== number) return;
+    if (written !== undefined) {
+      this.toldOf(now.id, { written });
+      if (written === now.sent && written < now.file.size) this.sendParts(now).catch(() => this.takeBack(now.id, "This phone could not read the file."));
+      return;
+    }
+    this.sending.shift();
+    this.toldOf(now.id, kept ? { kept } : { problem: "The computer did not take the file." });
+    this.sendNext();
+  }
+
+  receiveFrom({ upload, name, id, takeBack, started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed }) {
     if (started) {
       this.running = true;
       if (this.chosen) this.choose(this.chosen);
       this.started();
     } else if (this.screens.includes(shows)) this.shows(shows);
+    else if (upload) this.upload(id, upload, name);
+    else if (takeBack) this.takeBack(takeBack);
     else if (connect) {
       this.wanted = true;
       this.connect();
@@ -274,6 +339,8 @@ export class ScreenFrame {
       this.close();
     } else if (event.type === "screen_refused") {
       this.say(WHY[event.why] ?? WHY.later);
+    } else if (event.type === "screen_upload" || event.type === "screen_uploaded") {
+      this.uploaded(event);
     } else if (event.type === "screen_files") {
       this.hash = event.hash;
       if (event.same) this.files?.resolve({ hash: event.hash });

@@ -10,7 +10,7 @@ use gwt::{
         answer_to, MobileAsk, MobileAskRequest, MobileDeed, MobileProjectRequest,
         MobileProjectView, MobileRefusal,
     },
-    mobile_screen::MobileScreenRequest,
+    mobile_screen::{MobileScreenRequest, ScreenUpload, UploadStep},
     overall_pm::delivery::FromPhone,
     protocol::{BackendEvent, FrontendEvent},
 };
@@ -62,6 +62,63 @@ fn answer_from_screen(
             request,
         );
     }
+}
+
+/// Write a file from a phone to where the PC's own page puts one that is about
+/// to be attached. Nothing of it stays unless all of it came.
+fn keep_upload(
+    store: &crate::attachment_upload::AttachmentUploadStore,
+    upload: &ScreenUpload,
+    still_allowed: impl Fn() -> bool,
+) {
+    let (upload_id, path) = store.allocate_path();
+    let kept = write_upload(&path, upload)
+        .is_ok_and(|written| written == upload.size && still_allowed())
+        && store
+            .insert(
+                upload_id.clone(),
+                crate::attachment_upload::UploadedAttachment {
+                    path: path.clone(),
+                    filename: upload.name.clone(),
+                    mime_type: upload.mime_type.clone(),
+                    size: upload.size,
+                },
+            )
+            .is_ok();
+    if kept {
+        let _ = upload.steps.blocking_send(UploadStep::Kept(upload_id));
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+fn write_upload(path: &std::path::Path, upload: &ScreenUpload) -> std::io::Result<u64> {
+    use std::io::Write as _;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut file = std::fs::File::create(path)?;
+    let mut parts = upload
+        .parts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut written = 0;
+    while written < upload.size {
+        let Some(part) = parts.blocking_recv() else {
+            break;
+        };
+        file.write_all(&part)?;
+        written += part.len() as u64;
+        if upload
+            .steps
+            .blocking_send(UploadStep::Written(written))
+            .is_err()
+        {
+            break;
+        }
+    }
+    file.flush()?;
+    Ok(written)
 }
 
 fn now() -> u64 {
@@ -117,6 +174,20 @@ impl AppRuntime {
                         let _ = reply.try_send(files);
                     }
                 });
+                Vec::new()
+            }
+            MobileProjectRequest::ScreenUpload { access, upload } => {
+                let store = self.attachment_uploads.clone();
+                let authority = self.mobile_host.authorization().clone();
+                // It takes as long as the phone's connection does, so it holds
+                // up none of the workers. Without a thread the phone hears that
+                // it failed.
+                let _ = std::thread::Builder::new()
+                    .name("gwt-phone-file".into())
+                    .spawn(move || {
+                        let allowed = || access.is_open(&authority, now());
+                        keep_upload(&store, &upload, allowed);
+                    });
                 Vec::new()
             }
             // The event loop hands it on as a page's own request, on the same
@@ -273,5 +344,50 @@ impl AppRuntime {
             .iter()
             .find(|tab| self.project_key_for_tab(&tab.id) == Some(project))
             .map(|tab| tab.project_root.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    /// mobile-remote-access AC-055.
+    #[test]
+    fn a_file_from_a_phone_is_kept_only_whole_and_while_it_may() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::attachment_upload::AttachmentUploadStore::new(temp.path().join("in"));
+        let send = |sent: &[&[u8]], allowed: bool| {
+            let (parts, arriving) = mpsc::channel(8);
+            let (steps, mut told) = mpsc::channel(8);
+            for part in sent {
+                parts.try_send(part.to_vec()).unwrap();
+            }
+            drop(parts);
+            let upload = ScreenUpload {
+                name: "a.txt".into(),
+                mime_type: None,
+                size: 5,
+                parts: arriving.into(),
+                steps,
+            };
+            keep_upload(&store, &upload, || allowed);
+            drop(upload);
+            std::iter::from_fn(move || told.try_recv().ok()).collect::<Vec<_>>()
+        };
+        let left = || std::fs::read_dir(store.root()).unwrap().count();
+        let steps = send(&[b"wo", b"rds"], true);
+        let [UploadStep::Written(2), UploadStep::Written(5), UploadStep::Kept(id)] = &steps[..]
+        else {
+            panic!("{steps:?}");
+        };
+        let kept = store.take(id).unwrap().unwrap();
+        assert_eq!(std::fs::read(&kept.path).unwrap(), b"words");
+        assert_eq!((kept.filename.as_str(), kept.size), ("a.txt", 5));
+        assert_eq!(left(), 1);
+        // It stopped halfway, or its access ended before the end.
+        assert_eq!(send(&[b"wo"], true), [UploadStep::Written(2)]);
+        assert_eq!(send(&[b"words"], false), [UploadStep::Written(5)]);
+        assert_eq!(left(), 1);
     }
 }
