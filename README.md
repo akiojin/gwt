@@ -503,7 +503,8 @@ and gwt runs none for you:
   of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
   questions that need you, the tasks and the terminals. **Tasks** is the PC's own
-  screen: you add, start and stop tasks there and write to their agents. Questions
+  screen: you add, start and stop tasks there and write to their agents. **More**
+  shows the specs, the branches with their files, and the agent history. Questions
   that let gwt act or publish something are answered on the PC, and so are sign-ins,
   updates and settings.
 

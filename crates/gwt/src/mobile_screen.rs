@@ -1,4 +1,4 @@
-//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-052).
+//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-053).
 //!
 //! The phone's page shows gwt's web pages in a frame that has no keys and no
 //! network. What a page there asks reaches this computer through the phone's
@@ -22,11 +22,53 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::{
+    agent_names::AgentRosterAction,
     mobile_project::{MobileAccess, MobileProjectRequest},
     preset::WindowPreset,
     project_transport::{ClientHub, ClientQueue, DrainStep},
     protocol::{BackendEvent, FrontendEvent},
+    repository_screen::RepositoryRequest,
+    scheduler::AgentScheduleAction,
 };
+
+/// One of the computer's screens that a phone shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PhoneScreen {
+    /// As `split-surfaces.js` calls it.
+    pub id: &'static str,
+    /// What the phone lists it as. Those without one belong to Tasks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'static str>,
+}
+
+/// The computer says which there are, so that the phone's page need not change
+/// with them. What they ask and show is decided below.
+pub const SCREENS: [PhoneScreen; 6] = [
+    PhoneScreen {
+        id: "issues",
+        name: None,
+    },
+    PhoneScreen {
+        id: "task",
+        name: None,
+    },
+    PhoneScreen {
+        id: "themes",
+        name: None,
+    },
+    PhoneScreen {
+        id: "specs",
+        name: Some("Specs"),
+    },
+    PhoneScreen {
+        id: "branches",
+        name: Some("Branches"),
+    },
+    PhoneScreen {
+        id: "agents",
+        name: Some("Agent history"),
+    },
+];
 
 /// What a phone may do with one request of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +110,12 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         // Opening the tasks makes their window, which holds no process.
         F::CreateWindow { preset, .. } if preset.canonical_surface_preset() == WindowPreset::Issue => Reach::Read,
         F::CreateWindow { .. } => Reach::Later,
-        F::FrontendReady | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
+        // What changes these is not on the phone so far.
+        F::Repository { request: RepositoryRequest::SetAutoCleanup { .. }, .. } => Reach::Later,
+        F::AgentRoster { action, .. } if !matches!(action, AgentRosterAction::Read) => Reach::Later,
+        F::AgentSchedule { action } if !matches!(action, AgentScheduleAction::Read) => Reach::Later,
+        F::Repository { .. } | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::LoadSpecs { .. }
+        | F::FrontendReady | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
         | F::LoadThemes { .. } | F::LoadFinishedWork { .. } | F::RequestRemoteStartWorkBranches { .. }
         | F::CheckKnowledgeRevision { .. } | F::LoadKnowledgeBridge { .. } | F::SearchKnowledgeBridge { .. }
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }
@@ -76,7 +123,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadStartNote { .. } | F::LoadMergedChecks { .. } | F::GetRepositoryLabels { .. }
         | F::ListScheduler => Reach::Read,
         F::StopWindow { .. } | F::AddTask { .. } | F::PaneSendInput { .. } | F::AnswerAgentQuestion { .. }
-        | F::EditIssue { .. } | F::ReplyToTaskNote { .. } | F::StartByHand { .. } | F::SaveStartNote { .. }
+        | F::EditIssue { .. } | F::ChangeTheme { .. } | F::ReplyToTaskNote { .. } | F::StartByHand { .. } | F::SaveStartNote { .. }
         | F::ReportMergedCheck { .. } | F::AddFollowUpTask { .. } | F::StopTask { .. }
         | F::ContinueSession { .. } | F::SetProjectAutonomy { .. } | F::ReorderSchedulerIssues { .. }
         | F::SchedulerQueuePush { .. } | F::SchedulerQueueRemove { .. } | F::SchedulerQueueMove { .. }
@@ -107,8 +154,8 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetAgentKanbanCardCollapsed { .. } | F::CloseWindow { .. } | F::RestartWindow { .. }
         | F::TerminalInput { .. } | F::HomeMessageMove { .. } | F::HomeMessageCancel { .. }
         | F::PmReview { .. } | F::StartOverallPm { .. } | F::StandingInstructions { .. }
-        | F::HomePmSend { .. } | F::Repository { .. } | F::ChangeContainer { .. } | F::ProjectMemory { .. }
-        | F::DeleteTheme { .. } | F::ChangeTheme { .. } | F::ReopenPmRequestTask { .. }
+        | F::HomePmSend { .. } | F::ChangeContainer { .. } | F::ProjectMemory { .. }
+        | F::DeleteTheme { .. } | F::ReopenPmRequestTask { .. }
         | F::CancelPmRequestTask { .. } | F::UpdatePmRequestTask { .. } | F::CompletePmRequestTask { .. }
         | F::ReopenDecision { .. } | F::PasteImage { .. } | F::PasteImageUploaded { .. }
         | F::AttachFiles { .. } | F::ExportLogs { .. } | F::EditIssueSubtask { .. }
@@ -142,12 +189,12 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::CloseWork { .. } => Reach::Later,
         F::RefreshOrphanDaemons | F::ProjectClientAttention { .. } | F::NativeNotificationPermission { .. }
         | F::GetNotificationSettings | F::RetryWorkspaceStateLoad | F::ProjectAggregateAck { .. }
-        | F::RefreshUsage | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::AgentSwitch { .. }
+        | F::RefreshUsage | F::AgentSwitch { .. }
         | F::StartupAutoResumeReady { .. } | F::StartupFirstFrame { .. } | F::StartupTerminalReady { .. }
         | F::GetPmRepair { .. } | F::ProjectViewReady { .. } | F::FocusWindow { .. } | F::CycleFocus { .. }
         | F::ActivateWindowTab { .. } | F::UpdateTerminalGrid { .. } | F::UseTerminalHere { .. }
         | F::ListWindows | F::ListFleetPanes | F::LoadPmConversation { .. } | F::LoadHomeConversation { .. }
-        | F::LoadToday { .. } | F::LoadPmOverview { .. } | F::LoadSpecs { .. } | F::LoadContainers { .. }
+        | F::LoadToday { .. } | F::LoadPmOverview { .. } | F::LoadContainers { .. }
         | F::LoadLandedMetric { .. } | F::LoadPmReports { .. } | F::LoadPmRequestTask { .. }
         | F::AttachmentUploadFailed { .. } | F::LoadBranches { .. } | F::LoadBoard { .. }
         | F::LoadBoardHistory { .. } | F::LoadProfile { .. } | F::LoadLogs { .. }
@@ -212,6 +259,14 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::TaskNoteReply { .. } | B::StartByHandChoices { .. } | B::StartNote { .. }
         | B::MergedChecks { .. } | B::FollowUpTaskResult { .. } | B::StopTaskResult { .. }
         | B::SessionContinueResult { .. } | B::LaunchProgress { .. } | B::TaskNotesChanged {} | B::DecisionResult { .. } => ForPhone::AsIs,
+        // Which tools and models this computer has is for its settings.
+        B::AgentRoster { roster, request_id } => {
+            let mut roster = roster.clone();
+            roster.tuning_choices = None;
+            ForPhone::Own(Box::new(B::AgentRoster { roster, request_id: request_id.clone() }))
+        }
+        B::AgentRosterError { .. } | B::AgentSchedule { .. } | B::AgentScheduleError { .. } | B::Repository { .. } | B::Specs { .. } | B::SpecDetail { .. }
+        | B::TaskSpecs { .. } | B::SpecsError { .. } => ForPhone::AsIs,
         // The rest shows the whole computer, other projects or terminals, or
         // belongs to screens that no phone has so far.
         B::CloseProjectPreview { .. } | B::CloseProjectError { .. } | B::ProjectViewChallenge { .. }
@@ -219,8 +274,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::NativeNotificationPermission { .. } | B::NotificationSettings { .. }
         | B::OrphanDaemonResult { .. } | B::ProjectStartRefused { .. } | B::SideList { .. }
         | B::NoticeList { .. } | B::ProjectNotFound { .. } | B::WindowList { .. } | B::FleetPaneList { .. }
-        | B::AgentRoster { .. } | B::AgentRosterError { .. } | B::AgentSchedule { .. }
-        | B::AgentScheduleError { .. } | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
+        | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
         | B::ProviderUsage { .. } | B::LandedMetric { .. } | B::RuntimeHealth { .. }
         | B::TerminalOutput { .. } | B::TerminalPreview { .. } | B::TerminalSnapshot { .. }
         | B::TerminalPhoneGrid { .. } | B::PmConversation { .. } | B::PmReports { .. }
@@ -231,8 +285,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::PaneCloseAccepted { .. } | B::PaneCloseResult { .. } | B::PaneHuskRemoved { .. }
         | B::FleetPaneCloseResult { .. } | B::WorkCloseResult { .. } | B::PmRestartRejected { .. }
         | B::PmRepair { .. } | B::PmLaunchProfileResult { .. } | B::SchedulerProfiles { .. }
-        | B::Repository { .. } | B::Containers { .. } | B::Specs { .. } | B::SpecDetail { .. }
-        | B::TaskSpecs { .. } | B::SpecsError { .. } | B::ProjectMemory { .. } | B::FirstRunSetup { .. }
+        | B::Containers { .. } | B::ProjectMemory { .. } | B::FirstRunSetup { .. }
         | B::ProjectInspected { .. } | B::ProjectInspectionStep { .. } | B::ProjectFolders { .. }
         | B::SetupChecks { .. } | B::GithubApps { .. } | B::FirstRunSetupError { .. }
         | B::ExecutionEnvironments { .. } | B::PoolAccountLoginStarted { .. }
@@ -603,6 +656,28 @@ mod tests {
                 json!({"kind": "create_window", "preset": "settings"}),
                 Reach::Later,
             ),
+            (json!({"kind": "load_specs", "request_id": 1}), Reach::Read),
+            (
+                json!({"kind": "repository", "request_id": 1, "action": "load"}),
+                Reach::Read,
+            ),
+            // The same screens change what no phone changes so far.
+            (
+                json!({"kind": "repository", "request_id": 1, "action": "set_auto_cleanup", "mode": null}),
+                Reach::Later,
+            ),
+            (
+                json!({"kind": "agent_roster", "action": {"kind": "read"}}),
+                Reach::Read,
+            ),
+            (
+                json!({"kind": "agent_roster", "action": {"kind": "resize", "size": 2}}),
+                Reach::Later,
+            ),
+            (
+                json!({"kind": "agent_schedule", "action": {"kind": "read"}}),
+                Reach::Read,
+            ),
             (json!({"kind": "list_issue_monitor"}), Reach::Read),
             (
                 json!({"kind": "add_task", "request_id": 1, "title": "One"}),
@@ -637,6 +712,25 @@ mod tests {
         ] {
             assert_eq!(asks(event.clone()), expected, "{event}");
         }
+    }
+
+    #[test]
+    fn the_agent_history_comes_without_what_this_computer_can_run() {
+        let mut roster: crate::protocol::AgentRosterView = serde_json::from_value(json!({
+            "project_key": "0123456789abcdef", "revision": 1, "members": [], "capacity": 1,
+            "past_contributors": [], "past_complete": true, "by_session": {},
+        }))
+        .unwrap();
+        roster.tuning_choices = Some(Vec::new());
+        let event = BackendEvent::AgentRoster {
+            roster,
+            request_id: None,
+        };
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let ForPhone::Own(event) = for_phone(&event, &project) else {
+            panic!("it comes in a copy");
+        };
+        assert!(serde_json::to_value(&event).unwrap()["roster"]["tuning_choices"].is_null());
     }
 
     #[test]

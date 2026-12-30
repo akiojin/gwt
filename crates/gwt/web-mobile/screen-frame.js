@@ -84,11 +84,13 @@ class Parts {
 
 export class ScreenFrame {
   /// `place` names the computer and its project, `project` is the key of that
-  /// project there. `openTerminal` and `openQuestions` show this page's own.
-  /// `started` hears once the pages are there to be seen.
-  constructor(element, host, { place, project, openTerminal, openQuestions, started = () => {}, dark = () => false, open = window.open.bind(window) }) {
+  /// project there, and `screens` the names of the screens that the computer
+  /// shows on a phone. `openTerminal` and `openQuestions` show this page's own.
+  /// `started` hears once the pages are there to be seen, and `shows` which of
+  /// them is.
+  constructor(element, host, { place, project, screens, openTerminal, openQuestions, started = () => {}, shows = () => {}, dark = () => false, open = window.open.bind(window) }) {
     this.at = `/p/${project}?view=issues`;
-    Object.assign(this, { element, host, place, project, openTerminal, openQuestions, started, dark, open });
+    Object.assign(this, { element, host, place, project, screens, openTerminal, openQuestions, started, shows, dark, open });
     this.connection = null;
     this.shown = false;
     this.wanted = false;
@@ -128,6 +130,12 @@ export class ScreenFrame {
     if (!this.connection) return;
     if (this.port) this.connect();
     else this.load().catch(() => this.connection && this.say(`The screens of ${THERE} did not arrive. Choose Tasks again.`));
+  }
+
+  /// One of the screens, at once or when the pages are there.
+  choose(screen) {
+    this.chosen = screen;
+    if (this.running) this.port.postMessage({ screen });
   }
 
   /// They look at something else for longer, so the computer sends nothing.
@@ -176,7 +184,7 @@ export class ScreenFrame {
       // It went somewhere else by itself, where nothing listens to it.
       if (loaded) return this.again();
       loaded = true;
-      frame.contentWindow.postMessage({ files, place: this.at, dark: this.dark() }, "*", [port2]);
+      frame.contentWindow.postMessage({ files, place: this.at, dark: this.dark(), screens: this.screens }, "*", [port2]);
     };
     port1.onmessage = ({ data }) => this.port === port1 && this.receiveFrom(data);
     this.port = port1;
@@ -197,6 +205,7 @@ export class ScreenFrame {
     const url = URL.canParse(address, "https://gwt") ? new URL(address, "https://gwt") : null;
     if (url?.pathname !== `/p/${this.project}`) return this.say(WHY.later);
     this.at = url.pathname + url.search;
+    this.chosen = null;
     this.again();
   }
 
@@ -204,7 +213,7 @@ export class ScreenFrame {
     this.port?.close();
     this.frame?.remove();
     this.port = this.frame = null;
-    this.wanted = false;
+    this.wanted = this.running = false;
   }
 
   dispose() {
@@ -221,8 +230,12 @@ export class ScreenFrame {
     this.connection.send({ type: "screen", on: true });
   }
 
-  receiveFrom({ started, connect, disconnect, ask, go, link, terminal, questions, later, failed }) {
-    if (started) this.started();
+  receiveFrom({ started, shows, connect, disconnect, ask, go, link, terminal, questions, later, failed }) {
+    if (started) {
+      this.running = true;
+      if (this.chosen) this.choose(this.chosen);
+      this.started();
+    } else if (this.screens.includes(shows)) this.shows(shows);
     else if (connect) {
       this.wanted = true;
       this.connect();

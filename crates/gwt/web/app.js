@@ -293,6 +293,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           ...Object.fromEntries(["index", "logs"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
+      // On a phone the page around gwt has the navigation.
+      window.gwtPhone?.onOpen(screen => {
+        if (screen === "issues") return openTasks();
+        if (screen === "specs") projectSpecs.forgetIssue();
+        openSurface(screen);
+      });
       // The navigation takes each change whole; its own store draws the rows.
       const sideListEvents = createUiStateStore(null);
       sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
@@ -5932,7 +5938,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onReport: context => bugReport.open(context),
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
-        onGo: to => ({ needs: () => (window.gwtPhone ? window.gwtPhone.openQuestions() : openSurface("needs")), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
           limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => openPage(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });

@@ -42,7 +42,7 @@ use crate::{
     mobile_project::{
         MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectView,
     },
-    mobile_screen::ScreenLane,
+    mobile_screen::{PhoneScreen, ScreenLane, SCREENS},
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
     persistence::WindowPlacement,
     project_runtime::agent_dispatch::collect_running_agents,
@@ -188,8 +188,8 @@ struct Computer<'a> {
     os: &'static str,
     /// It understands `terminals`, so a page can ask for the view alone.
     quiet: bool,
-    /// It shows its own screens on a phone.
-    screen: bool,
+    /// Which of its own screens it shows on a phone.
+    screens: &'static [PhoneScreen],
 }
 
 #[derive(Serialize)]
@@ -770,7 +770,7 @@ impl MobileReadPump {
             name,
             os: std::env::consts::OS,
             quiet: true,
-            screen: true,
+            screens: &SCREENS,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
