@@ -19549,6 +19549,7 @@ impl AppRuntime {
                 Some("owner agent identity metadata is incomplete".into()),
             );
         }
+        let had_unsent_input = self.pane_has_unsent_user_input(window_id);
         let activity_changed = snapshot.agent_id.is_some()
             && (self
                 .active_agent_sessions
@@ -19731,6 +19732,9 @@ impl AppRuntime {
         let detail = runtime.detail.clone();
         self.runtimes.insert(window_id.to_string(), runtime);
         let status_events = self.apply_owner_status_projection(window_id, snapshot.status, detail);
+        if had_unsent_input && !self.pane_has_unsent_user_input(window_id) {
+            self.flush_pending_pm_wake(window_id);
+        }
         self.invalidate_project_snapshots(&context.project_root);
         let mut events = vec![self.workspace_state_broadcast(context)];
         if let Some(terminal) = terminal {

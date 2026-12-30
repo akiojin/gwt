@@ -1421,6 +1421,12 @@ impl PtyHandle {
         self.input_line.is_empty.store(is_empty, Ordering::Release);
     }
 
+    /// Whether the screen shows that all of it is gone. No key tells this, so
+    /// whoever keeps a copy of `has_unsent_user_input` has to be told.
+    pub fn shows_deleted(&self) -> bool {
+        self.may_have_deleted() && self.input_line.is_empty.load(Ordering::Acquire)
+    }
+
     /// Whether a person pressed a key that can bring earlier words back.
     pub(crate) fn may_have_recalled(&self) -> bool {
         self.may_have_recalled.load(Ordering::Acquire)

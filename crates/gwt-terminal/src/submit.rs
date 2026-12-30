@@ -172,8 +172,11 @@ impl TypedText {
             let end = end_of_input(&rows, at).unwrap_or(rows.len());
             let inside = self.as_typed(&rows[at..end].concat());
             let mark = body(at).find("[Pasted ");
+            // Signs alone are words too.
+            let (all, mine) = (input_from(&rows, at, end), drawn(&self.whole));
+            let has_more = |all: &str, mine: &str| all != mine && all.ends_with(mine);
             mark.map_or(
-                inside != self.text && inside.ends_with(&self.text),
+                has_more(&inside, &self.text) || has_more(&all, &mine),
                 |mark| !body(at)[..mark].trim().is_empty(),
             )
         };

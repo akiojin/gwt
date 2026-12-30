@@ -496,6 +496,53 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
     println!("ISSUE7523_EVENTS={}", serde_json::to_string(&wire).unwrap());
 }
 
+/// agent-interruption-lifecycle FR-086: the answer to the last Backspace came
+/// before the screen could tell that nothing is left.
+#[test]
+fn a_draft_that_the_screen_shows_deleted_frees_a_held_wake() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let identity = runtime.runtimes[&id].owner_identity.clone();
+    for key in ["a", "\x7f", "\x7f"] {
+        runtime.terminal_input_events(&id, key);
+        drain_browser_owner_input(&mut runtime);
+    }
+    assert!(runtime.pane_has_unsent_user_input(&id));
+    runtime.retain_test_pm_wake(&id, "HELD-WAKE\r");
+    let line = "\x1b[2J\x1b[H❯ ";
+    probe.pane.lock().unwrap().process_bytes(line.as_bytes());
+
+    runtime.handle_project_owner_event(
+        &context,
+        1,
+        &identity,
+        gwt::project_runtime::events::OwnerEvent::Invalidated,
+    );
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        unreachable!()
+    };
+    drain_queued_blocking_tasks(&Arc::clone(tasks));
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        unreachable!()
+    };
+    let completed = std::mem::take(&mut *recorded.lock().unwrap());
+    for event in completed {
+        if let Some(UserEvent::RemoteOwnerInventoryComplete(completion)) =
+            runtime.accept_project_completion(event)
+        {
+            runtime.handle_remote_owner_inventory_complete(*completion);
+        }
+    }
+
+    assert!(!runtime.pane_has_unsent_user_input(&id));
+    assert!(
+        queued_snapshot_requests(&runtime) > 0,
+        "the wake that waited goes out"
+    );
+}
+
 #[test]
 fn remote_command_recovery_rejects_a_successor_session() {
     let _env = env_test_lock()
