@@ -5,15 +5,40 @@ on:
 permissions:
   contents: read
 jobs:
-  marks:
+  real:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: |
-          cd .github/trial/marks
-          swiftc -O w.swift -o webview
-          system_profiler SPDisplaysDataType | head -20
-          python3 run.py
+          path: trial
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+          persist-credentials: false
+          path: gwt
+      - name: Reset broken pre-installed Rust on macOS runners
+        run: |
+          set -e
+          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: What a pass of the Work history looks at
+        working-directory: gwt
+        run: |
+          python3 ../trial/.github/trial/spared.py
+          cp -R .gwt/work/events /tmp/events; export EVENTS=/tmp/events
+          cargo test --release --locked -p gwt --bin gwt --no-run
+          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_what_a_pass_looks_at --nocapture 2>&1 | grep -a "REAL\|test result\|panicked\|error"; }
+          t; echo; AT_DEVELOP=1 t
