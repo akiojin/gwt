@@ -65,10 +65,12 @@ pub(crate) fn work_name(request: &str) -> Option<String> {
     let line = request
         .lines()
         .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ', '\t']))
-        .find(|line| !line.trim().is_empty())?;
+        .find(|line| line.contains(char::is_alphanumeric))?;
     let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    // gwt says it inside sentences, such as "… is waiting for your input."
+    let words = words.trim_end_matches(['.', '。', ',', '、', ':', '：']);
     if words.chars().count() <= LONGEST {
-        return Some(words);
+        return Some(words.into());
     }
     let start: String = words.chars().take(LONGEST - 1).collect();
     // Not in the middle of a word, where a space is near.
@@ -148,6 +150,9 @@ mod tests {
     #[test]
     fn one_off_work_is_named_after_the_first_line_of_the_request() {
         for (request, name) in [
+            ("Look around.", Some("Look around")),
+            ("...\n一覧を直して。", Some("一覧を直して")),
+            ("Does it work?", Some("Does it work?")),
             (
                 "Look at the updates\nand the logs",
                 Some("Look at the updates"),

@@ -332,7 +332,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
     // launch-wizard FR-197: without an Issue, the request is what names it.
     await step("each has the name of what the person asked for", () => rig.until("five names", () =>
-      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around."'))));
+      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
@@ -345,7 +345,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
       await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
       assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
-      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Look around is waiting for your input."]);
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });
