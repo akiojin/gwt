@@ -151,7 +151,7 @@ exit 1
     await active.getByRole("button", { name: "Go on with Codex 2" }).click();
     await expect.poll(fixture.launches, { timeout: 45_000 }).toHaveLength(2);
     const [, affected] = await fixture.launches();
-    expect(affected.resume_session_id).toBe(running.provider_session_id);
+    expect(affected.resume_session_id, JSON.stringify(await fixture.launches())).toBe(running.provider_session_id);
     const addedSession = surface.locator("[data-account-session]").filter({ hasText: "Using Codex 2" });
     await expect(addedSession).toHaveCount(1);
     const sessionTitle = await addedSession.getByRole("heading").innerText();
@@ -165,7 +165,7 @@ exit 1
     await expect.poll(fixture.launches, { timeout: 45_000 }).toHaveLength(3);
     const [unchanged, , resumed] = await fixture.launches();
     expect(unchanged).toEqual(running);
-    expect(resumed.resume_session_id).toBe(affected.provider_session_id);
+    expect(resumed.resume_session_id, JSON.stringify(await fixture.launches())).toBe(affected.provider_session_id);
     const restoredSession = await readFile(join(fixture.home, ".gwt", "sessions", `${resumed.gwt_session_id}.toml`), "utf8");
     expect(restoredSession).toContain(`restore_source_session_id = "${affected.gwt_session_id}"`);
     await expect(surface.locator(`[data-account-session="${windowId}"]`)).toContainText("Using Codex 1");

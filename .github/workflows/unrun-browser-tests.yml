@@ -16,6 +16,10 @@ jobs:
             specs: ''
           - shard: ime-new
             specs: ''
+          - shard: ime-first-letter
+            specs: ''
+          - shard: sign-in
+            specs: accounts-pool.spec.ts
           - shard: ime-real
             specs: >-
               terminal-input-continuity-live.spec.ts:12
@@ -54,6 +58,11 @@ jobs:
       - name: Take its browser test
         if: ${{ startsWith(matrix.shard, 'ime-') }}
         run: git apply --include='crates/gwt/playwright/*' trial-ime.patch
+      - name: Type before the terminal has its size, and say what is dropped
+        if: ${{ matrix.shard == 'ime-first-letter' }}
+        run: |
+          sed -i -e '/isReady)).toBe(true);/d' -e 's|^  await page.goto(appUrl);|  page.on("console", async m => { if (m.text().includes("dropped")) console.log("DROP", JSON.stringify(await Promise.all(m.args().map(a => a.jsonValue())))); });\n&|' crates/gwt/playwright/tests/terminal-ime-commit.spec.ts
+          git diff crates/gwt/playwright/tests/terminal-ime-commit.spec.ts | cat
       - name: Build checkout binaries for the live Issues regression
         if: ${{ matrix.specs }}
         env:

@@ -15,11 +15,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     : (fn) => {
         setTimeout(fn, 0);
       };
-  // xterm stops a key that it has sent, so nothing after it hears that key end.
-  // The event itself knows: it has a phase only while its listeners run.
-  let keydown = null;
-  let paste = null;
-  const under = (event) => event?.eventPhase > 0;
+  // The key that is being pressed. xterm stops the event of a key it takes, so
+  // no listener after its own hears of it: the event itself tells when it ends.
+  let key = null;
+  const inKeydown = () => Boolean(key) && key.eventPhase !== 0;
+  let inPaste = false;
   let composing = false;
   let nextId = 1;
   /** @type {{ id: number, text: string, closed: boolean }[]} */
@@ -30,9 +30,12 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   /** @type {{ from: number, last: number } | null} */
   let unsent = null;
   let field = null;
-  // How much of the field a key has sent. xterm also looks in a timer what the
-  // key before the conversion changed, and would send that part again.
-  let sentByKey = 0;
+  // How much of the field is with the PTY, while a timer of xterm from before
+  // that may still run. It looks what a key before a conversion changed in the
+  // field, and sends that part again, or a Backspace once Enter emptied it.
+  let sentLength = 0;
+  let emptied = false;
+  let sends = 0;
 
   function retireLater(ids) {
     if (ids.length === 0) return;
@@ -68,18 +71,39 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     else unsent.from = Math.max(unsent.from, unsent.last);
   }
 
+  // Every timer of xterm that saw less of the field is older than this one.
+  function noteSent(length) {
+    sentLength = length;
+    const send = sends += 1;
+    enqueue(() => {
+      if (sends !== send) return;
+      sentLength = 0;
+      emptied = false;
+    });
+  }
+
+  function noteEmptied() {
+    emptied = true;
+    noteSent(0);
+  }
+
   function unsentPart(text) {
-    if (!sentByKey || !text || under(keydown) || under(paste)) return text;
+    if (inPaste || !text) return text;
+    if (emptied && text === "\x7f" && !inKeydown()) return "";
     const written = String(field?.value ?? "");
     const end = composing && unsent ? unsent.last : written.length;
     const from = end - text.length;
-    return from < sentByKey && text === written.slice(from, end) ? written.slice(sentByKey, end) : text;
+    // A letter that is typed may be the same as the one converted before it.
+    if (from < 0 || text !== written.slice(from, end) || (inKeydown() && text === key.key)) return text;
+    const part = from < sentLength ? written.slice(sentLength, end) : text;
+    noteSent(end);
+    return part;
   }
 
   function wholeCommit(text) {
     if (!unsent) return text;
     const written = String(field?.value ?? "");
-    if (!under(keydown)) {
+    if (!inKeydown()) {
       // What the timer sends ends where a conversion begun since then starts.
       if (text && !composing && text === written.slice(unsent.from)) unsent = null;
       else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
@@ -89,11 +113,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // ends stood, and only then the key itself.
     const { from } = unsent;
     unsent = null;
-    if (!written.includes(text)) return text;
-    const upTo = sentByKey = written.length;
-    // Every timer of xterm that saw less of the field is older than this one.
-    enqueue(() => { if (sentByKey === upTo) sentByKey = 0; });
-    return written.slice(from);
+    return written.includes(text) ? written.slice(from) : text;
   }
 
   function attach(target) {
@@ -103,27 +123,36 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // capture listener on the same node therefore runs after the synchronous
     // commit. Capture on the ancestor runs first and arms the commit in time.
     const keydownRoot = target.parentElement || target.parentNode || target;
-    const onKeydown = (event) => {
-      keydown = event;
-      // Enter has emptied the field.
-      sentByKey = Math.min(sentByKey, (target.value ?? "").length);
+    const onKeydownCapture = (event) => {
+      key = event ?? {};
     };
-    const onPaste = (event) => {
-      paste = event;
+    const onKeydownBubble = () => {
+      key = null;
+    };
+    const onPasteCapture = () => {
+      inPaste = true;
+    };
+    const onPasteBubble = () => {
+      inPaste = false;
+      if (target.value === "") noteEmptied();
     };
     const onCompositionStart = () => {
       composing = true;
       const last = (target.value ?? "").length;
-      sentByKey = Math.min(sentByKey, last);
+      sentLength = Math.min(sentLength, last);
       unsent = { from: unsent?.from ?? last, last };
     };
-    keydownRoot.addEventListener("keydown", onKeydown, true);
-    target.addEventListener("paste", onPaste, true);
+    keydownRoot.addEventListener("keydown", onKeydownCapture, true);
+    target.addEventListener("keydown", onKeydownBubble, false);
+    target.addEventListener("paste", onPasteCapture, true);
+    target.addEventListener("paste", onPasteBubble, false);
     target.addEventListener("compositionstart", onCompositionStart, true);
     target.addEventListener("compositionend", onCompositionEnd, true);
     return () => {
-      keydownRoot.removeEventListener("keydown", onKeydown, true);
-      target.removeEventListener("paste", onPaste, true);
+      keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
+      target.removeEventListener("keydown", onKeydownBubble, false);
+      target.removeEventListener("paste", onPasteCapture, true);
+      target.removeEventListener("paste", onPasteBubble, false);
       target.removeEventListener("compositionstart", onCompositionStart, true);
       target.removeEventListener("compositionend", onCompositionEnd, true);
     };
@@ -131,15 +160,17 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
 
   function accept(data) {
     const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
-    if (under(keydown) && composing && text.length > 0) {
+    // Enter empties the field before it is sent itself.
+    if (inKeydown() && field?.value === "") noteEmptied();
+    if (inKeydown() && composing && text.length > 0) {
       pending.push({ id: nextId, text, closed: false });
       nextId += 1;
       return { forward: true, data: text };
     }
     const head = pending[0];
     if (
-      !under(keydown)
-      && !under(paste)
+      !inKeydown()
+      && !inPaste
       && head?.closed
       && head.text.length > 0
       && text.startsWith(head.text)
