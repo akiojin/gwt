@@ -21,14 +21,13 @@ const RESOURCE = { enabled: true, preset: "custom", priority: "idle", cpu_limit_
 const MACHINE = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shell: null,
   terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30 };
 
-test("Settings opens on General with the machine tabs first, then tools and the project", () => {
+test("Settings opens on General with the machine tabs first, then the project", () => {
   const { show, body } = createSettings();
   show(body);
   const groups = [...body.querySelectorAll(".settings-tab-group")].map(group =>
     [...group.querySelectorAll('[role="tab"]')].map(tab => tab.textContent));
   assert.deepEqual(groups, [
     ["General", "PM", "Tasks", "Environment variables", "Notifications & messages", "Measurement", "Phone & system"],
-    ["Custom Agents", "Agent Backends"],
     ["This project", "Team"],
   ]);
   assert.deepEqual([...body.querySelectorAll(".settings-tab-group[hidden]")].map(group => group.dataset.settingsScope), ["project"]);
@@ -218,10 +217,7 @@ test("Issue #5531: an open window recovers every lost read, repeats no write and
     { kind: "list_issue_monitor" }, { kind: "get_execution_environments" },
     { kind: "list_supported_agents" }, { kind: "get_system_settings" }, { kind: "get_machine_settings" },
     { kind: "get_update_settings" },
-    { kind: "get_autostart_status" }, { kind: "list_custom_agents" },
-    { kind: "list_agent_backends", agent: "claudeCode" },
-    { kind: "list_agent_backends", agent: "codex" },
-    { kind: "get_setup_checks" },
+    { kind: "get_autostart_status" }, { kind: "get_setup_checks" },
   ]);
   assert.ok(machine(body, "workers") === draft);
   assert.equal(draft.value, "7");
