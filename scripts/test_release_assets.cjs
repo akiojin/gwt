@@ -373,6 +373,15 @@ run("macOS app bundle declares and ships the CFBundleIconFile resource", () => {
     /cp assets\/icons\/icon\.icns dist\/GWT\.app\/Contents\/Resources\/icon\.icns/,
     "build-dmg must copy assets/icons/icon.icns into Contents/Resources/icon.icns"
   );
+  // macOS 26 and later draw the light, dark, clear and tinted icon from this.
+  assert.match(workflow, /<key>CFBundleIconName<\/key>\s*\n\s*<string>gwt<\/string>/);
+  assert.match(
+    workflow,
+    /xcrun actool assets\/icons\/gwt\.icon --compile dist\/GWT\.app\/Contents\/Resources[\s\S]*?--app-icon gwt[\s\S]*?test -s dist\/GWT\.app\/Contents\/Resources\/Assets\.car/,
+    "build-dmg must compile the icon and check the result"
+  );
+  // The bundle is signed with everything in it.
+  assert.ok(workflow.indexOf("xcrun actool") < workflow.indexOf("- name: Sign app bundle"));
 });
 
 run("macOS app bundle hides the Dock icon via LSUIElement=true (SPEC #2920)", () => {
@@ -821,7 +830,8 @@ run("every icon is the one its source draws, in every size a system asks for", (
     assert.equal(digest(read(name).toString("utf8").replaceAll("\r\n", "\n")), expected, `${name} changed; ${again}`);
   }
   for (const [name, expected] of Object.entries(built.files)) {
-    assert.equal(digest(read(name)), expected, `${name} is not what its source draws; ${again}`);
+    const data = /\.(svg|json)$/.test(name) ? read(name).toString("utf8").replaceAll("\r\n", "\n") : read(name);
+    assert.equal(digest(data), expected, `${name} is not what its source draws; ${again}`);
   }
 
   const ico = read("assets/icons/icon.ico");

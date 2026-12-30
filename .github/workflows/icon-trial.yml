@@ -28,7 +28,7 @@ jobs:
           tool="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
           ls -la "$tool"; "$tool" --help || true
           for look in Default Dark ClearLight ClearDark TintedLight TintedDark; do
-            "$tool" assets/icons/gwt.icon --export-image --output-file "out/$look.png" --platform macOS --rendition "$look" --width 512 --height 512 --scale 1 || echo "no $look"
+            "$tool" assets/icons/gwt.icon --export-image --output-file "out/$look.png" --platform macOS --rendition "$look" --width 256 --height 256 --scale 1 || echo "no $look"
           done
       - name: Ask macOS for the icon of an app
         if: always()
@@ -70,8 +70,11 @@ jobs:
           S
           swift draw.swift
           iconutil -c iconset assets/icons/icon.icns -o out/check.iconset && ls out/check.iconset
-      - uses: actions/upload-artifact@v7
+      # The artifact store cannot be read from where the result is looked at.
+      - name: Print the pictures
         if: always()
-        with:
-          name: icon-trial
-          path: out
+        run: |
+          ls -la out/car
+          for f in out/{Default,Dark,ClearLight,ClearDark,TintedLight,TintedDark}.png out/Gwt*-{16,32,128,512}.png; do
+            echo "PICTURE $(basename "$f") $(base64 < "$f" | tr -d '\n')"
+          done
