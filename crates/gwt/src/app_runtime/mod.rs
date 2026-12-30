@@ -14864,9 +14864,11 @@ impl AppRuntime {
             FrontendEvent::ChangeContainer { request_id, change } => {
                 self.container_events(client_id, context, request_id, Some(change))
             }
-            FrontendEvent::LoadSpecs { request_id, spec } => {
-                self.project_spec_events(client_id, context, request_id, spec)
-            }
+            FrontendEvent::LoadSpecs {
+                request_id,
+                spec,
+                issue,
+            } => self.project_spec_events(client_id, context, request_id, spec, issue),
             FrontendEvent::ProjectMemory {
                 request_id,
                 query,

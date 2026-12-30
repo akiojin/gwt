@@ -809,6 +809,8 @@ export function createKnowledgeKanbanSurface({
   openWindow,
   openReports = () => {},
   specsForIssue = () => [],
+  // An issue was opened: reads what it takes care of in its specs.
+  readSpecRules = () => {},
   currentProjectRoot = () => undefined,
   // Semantic search must never use the reconnect queue. This dependency
   // performs one atomic OPEN check + socket.send and reports whether the
@@ -2418,6 +2420,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       function requestKnowledgeDetail(windowId, knowledgeKind, number) {
+        if (knowledgeKind === "issue") readSpecRules(number);
         return dispatchKnowledgeDetailRequest(
           windowId,
           knowledgeKind,
