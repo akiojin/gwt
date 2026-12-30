@@ -5610,6 +5610,10 @@ pub fn pm_wake_stall_is_reportable(since: &str, now: &str, interval_secs: u64) -
 /// tick never reached the decision, or the decision could not read the project.
 pub const PM_WAKE_STALL_NOT_EVALUATED: &str = "not_evaluated";
 
+/// The reason while a person has words in the PM's terminal and did not send
+/// them, or typed there within the interval.
+pub const PM_WAKE_STALL_INPUT: &str = "input_not_quiet";
+
 #[derive(Serialize, Deserialize)]
 struct PmWakeDelivered {
     delivered_at: String,

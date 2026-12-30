@@ -2110,6 +2110,13 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
             .has_unsent_user_input(),
         "holding the tick must not consume the user's unsent composer"
     );
+    // pm-agent FR-222: the PM title tells why, once it lasts.
+    assert_eq!(gwt::pm_activity::pm_wake_stalled(&repo), None);
+    let _ = runtime.pm_periodic_wake_events_at(&repo, "2026-08-10T03:00:00Z");
+    assert_eq!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
 }
 
 /// Issue #3702 AC-1: Issues activity wake uses the same inject

@@ -44,6 +44,7 @@ test("Issue #3823: PM titles use only their own typed operation activity", () =>
   // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
   // intervals says so instead of repeating its last operation.
   assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager — Not receiving wakes");
+  assert.equal(title({ ...foreign, pm_activity: "words_wait" }), "Project Manager — Waits for the unsent words in its terminal");
   assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
   assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
     title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");

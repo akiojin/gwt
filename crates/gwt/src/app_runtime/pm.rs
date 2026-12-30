@@ -208,7 +208,7 @@ impl PmPeriodicWakeSkip {
             Self::DeliveryInFlight => Some("delivery_in_flight"),
             Self::HeldWake => Some("held_wake"),
             Self::NoLivePane => Some("no_live_pane"),
-            Self::InputNotQuiet => Some("input_not_quiet"),
+            Self::InputNotQuiet => Some(pm_registry::PM_WAKE_STALL_INPUT),
             Self::PaneBusy => Some("pane_busy"),
             Self::LoopStateUnwritable => Some("loop_state_unwritable"),
         }
@@ -2607,7 +2607,12 @@ impl AppRuntime {
             Ok(PmWakeWrite::Queued) => Vec::new(),
             Ok(PmWakeWrite::Discarded) => {
                 gwt::pm_quiet::missed(project_root);
-                self.note_pm_periodic_wake_stall(project_root, "delivery_discarded", None, now)
+                let reason = if self.pane_has_unsent_user_input(&decision.window_id) {
+                    pm_registry::PM_WAKE_STALL_INPUT
+                } else {
+                    "delivery_discarded"
+                };
+                self.note_pm_periodic_wake_stall(project_root, reason, None, now)
             }
             Ok(PmWakeWrite::Injected) => {
                 tracing::info!(
@@ -2693,11 +2698,13 @@ impl AppRuntime {
                 detail: None,
                 reported: false,
             });
+        // The PM title tells of one of the reasons.
+        let is_known = stall.reported && stall.reason == reason;
         stall.reason = reason;
         if let Some(detail) = detail {
             stall.detail = Some(detail.to_string());
         }
-        if stall.reported {
+        if is_known {
             return Vec::new();
         }
         let interval_secs =
