@@ -162,6 +162,43 @@ fn one_switch_stops_the_questions_of_every_project() {
     assert_eq!(acts, [Act::AllQuestionsResumed, Act::AllQuestionsStopped]);
 }
 
+/// FR-039: one person is stopped and let in again, and the record says who
+/// did it and about whom.
+#[test]
+fn one_person_is_stopped_from_the_screen() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let press = |stopped| {
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "stop_person", "account": "sota", "stopped": stopped,
+        }))
+        .unwrap();
+        ask(
+            project.path(),
+            request,
+            Err("GitHub must not be asked".into()),
+        )
+    };
+    let stopped = press(true);
+    assert_eq!(stopped.error, None);
+    assert_eq!(
+        serde_json::to_value(&stopped.people).unwrap(),
+        serde_json::json!([{"account": "sota", "talk": "stopped"}])
+    );
+    let again = press(false);
+    assert_eq!(
+        again.people[0].talk,
+        crate::request_task_sharing::people::Talk::Agreed
+    );
+    assert_eq!(record_acts(&again), [Act::PersonAgreed, Act::PersonStopped]);
+    let written = &again.record[0];
+    assert_eq!(
+        (written.with.as_deref(), written.role),
+        (Some("sota"), record::Role::Person)
+    );
+}
+
 fn record_acts(reply: &Reply) -> Vec<Act> {
     reply.record.iter().map(|entry| entry.act).collect()
 }

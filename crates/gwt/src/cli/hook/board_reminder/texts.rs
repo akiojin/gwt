@@ -162,6 +162,12 @@ Every cycle, reconcile a fresh `issue.monitor.status` and check the agents that 
 \n\
 Every cycle, also read `unlanded_branches` from `pr.list` and take stock: each row is work that is committed but has no PR carrying it. Relaunch the owner Issue or rule the branch archived — a row that survives a cycle unaddressed is an escalation, not a no-change cycle.";
 
+/// [`PM_REMINDER`] for a conversation that holds it (common-pm-per-terminal
+/// FR-036).
+pub(super) const PM_REMINDER_NAMED: &str = "# Project Manager\n\
+\n\
+You are this project's resident PM. The `# Project Manager` rules given earlier in this conversation still hold, and so does the `gwt-pm` skill, your operating contract. If you no longer see those rules, read the skill again before you act.";
+
 pub(super) const MEMORY_UPDATE_REMINDER: &str = "# Memory Reminder\n\
 \n\
 If this task produced a reusable lesson, decision, failure pattern, or agent workflow correction, \

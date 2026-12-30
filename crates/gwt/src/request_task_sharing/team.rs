@@ -25,7 +25,9 @@ use gwt_github::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    issue_work, questions,
+    issue_work,
+    overlap::{self, Overlap},
+    questions,
     record::{self, Act, Entry},
 };
 use crate::SchedulerState;
@@ -75,6 +77,9 @@ pub struct TeamView {
     pub schema_version: u32,
     pub work: Vec<TeamWork>,
     pub hand_overs: Vec<TeamHandOver>,
+    /// Where the work of others meets that of this computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
     /// Issues whose last state came from this machine's copy because GitHub
     /// was not asked or did not answer.
     pub not_fresh: Vec<u64>,
@@ -148,6 +153,7 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
         schema_version: 1,
         work: Vec::new(),
         hand_overs: Vec::new(),
+        overlaps: Vec::new(),
         not_fresh: Vec::new(),
     };
     let mut asked = 0;
@@ -219,6 +225,18 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
             }
         }
     }
+    Ok(view)
+}
+
+/// As [`read`], with where that work meets the work here.
+pub(crate) fn read_with_overlaps<C: IssueClient + ?Sized>(
+    project_root: &Path,
+    cache: &Cache,
+    client: &C,
+    now: UtcTimestamp,
+) -> Result<TeamView, String> {
+    let mut view = read(cache, client, now)?;
+    view.overlaps = overlap::find(project_root, &view.work);
     Ok(view)
 }
 

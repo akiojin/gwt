@@ -118,7 +118,7 @@ function bootIn(pathname) {
   const { document, window } = parseHTML(indexHtml);
   const sockets = [];
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545${pathname}`, pathname },
+    location: { href: `http://127.0.0.1:4545${pathname}`, origin: "http://127.0.0.1:4545", pathname },
     WebSocket: class {
       static OPEN = 1;
       constructor(url) { this.url = url; sockets.push(this); }

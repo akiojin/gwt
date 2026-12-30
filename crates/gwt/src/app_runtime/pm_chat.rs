@@ -393,6 +393,9 @@ pub(super) fn decide(
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
             }
+            if let Err(error) = gwt::request_task_sharing::asking::send_agreed(&root) {
+                tracing::warn!(%error, "what the person agreed to send goes with the next scan");
+            }
             start_after_first_order(&proxy, &root);
         }
         if let Ok(deliveries) = queue::pending_deliveries(&root) {
@@ -803,6 +806,9 @@ impl AppRuntime {
                         tracing::warn!(%error, "an answer that lets work start is taken over later");
                     }
                     start_after_first_order(&proxy, &root);
+                }
+                if let Err(error) = gwt::request_task_sharing::asking::send_agreed(&root) {
+                    tracing::warn!(%error, "what the person agreed to send is tried again later");
                 }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
                     Ok(deliveries) if !deliveries.is_empty() => {

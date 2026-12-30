@@ -40,8 +40,9 @@ function parse(text) {
  * @param {object} opts
  * @param {Window} opts.window
  * @param {string} opts.projectKey
+ * @param {AbortSignal} [opts.signal] ends when the project leaves the page
  */
-export function createNotificationStorage({ window: windowRef, projectKey }) {
+export function createNotificationStorage({ window: windowRef, projectKey, signal }) {
   const key = `gwt:notifications:${projectKey}`;
   let pending = null;
   let timer = null;
@@ -59,7 +60,8 @@ export function createNotificationStorage({ window: windowRef, projectKey }) {
     }
   }
 
-  windowRef.addEventListener("pagehide", flush);
+  windowRef.addEventListener("pagehide", flush, { signal });
+  signal?.addEventListener("abort", flush);
   return Object.freeze({
     load() {
       try {
@@ -84,7 +86,7 @@ export function createNotificationStorage({ window: windowRef, projectKey }) {
         const removed = before.rows.filter(row => !next.has(row.match)).map(row => row.match);
         const read = before.rows.filter(row => row.unread && next.get(row.match)?.unread === false).map(row => row.match);
         if (removed.length || read.length) listener({ removed, read });
-      });
+      }, { signal });
     },
   });
 }
