@@ -142,6 +142,7 @@ impl OutboundEvent {
                     | BackendEvent::AutostartStatus { .. }
                     | BackendEvent::AutostartError { .. }
                     | BackendEvent::SupportedAgentList { .. }
+                    | BackendEvent::AgentVersions { .. }
                     | BackendEvent::SupportedAgentMaintenance { .. }
                     | BackendEvent::UpdateState(_)
                     | BackendEvent::UpdateCheckResult { .. }

@@ -1460,10 +1460,8 @@ impl SchedulerState {
         if !tools.is_empty() {
             reasons.insert(tools);
         }
-        if shared
-            .environment_tools_in(prefs.environments.store())
-            .is_none()
-        {
+        let offered = shared.environment_tools_in(prefs.environments.store());
+        if offered.is_none() {
             reasons
                 .extend(idle.iter().filter_map(|slot| {
                     automatic_member_ineligibility(&self.launch_profiles, slot)
@@ -1471,7 +1469,11 @@ impl SchedulerState {
         }
         Some(format!(
             "no_tool_can_start: no tool can start this Issue now: {}",
-            if reasons.is_empty() {
+            if reasons.is_empty() && offered.is_some_and(|tools| tools.is_empty()) {
+                // Also where it chose only accounts gwt no longer works with
+                // (tools-and-accounts FR-055).
+                "this project has no account and tool that can start work. Look in Tools and accounts, and at This project in gwt's Settings".into()
+            } else if reasons.is_empty() {
                 "no launch profile is ready".into()
             } else {
                 reasons.into_iter().collect::<Vec<_>>().join("; ")
@@ -3454,11 +3456,7 @@ mod tests {
         let (_temp, _home, root, _sessions, _roster) = fixture();
         let bin = root.join("profile-bin");
         fs::create_dir_all(&bin).unwrap();
-        let runner = bin.join(if cfg!(windows) {
-            "hermes.cmd"
-        } else {
-            "hermes"
-        });
+        let runner = bin.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
         fs::write(
             &runner,
             if cfg!(windows) {
@@ -3479,7 +3477,7 @@ mod tests {
             .set_env_var("default", "PATH", bin.to_str().unwrap())
             .unwrap();
         settings.save(&gwt_core::paths::gwt_config_path()).unwrap();
-        let profile = serde_json::from_value(serde_json::json!({"agent_id":"hermes"})).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({"agent_id":"agy"})).unwrap();
         // test-hygiene: allow-production-probe-deadline Verify the scheduler probes the real fixture runner selected only by the active profile PATH.
         check_member_runner(&root, &profile).unwrap();
         assert!(root.join("profile-probe").is_file());
@@ -3589,6 +3587,28 @@ mod tests {
                 .all(|slot| !reason.contains(&slot.agent_member_id)),
             "a slot is never named: {reason}"
         );
+    }
+
+    /// tools-and-accounts FR-055: a project that chose only an account gwt no
+    /// longer works with waits, and is told what to choose again.
+    #[test]
+    fn a_project_without_an_account_it_can_use_says_where_to_choose() {
+        let (_temp, _home, _roster, mut prefs) = issue_7027_busy_plan();
+        for tool in ["qwen", "zcode"] {
+            prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
+                environment_id: tool.into(),
+                tool: tool.into(),
+                ..Default::default()
+            }];
+            let reason = SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone())
+                .agent_schedule_launch_exclusion(41)
+                .unwrap();
+            assert!(reason.starts_with("no_tool_can_start"), "{reason}");
+            assert!(
+                reason.contains("Look in Tools and accounts, and at This project"),
+                "{reason}"
+            );
+        }
     }
 
     /// Issue #7171 AC-1/AC-3: one provider's quota hold leaves the slots of the

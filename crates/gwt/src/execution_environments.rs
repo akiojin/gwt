@@ -232,8 +232,9 @@ pub(crate) enum WorkIsPaid {
 /// Whether gwt gives this tool work without a person who starts it.
 pub(crate) fn takes_work(tool: &str) -> bool {
     gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some()
-        || gwt_agent::resolve_agent_id(tool)
-            .is_some_and(|tool| tool.supports_monitor_initial_prompt())
+        || gwt_agent::resolve_agent_id(tool).is_some_and(|tool| {
+            tool.supports_monitor_initial_prompt() && tool.retired_notice().is_none()
+        })
 }
 
 /// A sign-in that is billed by use without the person having added it to gwt
@@ -329,6 +330,12 @@ pub fn reads_own_settings(tool: &str) -> bool {
                 | gwt_agent::AgentId::OpenCode
         )
     )
+}
+
+/// Whether `tool` is one gwt no longer works with. What was saved for it stays
+/// in the file, but nothing shows it or starts on it.
+pub fn is_retired(tool: &str) -> bool {
+    gwt_agent::resolve_agent_id(tool).is_some_and(|tool| tool.retired_notice().is_some())
 }
 
 /// Tools whose sign-in is their own account (Claude Code, Codex, ...).
@@ -444,7 +451,8 @@ impl Store {
     /// account's own environment is created with it (item 78). Registering a
     /// known tool again changes nothing.
     pub fn register_account(&mut self, tool: &str) -> Option<&Account> {
-        let tool = tool_command(tool).filter(|tool| carries_own_account(tool))?;
+        let tool =
+            tool_command(tool).filter(|tool| carries_own_account(tool) && !is_retired(tool))?;
         if !self.accounts.iter().any(|account| account.tool == tool) {
             self.insert_default_account(&tool);
         }
@@ -684,13 +692,19 @@ impl Store {
             ids.sort();
             ids
         };
-        if sorted(account_ids.to_vec()) != sorted(self.account_order(servers)) {
+        // The person does not see the ones of a retired tool.
+        let mut account_ids = account_ids.to_vec();
+        let kept = self.accounts_of_retired_tools();
+        let kept = kept.filter(|id| !account_ids.contains(id));
+        let kept: Vec<String> = kept.cloned().collect();
+        account_ids.extend(kept);
+        if sorted(account_ids.clone()) != sorted(self.account_order(servers)) {
             return Err(Refusal(
                 "The accounts changed meanwhile. Look at the list again, then move the account."
                     .into(),
             ));
         }
-        self.account_order = account_ids.to_vec();
+        self.account_order = account_ids.clone();
         self.sort_accounts();
         let first = account_ids.iter().find(|id| self.account(id).is_some());
         self.chose_first(first.map(String::as_str));
@@ -724,6 +738,7 @@ impl Store {
         let waiting = self.accounts_that_wait_for_a_yes();
         let another = self.accounts.iter().any(|other| {
             other.id != account_id
+                && !is_retired(&other.tool)
                 && !self.accounts_off.contains(&other.id)
                 && !waiting.contains(&other.id)
         });
@@ -737,6 +752,16 @@ impl Store {
         self.paid_use_allowed.remove(account_id);
         self.running_work_may_take.remove(account_id);
         Ok(())
+    }
+
+    /// Accounts of tools gwt no longer works with: kept in the file, and shown
+    /// nowhere (tools-and-accounts FR-055).
+    pub fn accounts_of_retired_tools(&self) -> impl Iterator<Item = &String> {
+        let retired = |account: &&Account| is_retired(&account.tool);
+        self.accounts
+            .iter()
+            .filter(retired)
+            .map(|account| &account.id)
     }
 
     /// The sign-ins that gwt found on a key or a cloud provider, each with the
@@ -1210,6 +1235,7 @@ impl Store {
         let all = prefs.uses_same_accounts();
         let used = |account: &Account| {
             prefs.uses_sign_in(&account.id)
+                && !is_retired(&account.tool)
                 && (all
                     || list.iter().any(|entry| {
                         self.environment(&entry.environment_id)
@@ -1701,7 +1727,9 @@ pub fn ensure_accounts(tools: &[String]) -> io::Result<Store> {
     let missing = |store: &Store| {
         tools.iter().any(|tool| {
             tool_command(tool).is_some_and(|tool| {
-                carries_own_account(&tool) && !store.accounts.iter().any(|a| a.tool == tool)
+                carries_own_account(&tool)
+                    && !is_retired(&tool)
+                    && !store.accounts.iter().any(|a| a.tool == tool)
             })
         })
     };
@@ -2313,6 +2341,50 @@ mod tests {
             store.register_account(tool);
         }
         store
+    }
+
+    /// tools-and-accounts FR-042 and FR-055: the key of another company takes
+    /// work, and a tool gwt no longer works with does not.
+    #[test]
+    fn work_goes_to_other_companies_and_not_to_retired_tools() {
+        let zai = gwt_agent::model_connection::OtherCompany::ZAi.tool();
+        for tool in ["claude", "codex", "grok", "agy", zai] {
+            assert!(takes_work(tool), "{tool}");
+        }
+        for tool in ["hermes", "openclaw", "opencode", "qwen", "zcode", "gh"] {
+            assert!(!takes_work(tool), "{tool}");
+        }
+    }
+
+    /// tools-and-accounts FR-055 (AC-061): what is saved for a tool gwt no
+    /// longer works with stays, and nothing the person does here trips on it.
+    #[test]
+    fn an_account_of_a_tool_gwt_no_longer_works_with_stays_out_of_the_way() {
+        for tool in ["qwen", "zcode"] {
+            let mut store = store_with(&["claude", "codex", tool]);
+            assert!(store.account(tool).is_none(), "none is added any more");
+            store.insert_default_account(tool);
+            let saved = store.account(tool).cloned().unwrap();
+            let ids =
+                |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+
+            // The screen does not show it, so what it sends does not name it.
+            store
+                .set_account_order(&ids(&["codex", "claude"]), &[])
+                .unwrap();
+            assert_eq!(store.account_order(&[]), ids(&["codex", "claude", tool]));
+            assert!(store.set_account_order(&ids(&["codex"]), &[]).is_err());
+
+            // Nothing starts on it, so it is not the one that is kept on.
+            store.set_account_used("claude", false, &[]).unwrap();
+            assert!(store.set_account_used("codex", false, &[]).is_err());
+
+            let prefs = crate::SchedulerPrefs::default();
+            assert!(!store
+                .accounts_of_project(&prefs)
+                .contains(&tool.to_string()));
+            assert_eq!(store.account(tool), Some(&saved));
+        }
     }
 
     /// runtime-environment-model FR-020: a project uses every sign-in but the

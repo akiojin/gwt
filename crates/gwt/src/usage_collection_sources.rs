@@ -204,13 +204,8 @@ mod tests {
         );
         for provider in [
             UsageProvider::GrokBuild,
-            UsageProvider::OpenCode,
-            UsageProvider::OpenClaw,
-            UsageProvider::Hermes,
             UsageProvider::Copilot,
             UsageProvider::MuseCode,
-            UsageProvider::QwenCode,
-            UsageProvider::ZCode,
         ] {
             assert_eq!(
                 acquisition(provider),

@@ -200,8 +200,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.bringToFront();
       const open = () => page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agent-backends" } })));
       await open();
-      const settings = page.locator('.workspace-window[data-preset="settings"]');
-      const panel = settings.locator('[data-settings-panel="agent-backends"]');
+      const settings = page.locator(".exec-env:visible");
+      const panel = settings.locator('[data-agent-tool-panel="agent-backends"]');
       await expect.poll(() => requests.some(request => request.agent === "claudeCode") && requests.some(request => request.agent === "codex")).toBe(true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const profile = { id: "fixture-backend", display_name: "Fixture backend", base_url: "https://example.invalid", model: "fixture-model" };
@@ -209,7 +209,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       reply({ kind: "agent_backend_list", agent: "codex", backends: [{ ...profile, id: "codex-fixture", display_name: "Codex fixture" }] });
       await expect(panel).toContainText("Fixture backend");
       await expect(panel).toContainText("Codex fixture");
-      const tab = settings.getByRole("tab", { name: "Agent Backends", exact: true });
+      const tab = settings.getByRole("button", { name: "← Tools", exact: true });
       await tab.focus();
       await tab.hover();
       const burst = await panel.evaluate(async (panel, profile) => {
@@ -265,11 +265,10 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText("None is added, so Claude Code uses Anthropic itself.");
       await expect(panel).toContainText("Codex fixture");
       reply({ kind: "agent_backend_error", message: "Fixture backend unavailable" });
-      await expect(settings.locator('[data-settings-panel="custom-agents"]')).toContainText("Fixture backend unavailable");
-      const id = await settings.getAttribute("data-id");
-      expect(id).toBeTruthy();
+      await settings.locator('[data-tool-section="tools"]').click();
+      await settings.getByRole("button", { name: "Open Custom Agents", exact: true }).click();
+      await expect(settings.locator('[data-role="custom-agent-status"]')).toHaveText("Fixture backend unavailable");
       await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       const reads = requests.length;
       await open();
@@ -330,14 +329,14 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await openLiveGwtProject(page, PROJECT);
       await page.bringToFront();
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "custom-agents" } })));
-      const settings = page.locator('.workspace-window[data-preset="settings"]');
-      const panel = settings.locator('[data-settings-panel="custom-agents"]');
+      const settings = page.locator(".exec-env:visible");
+      const panel = settings.locator('[data-agent-tool-panel="custom-agents"]');
       await expect.poll(() => requests.some(request => request.kind === "list_custom_agents")).toBe(true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(panel).toContainText("Loading custom agents…");
       reply({ kind: "custom_agent_list", agents: [agent] });
       await expect(panel).toContainText("Fixture CLI");
-      const tab = settings.getByRole("tab", { name: "Custom Agents", exact: true });
+      const tab = settings.getByRole("button", { name: "← Tools", exact: true });
       await tab.focus();
       await tab.hover();
       const burst = await panel.evaluate(async (panel, agent) => {
@@ -412,7 +411,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "custom-agents" } })));
       await expect(settings).toBeVisible();
       const savedEditor = await panel.getByLabel("Save environment changes", { exact: true }).evaluate(async button => {
-        const panel = button.closest('[data-settings-panel="custom-agents"]')!;
+        const panel = button.closest('[data-agent-tool-panel="custom-agents"]')!;
         button.click();
         const closed = !button.isConnected;
         (panel.querySelector('[aria-label="Edit agent environment"]') as HTMLButtonElement).click();
@@ -439,10 +438,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       reply({ kind: "custom_agent_deleted", agent_id: agent.id });
       await expect(panel).toContainText("No custom agents configured yet.");
       await expect(panel).toContainText('Deleted custom agent "fixture-cli".');
-      const id = await settings.getAttribute("data-id");
-      expect(id).toBeTruthy();
       await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      await sendLiveGwtEvent(page, { kind: "close_window", id });
       await expect(settings).toHaveCount(0, { timeout: 30_000 });
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "custom-agents" } })));
       reply({ kind: "custom_agent_list", agents: [agent] });
@@ -692,8 +688,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await open();
       await expect(toggle).toBeDisabled();
       await expect(status).toHaveText("Checking login launch status…");
-      await settings.getByRole("tab", { name: "Custom Agents", exact: true }).click();
-      await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
+      await settings.getByRole("tab", { name: "Measurement", exact: true }).click();
+      await expect(settings.locator('[data-settings-panel="metrics"]')).toBeVisible();
       await settings.getByRole("tab", { name: "Phone & system", exact: true }).click();
       await expect(status).toHaveText("Checking login launch status…");
       await expect(language).toBeEnabled();

@@ -5853,7 +5853,7 @@ pub fn select_launch_profile(
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
-                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Hermes".into(),
+                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Antigravity CLI".into(),
             });
             continue;
         }
@@ -38932,14 +38932,15 @@ mod tests {
     fn initial_prompt_unsupported_profiles_are_skipped_before_claim() {
         let now = "2026-11-08T00:00:00Z";
         let unsupported = test_launch_profile("openclaw");
-        let hermes = test_launch_profile("hermes");
-        let pool = vec![unsupported.clone(), hermes.clone()];
+        let grok = test_launch_profile("grok");
+        let pool = vec![unsupported.clone(), grok.clone()];
         let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
-        // Issues #9054, #9072: these are never assigned Issue work.
-        for agent in ["muse", "qwen", "zcode"] {
-            let pool = [test_launch_profile(agent), hermes.clone()];
+        // Issues #9054, #9072 and tools-and-accounts FR-055: these are never
+        // assigned Issue work.
+        for agent in ["muse", "hermes", "qwen", "zcode"] {
+            let pool = [test_launch_profile(agent), grok.clone()];
             let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
@@ -38964,7 +38965,7 @@ mod tests {
         assert_eq!(monitor.active_count(), 0);
         assert!(monitor.pending_effects().is_empty());
 
-        monitor.set_launch_profile_pool(vec![hermes.clone()]);
+        monitor.set_launch_profile_pool(vec![grok.clone()]);
         assert!(monitor.retry_ready_for_saved_profile(42, now));
         assert_eq!(
             monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
