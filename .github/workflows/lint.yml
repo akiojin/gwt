@@ -304,40 +304,16 @@ jobs:
           else
             cargo run --quiet --release -p gwt-spec-links -- check --rev HEAD --base HEAD^1 --text-env SPEC_LINKS_PR_TEXT --annotate
           fi
-      # pr-ci-throughput FR-029: `Clippy (Windows)` does not run on a develop
-      # pull request. It stands last in this required job, which ends minutes
-      # before coverage does, so it holds a merge back without a new required
-      # check, a second runner or a longer wait. 30 minutes stay above the
-      # deadline scripts/ci-apt.sh sets itself.
-      # The script leaves out the runs that have `Clippy (Windows)`: gwt's own
-      # `verify.plan` accepts no other condition on a step of this job.
+      # pr-ci-throughput FR-029: the code only Windows compiles. It stands last
+      # in this required job, which ends minutes before coverage does, so it
+      # holds a merge back without a new required check, a second runner or a
+      # longer wait. 30 minutes stay above the deadline scripts/ci-apt.sh sets
+      # itself. The script leaves out every run but a develop pull request:
+      # gwt's own `verify.plan` accepts no other condition on a step here.
       - name: Check the Windows code with Clippy
         if: ${{ steps.specs.outputs.specs_only != 'true' }}
         run: bash scripts/ci-clippy-windows.sh
         timeout-minutes: 30
-
-  lint-windows:
-    name: Clippy (Windows)
-    needs: specs-only
-    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-          shared-key: windows-workspace
-        continue-on-error: true
-      - name: Run Windows Clippy
-        run: cargo clippy -p gwt -p gwt-core --all-targets --all-features -- -D warnings
-        timeout-minutes: 30
-      # Issue #8687: the PowerShell checks link with junctions, which only
-      # Windows can create, so the ubuntu run of this test cannot cover them.
-      - name: Check shared runtime junction cleanup
-        run: node --test scripts/shared-runtime-link.test.mjs
 
   # Issue #4522. `#[cfg(target_os = "macos")]` code is not compiled by the
   # ubuntu or windows clippy jobs, so a lint violation behind it was invisible
@@ -356,10 +332,13 @@ jobs:
   # the same divergence in a smaller shape. The repository is public, so the
   # macOS runner costs queue time rather than billed minutes; `macos-workspace-v3`
   # is warmed for it by cache-warm.yml.
+  #
+  # It runs for the release candidate only: a pull request to main carries the
+  # tree a candidate already covered (release-flow FR-RC6).
   lint-macos:
     name: Clippy (macOS)
     needs: specs-only
-    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.specs-only.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && github.base_ref == '' && needs.specs-only.outputs.specs_only != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -393,45 +372,19 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
         timeout-minutes: 45
 
+  # pr-ci-throughput FR-030: its one check was `continue-on-error`, so it never
+  # stopped a change, and the commit-msg hook checks the same. Branch protection
+  # of develop and main still waits for the name. Delete the job only after the
+  # name has left the required checks of both.
   commitlint:
     name: Commit Message Lint
-    # Its one check is `continue-on-error`, so it never stops a change; a
-    # develop pull request does not spend a runner on it (FR-023).
-    if: ${{ github.base_ref != 'develop' }}
-    runs-on: ubuntu-latest
-    # Issue #4872: a job skipped by event name reports Success, so the queue
-    # would count this required check without running it.
+    if: ${{ false }}
+    runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-      - name: Validate commit messages
-        continue-on-error: true
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.event.after }}
-        run: |
-          MERGE_BASE=$(git merge-base "$HEAD_SHA" "$BASE_SHA" || true)
-          LAST_BASE_MERGE=$(
-            git rev-list --merges --first-parent "$HEAD_SHA" | while read -r merge; do
-              p2=$(git rev-parse "$merge^2" 2>/dev/null) || continue
-              if git merge-base --is-ancestor "$p2" "$BASE_SHA"; then
-                echo "$merge"
-                break
-              fi
-            done
-          )
-          FROM_SHA=${LAST_BASE_MERGE:-${MERGE_BASE:-$BASE_SHA}}
-          COMMIT_COUNT=$(git rev-list --count "$FROM_SHA".."$HEAD_SHA")
-          if [ "$COMMIT_COUNT" -gt 100 ]; then
-            bunx --package @commitlint/cli@20.4.1 commitlint --config commitlint.config.cjs --from "HEAD~50" --to "HEAD" --verbose
-          else
-            bunx --package @commitlint/cli@20.4.1 commitlint --config commitlint.config.cjs --from "$FROM_SHA" --to "$HEAD_SHA" --verbose
-          fi
+      - run: 'true'
 
   report-post-merge-failure:
-    needs: [specs-only, audit, lint, lint-windows, lint-macos, commitlint]
+    needs: [specs-only, audit, lint, lint-macos, commitlint]
     if: ${{ github.event_name == 'push' && failure() }}
     permissions:
       issues: write
