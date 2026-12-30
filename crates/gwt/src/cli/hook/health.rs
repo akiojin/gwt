@@ -289,7 +289,8 @@ impl HookRepairPlan {
         let codex_surface = assets.join(".codex").exists();
         let provider_surface = assets.join(".gwt/opencode").exists()
             || assets.join(".gwt/openclaw").exists()
-            || assets.join(".gwt/hermes").exists();
+            || assets.join(".gwt/hermes").exists()
+            || assets.join(".agents/plugins/gwt").exists();
         let mut plan = Self {
             automatic: vec![HookRepairAction::MaterializeManagedGitHooks],
             user_actions: Vec::new(),

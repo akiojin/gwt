@@ -315,8 +315,13 @@ mod tests {
         let common = tempfile::tempdir().unwrap();
         let admin = common.path().join("worktrees").join("feature");
         fs::create_dir_all(&admin).unwrap();
+        // An absolute path on every platform, as git writes it.
+        let place = |name: &str| common.path().join(name).join(".git");
+        let point_to = |name: &str| {
+            fs::write(admin.join("gitdir"), format!("{}\n", place(name).display())).unwrap();
+        };
         fs::write(admin.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
-        fs::write(admin.join("gitdir"), "/work/feature/.git\n").unwrap();
+        point_to("feature");
         let reads = || GITDIR_READS.with(std::cell::Cell::get);
         let mut gitdirs = GitdirTargets::default();
         let before = reads();
@@ -328,13 +333,13 @@ mod tests {
             first,
             source_stamp(common.path(), &mut GitdirTargets::default()).unwrap()
         );
-        let target = |stamp: &Stamp, path: &str| stamp.iter().any(|(p, _)| p == Path::new(path));
-        assert!(target(&first, "/work/feature/.git"));
+        let target = |stamp: &Stamp, name: &str| stamp.iter().any(|(p, _)| *p == place(name));
+        assert!(target(&first, "feature"));
 
-        fs::write(admin.join("gitdir"), "/work/moved-feature/.git\n").unwrap();
+        point_to("moved-feature");
         let moved = source_stamp(common.path(), &mut gitdirs).unwrap();
-        assert!(target(&moved, "/work/moved-feature/.git"));
-        assert!(!target(&moved, "/work/feature/.git"));
+        assert!(target(&moved, "moved-feature"));
+        assert!(!target(&moved, "feature"));
     }
 
     #[test]

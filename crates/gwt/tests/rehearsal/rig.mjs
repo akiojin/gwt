@@ -101,8 +101,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     async addAccount() {
       const { account_id: id, login_id } = await rig.ask({ kind: "add_pool_account", tool: "claude" }, "pool_account_login_started");
       await rig.until("the sign-in ends", () => rig.messages.some(row => row.kind === "pool_account_login_finished" && row.login_id === login_id));
-      const { view: { accounts } } = await rig.ask({ kind: "get_execution_environments" }, "execution_environments");
-      if (accounts.find(row => row.id === id)?.sign_in !== "signed_in") throw new Error(`the new account is not signed in: ${JSON.stringify(accounts)}`);
+      // A view that was read just before the end may still come first.
+      rig.sendPage({ kind: "get_execution_environments" });
+      const accounts = () => rig.messages.findLast(row => row.kind === "execution_environments")?.view.accounts ?? [];
+      await rig.until("the new account is signed in", () => accounts().find(row => row.id === id)?.sign_in === "signed_in", 15_000);
       return id;
     },
     messages: [], socket: null, gwt: null, pages: {},
@@ -130,6 +132,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     // Update to this very build under the next version number, as the person
     // does it on the screen. Answers what gwt said a restart would interrupt.
     async update() {
+      rig.startedAgain = true;
       const version = updates.offer();
       const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result", 60_000);
       const state = found.result ?? (await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result))).result;
@@ -173,7 +176,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     // The person quits gwt.
     quit() { for (const { pid } of rig.processes().filter(({ args }) => args.startsWith(`${join(bin, "gwt")} `))) process.kill(pid, "SIGTERM"); },
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
-    async kill() { rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
+    async kill() { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
     // The machine goes down: nothing of gwt or of the tools lives on.
     async powerCut() { await rig.kill(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } },
     async close() {

@@ -16,6 +16,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
 pub mod action_obligation_stop_check;
+pub mod antigravity_event;
 pub mod autonomous_question_guard;
 pub mod block_bash_policy;
 pub mod block_cd_command;
@@ -434,9 +435,10 @@ fn run_daemon_hook_inner<E: CliEnv>(
     publish_completion: bool,
 ) -> Result<i32, SpecOpsError> {
     use crate::cli::hook::{
-        block_bash_policy, event_dispatcher, known_workarounds, provider_event, runtime_state,
-        skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
-        skill_register_spec_stop_check, workflow_policy, HookKind, HookOutput,
+        antigravity_event, block_bash_policy, event_dispatcher, known_workarounds, provider_event,
+        runtime_state, skill_build_spec_stop_check, skill_discussion_stop_check,
+        skill_plan_spec_stop_check, skill_register_spec_stop_check, workflow_policy, HookKind,
+        HookOutput,
     };
 
     let Some(kind) = HookKind::from_name(name) else {
@@ -635,6 +637,44 @@ fn run_daemon_hook_inner<E: CliEnv>(
             };
             let cwd = env.repo_path().to_path_buf();
             let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            if provider == antigravity_event::PROVIDER {
+                let (result, completion) = antigravity_event::dispatch_observed(
+                    native_event,
+                    &stdin,
+                    &cwd,
+                    current_session.as_deref(),
+                );
+                let output = match result {
+                    Ok(output) => output,
+                    Err(err) => {
+                        let event = format!("{provider}:{native_event}");
+                        let code = emit_event_error(env, name, &event, &err);
+                        match antigravity_event::refusal_after_a_failed_check(native_event, &stdin)
+                        {
+                            Some(refusal) => refusal,
+                            None => return Ok(code),
+                        }
+                    }
+                };
+                let output = known_workarounds::augment_denial(&cwd, output);
+                return Ok(
+                    match antigravity_event::write_answer(&output, env.stdout()) {
+                        Ok(outcome) => {
+                            if let Some(completion) = completion.filter(|_| publish_completion) {
+                                completion.record(outcome);
+                            }
+                            0
+                        }
+                        Err(err) => {
+                            let _ = writeln!(
+                                env.stderr(),
+                                "gwtd hook: failed to serialize output: {err}"
+                            );
+                            1
+                        }
+                    },
+                );
+            }
             let (dispatch_result, completion) = provider_event::dispatch_observed(
                 provider,
                 native_event,
