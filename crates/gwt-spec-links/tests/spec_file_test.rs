@@ -146,6 +146,7 @@ fn every_way_to_write_a_number_becomes_a_rule() {
             r#"{"id":"FR-1","source":"旧（d）節","text":"a"}"#,
         ),
         ("- **AS-PM-RUN-1**: a", r#"{"id":"AS-PM-RUN-1","text":"a"}"#),
+        ("- **AS-PM-LATE**: a", r#"{"id":"AS-PM-LATE","text":"a"}"#),
         ("- FR-1〜FR-3: a", r#"{"item":"FR-1〜FR-3: a"}"#),
         ("- FR-1 は a", r#"{"item":"FR-1 は a"}"#),
         ("- **Windows-only**: a", r#"{"item":"**Windows-only**: a"}"#),

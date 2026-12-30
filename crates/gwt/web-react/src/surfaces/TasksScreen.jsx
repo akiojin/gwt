@@ -6,6 +6,7 @@ import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { usePressHold } from "../hosts/usePressHold.js";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
@@ -162,9 +163,9 @@ const Row = memo(function Row({ row, current, actions }) {
 
 const orderOf = rows => rows.map(row => row.number).join();
 
-function Section({ section, selected, scene, actions }) {
+function Section({ section, selected, scene, onPress, actions }) {
   return (
-    <section className="task-section" data-task-section={section.id} data-theme-section={section.number ?? undefined} aria-label={section.title}>
+    <section className="task-section" data-task-section={section.id} data-theme-section={section.number ?? undefined} aria-label={section.title} onPointerDownCapture={onPress}>
       <div className="task-section__head">
         <button type="button" className="task-section__fold" aria-expanded={!section.folded} onClick={() => actions.fold(section.id, !section.folded)}>
           <Chevron open={!section.folded} />
@@ -316,7 +317,9 @@ function SelectionBar({ selection, actions }) {
   );
 }
 
-function List({ view, selected, actions }) {
+function List({ view: now, selected, actions }) {
+  // A task goes from one section to another, so the whole screen waits.
+  const [view, onPress] = usePressHold(now);
   const inputRef = useRef(null);
   const filters = useSlidingMark('[aria-pressed="true"]');
   // Rows slide when the work changes their order, not when the person asks for others.
@@ -365,7 +368,7 @@ function List({ view, selected, actions }) {
         </div>
       ) : null}
       {view.list ? (
-        <div className="task-section" data-task-section="list">
+        <div className="task-section" data-task-section="list" onPointerDownCapture={onPress}>
           <MovingRows order={orderOf(view.list.rows)} scene={scene} className="task-rows" role="list" aria-label={COPY.title}>
             {view.list.rows.map(row => <Row key={row.number} row={row} current={row.number === selected} actions={actions} />)}
             {view.list.more ? <button type="button" className="task-more" data-action="show-more" onClick={() => actions.show("list", view.list.more.next)}>
@@ -375,7 +378,7 @@ function List({ view, selected, actions }) {
       ) : null}
       {view.finished ? <FinishedTasks view={view.finished} selected={selected} onOpen={actions.open}
         onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
-      {view.sections.map(section => <Section key={section.id} section={section} selected={selected} scene={scene} actions={actions} />)}
+      {view.sections.map(section => <Section key={section.id} section={section} selected={selected} scene={scene} onPress={onPress} actions={actions} />)}
       <LooseWork loose={view.loose} actions={actions} />
       {view.asked ? <Asked asked={view.asked} actions={actions} /> : null}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}

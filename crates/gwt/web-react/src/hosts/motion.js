@@ -53,6 +53,13 @@ export function slideFrom(list, before, items) {
   }
 }
 
+// The rows on their way stand still, until the function it returns is called.
+export function holdMoves(list, items) {
+  const held = rowsOf(list, items).map(row => moves.get(row)).filter(Boolean);
+  for (const move of held) move.pause();
+  return () => { for (const move of held) if (move.playState === "paused") move.play(); };
+}
+
 // `data-moving` gives the row its own ground on the way, above the ones it passes.
 function moveIn(row, way, from) {
   const move = row.animate?.([from, { opacity: 1, transform: "none" }], { duration: MOVE_MS, easing: CURVE });
