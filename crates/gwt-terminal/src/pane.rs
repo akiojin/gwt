@@ -355,6 +355,8 @@ pub struct Pane {
     hint_read: Option<std::time::Instant>,
     /// A person pressed a key that can bring words back, before the last output.
     may_have_recalled: bool,
+    /// The input line can hold words of a person since the last output.
+    had_draft: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Parsed output that was not reported yet, oldest first. Each part ends at
@@ -524,6 +526,7 @@ impl Pane {
             own_hint: String::new(),
             hint_read: None,
             may_have_recalled: false,
+            had_draft: false,
             query_prefix: Vec::new(),
             held_output: Vec::new(),
             position_read: AtomicBool::new(false),
@@ -693,8 +696,12 @@ impl Pane {
 
     /// The screen before the next output is the one that a key was pressed on.
     fn note_recall(&mut self) {
-        let before = std::mem::replace(&mut self.may_have_recalled, self.pty.may_have_recalled());
-        if self.may_have_recalled && !before {
+        let recalled = std::mem::replace(&mut self.may_have_recalled, self.pty.may_have_recalled());
+        let had_draft = std::mem::replace(&mut self.had_draft, self.pty.may_hold_a_draft());
+        // The words of a person are no hint of the tool, also right after a key
+        // that is to clear them.
+        let drafts = self.had_draft && !self.pty.may_have_cleared();
+        if !had_draft && (drafts || self.may_have_recalled && !recalled) {
             self.read_hint();
         }
     }
@@ -774,17 +781,21 @@ impl Pane {
             .flatten();
         let is_empty = words.as_ref().is_some_and(String::is_empty);
         if may_have_deleted {
-            self.pty.set_input_line_is_empty(is_empty);
+            // A key that clears the line is believed where the screen shows no
+            // line, or only the hint of the tool.
+            let is_cleared = self.pty.may_have_cleared()
+                && words.as_ref().is_none_or(|words| *words == self.own_hint);
+            self.pty.set_input_line_is_empty(is_empty || is_cleared);
         }
         let recalled = if self.may_have_recalled {
-            if is_empty {
+            if is_empty && !self.pty.may_have_cleared() {
                 self.own_hint.clear();
             }
             words.is_some_and(|words| !words.is_empty() && words != self.own_hint)
         } else {
             // Every output of every agent comes here, and a hint stays.
             const OFTEN_ENOUGH: std::time::Duration = std::time::Duration::from_millis(200);
-            if self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH) {
+            if !self.had_draft && self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH) {
                 self.read_hint();
             }
             false
@@ -1841,6 +1852,58 @@ mod tests {
         assert!(refused.to_string().contains(crate::submit::WORDS_WAIT));
         until(&wanted);
         drop(reservation);
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: at work, a tool takes Ctrl+C for its
+    /// turn and can keep the words that a person had not sent. They do not go out
+    /// with what gwt types next.
+    #[test]
+    fn a_draft_that_outlives_ctrl_c_does_not_go_out() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-draft-outlives-ctrl-c", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let hint = || draw(&input_line("Ask anything"));
+        let send = |text: &str| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation
+                .write_input(text.as_bytes())
+                .map_err(|refused| refused.to_string())
+        };
+        for keys in ["\x03", "\x15"] {
+            for empty in [line(""), hint(), draw("no line that gwt knows")] {
+                pane.process_bytes(empty.as_bytes());
+                pty.write_input(b"do not").unwrap();
+                pane.process_bytes(line("do not").as_bytes());
+                pty.write_input(b" send this").unwrap();
+                pane.process_bytes(line("do not send this").as_bytes());
+                pty.write_input(keys.as_bytes()).unwrap();
+                assert!(
+                    pty.has_unsent_user_input(),
+                    "no screen says that it is gone"
+                );
+                pane.process_bytes(line("do not send this").as_bytes());
+                assert!(pty.has_unsent_user_input(), "{keys:?} {empty:?}");
+                // Pressed again with no turn to stop, it clears the line.
+                pty.write_input(keys.as_bytes()).unwrap();
+                pane.process_bytes(empty.as_bytes());
+                assert!(!pty.has_unsent_user_input(), "{keys:?} {empty:?}");
+                assert_eq!(send("next"), Ok(()), "{keys:?} {empty:?}");
+                pane.process_bytes(line("next").as_bytes());
+                assert_eq!(send("\r"), Ok(()));
+                pane.process_bytes(line("").as_bytes());
+            }
+        }
+        // The words of the turn that it stopped can come back a moment later.
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"How is it going?\r").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        assert!(!pty.has_unsent_user_input());
+        pane.process_bytes(line("How is it going?").as_bytes());
+        assert!(pty.has_unsent_user_input());
         let _ = pane.kill();
     }
 
