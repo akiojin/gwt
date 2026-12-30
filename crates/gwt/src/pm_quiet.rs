@@ -10,7 +10,9 @@ use std::{collections::BTreeSet, io, path::Path};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{MonitorInboxState, SchedulerAgentStatus, SchedulerInboxItem, SchedulerState};
+use crate::{
+    AutonomousPhase, MonitorInboxState, SchedulerAgentStatus, SchedulerInboxItem, SchedulerState,
+};
 
 /// How long open work may stay the same before its PM looks at it. Each look
 /// that changes nothing doubles the wait, up to [`STILL_MAX_SECS`].
@@ -124,8 +126,18 @@ fn observe(
     standing_work: BTreeSet<String>,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
-    let status = SchedulerState::with_prefs(Default::default(), monitor.prefs()).agent_status();
+    let prefs = monitor.prefs();
+    // The review of a change can end right after the PM looked, and the change
+    // then waits for it. Nothing else about its Issue changes.
+    let passed: BTreeSet<_> = prefs
+        .autonomous_records
+        .iter()
+        .filter(|record| record.phase == AutonomousPhase::Delivering)
+        .map(|record| (record.issue_number, record.reviewed_sha.clone()))
+        .collect();
+    let status = SchedulerState::with_prefs(Default::default(), prefs).agent_status();
     let mut lines = vec![
+        format!("{passed:?}"),
         snapshot_fingerprint(&status),
         // A second one is news although the first still waits.
         format!(
@@ -423,6 +435,37 @@ mod tests {
             looks("c", false, &["06:02", "06:32", "23:00"]),
             [Some(Reason::Round), None, None]
         );
+    }
+
+    /// AC-020: a change that passed its review waits for the PM to merge it.
+    #[test]
+    fn a_review_that_passed_is_news_and_each_commit_is_news_once() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(root.path().join("home"));
+        let seen = |phase, sha: &str| {
+            let mut prefs = SchedulerState::default().prefs();
+            prefs.autonomous_records = vec![crate::AutonomousIssueRecord {
+                issue_number: 2,
+                phase,
+                reviewed_sha: Some(sha.into()),
+                ..Default::default()
+            }];
+            let monitor = SchedulerState::with_prefs(Default::default(), prefs);
+            observe(
+                root.path(),
+                &monitor,
+                &[],
+                &Default::default(),
+                Default::default(),
+            )
+            .snapshot
+        };
+        let reviewing = seen(AutonomousPhase::Reviewing, "a");
+        assert_eq!(seen(AutonomousPhase::Implementing, "a"), reviewing);
+        let passed = seen(AutonomousPhase::Delivering, "a");
+        assert_ne!(passed, reviewing);
+        assert_eq!(seen(AutonomousPhase::Delivering, "a"), passed);
+        assert_ne!(seen(AutonomousPhase::Delivering, "b"), passed);
     }
 
     #[test]
