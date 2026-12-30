@@ -2554,18 +2554,21 @@ fn reap_active_generation(
                         return Ok(StartupActiveGenerationReapOutcome::Unchanged)
                     }
                 }
-                // The first launch of a task is Active before its process is
-                // there, and says so by its receipt until it stands.
-                if crate::session_launch::recovery::first_launch_is_under_way(
-                    sessions_dir,
-                    &exact_session,
-                ) {
-                    return Ok(StartupActiveGenerationReapOutcome::Protected);
-                }
                 let (reason, exact_terminal) = match classify_exact_session_runtime(
                     sessions_dir,
                     &exact_session,
                 )? {
+                    // The first launch of a task is Active before its process is
+                    // there, and says so by its receipt until it stands.
+                    ExactSessionRuntimeDisposition::Absent
+                        if session.status == gwt_agent::AgentStatus::Unknown
+                            && crate::session_launch::recovery::first_launch_is_under_way(
+                                sessions_dir,
+                                &exact_session,
+                            ) =>
+                    {
+                        return Ok(StartupActiveGenerationReapOutcome::Protected)
+                    }
                     ExactSessionRuntimeDisposition::Absent => (
                         "startup recovery found no runtime for the exact Active holder",
                         true,
@@ -24107,8 +24110,12 @@ mod tests {
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let owner = generation_owner();
         let session_id = "first-launch-under-way";
-        let (candidate, identity) =
-            startup_reaper_active_fixture(worktree.path(), owner, session_id);
+        let (candidate, identity) = startup_reaper_active_fixture_with_status(
+            worktree.path(),
+            owner,
+            session_id,
+            gwt_agent::AgentStatus::Unknown,
+        );
         let sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let session =
             gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).unwrap();
