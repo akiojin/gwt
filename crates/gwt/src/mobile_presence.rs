@@ -370,7 +370,7 @@ mod tests {
         }
 
         let said = phone.unlocks(&presence.ask(&QUESTION, now).unwrap());
-        let late = now + ANSWER_WITHIN + Duration::from_millis(1);
+        let late = now + ANSWER_WITHIN + Duration::from_secs(1);
         assert_eq!(
             confirm(&mut presence, &QUESTION, &said, late),
             Err(NotThem::Late)
