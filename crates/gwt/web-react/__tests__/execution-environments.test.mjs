@@ -339,14 +339,14 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.deepEqual(calls.pool, [["add", "claude"]]);
 });
 
-// tools-and-accounts FR-023: choosing the key is the person's choice, and what
-// it costs is said there in one line.
-test("an API key is chosen by the person, who sees that it is billed", async () => {
+// tools-and-accounts FR-023: choosing the key is the person's choice, and that
+// gwt uses it by itself is said there in one line.
+test("an API key is chosen by the person, who sees that gwt uses it by itself", async () => {
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions: withKeys(), view: { name: "add", key: null } });
   await click(makerOf(document, "claude"));
-  assert.doesNotMatch(document.body.textContent, /bills you/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
   await click(button("API key"));
-  assert.match(document.body.textContent, /Anthropic bills you for what gwt uses with it\./);
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
   const key = document.querySelector('[name="key"]');
   assert.equal(key.getAttribute("type"), "password");
   key.value = " fixture-key ";
@@ -403,7 +403,7 @@ test("the key of another company needs no address, and a model of it is chosen",
   // tools-and-accounts FR-043: that is said, and nothing is asked.
   assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
   assert.equal(document.querySelector('input[type="radio"]'), null);
-  assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, on tasks these models are strong enough for\. The Project Manager does not use this account\. When a task moves here .* in a new conversation .* goes to Z\.ai\./);
+  assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, on tasks it is strong enough for\. The Project Manager does not use this account\. When a task moves here .* in a new conversation .* goes to Z\.ai\./);
   await change(document.querySelector('[name="model"]'), "glm-5.4");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", key: "fixture-key" }]);

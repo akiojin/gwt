@@ -60,8 +60,7 @@ export function ServerTools({ tools }) {
   return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
-// What a person who adds the key of another company has to know
-// (tools-and-accounts FR-043).
+// What a person who adds a key has to know (tools-and-accounts FR-043).
 const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
 
 // How gwt uses the key of another company (tools-and-accounts FR-042 and
@@ -69,7 +68,7 @@ const USED_BY_ITSELF = "gwt uses this account by itself, also when your other ac
 export function CompanyUse({ service, startsWith = [] }) {
   const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
   return (
-    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks these models are strong enough for. The Project Manager does not use this account. ${sent}`
+    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks ${startsWith.length > 1 ? "these models are" : "it is"} strong enough for. The Project Manager does not use this account. ${sent}`
       : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
   );
 }
@@ -181,7 +180,7 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
               : way.kind === "token" ? <CopilotTokenFields />
                 : way.kind === "api_key" ? (
                   <>
-                    <p>{`${way.service} bills you for what gwt uses with it.`}</p>
+                    <p>{USED_BY_ITSELF}</p>
                     <Key label={`${way.service} API key`} hint={KEEPS_KEY} />
                   </>
                 ) : way.kind === "company" ? (

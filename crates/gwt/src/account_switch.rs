@@ -526,9 +526,11 @@ fn model_server_for_launch(
         )
     });
     let by_model = by_model.flatten();
-    // Its key was turned off between the choice and the start. An account of
-    // the tool's own maker has no such model.
-    if decided_by_model && by_model.is_none() {
+    // Its key was turned off or deleted between the choice and the start. An
+    // account of the tool's own maker has no such model; a service that the
+    // person set up by hand can have it.
+    if decided_by_model && by_model.is_none() && !config.env_vars.contains_key("ANTHROPIC_BASE_URL")
+    {
         if let Some(company) = execution_environments::companies::registered_for(
             config.agent_id.command(),
             config.model.as_deref(),
@@ -1160,7 +1162,7 @@ mod tests {
             choose(&[&key]).unwrap();
             assert!(by_hand(Some(&root)).unwrap().is_none());
 
-            // A plan added later comes first.
+            // A plan added later comes first until the person orders them.
             let (_, plan) =
                 execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
             let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
@@ -1293,6 +1295,9 @@ mod tests {
         };
         let refused = by_itself("glm-5.4").err().unwrap();
         assert!(refused.contains("belongs to Z.ai GLM"), "{refused}");
+        // Nor once the key is deleted. No key of Kimi was ever here.
+        let refused = by_itself("kimi-k3.1-pro").err().unwrap();
+        assert!(refused.contains("no key of Moonshot AI"), "{refused}");
         assert!(by_itself("opus").unwrap().is_none());
         let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
         assert!(start(&mut going_on, Some(&earlier)).is_err());

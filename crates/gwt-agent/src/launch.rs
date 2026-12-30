@@ -2268,6 +2268,19 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_another_launch_may_read_is_never_emptied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |json| materialize_claude_settings_file(dir.path(), true, false, json).unwrap();
+        // The link stands for a reader: writing in place would change it too.
+        let reader = dir.path().join("reader.json");
+        std::fs::hard_link(write(r#"{"fastMode":true}"#), &reader).unwrap();
+        let path = write(r#"{"fastMode":true,"more":1}"#);
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&reader), r#"{"fastMode":true}"#);
+        assert_eq!(read(&path), r#"{"fastMode":true,"more":1}"#);
+    }
+
+    #[test]
     fn materialize_claude_settings_file_writes_content_keyed_file() {
         let temp = tempfile::tempdir().expect("tempdir");
         let json = r#"{"fastMode":true,"ultracode":true}"#;

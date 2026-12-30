@@ -158,6 +158,11 @@ pub struct Store {
     /// adding it was that word.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     paid_use_allowed: BTreeSet<String>,
+    /// Accounts without a plan that the person added or turned on since work
+    /// that is already running may go on with one at a limit (tools-and-accounts
+    /// FR-053). An update alone moves no running work to a key.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    running_work_may_take: BTreeSet<String>,
     /// A plan was deleted or turned off while such a sign-in stood behind it.
     /// It does not become the chosen one by being what is left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -255,6 +260,7 @@ impl Default for Store {
             account_order: Vec::new(),
             accounts_off: BTreeSet::new(),
             paid_use_allowed: BTreeSet::new(),
+            running_work_may_take: BTreeSet::new(),
             paid_use_asks: false,
             never_signed_in: BTreeSet::new(),
             was_a_plan: BTreeSet::new(),
@@ -476,17 +482,20 @@ impl Store {
                 runtime: RuntimeOptions::default(),
             });
         }
-        let slot = self.plan_slot(&account.tool);
+        let slot = self.slot_of_a_new_sign_in(&account.tool);
         self.accounts.insert(slot, account.clone());
         self.add_to_order(&account.id);
         self.never_signed_in.insert(account.id.clone());
         Ok(account)
     }
 
-    /// Where a new account of `tool` goes: last, but before the API keys at
-    /// the end of its order, so that a plan is used up before anything is
-    /// billed. An API key the person moved ahead of a plan stays there.
-    fn plan_slot(&self, tool: &str) -> usize {
+    /// Where a new sign-in of `tool` goes. Until the person ordered the
+    /// accounts, the list and the Project Manager have the API keys last, and
+    /// so has new work, which goes by the order here. Afterwards it comes last.
+    fn slot_of_a_new_sign_in(&self, tool: &str) -> usize {
+        if !self.account_order.is_empty() {
+            return self.accounts.len();
+        }
         let keys_at_the_end = self
             .accounts
             .iter()
@@ -499,28 +508,18 @@ impl Store {
             .map_or(self.accounts.len(), |(index, _)| index)
     }
 
-    /// The same place for a new account in the one order across the tools.
-    fn add_to_order(&mut self, account_id: &str) {
-        if self.account_order.is_empty() {
-            return;
-        }
-        let keys_at_the_end = self.account_order.iter().rev().take_while(|id| {
-            self.account(id)
-                .is_some_and(|account| account.uses_api_key())
-        });
-        let place = self.account_order.len() - keys_at_the_end.count();
-        self.account_order.insert(place, account_id.to_owned());
-        self.sort_accounts();
-    }
-
-    /// A new API key is used after everything else.
+    /// A new API key goes after the ones that are there.
     fn use_last(&mut self, account_id: &str) {
         if let Some(index) = self.accounts.iter().position(|a| a.id == account_id) {
             let account = self.accounts.remove(index);
             self.accounts.push(account);
         }
+    }
+
+    /// A new account comes last in the order across the tools, as the person
+    /// sees it in the list.
+    fn add_to_order(&mut self, account_id: &str) {
         if !self.account_order.is_empty() {
-            self.account_order.retain(|id| id != account_id);
             self.account_order.push(account_id.to_owned());
         }
     }
@@ -593,15 +592,7 @@ impl Store {
                         .map(|account| &account.id),
                 );
             }
-            // Before the person ordered them, what is billed comes last.
-            let chosen = !self.pm_environment_ids.is_empty();
-            order.sort_by_key(|id| {
-                let account = self.account(id);
-                (
-                    account.is_some_and(|account| !chosen && paid_by_use(account)),
-                    account.is_some_and(Account::uses_api_key),
-                )
-            });
+            order.sort_by_key(|id| self.account(id).map(|account| self.billed_last(account)));
         }
         order.extend(&known);
         let mut seen = BTreeSet::new();
@@ -610,6 +601,22 @@ impl Store {
             .filter(|id| known.contains(id) && seen.insert(*id))
             .cloned()
             .collect()
+    }
+
+    /// Before the person ordered the accounts, what is billed comes last.
+    fn billed_last(&self, account: &Account) -> (bool, bool) {
+        let chosen = !self.pm_environment_ids.is_empty();
+        (!chosen && paid_by_use(account), account.uses_api_key())
+    }
+
+    /// The accounts of `tool` in the order the list shows them in.
+    pub(crate) fn accounts_in_order(&self, tool: &str) -> Vec<&Account> {
+        let of_tool = self.accounts.iter().filter(|account| account.tool == tool);
+        let mut accounts: Vec<&Account> = of_tool.collect();
+        if self.account_order.is_empty() {
+            accounts.sort_by_cached_key(|account| self.billed_last(account));
+        }
+        accounts
     }
 
     /// Save the order of use. It names every account, so one that was added or
@@ -651,6 +658,7 @@ impl Store {
         }
         if on {
             self.accounts_off.remove(account_id);
+            self.let_running_work_take(account_id);
             if self.account(account_id).is_some_and(paid_by_use) {
                 self.paid_use_allowed.insert(account_id.to_owned());
             }
@@ -672,14 +680,43 @@ impl Store {
         self.keep_paid_use_as_it_is();
         self.accounts_off.insert(account_id.to_owned());
         self.paid_use_allowed.remove(account_id);
+        self.running_work_may_take.remove(account_id);
         Ok(())
     }
 
-    /// The accounts whose every use is billed, and which gwt only found signed
-    /// in that way.
-    pub fn accounts_paid_by_use(&self) -> BTreeSet<String> {
-        let paid = self.accounts.iter().filter(|account| paid_by_use(account));
-        paid.map(|account| account.id.clone()).collect()
+    /// The sign-ins that gwt found on a key or a cloud provider, each with the
+    /// end of its key where that can be read.
+    pub fn accounts_found_on_a_key(&self) -> BTreeMap<String, String> {
+        let found = self.accounts.iter().filter(|account| paid_by_use(account));
+        found
+            .map(|account| {
+                let end = crate::account_homes::found_key_end(account);
+                (account.id.clone(), end.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// The person added this account or turned it on, so running work goes on
+    /// with it at a limit like with any other.
+    pub(crate) fn let_running_work_take(&mut self, account_id: &str) {
+        self.running_work_may_take.insert(account_id.to_owned());
+    }
+
+    /// Whether work that a limit stopped stays away from this account: it has
+    /// no plan, and it was turned on before running work went on with such.
+    pub(crate) fn running_work_stays_away(&self, account: &Account) -> bool {
+        !self.running_work_may_take.contains(&account.id)
+            && crate::account_homes::is_billed_by_api_key(account)
+    }
+
+    /// Those that are used, but not by running work.
+    pub fn accounts_only_new_work_takes(&self) -> BTreeSet<String> {
+        let off = self.accounts_not_used();
+        let only = self
+            .accounts
+            .iter()
+            .filter(|account| !off.contains(&account.id) && self.running_work_stays_away(account));
+        only.map(|account| account.id.clone()).collect()
     }
 
     /// Before an account goes: what may be billed now goes on, and nothing
@@ -972,7 +1009,6 @@ impl Store {
 
     fn insert_default_account(&mut self, tool: &str) -> &mut Account {
         let name = format!("{} 1", tool_name(tool));
-        let slot = self.plan_slot(tool);
         let account = Account {
             id: tool.to_owned(),
             tool: tool.to_owned(),
@@ -983,6 +1019,7 @@ impl Store {
             sign_in_identity: None,
             api_key_end: None,
         };
+        let slot = self.slot_of_a_new_sign_in(tool);
         self.accounts.insert(slot, account);
         self.add_to_order(tool);
         if self.environment_for_tool(tool).is_none() {
@@ -1026,11 +1063,7 @@ impl Store {
         preferred: Option<&str>,
         mut usable: impl FnMut(&Account) -> Option<T>,
     ) -> Option<(&Account, T)> {
-        let pool: Vec<_> = self
-            .accounts
-            .iter()
-            .filter(|account| account.tool == tool)
-            .collect();
+        let pool = self.accounts_in_order(tool);
         let start = preferred
             .and_then(|id| pool.iter().position(|account| account.id == id))
             .unwrap_or(0);
@@ -1047,9 +1080,9 @@ impl Store {
     /// is no permission to pay more.
     pub(crate) fn accounts_without_extra_charge(&self, tool: &str) -> Vec<&str> {
         let waiting = self.accounts_that_wait_for_a_yes();
-        self.accounts
-            .iter()
-            .filter(|account| account.tool == tool && !waiting.contains(&account.id))
+        self.accounts_in_order(tool)
+            .into_iter()
+            .filter(|account| !waiting.contains(&account.id))
             .map(|account| account.id.as_str())
             .collect()
     }
@@ -1141,6 +1174,7 @@ impl Store {
         self.account_order.retain(|id| id != account_id);
         self.accounts_off.remove(account_id);
         self.paid_use_allowed.remove(account_id);
+        self.running_work_may_take.remove(account_id);
         self.never_signed_in.remove(account_id);
         self.was_a_plan.remove(account_id);
         if let Some(next) = self
@@ -1606,9 +1640,9 @@ impl Store {
         signed_in: impl Fn(&Account) -> bool,
     ) -> Option<&str> {
         let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
-        self.accounts
-            .iter()
-            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
+        self.accounts_in_order(tool)
+            .into_iter()
+            .find(|item| item.id != current && signed_in(item))
             .map(|item| item.id.as_str())
     }
 }
