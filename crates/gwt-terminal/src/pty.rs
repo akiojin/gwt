@@ -472,8 +472,12 @@ struct PtyInputState {
     /// A person pressed a key that can bring earlier words back into the input
     /// line, and neither sent nor cleared it since.
     may_have_recalled: bool,
+    /// The last key was a backslash, which makes a new line of the next Enter.
+    after_backslash: bool,
     /// The screen asks to choose one of its numbered rows.
     choice_open: bool,
+    /// The same in any tool, whatever marks its row, as of the last key.
+    menu_open: bool,
     raw_framing: RawInputFraming,
 }
 
@@ -1687,6 +1691,7 @@ impl PtyHandle {
             false
         } else {
             accepted = true;
+            state.menu_open = self.menu_open.load(Ordering::Acquire);
             state.accept_ordinary(data, human, framing, &pending)
         };
         drop(state);
@@ -1707,6 +1712,7 @@ impl PtyHandle {
                         details: "ordinary input changed before queue acceptance".into(),
                     });
                 }
+                state.menu_open = self.menu_open.load(Ordering::Acquire);
                 protected = state.accept_ordinary(data, human, framing, &pending);
                 accepted = true;
                 Ok(())
@@ -2544,6 +2550,11 @@ impl PtyInputState {
         if self.choice_open && matches!(data, [b'0'..=b'9']) {
             return;
         }
+        // Enter makes a new line after a backslash, and so does Ctrl+J.
+        let after_backslash = std::mem::replace(&mut self.after_backslash, data.ends_with(b"\\"));
+        if self.unsent_user_input && (data == b"\n" || after_backslash && data == b"\r") {
+            return;
+        }
         // No break inside a paste submits it.
         let mut framing = self.raw_framing;
         let mut typed = 0;
@@ -2565,11 +2576,14 @@ impl PtyInputState {
         {
             self.may_have_recalled = false;
         } else {
-            // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y.
-            self.may_have_recalled |= matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D'])
+            // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y. Ctrl+V brings a
+            // picture.
+            let arrow = matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D']);
+            // In a menu they only go through its rows.
+            self.may_have_recalled |= (arrow && !self.menu_open)
                 || last
                     .iter()
-                    .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x19));
+                    .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x16 | 0x19));
         }
     }
 }
@@ -2583,10 +2597,11 @@ fn next_unsent_user_input(unsent: bool, data: &[u8]) -> bool {
     if data.iter().any(|&byte| matches!(byte, 0x03 | 0x15)) {
         return false;
     }
-    if let Some(offset) = data
-        .iter()
-        .rposition(|&byte| byte == b'\r' || byte == b'\n')
-    {
+    // Enter makes a new line after a backslash, and together with Alt.
+    let submits = |at: &usize| {
+        matches!(data[*at], b'\r' | b'\n') && (*at == 0 || !matches!(data[*at - 1], b'\\' | 0x1b))
+    };
+    if let Some(offset) = (0..data.len()).rev().find(submits) {
         return chunk_has_prompt_content(&data[offset + 1..]);
     }
     unsent || chunk_has_prompt_content(data)
@@ -2670,6 +2685,8 @@ fn skip_escape_sequence(data: &[u8], start: usize) -> usize {
                 index
             }
         }
+        // An arrow or F1 to F4, in the mode some tools ask for.
+        b'O' => (index + 2).min(data.len()),
         _ => index + 1,
     }
 }
@@ -4816,6 +4833,25 @@ mod tests {
         assert!(!unsent(&[b"\x1b[200~a\x1b[201~\r"]));
         assert!(!unsent(&[b"\x1b[200~\x1b[201~"]));
         assert!(!unsent(&[b"\x1b[A"]));
+    }
+
+    #[test]
+    fn a_new_line_in_a_draft_sends_nothing() {
+        for keys in [
+            &[b"a".as_slice(), b"\x1b\r"][..],
+            &[b"a\x1b\r"],
+            &[b"a", b"\\", b"\r"],
+            &[b"a\\\r"],
+            &[b"a", b"\n"],
+        ] {
+            let mut state = PtyInputState::default();
+            for data in keys {
+                state.note_user_input(data);
+            }
+            assert!(state.unsent_user_input, "{keys:?}");
+            state.note_user_input(b"\r");
+            assert!(!state.unsent_user_input, "{keys:?} sent");
+        }
     }
 
     #[test]
