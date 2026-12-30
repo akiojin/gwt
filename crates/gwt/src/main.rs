@@ -3841,6 +3841,11 @@ mod tests {
             assert_eq!(drawn_row(line), (6..30).contains(&line), "row {line}");
             assert_eq!(drawn_column(line), (4..32).contains(&line), "column {line}");
         }
+        // Only the error badge may stand in the right margin, by up to 1.5 pt.
+        for line in (0..4).chain(35..width) {
+            let drawn = (0..height).any(|i| alpha(&error, line, i) > 0);
+            assert!(!drawn, "error column {line}");
+        }
         assert_eq!(
             alpha(&normal, 12, 10),
             0,
