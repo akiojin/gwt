@@ -43,19 +43,7 @@
 .task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
 .task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
-.task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-control); background: var(--color-surface-elevated); }
-.task-talk__tabs button {
-  min-height: 28px;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--color-text-muted);
-  background: none;
-  font: inherit;
-  cursor: pointer;
-  font-size: var(--type-xs);
-}
-.task-talk__tabs button[aria-pressed="true"] { color: var(--color-text-strong); background: var(--color-surface); box-shadow: var(--shadow-1); }
+.task-talk__tabs button { min-height: 28px; }
 .task-talk__agents button {
   display: flex;
   align-items: center;

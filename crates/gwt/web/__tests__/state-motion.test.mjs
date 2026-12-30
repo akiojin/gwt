@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createSideList } from "../side-list.js";
+import { createStandingInstructions } from "../pm-overview.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mountIsland } from "../react/islands.js";
 
@@ -127,6 +128,53 @@ test("the tasks of the navigation slide to their new order, and an unchanged lis
   assert.deepEqual([first.dataset.moving, second.dataset.moving], ["up", "down"]);
   for (const move of rows) move.onfinish();
   assert.deepEqual([first.dataset.moving, second.dataset.moving], [undefined, undefined], "a row at rest has no ground of its own");
+});
+
+test("a press in a list shows what it did, also while work goes on", async () => {
+  const { root, moves } = page(), side = createSideList();
+  side.receive(list([task("a", "running", 2), task("b", "running", 1)]));
+  const store = createUiStateStore({ entries: [], brand: "gwt", device: "", navLabel: "gwt", sideLabel: "gwt", navigationOpen: "" });
+  island = mountIsland("app-side", root, { store, side: side.store, onChoose() {}, onFollow() {}, theme: null });
+  await settle();
+  const slid = async (...states) => {
+    wait(1);
+    const before = moves.length;
+    side.receive(list([task("a", states[0], 2), task("b", states[1], 1)]));
+    await settle();
+    return moves.slice(before).some(move => move.frames[0].transform?.startsWith("translateY"));
+  };
+  assert.equal(await slid("running", "waiting"), true, "after a calm time");
+  assert.equal(await slid("waiting", "running"), false, "right after another change");
+  root.querySelector("[data-side-task]").click();
+  assert.equal(await slid("running", "waiting"), true, "what the person pressed");
+  assert.equal(await slid("waiting", "running"), false, "one press, one movement");
+});
+
+test("what stands under a rule that was removed takes its place, in every group", async () => {
+  const { document, root, moves } = page(), replies = createUiStateStore(null), sent = [];
+  const places = window.HTMLElement.prototype.getBoundingClientRect;
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    const at = [...document.querySelectorAll("[data-rule-id], .rule-add")].indexOf(this);
+    return at < 0 ? places.call(this) : { top: at * 40, left: 0, width: 50, height: 40, bottom: at * 40 + 40 };
+  };
+  const section = createStandingInstructions({ replies, send: message => { sent.push(message); } });
+  const release = section.mount(root);
+  island = { unmount: release };
+  const rule = (id, kind) => ({ id, rule: kind, text: `Rule ${id}`, added_at: "2026-12-26T01:00:00Z", in_settings: true });
+  const answer = async items => {
+    replies.update(() => ({ kind: "standing_instructions", request_id: sent.at(-1).request_id,
+      lists: [{ scope: "every_project", items }, { scope: "overall_pm", items: [] }, { scope: "project", items: [] }] }));
+    await settle();
+  };
+  const rules = [rule("n", "never"), rule("m", "never"), rule("g", "go_ahead")];
+  await answer(rules);
+  wait(60);
+  moves.length = 0;
+  root.querySelector('[aria-label="Remove: Rule n"]').click();
+  await settle();
+  await answer(rules.slice(1));
+  assert.deepEqual(moves.filter(move => move.frames[0].transform).map(move => [move.name.match(/Rule \w/)?.[0], move.frames[0].transform]),
+    [["Rule m", "translateY(40px)"], ["Rule g", "translateY(40px)"], [undefined, "translateY(40px)"]]);
 });
 
 test("the mark of a choice starts where the one before stood", async () => {

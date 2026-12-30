@@ -15,6 +15,7 @@ import { QueuePlace } from "../components/QueuePlace.jsx";
 import { focusAtEnd, focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -579,6 +580,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const [afterStop, setAfterStop] = useState(undefined);
   const root = useRef(null);
   const stopButton = useRef(null);
+  const tabs = useSlidingMark('[aria-pressed="true"]');
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
@@ -592,7 +594,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
-        {view.tabs.length || (view.number && actions.openIssue) ? <div className="task-talk__tabs" role="group" aria-label="View">
+        {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label="View" ref={tabs}>
           {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Details</button> : null}
         </div> : null}

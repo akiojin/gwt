@@ -61,6 +61,8 @@
   --color-rail: #0d0e10;
   --color-surface: #141518;
   --color-raised: #1b1c20;
+  /* The mark of the chosen one, on --color-surface-elevated. */
+  --color-thumb: #33343b;
   --color-surface-elevated: #1b1c20;
   /* What a person writes into: a hollow in a card and in the page (mock v4 inset). */
   --color-field: #0a0b0c;
@@ -164,6 +166,7 @@
   --color-rail: #ededef;
   --color-surface: #ffffff;
   --color-raised: #ffffff;
+  --color-thumb: #ffffff;
   --color-surface-elevated: #ebebed;
   /* What a person writes into: a hollow in a card (mock v4 inset). */
   --color-field: #f4f4f5;
@@ -279,6 +282,7 @@
     --color-rail: Canvas;
     --color-surface: Canvas;
     --color-raised: Canvas;
+    --color-thumb: Canvas;
     --color-surface-elevated: Canvas;
     --color-field: Field;
     --color-overlay: Canvas;

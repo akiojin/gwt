@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { RollingNumber } from "../components/RollingNumber.jsx";
 import { RULE_WORDS, RuleMark, RuleStops } from "../components/RuleMark.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -237,17 +239,21 @@ function TakenBack({ row, busy, actions }) {
 
 const Section = ({ id, title, count, children }) => (
   <section className="need-section" data-needs={id} aria-label={title}>
-    <h2>{title}<span>{count}</span></h2>
+    <h2>{title}<span>{typeof count === "number" ? <RollingNumber value={count} /> : count}</span></h2>
     {children}
   </section>
 );
+
+// What stands under the one that was answered takes its place.
+const ORDER = ["waiting", "asking", "checks", "changed", "answered", "takenBack"];
+const ROWS = ".needs-you > .need-cards > .need-card, .need-section, .task-empty";
 
 export function NeedsYou({ view, actions }) {
   const { needs, busy, inProject } = view;
   const cards = list => list.map(card => <Card key={card.id} card={card} busy={busy} inProject={inProject} asked={card.id === view.openDecision} actions={actions} />);
   const Title = inProject ? "h2" : "h1";
   return (
-    <section className="needs-you" data-home aria-label={COPY.title}>
+    <MovingRows as="section" order={ORDER.map(part => needs[part].map(row => row.id).join()).join("|")} scene={needs.find.words} items={ROWS} className="needs-you" data-home aria-label={COPY.title}>
       <header className="needs-you__head">
         {inProject ? null : <a className="text-button" href="/">{COPY.back}</a>}
         <Title className={inProject ? "task-mark__label" : undefined}>{COPY.title}</Title>
@@ -272,6 +278,6 @@ export function NeedsYou({ view, actions }) {
       {needs.takenBack.length ? <Section id="taken-back" title={COPY.takenBack} count={needs.takenBack.length}>
         <div className="need-rows">{needs.takenBack.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div>
       </Section> : null}
-    </section>
+    </MovingRows>
   );
 }

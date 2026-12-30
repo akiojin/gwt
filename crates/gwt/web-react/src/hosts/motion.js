@@ -25,13 +25,16 @@ const MOVE_MS = 260;
 const MOST_ROWS = 40;
 const moves = new WeakMap();
 
+// The rows of a list: its children, or what `items` names inside it.
+const rowsOf = (list, items) => [...(items ? list?.querySelectorAll(items) : list?.children) || []];
+
 // Where each row of a list stands now.
-export const placesOf = list => new Map([...(list?.children || [])].map(row => [row, row.getBoundingClientRect().top]));
+export const placesOf = (list, items) => new Map(rowsOf(list, items).map(row => [row, row.getBoundingClientRect().top]));
 
 // Slides the rows that stand elsewhere than `before`, and lets new ones appear.
-export function slideFrom(list, before) {
+export function slideFrom(list, before, items) {
   const view = list.ownerDocument.defaultView;
-  const rows = [...list.children];
+  const rows = rowsOf(list, items);
   if (!before.size || rows.length > MOST_ROWS || !mayMove(view)) return;
   const inView = top => top > -100 && top < view.innerHeight + 100;
   // A row still on its way is measured where it comes to rest.
