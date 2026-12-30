@@ -1860,19 +1860,24 @@ mod tests {
         ];
         for (name, screen, key) in &screens {
             // gwt types before the words are back, or after.
-            for typed_first in [true, false] {
+            for (words, typed_first) in [
+                ("delete it all", true),
+                ("delete it all", false),
+                ("?!?!", true),
+                ("?!?!", false),
+            ] {
                 let mut pane = test_pane("test-words-any-order", sleep_command("60"));
                 let pty = pane.shared_pty();
                 pane.process_bytes(line("").as_bytes());
                 pty.write_input(key).unwrap();
                 if !typed_first {
-                    pane.process_bytes(screen("delete it all").as_bytes());
+                    pane.process_bytes(screen(words).as_bytes());
                 }
                 let reservation = pty.reserve_input_transaction().unwrap();
                 let body = reservation.write_input(b"next");
                 assert_eq!(body.is_ok(), typed_first, "{name}");
                 if typed_first {
-                    pane.process_bytes(screen("delete it allnext").as_bytes());
+                    pane.process_bytes(screen(&format!("{words}next")).as_bytes());
                     assert!(reservation.write_input(b"\r").is_err(), "{name}");
                 }
                 drop(reservation);

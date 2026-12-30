@@ -167,8 +167,8 @@ impl TypedText {
             .iter()
             .enumerate()
             .position(|(nth, at)| holds(*at) && (nth == 0 || is_input(&rows, *at)));
-        self.behind_words = self.at == Some(0) && {
-            let at = pointers[0];
+        self.behind_words = self.at.is_some_and(|nth| {
+            let at = pointers[nth];
             let end = end_of_input(&rows, at).unwrap_or(rows.len());
             let inside = self.as_typed(&rows[at..end].concat());
             let mark = body(at).find("[Pasted ");
@@ -179,7 +179,7 @@ impl TypedText {
                 has_more(&inside, &self.text) || has_more(&all, &mine),
                 |mark| !body(at)[..mark].trim().is_empty(),
             )
-        };
+        });
         // Codex draws its pointer alone, and keeps its input line at the bottom.
         self.closed = self.at.is_some_and(|nth| {
             let at = pointers[nth];

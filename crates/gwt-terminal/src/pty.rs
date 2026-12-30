@@ -5018,7 +5018,7 @@ mod tests {
         }
     }
 
-    /// pm-agent FR-222: Backspace is the usual way to take a draft away.
+    /// agent-interruption-lifecycle FR-086: Backspace is the usual way to take a draft away.
     #[test]
     fn a_draft_is_gone_once_backspace_took_all_of_it() {
         let unsent = |keys: &[&str], text_of_gwt: bool, shows_nothing: bool| {

@@ -498,6 +498,7 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
 
 /// agent-interruption-lifecycle FR-086: the answer to the last Backspace came
 /// before the screen could tell that nothing is left.
+#[cfg(unix)]
 #[test]
 fn a_draft_that_the_screen_shows_deleted_frees_a_held_wake() {
     let temp = tempdir().unwrap();
