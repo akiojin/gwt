@@ -1539,6 +1539,8 @@ mod tests {
         let limit = "❯ How is it going?\n  ⎿  You've hit your 5-hour limit · resets 1:18pm (UTC) · out of usage credits\n     /upgrade to increase your usage limit.\n\n▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at 1:18pm\n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel";
         for menu in [
             limit,
+            // The same version on another computer, with something to pay for.
+            "  You've hit your monthly spend limit · raise it at clau.de/usage-credits\n  Your weekly limit resets Dec 31 at 6am (Asia/Tokyo)\n\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at Dec 31 at 6am\n    3. Add funds to continue with usage credits",
             "Monthly limit\n\n❯ Remove limit\n  Adjust monthly spend limit: $20",
             "Buy more?\n\n❯ Yes\n  No\n\nEnter to confirm · Esc to cancel",
             "❯ 1. Buy\n  2. Wait",
@@ -1691,6 +1693,21 @@ mod tests {
         pane.process_bytes(draw(&input_line("次 の下書きlast")).as_bytes());
         reservation.write_input(b"\r").expect("it stands there");
         wanted += "last\r";
+        until(&wanted);
+        drop(reservation);
+
+        // Nor what a person typed since the screen was drawn.
+        pane.process_bytes(draw(&input_line("")).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"mine").unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pane.process_bytes(draw(&input_line("mine")).as_bytes());
+        pty.write_input(b" yours").unwrap();
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"next").unwrap();
+        wanted += "mine yoursnext";
         until(&wanted);
         drop(reservation);
         let _ = pane.kill();

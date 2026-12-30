@@ -1410,6 +1410,11 @@ impl PtyHandle {
             LeftBehind::Same => return Ok(true),
             LeftBehind::Other(length) => length,
         };
+        // The screen can be behind the keys of a person.
+        let person_wrote = self.input_state.try_lock();
+        if person_wrote.map_or(true, |state| state.unsent_user_input) {
+            return Ok(false);
+        }
         self.ensure_not_for_a_menu(next)?;
         {
             let mut writer = self
