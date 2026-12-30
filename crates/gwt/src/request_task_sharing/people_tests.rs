@@ -450,7 +450,7 @@ fn no_operation_gives_an_agent_the_text_before_the_person_agreed() {
         ]
         .into_iter()
         .map(|(operation, params)| {
-            let output = crate::cli::operate_for_test(sota.root(), operation, &params);
+            let output = crate::cli::decision::operate_for_test(sota.root(), operation, &params);
             (format!("{operation} {params}"), output)
         })
         .collect();

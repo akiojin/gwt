@@ -204,6 +204,21 @@ pub fn run<E: CliEnv>(
     Ok(0)
 }
 
+/// What an agent reads when it calls `operation`.
+#[cfg(test)]
+pub(crate) fn operate_for_test(
+    repo: &std::path::Path,
+    operation: &str,
+    params: &serde_json::Value,
+) -> String {
+    let command = super::json_envelope::parse_operation(operation, params).unwrap();
+    let mut env = super::TestEnv::new(repo.to_path_buf());
+    let (code, output) = super::run_collect(&mut env, command)
+        .unwrap_or_else(|error| panic!("{operation} {params}: {error:?}"));
+    assert_eq!(code, 0, "{output}");
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cli::env::TestEnv;
