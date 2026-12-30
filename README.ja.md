@@ -2423,6 +2423,15 @@ Slack や Teams に投稿した内容は、それぞれのサービスで読め�
 問い、PM が待たせた時間、選んだ熟練度で足りたか、返事の速さです。点数は付けず、記録から分からない物は
 分からないと返します。
 
+1 日 1 回と正式リリースの前に、PM とは別の、あなたが使っているツールが、PM の決定、操作、報告を読み、
+間違いを、よりどころの記録と一緒に指摘します。渡すのは記録の写しだけで、会話は渡しません。何も変えられない
+形で 1 回だけ動きます。今できるのは Claude Code と Codex で、PM のツールしか無い時は、そのツールが新しい
+会話で行います。新しい記録が無い時、使用量の残りが 20% 以下の時、追加の課金があるアカウントでは動きません。
+PM は `pm.audit.read` で指摘を読み、`pm.audit.reply` で 1 件ずつ答えます。PM が受け入れない時は、gwt が
+あなたにどちらが正しいかを聞きます。記録は誰も書き換えられません。両方とも
+**gwt settings → PM → How the Project Managers did** で見られ、オフにする、すぐに流す、聞かれなくてよかった
+問いに印を付ける、もここでできます。
+
 登録済み PM の Q&A 以外の更新は、`pm.report.post` の version 付き `submission` に
 `request_id`、project 内の event / episode identity、期待 revision、型付き状態、`summary`、
 省略のない `details`、`refs` を渡します。`pm.report.list` は履歴・event revision・投稿 receipt を

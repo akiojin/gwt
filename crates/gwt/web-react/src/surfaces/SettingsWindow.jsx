@@ -20,6 +20,7 @@ const GROUPS = [
     ["general", "General", SettingsGeneral],
     ["pm", "PM", ({ active, mounts }) => <>
       <MountPoint mount={mounts.pmOverview} active={active} />
+      <MountPoint mount={mounts.pmReview} active={active} />
       <MountPoint mount={mounts.projectManager} />
       <MountPoint mount={mounts.standingEverywhere} active={active} />
     </>],

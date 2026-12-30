@@ -94,7 +94,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
-      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createPmOverview, createPmReview, createStandingInstructions } from "/pm-overview.js";
       import { createProjectCleanup } from "/project-cleanup.js";
       import { setPlaceNames } from "/home-path.js";
       import { createProjectContainers } from "/project-containers.js";
@@ -4457,6 +4457,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
           fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
         } });
+      const pmReviewReplyModel = createUiStateStore(null);
+      const pmReview = createPmReview({ send, replies: pmReviewReplyModel });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
@@ -4524,6 +4526,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         developerMode,
         teamSettings,
         pmOverview,
+        pmReview,
         standingInstructions,
         projectContainers,
         ownComputers,
@@ -5107,6 +5110,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "pm_overview":
             pmOverviewReplyModel.update(() => event);
+            break;
+          case "pm_review":
+            pmReviewReplyModel.update(() => event);
             break;
           case "containers":
             containersReplyModel.update(() => event);

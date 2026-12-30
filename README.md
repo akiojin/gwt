@@ -2679,6 +2679,17 @@ what you decided otherwise, the questions that reached you, how long others wait
 for it, whether the chosen level was enough, and how fast it replied. It gives no
 score, and names what the records do not say.
 
+Once a day, and before a release, another tool you use reads what the PM decided, did
+and said, and points out what went wrong, with the records it rests on. It gets a
+copy of the records, runs once in a form that can change nothing, and never reads the
+conversation. For now Claude Code and Codex can do it; with only the PM's own tool
+there, that one does it in a new conversation. No check starts without something new,
+with less than 20% of a limit left, or on an account that costs extra. The PM reads
+the findings with `pm.audit.read` and answers each one with `pm.audit.reply`; when it
+does not agree, gwt asks you who is right. Nobody can edit the record. See both under
+**gwt settings → PM → How the Project Managers did**, where you also turn the check off,
+start one, or mark a question you need not have been asked.
+
 A registered PM publishes non-Q&A updates through `pm.report.post` with a versioned
 `submission`: a `request_id`, project-local event/episode identities, expected
 revisions, typed material state, `summary`, full `details`, and `refs`.

@@ -859,6 +859,12 @@ pub enum FrontendEvent {
     LoadPmOverview {
         request_id: u64,
     },
+    /// How each PM did and what another tool found, for Settings > PM.
+    PmReview {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::pm_review::ReviewRequest,
+    },
     /// Start the overall PM again, from Home or from Settings > PM.
     StartOverallPm {
         request_id: u64,
@@ -4388,6 +4394,18 @@ pub enum BackendEvent {
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
     },
+    /// Reply to [`FrontendEvent::PmReview`]. A check that was started answers
+    /// twice: when it starts and when it ends.
+    PmReview {
+        request_id: u64,
+        enabled: bool,
+        projects: Vec<crate::pm_review::ReviewRow>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shown: Option<Box<crate::pm_review::ShownReview>>,
+        /// Why what was asked for did not happen.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Reply to [`FrontendEvent::StartOverallPm`].
     OverallPmStart {
         request_id: u64,
@@ -5841,6 +5859,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_review",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "projects_folder_look",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6743,6 +6766,7 @@ impl BackendEvent {
             BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::PmReview { .. } => "pm_review",
             BackendEvent::OverallPmStart { .. } => "overall_pm_start",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
