@@ -474,7 +474,7 @@ struct PtyInputState {
     may_have_recalled: bool,
     /// The last key was a backslash, which makes a new line of the next Enter.
     after_backslash: bool,
-    /// The screen asks to choose one of its numbered rows.
+    /// The screen asked to choose one of its numbered rows at the last key.
     choice_open: bool,
     /// The same in any tool, whatever marks its row, as of the last key.
     menu_open: bool,
@@ -791,8 +791,10 @@ pub struct PtyHandle {
     /// The text that gwt typed last, for the Enter after it.
     typed_text: Mutex<TypedText>,
     awaits_typed_text: AtomicBool,
-    /// Apart from `input_state`, which a protected write may hold.
+    /// Apart from `input_state`, which a protected write may hold: whoever
+    /// reads the screen must never wait for it.
     menu_open: AtomicBool,
+    choice_open: AtomicBool,
     /// Whether the lowest pointer was last seen on something to choose.
     points_at_a_choice: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
@@ -1307,6 +1309,7 @@ impl PtyHandle {
             typed_text: Mutex::default(),
             awaits_typed_text: AtomicBool::new(false),
             menu_open: AtomicBool::new(false),
+            choice_open: AtomicBool::new(false),
             points_at_a_choice: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
@@ -1338,9 +1341,7 @@ impl PtyHandle {
     }
 
     pub(crate) fn set_choice_open(&self, open: bool) {
-        if let Ok(mut state) = self.input_state.lock() {
-            state.choice_open = open;
-        }
+        self.choice_open.store(open, Ordering::Release);
     }
 
     pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
@@ -1362,6 +1363,12 @@ impl PtyHandle {
 
     pub(crate) fn set_menu_open(&self, open: bool) {
         self.menu_open.store(open, Ordering::Release);
+    }
+
+    /// A key means what the screen asks for when it is pressed.
+    fn note_open_menus(&self, state: &mut PtyInputState) {
+        state.menu_open = self.menu_open.load(Ordering::Acquire);
+        state.choice_open = self.choice_open.load(Ordering::Acquire);
     }
 
     pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
@@ -1691,7 +1698,7 @@ impl PtyHandle {
             false
         } else {
             accepted = true;
-            state.menu_open = self.menu_open.load(Ordering::Acquire);
+            self.note_open_menus(&mut state);
             state.accept_ordinary(data, human, framing, &pending)
         };
         drop(state);
@@ -1712,7 +1719,7 @@ impl PtyHandle {
                         details: "ordinary input changed before queue acceptance".into(),
                     });
                 }
-                state.menu_open = self.menu_open.load(Ordering::Acquire);
+                self.note_open_menus(&mut state);
                 protected = state.accept_ordinary(data, human, framing, &pending);
                 accepted = true;
                 Ok(())
@@ -2988,7 +2995,7 @@ impl PtyInputReservation {
                     {
                         state.last_human_input_at = Some(gwt_core::operation_deadline::now());
                     }
-                    state.menu_open = self.handle.menu_open.load(Ordering::Acquire);
+                    self.handle.note_open_menus(&mut state);
                     state.note_user_input(data);
                     drop(state);
                     mark_attempted();

@@ -3609,6 +3609,37 @@ mod tests {
         );
     }
 
+    /// A tool that waits until its output is read does not read its input
+    /// either. So what gwt types may never hold up the reading of the screen.
+    #[test]
+    fn the_screen_is_read_while_gwt_types() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-read-while-typing", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let revision = pty.ordinary_input_revision().unwrap();
+        let reservation = pty.reserve_input_transaction().unwrap();
+        let menu = draw("❯ 1. Stop and wait\n  2. Add funds");
+        let (read, was_read) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            reservation
+                .with_unchanged_ordinary_input(revision, || {
+                    let (pane, menu) = (&mut pane, &menu);
+                    scope.spawn(move || {
+                        pane.process_bytes(menu.as_bytes());
+                        let _ = read.send(());
+                    });
+                    gwt_core::test_support::recv_event(&was_read, "the reader of the screen");
+                    Ok(())
+                })
+                .unwrap();
+        });
+        drop(reservation);
+        // The number still answers that menu, and is no draft.
+        pty.write_input(b"1").unwrap();
+        assert!(!pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
     /// agent-interruption-lifecycle FR-083: the arrows that go through a menu
     /// bring nothing into the input line.
     #[test]
