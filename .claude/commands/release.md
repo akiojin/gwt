@@ -19,6 +19,10 @@ develop への後続マージで release head / CI は動かない。`bump` 入�
 minor 止まりで、marker はログと Release PR 本文に列挙されるだけ。Issue #4373）/ `patch` /
 `minor` / `major`。**メジャーはユーザーが `major` を明示した場合のみ。**
 
+起動する前に、モデルの対応表を見直す。手順は
+[`specs/core/model-capability-mapping.md`](../../specs/core/model-capability-mapping.md) の FR-019〜FR-026。
+結果は、変わらなかったときも同じ仕様の「見直しの記録」に 1 行残す。
+
 承認は **オーナーが Release PR（Draft）を確認して Ready にすること** で行う（実 diff・CHANGELOG を確認）。
 Ready にすると、必須 CI の成功後に自動でマージされる。エージェントが Ready にするのは、
 そのリリースについてオーナーの承認があるときだけ。

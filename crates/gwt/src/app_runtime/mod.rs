@@ -1391,6 +1391,24 @@ fn fill_again_when_out_of_time(
         result => result,
     }
 }
+
+/// A switch the person pressed was not saved in time: say what to do, and keep
+/// the internal words for the log (first-run-setup FR-041).
+fn words_for_a_save_out_of_time(
+    error: gwt::runtime_daemon_events::SchedulerControlPublishError,
+) -> gwt::runtime_daemon_events::SchedulerControlPublishError {
+    use gwt::runtime_daemon_events::SchedulerControlPublishError::Rejected;
+    match error {
+        // Only a refusal: an outcome that nobody knows may have been saved.
+        Rejected(inner)
+            if inner.contains(gwt_core::operation_deadline::DEADLINE_EXPIRED_MARKER) =>
+        {
+            tracing::warn!(error = %inner, "an Issues switch was not saved in time");
+            Rejected("This computer was too busy to save the change in time. Try again.".into())
+        }
+        error => error,
+    }
+}
 mod pm_overview;
 mod project_containers;
 mod project_memory;
@@ -9138,6 +9156,7 @@ impl AppRuntime {
             }
             Err(error) => error,
         };
+        let error = words_for_a_save_out_of_time(error);
         let mut events = self.scheduler_control_error_events(
             Some(&context.project_root),
             client,
@@ -13094,6 +13113,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
@@ -13406,6 +13429,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StartOverallPm {
                 request_id,
                 new_conversation,
@@ -14837,9 +14864,11 @@ impl AppRuntime {
             FrontendEvent::ChangeContainer { request_id, change } => {
                 self.container_events(client_id, context, request_id, Some(change))
             }
-            FrontendEvent::LoadSpecs { request_id, spec } => {
-                self.project_spec_events(client_id, context, request_id, spec)
-            }
+            FrontendEvent::LoadSpecs {
+                request_id,
+                spec,
+                issue,
+            } => self.project_spec_events(client_id, context, request_id, spec, issue),
             FrontendEvent::ProjectMemory {
                 request_id,
                 query,

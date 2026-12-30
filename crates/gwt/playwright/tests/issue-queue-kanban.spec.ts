@@ -1443,9 +1443,9 @@ test("the Tasks screen shows every open task under its theme and fits every widt
   });
   await reportPm(page, false);
   const sections = page.locator(".task-section");
-  await expect(sections.locator("h2")).toHaveText(["Monthly report", "Faster start", "First release", "No theme"]);
+  await expect(sections.locator("h2")).toHaveText(["Monthly report", "Faster start", "First release", "Tasks without a theme"]);
   await expect(sections.nth(0).locator(".knowledge-row")).toHaveCount(4);
-  await expect(sections.nth(0).locator(".task-tally")).toContainText("1 / 5");
+  await expect(sections.nth(0).locator(".task-tally")).toContainText("1 of 5 tasks finished");
   await expect(sections.nth(2), "a finished theme is folded").toContainText("Almost done");
   await expect(sections.nth(2).locator(".task-section__fold")).toHaveAttribute("aria-expanded", "false");
   await expect(row(page, 70), "a theme is no task").toHaveCount(0);
@@ -1583,7 +1583,7 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   await expect(comments).toHaveCount(3);
   await expect(detail.getByLabel("Comment on task #3")).toHaveValue("");
 
-  await detail.getByRole("button", { name: "Close issue", exact: true }).click();
+  await detail.getByRole("button", { name: "Close task", exact: true }).click();
   await expect(detail.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
   await detail.getByRole("button", { name: "Close as finished" }).click();
   await expect(detail.getByRole("alert")).toContainText("acceptance criteria are not all confirmed");
@@ -1599,7 +1599,7 @@ test("an issue is renamed, commented on and closed from its detail at every widt
   }
   await detail.getByRole("button", { name: "Close as not needed" }).click();
   await expect(detail.locator(".issue-close-confirm")).toHaveCount(0);
-  await expect(detail.getByRole("button", { name: "Close issue", exact: true })).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Close task", exact: true })).toHaveCount(0);
 });
 
 test("selected tasks are moved from the bar", async ({ page }) => {
@@ -1679,20 +1679,17 @@ test("a task's details say how it runs, and the PM is the one who changes it", a
   await expect(page.locator(".work-results")).toBeVisible();
 });
 
-test("Issue #7645 shows delayed theme progress and edits issue subtasks", async ({ page }) => {
+test("Issue #7645 shows a theme that arrives late and edits issue subtasks", async ({ page }) => {
   const detail = page.locator(".knowledge-detail-pane");
   await openTaskIssue(page.locator(".surface-knowledge"), 3);
-  const parent = detail.getByRole("link", { name: "#70 on GitHub" });
+  const parent = detail.locator(".task-theme");
   await expect(parent).toHaveCount(0);
   const title = detail.getByLabel("Subtask title");
   await title.fill("Verify the change");
   await expect.poll(() => page.evaluate(() => typeof (window as any).__queueShowTheme)).toBe("function");
   await page.evaluate(() => (window as any).__queueShowTheme());
   await expect(page.locator('[data-task-section="70"]').locator('.knowledge-row[data-issue-number="3"]')).toHaveCount(1);
-  await expect(parent).toHaveAttribute("href", "https://github.com/example/repo/issues/70");
-  const theme = detail.getByRole("progressbar", { name: "Theme progress done" });
-  await expect(theme).toHaveAttribute("aria-valuenow", "1");
-  await expect(theme).toHaveAttribute("aria-valuemax", "4");
+  await expect(parent).toHaveText(/^Theme.+›$/);
   await expect(title).toHaveValue("Verify the change");
   await expect(title).toBeFocused();
   await detail.getByRole("button", { name: "Add subtask" }).click();

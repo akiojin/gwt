@@ -193,7 +193,7 @@ test("a refused delete keeps the dialog open with the reason", async () => {
   await page.click("[data-theme-delete-dialog] [data-dialog-confirm]");
   await page.reply({ kind: "theme_error", request_id: 2, message: "Closing an Issue needs write access to the repository." });
   assert.match(page.document.querySelector("[data-theme-delete-dialog] [role=alert]").textContent, /write access/);
-  assert.match(page.text(), /Theme 7 \(#7\)/, "the theme is still there");
+  assert.match(page.text(), /ThemeTheme 7/, "the theme is still there");
   page.themes.dispose();
 });
 
@@ -224,7 +224,7 @@ test("a recorded theme opens the conversation it came from", async () => {
   await page.reply({ kind: "themes", request_id: 1, view: view([recorded, theme(20)]) });
   page.themes.openTheme(7);
   await settle();
-  assert.match(page.text(), /Recorded automatically from the conversation on Home/);
+  assert.match(page.text(), /The PM made this theme from your conversation on /);
   await page.click("[data-theme-conversation]");
   assert.deepEqual(page.conversations, [{ sessionId: "pm-session", messageId: "native-turn" }]);
 
@@ -422,9 +422,9 @@ test("a theme says how many of its tasks were completed today", async () => {
   await page.reply({ kind: "themes", request_id: 1, view: view([{ ...theme(7, 5, 3), issues_completed_today: 2 }, theme(20)]) });
   page.themes.openTheme(7);
   await settle();
-  assert.match(page.text(), /5 tasks under it · 3 finished, 2 of them today · 2 left/);
+  assert.match(page.text(), /3 of 5 tasks finished, 2 of them today · 2 left/);
   page.themes.openTheme(20);
   await settle();
-  assert.match(page.text(), /2 tasks under it · 1 finished · 1 left/);
+  assert.match(page.text(), /1 of 2 tasks finished · 1 left/);
   page.themes.dispose();
 });

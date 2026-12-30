@@ -204,6 +204,8 @@ jobs:
 
       - name: Commit the version bump
         env:
+          # The candidate check below reads the published releases with `gh`.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEW_VERSION: ${{ steps.version.outputs.new_version }}
         run: |
           set -euo pipefail

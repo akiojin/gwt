@@ -232,7 +232,7 @@ function Detail({ model, row, headingRef, actions }) {
               </p>
             </>
           ) : usage?.provider === "codex" ? (
-            <p className="exec-env__hint">Read from the session files Codex keeps on this computer.</p>
+            <p className="exec-env__hint">Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan.</p>
           ) : null}
         </section>
       ) : null}

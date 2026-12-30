@@ -90,6 +90,17 @@ test("a phone marks the tab of the screen: a project's screens belong to Project
   assert.deepEqual(await marked(null), []);
 });
 
+// specs-screen FR-016.
+test("a spec read from its task is a page of Tasks, and from the navigation a screen of its own", async () => {
+  const { chrome, item } = projectPage();
+  chrome.setProject({ name: "gwt" });
+  for (const [surface, marked] of [["task-spec", "issues"], ["specs", "specs"]]) {
+    chrome.setActiveSurface(surface);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(["issues", "specs"].filter(id => item(id).getAttribute("aria-current") === "page"), [marked]);
+  }
+});
+
 test("the settings of this computer and of the project are marked apart (settings-and-profiles FR-038)", async () => {
   const { document, chrome, item } = projectPage();
   chrome.setProject({ name: "gwt" });

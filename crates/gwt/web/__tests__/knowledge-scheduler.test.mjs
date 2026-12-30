@@ -996,7 +996,7 @@ test("Tasks show the monitor's state for each issue and open it with one press",
   assert.ok(row(42).querySelector(":scope > .knowledge-row-select"));
   assert.equal(row(42).querySelector("button button"), null, "no nested interactive controls");
   assert.equal(stateOf(row(42)), "Queued · 1");
-  assert.equal(row(42).querySelector(".task-pill").textContent, "Spec");
+  assert.equal(row(42).querySelector(".task-pill"), null, "a spec Issue of the old form is an ordinary row");
   assert.equal(row(46), null, "a closed issue is no open task");
   assert.match(reasonOf(row(45)), /untrusted external Issue; PM triage required; use a separate curated execution owner/);
   assert.equal(stateOf(row(47)), "Stuck");

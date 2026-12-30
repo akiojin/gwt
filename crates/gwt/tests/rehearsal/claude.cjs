@@ -215,6 +215,9 @@ const api = {
   },
   // One gwtd operation, as an agent sends it.
   async gwtd(operation, params = {}, { allowFailure = false, timeout } = {}) {
+    // gwt closes some agents on their answer, so on a busy machine nothing after
+    // the operation is written any more.
+    log("asked.jsonl", { at: new Date().toISOString(), session, cwd, operation });
     const done = await api.bash("gwtd", { input: JSON.stringify({ schema_version: 1, operation, params }), allowFailure: true, timeout });
     let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
     log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });

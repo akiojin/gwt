@@ -407,7 +407,7 @@ test("Claude usage credits are shown in their currency, and missing values as mi
     assert.doesNotMatch(credits.textContent, /0|USD/);
 
     for (const [currency, shown] of [["JPY", "2450 / 10000 JPY"], ["EUR", "24.50 / 100.00 EUR"],
-      ["KWD", "2.450 / 10.000 KWD"], [null, "— / —"]]) {
+      ["KWD", "2.450 / 10.000 KWD"], ["HUF", "24.50 / 100.00 HUF"], [null, "— / —"]]) {
       applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
         utilization: 24.5, currency, disabled_reason: null });
       credits = document.querySelector('[data-usage-credits="true"]');
