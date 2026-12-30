@@ -24149,7 +24149,7 @@ mod tests {
             gwt_agent::SessionRuntimeState::for_execution_process(
                 gwt_agent::AgentStatus::Running,
                 &identity,
-                std::process::id(),
+                1,
                 started_at,
                 i32::MAX as u32,
                 1,
