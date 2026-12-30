@@ -319,6 +319,51 @@ pub(crate) fn compare_remotes(
     Ok(check)
 }
 
+/// What `head` adds to `base`, a branch or a commit of `remote`, that no
+/// review shows. Commits that are not here yet are fetched, as objects only.
+pub(crate) fn hidden_in(
+    repo: &Path,
+    remote: &str,
+    base: &str,
+    head: &str,
+) -> io::Result<gwt_core::hidden_text::HiddenInChange> {
+    let is_commit = |name: &str| {
+        matches!(name.len(), 40 | 64) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    let base = if is_commit(base) {
+        base.to_string()
+    } else {
+        // The branch as it was last fetched is no newer, so it leaves out
+        // nothing that this change adds.
+        live_head(repo, remote, base).or_else(|error| {
+            git_text(
+                repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("refs/remotes/origin/{base}"),
+                ],
+            )
+            .map_err(|_| error)
+        })?
+    };
+    for commit in [base.as_str(), head] {
+        if git(repo, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
+            git(
+                repo,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    remote,
+                    commit,
+                ],
+            )?;
+        }
+    }
+    super::hidden_characters::read(repo, &base, head)
+}
+
 fn projected_tree(repo: &Path, left: &str, right: &str) -> io::Result<(String, Vec<String>)> {
     let projection = gwt_core::process::hidden_command("git")
         .args([

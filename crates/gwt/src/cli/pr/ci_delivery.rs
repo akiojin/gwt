@@ -608,6 +608,18 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
             labels: Vec::new(),
         };
         let (target, producing_session, owner) = target_context(&worktree, &Actor::Pm, &request)?;
+        let hidden = env.hidden_in_change(&request.base, &request.head_sha)?;
+        if let Some(reason) = super::hidden_characters::refusal(
+            &worktree,
+            &super::hidden_characters::Asked {
+                branch: &request.head,
+                issue: owner,
+                session: producing_session.as_deref(),
+            },
+            &hidden,
+        )? {
+            return Err(refused(reason));
+        }
         let producing_session =
             producing_session.ok_or_else(|| refused("producing Session is unknown"))?;
         let check_permissions = || -> io::Result<()> {
@@ -768,6 +780,20 @@ fn create<E: crate::cli::CliEnv>(
             )
         })
         .transpose()?;
+    let hidden = env.hidden_in_change(&snapshot.base_sha, &snapshot.head_sha)?;
+    if let Some(reason) = super::hidden_characters::refusal(
+        &worktree,
+        &super::hidden_characters::Asked {
+            branch: &request.head,
+            issue: producing_session
+                .as_ref()
+                .and_then(|session| session.linked_issue_number),
+            session: Some(&session_id),
+        },
+        &hidden,
+    )? {
+        return Err(refused(reason));
+    }
     // Never acquire the worktree-global write lease beneath owner/Session
     // leases: activation acquires global -> owner. Audit outside that boundary.
     let audit_id = uuid::Uuid::new_v4().to_string();

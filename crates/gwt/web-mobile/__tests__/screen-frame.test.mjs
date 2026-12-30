@@ -31,7 +31,7 @@ afterEach(() => open.splice(0).forEach(screens => screens.dispose()));
 
 /// The frame's side of this page, with a computer that has `files` and a page
 /// in the frame that the test speaks for.
-function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } = {}) {
+function phone({ files = FILES, storage = phoneStorage([]), place = "studio", screens: known = ["issues", "task", "specs"] } = {}) {
   const { document } = parseHTML("<!doctype html><body><div id=host></div></body>");
   Object.assign(globalThis, { document, indexedDB: storage.indexedDB });
   const sent = [], opened = [], heard = [], shown = [];
@@ -49,7 +49,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } =
     return node;
   };
   const screens = new ScreenFrame(element, document.getElementById("host"), {
-    place, project: KEY, openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
+    place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
     open: address => opened.push(address),
   });
   const connection = {
@@ -82,7 +82,7 @@ test("the computer's screens run in a frame without this page's origin", async (
   const [frame] = shown;
   assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
   assert.match(frame.src, /\/screen\.html$/);
-  assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false });
+  assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false, screens: ["issues", "task", "specs"] });
 
   page({ connect: true });
   await until(() => heard.length);
@@ -157,6 +157,63 @@ test("what a page in the frame wants is looked at first", async () => {
   assert.ok(shown.length < 6, String(shown.length));
 });
 
+test("a screen that is chosen opens once the pages are there, and only one the computer shows is told of", async () => {
+  const { screens, page, heard, opened, start } = phone();
+  await start();
+  screens.choose("specs");
+  await settle();
+  assert.deepEqual(heard, []);
+  page({ started: true });
+  await until(() => heard.length);
+  screens.choose("issues");
+  await until(() => heard.length === 2);
+  assert.deepEqual(heard, [{ screen: "specs" }, { screen: "issues" }]);
+  page({ shows: "settings" });
+  page({ shows: "task" });
+  await until(() => opened.length);
+  assert.deepEqual(opened, ["shows task"]);
+});
+
+test("files go one after the other, in parts, and stop when they are taken back or the connection ends", async () => {
+  const { screens, page, heard, sent, start } = phone();
+  await start();
+  page({ connect: true });
+  await until(() => heard.length);
+  const told = () => heard.slice(1).map(({ file }) => file);
+  const parts = number => sent.filter(({ type, id }) => type === "screen_upload_part" && id === number);
+  const bytes = Uint8Array.from({ length: 200_000 }, (_, at) => at % 251);
+  page({ upload: new File([bytes], "a.png", { type: "image/png" }), name: "a.png", id: "a" });
+  page({ upload: new File(["b"], "b.txt"), name: "b.txt", id: "b" });
+  await until(() => parts(1).length === 16);
+  assert.deepEqual(sent.find(({ type }) => type === "screen_upload"), { type: "screen_upload", id: 1, name: "a.png", mime_type: "image/png", size: 200_000 });
+  assert.ok(sent.every(frame => JSON.stringify(frame).length <= 16 * 1024));
+  screens.receive({ type: "screen_upload", id: 1, written: 12_000 });
+  await settle();
+  assert.equal(parts(1).length, 16, "the computer has not written the rest");
+  screens.receive({ type: "screen_upload", id: 1, written: 192_000 });
+  await until(() => parts(1).length === 17);
+  assert.deepEqual(Buffer.concat(parts(1).map(({ data_base64 }) => Buffer.from(data_base64, "base64"))), Buffer.from(bytes));
+  screens.receive({ type: "screen_uploaded", id: 1, upload_id: "kept" });
+  await until(() => parts(2).length === 1);
+  await until(() => told().length === 3);
+  assert.deepEqual(told(), [{ id: "a", written: 12_000 }, { id: "a", written: 192_000 }, { id: "a", kept: "kept" }]);
+
+  page({ takeBack: "b" });
+  await until(() => parts(2).length === 2);
+  assert.equal(parts(2)[1].data_base64, "");
+  // A file system counts the bytes of a name, not its letters.
+  page({ upload: new File(["c"], "c.txt"), name: `${"写".repeat(150)}.txt`, id: "c" });
+  await until(() => parts(3).length === 1);
+  assert.equal(sent.find(({ type, id }) => type === "screen_upload" && id === 3).name, `${"写".repeat(65)}.txt`);
+  // Looking at something else does not end what is on its way.
+  screens.away(10);
+  await settle(60);
+  assert.equal(sent.at(-1).type, "screen_upload_part");
+  screens.ended();
+  await until(() => told().some(file => file?.id === "c"));
+  assert.match(told().find(file => file?.id === "c").problem, /connection was lost/);
+});
+
 test("a phone that looks at something else for longer gets nothing more until it is back", async () => {
   const { screens, sent, page, heard, start } = phone();
   await start();
@@ -226,7 +283,7 @@ test("gwt's own pages start in the frame", async () => {
   const parent = {};
   const at = new URL("https://phone.example/0123456789ab/screen.html");
   class HTMLScriptElement { get src() { return ""; } set src(_) {} }
-  const window = { document, history, parent, location: at, URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, HTMLScriptElement,
+  const window = { document, history, parent, location: at, URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, crypto, HTMLScriptElement,
     CloseEvent: Event, Blob: class { constructor([text]) { this.text = text; } }, addEventListener: (kind, act) => kind === "message" && (begin = act),
     DOMParser: class { parseFromString(text) { return parseHTML(text).document; } } };
   // Another page can show this one in a frame of its own, where it would have
@@ -241,7 +298,7 @@ test("gwt's own pages start in the frame", async () => {
   const port = { postMessage: message => said.push(message) };
   begin({ source: parent, origin: "https://another.example", ports: [port], data: {} });
   assert.equal(port.onmessage, undefined, "another page's frame of it does nothing");
-  begin({ source: parent, origin: at.origin, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true } });
+  begin({ source: parent, origin: at.origin, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true, screens: ["issues", "task", "specs"] } });
   await until(() => said.length || document.querySelector('script[type="importmap"]'));
   const { imports } = JSON.parse(document.querySelector('script[type="importmap"]').textContent);
   for (const path of Object.keys(files).filter(name => /\.m?js$/.test(name))) {
@@ -261,6 +318,28 @@ test("gwt's own pages start in the frame", async () => {
   assert.equal(window.gwtPlace.search, "?issue=2");
   window.gwtPlace.assign("/p/fedcba9876543210");
   assert.deepEqual({ ...said.at(-1) }, { go: "/p/fedcba9876543210" });
+  const progress = [];
+  const file = new File(["words"], "a.txt", { type: "text/plain" });
+  const kept = window.__gwtAttachmentUploader({ file, onProgress: news => progress.push({ ...news }) });
+  const { id } = said.at(-1);
+  port.onmessage({ data: { file: { id, written: 5 } } });
+  port.onmessage({ data: { file: { id, kept: "u1" } } });
+  assert.deepEqual({ ...(await kept) }, { upload_id: "u1", filename: "a.txt", mime_type: "text/plain", size: 5 });
+  assert.deepEqual(progress, [{ loaded: 5, total: 5 }]);
+  const refused = window.__gwtAttachmentUploader({ file });
+  port.onmessage({ data: { file: { id: said.at(-1).id, problem: "No." } } });
+  await assert.rejects(refused, /No\./);
+  const went = [];
+  // Chosen while gwt was still starting.
+  port.onmessage({ data: { screen: "branches" } });
+  window.gwtPhone.onOpen(screen => went.push(screen));
+  assert.deepEqual(went, ["branches"]);
+  port.onmessage({ data: { screen: "specs" } });
+  assert.deepEqual(went, ["branches", "specs"]);
   assert.equal(window.gwtPhone.mayShow("issues"), true);
+  assert.deepEqual({ ...said.at(-1) }, { shows: "issues" });
   assert.equal(window.gwtPhone.mayShow("settings"), false);
+  assert.deepEqual({ ...said.at(-1) }, { later: true });
+  assert.equal(window.gwtPhone.mayShow("needs"), false, "this page has a screen of its own for them");
+  assert.deepEqual({ ...said.at(-1) }, { questions: true });
 });
