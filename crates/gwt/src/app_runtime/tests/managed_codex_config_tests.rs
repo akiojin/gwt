@@ -2060,6 +2060,7 @@ fn antigravity_trusts_only_the_folder_that_gwt_made_and_only_for_this_start() {
 #[test]
 fn antigravity_is_told_nothing_about_a_folder_that_is_not_the_one_of_the_issue() {
     let home = tempdir().expect("home");
+    let _gwt_home = ScopedGwtHome::set(home.path());
     let (made, other) = (tempdir().expect("made"), tempdir().expect("other"));
     let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
@@ -2101,6 +2102,7 @@ fn antigravity_is_told_nothing_about_a_folder_that_is_not_the_one_of_the_issue()
 #[test]
 fn a_launch_from_issues_trusts_only_a_folder_at_the_place_of_gwt() {
     let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
     let main = temp.path().join("project");
     fs::create_dir_all(&main).unwrap();
     init_repo_with_initial_commit(&main);
