@@ -161,6 +161,21 @@ fn an_old_yes_does_not_count_after_the_person_ended_it() {
 }
 
 #[test]
+fn a_yes_that_was_not_read_before_the_end_does_not_count_either() {
+    let sota = Sota::new();
+    sota.wants_mio(true);
+    let (first, second) = (key(), key());
+    sota.mio_offers(first);
+    sota.mio_offers(second);
+    let card = &sota.cards()[0];
+    queue::answer(sota.root(), &card.id, TALK_DIRECTLY, AnsweredBy::User).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    sota.wants_mio(false);
+    settle(sota.root()).unwrap();
+    assert!(sota.connected().is_empty());
+}
+
+#[test]
 fn only_the_person_can_say_yes() {
     let sota = Sota::new();
     sota.mio_offers(key());
@@ -231,6 +246,13 @@ fn a_lost_computer_is_taken_back_for_everybody() {
     let lost = key();
     assert!(take_back_own(sota.root(), &sota.here(), &lost).is_err());
     let question = sota.mio_asks();
+    // Nothing says that it is done before GitHub can hear of it.
+    let outbox = coordination::coordination_dir(sota.root()).join("discussions/outbox");
+    let _ = std::fs::remove_dir_all(&outbox);
+    std::fs::write(&outbox, "").unwrap();
+    assert!(take_back_own(sota.root(), &sota.here(), &lost).is_err());
+    assert!(agreement::own(sota.root()).unwrap().1.is_empty());
+    std::fs::remove_file(&outbox).unwrap();
     take_back_own(sota.root(), &sota.here(), &lost).unwrap();
     let [(place, introduction)] = sota.introduced().try_into().unwrap();
     assert_eq!((place, introduction.gone), (question, true));

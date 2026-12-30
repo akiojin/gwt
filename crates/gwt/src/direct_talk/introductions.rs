@@ -92,10 +92,12 @@ pub fn settle(root: &Path) -> io::Result<()> {
             .any(|new| card_of(new).is_some_and(|card| card.status == DecisionStatus::Open));
         for computer in &person.new {
             match card_of(computer) {
-                Some(card) if says_yes(card, computer.used_at) => {
-                    agreement::agree(root, &account, &computer.id, UtcTimestamp::now())?;
+                Some(card) => {
+                    if let Some(said_at) = yes(card).filter(|at| *at >= computer.used_at) {
+                        let now = UtcTimestamp::now();
+                        agreement::agree(root, &account, &computer.id, said_at, now)?;
+                    }
                 }
-                Some(_) => {}
                 None if waits => {}
                 None => {
                     waits = true;
@@ -110,15 +112,13 @@ pub fn settle(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Only this person's own press, and only after the computer was offered: a
-/// yes from before the person ended it does not count again.
-fn says_yes(card: &DecisionItem, offered: UtcTimestamp) -> bool {
-    card.status == DecisionStatus::Answered
+/// When this person's own press said so. Nobody else can agree.
+fn yes(card: &DecisionItem) -> Option<UtcTimestamp> {
+    let answer = card.answer.as_ref()?;
+    (card.status == DecisionStatus::Answered
         && card.picked_option() == Some(TALK_DIRECTLY)
-        && card
-            .answer
-            .as_ref()
-            .is_some_and(|answer| answer.by == AnsweredBy::User && answer.answered_at > offered)
+        && answer.by == AnsweredBy::User)
+        .then_some(answer.answered_at)
 }
 
 fn ask(root: &Path, account: &str, computer: &Computer, another: bool) -> io::Result<()> {
@@ -252,6 +252,8 @@ fn introduce(
         }),
         ..entry
     };
+    // Whoever reads "it was told" or "it was taken back" here relies on it.
+    board_discussions::queue(root, &entry)?;
     crate::board_provider::post_entry_outcome(root, entry).map_err(io::Error::other)?;
     Ok(())
 }

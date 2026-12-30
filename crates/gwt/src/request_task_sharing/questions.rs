@@ -496,16 +496,9 @@ pub(crate) fn hide_held(root: &Path, entries: &mut [BoardEntry]) -> Vec<(usize, 
 /// stopped the questions, or those with the other side of this one, or it
 /// belongs to a question that is talked over directly.
 pub(crate) fn may_not_leave(root: &Path, entry: &BoardEntry, account: &Account) -> bool {
-    let above = entry.person_question.as_ref().map(|part| &part.question_id);
-    if above.is_some() || entry.parent_id.is_some() {
-        // A record that cannot be read may name it.
-        let Ok(whose) = direct_talk::whose(root) else {
-            return true;
-        };
-        let named = [Some(&entry.id), above, entry.parent_id.as_ref()];
-        if named.into_iter().flatten().any(|id| whose(id).is_some()) {
-            return true;
-        }
+    // What cannot be read may stand under one.
+    if direct_talk::is_used(root) && stands_under_direct_talk(root, entry).unwrap_or(true) {
+        return true;
     }
     let Some(part) = &entry.person_question else {
         return false;
@@ -528,6 +521,34 @@ pub(crate) fn may_not_leave(root: &Path, entry: &BoardEntry, account: &Account) 
         .into_iter()
         .flatten()
         .any(|other| people::talk(root, &other) == Talk::Stopped)
+}
+
+/// Whether `entry` is a post of a direct talk, or stands under one at any depth:
+/// it can repeat what was said there.
+fn stands_under_direct_talk(root: &Path, entry: &BoardEntry) -> io::Result<bool> {
+    let above = |entry: &BoardEntry| {
+        let question = entry.person_question.as_ref();
+        let question = question.map(|part| part.question_id.clone());
+        question.into_iter().chain(entry.parent_id.clone())
+    };
+    let whose = direct_talk::whose(root)?;
+    let mut seen = vec![entry.id.clone()];
+    let mut named: Vec<String> = above(entry).collect();
+    if whose(&entry.id).is_some() {
+        return Ok(true);
+    }
+    while let Some(id) = named.pop() {
+        if whose(&id).is_some() {
+            return Ok(true);
+        }
+        if seen.contains(&id) {
+            continue;
+        }
+        let entry = coordination::load_board_entry(root, &id).map_err(io::Error::other)?;
+        named.extend(entry.iter().flat_map(&above));
+        seen.push(id);
+    }
+    Ok(false)
 }
 
 /// Another person whose PM talks, or wants to talk, with this one's.

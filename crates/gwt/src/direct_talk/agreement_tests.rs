@@ -60,7 +60,8 @@ impl Sota {
     }
 
     fn agrees(&self, introduction: &Introduction) -> io::Result<()> {
-        agree(self.root(), &introduction.account, &id(introduction), now())
+        let account = &introduction.account;
+        agree(self.root(), account, &id(introduction), now(), now())
     }
 
     fn connects(&self, introduction: &Introduction) {
@@ -223,7 +224,7 @@ fn the_computer_that_was_there_last_is_asked() {
     let asked = super::computer_of(sota.root(), "mio", now()).unwrap();
     assert_eq!(asked, Some(other(&first)));
     questions::set_person(sota.root(), "mio", false).unwrap();
-    assert_eq!(super::computer_of(sota.root(), "mio", now()).unwrap(), None);
+    assert!(super::computer_of(sota.root(), "mio", now()).is_err());
 }
 
 #[test]
@@ -293,6 +294,51 @@ fn the_key_of_this_computer_belongs_to_nobody_else() {
     sota.reads("Mio", &mio);
     assert!(sota.agrees(&mio).is_err());
     assert!(!sota.talks_with(&mio));
+}
+
+/// The person can end it while their yes from before still waits to be read.
+#[test]
+fn a_yes_from_before_the_end_counts_for_nothing() {
+    let sota = Sota::new();
+    let (first, second) = (computer_of("Mio"), computer_of("Mio"));
+    sota.connects(&first);
+    sota.reads("Mio", &second);
+    let before = now();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    sota.wants("mio", false).unwrap();
+    for computer in [&first, &second] {
+        agree(sota.root(), "Mio", &id(computer), before, now()).unwrap();
+        assert!(!sota.talks_with(computer));
+    }
+    assert!(!person(sota.root(), "mio").unwrap().wanted);
+    sota.agrees(&second).unwrap();
+    assert!(sota.talks_with(&second));
+}
+
+/// What the person wanted to stay off GitHub does not go there by itself.
+#[test]
+fn a_question_does_not_turn_to_github_once_there_was_a_computer() {
+    let sota = Sota::new();
+    let mio = computer_of("Mio");
+    let to = |now| super::computer_of(sota.root(), "mio", now);
+    sota.wants("mio", true).unwrap();
+    assert_eq!(to(now()).unwrap(), None, "nobody was there yet");
+    sota.reads("Mio", &mio);
+    assert!(to(now()).unwrap().is_some());
+
+    let later = now() + time::Duration::days(UNUSED_DAYS + 1);
+    assert!(to(later).is_err());
+    agree(sota.root(), "mio", &id(&mio), later, later).unwrap();
+    assert!(to(later).unwrap().is_some(), "agreed to again");
+
+    take_back(sota.root(), "mio", &id(&mio)).unwrap();
+    assert!(to(now()).is_err());
+    let new = computer_of("Mio");
+    sota.connects(&new);
+    assert!(to(now()).unwrap().is_some());
+    take_back(sota.root(), "mio", &id(&new)).unwrap();
+    sota.wants("mio", false).unwrap();
+    assert_eq!(to(now()).unwrap(), None, "the person went back to GitHub");
 }
 
 #[test]

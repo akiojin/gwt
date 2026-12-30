@@ -312,6 +312,17 @@ pub(crate) fn post_committed(root: &Path, entry: &BoardEntry) {
     }
 }
 
+/// Put a post into the outbox, for one that is of no use before GitHub has it.
+pub(crate) fn queue(root: &Path, entry: &BoardEntry) -> std::io::Result<()> {
+    let target = target(root)
+        .and_then(Result::ok)
+        .ok_or_else(|| std::io::Error::other("the Board is not shared on GitHub now"))?;
+    outbox_for(root, &target)
+        .file_post(entry)?
+        .then_some(())
+        .ok_or_else(|| std::io::Error::other("the post would not go to GitHub"))
+}
+
 /// Current sharing state for a screen, from local files only. `None` while the
 /// switch is off.
 pub fn sharing(root: &Path) -> Option<BoardSharing> {

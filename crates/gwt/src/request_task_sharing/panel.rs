@@ -174,7 +174,8 @@ fn answer_with<C: IssueClient>(
             errors.extend(note(root, act, Some(account), saved));
         }
         Request::AgreeToComputer { account, computer } => {
-            let saved = agreement::agree(root, account, computer, UtcTimestamp::now());
+            let now = UtcTimestamp::now();
+            let saved = agreement::agree(root, account, computer, now, now);
             errors.extend(note(root, Act::DirectAgreed, Some(account), saved));
         }
         Request::TakeBackComputer { computer } => {

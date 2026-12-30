@@ -96,13 +96,17 @@ async fn pass(connection: &mut Connection, between: &Between) -> End {
         match (&sent, store::next(between.root(), &between.other)) {
             (_, Err(error)) => return error.into(),
             (None, Ok(Some(post))) => {
-                if let Err(error) = store::leaves(between.root(), &between.other, post.id) {
-                    return error.into();
-                }
-                sent = Some((post.id, Instant::now()));
-                last_word = Instant::now();
-                if let Err(error) = connection.send(Frame::Said { post }.write()) {
-                    return error.into();
+                let now = UtcTimestamp::now();
+                match store::leaves(between.root(), &between.other, post.id, now) {
+                    Err(error) => return error.into(),
+                    Ok(false) => {}
+                    Ok(true) => {
+                        sent = Some((post.id, Instant::now()));
+                        last_word = Instant::now();
+                        if let Err(error) = connection.send(Frame::Said { post }.write()) {
+                            return error.into();
+                        }
+                    }
                 }
             }
             (Some((_, since)), _) if since.elapsed() > CONFIRMED_WITHIN => {

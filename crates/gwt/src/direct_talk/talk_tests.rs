@@ -216,7 +216,9 @@ async fn a_post_that_cannot_be_stored_is_not_confirmed() {
     let _home = home();
     let akio = Side::new("akio", "mio");
     let store = crate::board_read_receipts::project_store(akio.root());
-    std::fs::create_dir_all(store.join("project-state/direct-talk.json")).unwrap();
+    // What is there can be read, and nothing can be added.
+    std::fs::create_dir_all(store.join("project-state/direct-talk.lock")).unwrap();
+    assert!(!akio.waits());
     let end = hears(
         &akio,
         vec![Frame::Said {

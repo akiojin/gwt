@@ -55,12 +55,19 @@ pub struct Person {
     pub told: Option<ComputerId>,
     /// Keys that were taken back. They never count again.
     pub gone: Vec<ComputerId>,
+    /// A computer they were connected with was taken back since the person
+    /// began, and no other one came in its place.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 impl Person {
     fn end(&mut self, now: UtcTimestamp) {
         self.wanted = false;
         self.told = None;
+        self.lost = false;
+        // Offered anew, so that no yes from before counts.
+        self.new.iter_mut().for_each(|new| new.used_at = now);
         for computer in std::mem::take(&mut self.computers) {
             self.offer(Computer {
                 used_at: now,
@@ -223,17 +230,27 @@ pub fn computers(root: &Path, now: UtcTimestamp) -> io::Result<Vec<Other>> {
         .collect())
 }
 
-/// The one of `account`'s computers that was there last.
+/// The one of `account`'s computers that was there last. `None` while there is
+/// none yet, and an error once there was one and it does not count any more: a
+/// question then waits for the person and does not turn to GitHub by itself.
 pub fn computer_of(root: &Path, account: &str, now: UtcTimestamp) -> io::Result<Option<Other>> {
-    let mut computers = person(root, account)?.computers;
+    let person = person(root, account)?;
+    let had_one = person.wanted && (person.lost || !person.computers.is_empty());
+    let mut computers = person.computers;
     computers.sort_by_key(|computer| std::cmp::Reverse(computer.used_at));
-    Ok(computers
+    let found = computers
         .into_iter()
         .map(|computer| Other {
             account: account.into(),
             computer: computer.id,
         })
-        .find(|other| may_talk(root, other, now).is_ok()))
+        .find(|other| may_talk(root, other, now).is_ok());
+    if found.is_none() && had_one {
+        return Err(io::Error::other(format!(
+            "no computer of {account} can be reached directly any more; only the person changes that, in Project settings under Team"
+        )));
+    }
+    Ok(found)
 }
 
 fn want(saved: &mut Saved, account: &str) -> io::Result<()> {
@@ -335,6 +352,7 @@ pub fn introduced(
         }
         let first = person.computers.is_empty() && person.new.is_empty() && person.gone.is_empty();
         if person.wanted && first {
+            person.lost = false;
             person.computers.push(computer);
         } else {
             person.offer(computer);
@@ -343,16 +361,28 @@ pub fn introduced(
     })
 }
 
-/// The person agreed to be connected with this very computer.
+/// The person agreed, at `said_at`, to be connected with this very computer.
+/// Changes nothing when it was offered after that.
 pub fn agree(
     root: &Path,
     account: &str,
     computer: &ComputerId,
+    said_at: UtcTimestamp,
     now: UtcTimestamp,
 ) -> io::Result<()> {
     change(root, |saved| {
+        let mut offered = saved.person(account).new.iter();
+        if offered.any(|new| new.id == *computer && said_at < new.used_at) {
+            return Ok(());
+        }
         want(saved, account)?;
         let person = saved.person(account);
+        // One that was away for too long is only agreed to again.
+        let known = person.computers.iter_mut();
+        if let Some(known) = known.into_iter().find(|known| known.id == *computer) {
+            known.used_at = now;
+            return Ok(());
+        }
         let Some(at) = person.new.iter().position(|new| new.id == *computer) else {
             return Err(io::Error::other("the computer is not offered any more"));
         };
@@ -362,6 +392,7 @@ pub fn agree(
             )));
         }
         let new = person.new.remove(at);
+        person.lost = false;
         person.computers.push(Computer {
             used_at: now,
             ..new
@@ -417,6 +448,7 @@ pub fn own_is_gone(root: &Path, computer: &ComputerId) -> io::Result<()> {
 pub fn take_back(root: &Path, account: &str, computer: &ComputerId) -> io::Result<()> {
     change(root, |saved| {
         let person = saved.person(account);
+        person.lost |= person.computers.iter().any(|known| known.id == *computer);
         person.computers.retain(|known| known.id != *computer);
         person.new.retain(|known| known.id != *computer);
         if !person.gone.contains(computer) {

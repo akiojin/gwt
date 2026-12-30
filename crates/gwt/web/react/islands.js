@@ -20852,7 +20852,7 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
 const count = (value) => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
 const DELIVERY = {
-  waiting: " It has not arrived yet. gwt sends it when both computers are on.",
+  waiting: " Its arrival is not confirmed yet. gwt sends it when both computers are on.",
   dropped: " Its arrival was not confirmed, and it is not sent any more.",
   refused: " The other computer did not take it, and it is not sent again."
 };
@@ -20895,8 +20895,8 @@ function directText({ account, wanted = false, told = false, computers = [] }, n
     help: `New questions go from computer to computer. If you two compare, ${account} sees the number ${number ?? "of this computer"} for yours.`
   };
 }
-const computerState = ({ connected, unused, clocks_differ: clocks }) => [
-  connected ? "connected now" : unused ? "not used for so long that nothing comes from it any more" : "connects when there is something to say",
+const computerState = ({ connected, clocks_differ: clocks }) => [
+  connected ? "connected now" : "connects when there is something to say",
   clocks && "its clock and the one here may differ, so check both"
 ].filter(Boolean).join("; ");
 function DirectTalk({ account, direct, pending, actions }) {
@@ -20910,7 +20910,7 @@ function DirectTalk({ account, direct, pending, actions }) {
       {
         ...directText({ ...person, account }, direct.number),
         details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-          computers.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `Their computer is ${computerText(computer)}: ${computerState(computer)}.` }, computer.id)),
+          computers.filter(({ unused }) => !unused).map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `Their computer is ${computerText(computer)}: ${computerState(computer)}.` }, computer.id)),
           hindrance ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: hindrance }) : null
         ] }),
         children: [
@@ -20919,11 +20919,11 @@ function DirectTalk({ account, direct, pending, actions }) {
         ]
       }
     ),
-    offered.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    [...offered, ...computers.filter(({ unused }) => unused)].map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_SettingsRow.SettingsRow,
       {
-        title: `${account} offers a computer: ${computerText(computer)}`,
-        help: `If you do not know of it, ask ${account} for its number in person or by phone first.`,
+        title: computer.unused ? `${account}'s computer was away for long: ${computerText(computer)}` : `${account} offers a computer: ${computerText(computer)}`,
+        help: computer.unused ? "Nothing comes from it any more until you agree to it again." : `If you do not know of it, ask ${account} for its number in person or by phone first.`,
         children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending || !!hindrance, "aria-label": `Talk directly: ${account}, ${computer.number}`, onClick: () => actions.agreeToComputer(account, computer.id), children: "Talk directly" })
       },
       computer.id

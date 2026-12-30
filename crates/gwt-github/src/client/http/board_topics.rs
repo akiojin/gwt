@@ -58,7 +58,8 @@ const REPLIES: &str = r#"query($id: ID!, $after: String) {
     rateLimit { cost remaining resetAt }
 }"#;
 
-pub(super) const COMMENT: &str = r#"query($id: ID!) {
+pub(super) const COMMENT: &str = r#"query($id: ID!, $owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) { hasDiscussionsEnabled }
     node(id: $id) {
         ... on DiscussionComment {
             id body author { login __typename } createdAt includesCreatedEdit lastEditedAt authorAssociation
@@ -288,10 +289,19 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         replies(object(&value, "/data/node", operation)?, operation)
     }
 
-    /// Whether the comment is still there, as its author wrote it.
+    /// Whether the comment is still there, as its author wrote it. An error
+    /// when this account cannot see the Discussions of the repository: that
+    /// looks the same as a comment that was removed.
     pub fn is_as_written(&self, comment_id: &str) -> Result<bool, ApiError> {
         let operation = "board comment";
-        let value = self.board_graphql(COMMENT, json!({"id": comment_id}))?;
+        let value = self.board_graphql(
+            COMMENT,
+            json!({"id": comment_id, "owner": self.owner, "repo": self.repo}),
+        )?;
+        let shown = value.pointer("/data/repository/hasDiscussionsEnabled");
+        if shown != Some(&Value::Bool(true)) {
+            return Err(invalid(operation, "the Discussions cannot be read"));
+        }
         match value.pointer("/data/node") {
             Some(Value::Null) => Ok(false),
             Some(node) => Ok(comment(node, operation)?.is_some_and(|comment| comment.as_written)),
@@ -419,7 +429,8 @@ fn comment(node: &Value, operation: &str) -> Result<Option<DiscussionComment>, A
             .to_string(),
         created_at: UtcTimestamp::parse_rfc3339(&created_at)
             .ok_or_else(|| invalid(operation, "createdAt invalid"))?,
-        as_written: node.get("includesCreatedEdit") == Some(&Value::Bool(false))
+        as_written: node.pointer("/author/__typename") == Some(&json!("User"))
+            && node.get("includesCreatedEdit") == Some(&Value::Bool(false))
             && node.get("lastEditedAt") == Some(&Value::Null),
     }))
 }
@@ -474,8 +485,12 @@ mod tests {
             let mut node = post("C_1", "MEMBER");
             node["includesCreatedEdit"] = edit;
             node["lastEditedAt"] = at;
+            node["author"]["__typename"] = json!("User");
             node
         };
+        let seen = json!({"hasDiscussionsEnabled": true});
+        let mut app = marked(json!(false), json!(null));
+        app["author"]["__typename"] = json!("Bot");
         let mut stranger = marked(json!(false), json!(null));
         stranger["authorAssociation"] = json!("NONE");
         for (node, as_written) in [
@@ -485,24 +500,30 @@ mod tests {
             (marked(json!(null), json!(null)), false),
             (post("C_1", "MEMBER"), false),
             (stranger, false),
+            (app, false),
             // Removed.
             (Value::Null, false),
         ] {
-            let client = client(&[json!({"data": {"node": node}})]);
+            let client = client(&[json!({"data": {"repository": seen, "node": node}})]);
             assert_eq!(client.is_as_written("C_1").unwrap(), as_written);
         }
         let missing = |path: Value| {
-            json!({"data": {"node": null},
+            json!({"data": {"repository": seen, "node": null},
                 "errors": [{"type": "NOT_FOUND", "path": path, "message": "gone"}]})
         };
         let client = client(&[
             missing(json!(["node"])),
             missing(json!(["node", "author"])),
-            json!({"data": {}}),
+            json!({"data": {"repository": seen}}),
+            // Signed in as somebody who cannot see the repository, or its
+            // Discussions are off.
+            json!({"data": {"repository": null, "node": null}}),
+            json!({"data": {"repository": {"hasDiscussionsEnabled": false}, "node": null}}),
         ]);
         assert_eq!(client.is_as_written("C_1"), Ok(false));
-        assert!(client.is_as_written("C_1").is_err());
-        assert!(client.is_as_written("C_1").is_err());
+        for _ in 0..4 {
+            assert!(client.is_as_written("C_1").is_err());
+        }
     }
 
     fn page(nodes: Vec<Value>, cursor: Option<&str>, more: bool) -> Value {

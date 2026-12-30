@@ -323,7 +323,7 @@ fn a_question_that_never_arrived_can_only_end_and_only_here() {
 fn a_question_that_was_sent_and_not_confirmed_is_closed_there_too() {
     let sota = Sota::new();
     let asked = sota.says("which port?", None);
-    leaves(sota.root(), &sota.mio, asked).unwrap();
+    assert!(leaves(sota.root(), &sota.mio, asked, UtcTimestamp::now()).unwrap());
     drop_waiting(sota.root(), "mio", None).unwrap();
     assert_eq!(sota.waits(), None);
     assert!(sota.writes("hello?", Some(asked), None).is_err());
@@ -389,10 +389,55 @@ fn a_question_that_ended_long_ago_is_forgotten() {
     sota.hears(&sota.mio, &open).unwrap();
     let mut saved = load(sota.root()).unwrap();
     saved.forget_old(UtcTimestamp::now() + time::Duration::days(KEPT_DAYS - 1));
-    assert_eq!(saved.posts.len(), 3);
+    let words = |saved: &Saved| -> Vec<Uuid> {
+        let kept = saved.posts.iter();
+        kept.filter(|kept| !kept.post.text.is_empty())
+            .map(|kept| kept.post.id)
+            .collect()
+    };
+    assert_eq!(words(&saved), [asked.id, end.id, open.id]);
+    saved.posts[1].way = Way::Waiting;
     saved.forget_old(UtcTimestamp::now() + time::Duration::days(KEPT_DAYS + 1));
-    let left: Vec<Uuid> = saved.posts.iter().map(|kept| kept.post.id).collect();
-    assert_eq!(left, [open.id]);
+    assert_eq!(words(&saved), [end.id, open.id], "what waits still goes");
+    assert_eq!(
+        saved.posts.len(),
+        3,
+        "it stays known that they went directly"
+    );
+}
+
+#[test]
+fn an_answer_is_no_question() {
+    let sota = Sota::new();
+    let asked = question();
+    let more = answer(asked.id);
+    sota.hears(&sota.mio, &asked).unwrap();
+    sota.hears(&sota.mio, &more).unwrap();
+    let heard = sota.hears(&sota.mio, &answer(more.id));
+    assert!(matches!(heard, Err(HearError::Refused(_))), "{heard:?}");
+}
+
+/// The PM was told that it failed, or gwt ended before anybody knew of it.
+#[test]
+fn a_post_that_is_not_on_the_board_does_not_leave() {
+    let sota = Sota::new();
+    let post = question();
+    change(sota.root(), |saved| -> io::Result<()> {
+        saved.posts.push(Kept {
+            post: post.clone(),
+            with: sota.mio.clone(),
+            way: Way::Waiting,
+            left: false,
+            at: UtcTimestamp::now(),
+        });
+        Ok(())
+    })
+    .unwrap();
+    let goes = |now| leaves(sota.root(), &sota.mio, post.id, now).unwrap();
+    assert!(!goes(UtcTimestamp::now()));
+    assert_eq!(sota.waits(), Some(post.id), "it can be about to come");
+    assert!(!goes(UtcTimestamp::now() + time::Duration::minutes(2)));
+    assert_eq!(sota.waits(), None);
 }
 
 /// A question over a direct connection stands under the same rules as one that
@@ -447,6 +492,11 @@ fn nothing_of_a_direct_talk_goes_to_github() {
         draft.parent_id = parent.map(|id| id.to_string());
         draft.finalize().unwrap()
     };
+    // Under a post that stands under one.
+    let between = beside(Some(mine));
+    let below = beside(Some(between.id.parse().unwrap()));
+    coordination::post_entry(sota.root(), between).unwrap();
+    assert!(!leaves(&below));
     assert!(leaves(&beside(None)));
     assert!(leaves(&beside(Some(Uuid::new_v4()))));
     for id in [theirs.id, mine] {

@@ -382,13 +382,14 @@ pub fn decode(
     entry.audience = meta.audience;
     entry.discussion = meta.discussion;
     entry.conclusion = meta.conclusion;
-    entry.person_question = meta.person_question.map(|mut part| {
-        // Under the name of its author, but perhaps in the words of another.
-        // To take a computer back is safe in anybody's words.
-        part.introduces
-            .take_if(|it| !(comment.as_written || it.gone));
-        part
-    });
+    entry.person_question = meta.person_question;
+    let introduces = entry.person_question.as_ref();
+    let introduces = introduces.and_then(|part| part.introduces.as_ref());
+    // Under the name of its author, but perhaps in the words of another. To
+    // take a computer back is safe in anybody's words.
+    if introduces.is_some_and(|it| !(comment.as_written || it.gone)) {
+        return None;
+    }
     Some(entry)
 }
 
@@ -668,7 +669,7 @@ mod tests {
                 as_written,
                 ..comment(body)
             };
-            let read = decode(&comment, TopicKey::Project, None, UtcTimestamp::now()).unwrap();
+            let read = decode(&comment, TopicKey::Project, None, UtcTimestamp::now())?;
             read.person_question.unwrap().introduces
         };
         assert_eq!(read(false, true), Some(introduces(false)));

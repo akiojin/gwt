@@ -1074,7 +1074,7 @@ the previous status or acting on open work.
   which computer to update.
 - `direct` on a question or an answer means that it passes between the two
   computers and nothing of it is on GitHub. Copy nothing of it into an Issue, a
-  pull request or the Board. `waiting` has not arrived yet, and gwt sends it
+  pull request or the Board. `waiting` is not confirmed yet, and gwt sends it
   once both computers are on, so do not write it again. `dropped` is not sent
   any more: tell this person once. `refused` was not taken by the other
   computer, and nobody answers it: close the question, and ask anew if it is

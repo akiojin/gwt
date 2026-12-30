@@ -197,7 +197,8 @@ impl Saved {
         }
     }
 
-    /// Questions that ended long ago, with all that was said to them.
+    /// What was said to questions that ended long ago. That they went directly
+    /// stays on record, for as long as the Board can name them.
     fn forget_old(&mut self, now: UtcTimestamp) {
         let long_ago = now - time::Duration::days(KEPT_DAYS);
         let over: Vec<Uuid> = self
@@ -207,7 +208,9 @@ impl Saved {
             .map(|kept| kept.post.question)
             .collect();
         self.posts
-            .retain(|kept| !over.contains(&kept.post.question));
+            .iter_mut()
+            .filter(|kept| kept.way != Way::Waiting && over.contains(&kept.post.question))
+            .for_each(|kept| kept.post.text.clear());
     }
 }
 
@@ -246,7 +249,7 @@ impl Stored for Talk<'_> {
 
     fn thread(&self, question: Uuid) -> Option<Thread> {
         let asked = self.saved.find(question)?;
-        (asked.with == *self.with).then(|| Thread {
+        (asked.post.asks() && asked.with == *self.with).then(|| Thread {
             theirs: asked.way == Way::Received,
             closed: self.saved.is_closed(question),
             replies: self
@@ -339,8 +342,24 @@ pub fn say(root: &Path, other: &Other, entry: BoardEntry) -> io::Result<()> {
         });
         Ok(())
     })?;
-    coordination::import_remote_entries(root, vec![entry]).map_err(io::Error::other)?;
+    let id = entry.id.clone();
+    coordination::import_remote_entries(root, vec![entry]).map_err(|error| {
+        // The PM hears that it failed, so it must not leave after all.
+        if let Err(error) = give_up(root, &id) {
+            tracing::warn!(%error, "a post that failed may still be sent");
+        }
+        io::Error::other(error)
+    })?;
     Ok(())
+}
+
+fn give_up(root: &Path, id: &str) -> io::Result<()> {
+    change(root, |saved| {
+        let kept = saved.posts.iter_mut();
+        kept.filter(|kept| kept.post.id.to_string() == id && kept.way == Way::Waiting)
+            .for_each(|kept| kept.way = Way::Dropped);
+        Ok(())
+    })
 }
 
 /// The post to send to `other` now. The next one follows once it arrived.
@@ -352,17 +371,31 @@ pub fn next(root: &Path, other: &Other) -> io::Result<Option<Post>> {
         .map(|kept| kept.post))
 }
 
-/// `id` goes to `other` now. Written first, so that an end in between does not
-/// take it for one that never left.
-pub fn leaves(root: &Path, other: &Other, id: Uuid) -> io::Result<()> {
-    let is = |kept: &Kept| kept.post.id == id && kept.with == *other;
-    if load(root)?.posts.iter().any(|kept| is(kept) && kept.left) {
-        return Ok(());
+/// Whether `id` may go to `other` now. Written first, so that an end in between
+/// does not take it for one that never left. One that is not on the Board is
+/// about to be, or gwt ended before that and nobody knows of it here.
+pub fn leaves(root: &Path, other: &Other, id: Uuid, now: UtcTimestamp) -> io::Result<bool> {
+    let is = |kept: &&Kept| kept.post.id == id && kept.with == *other;
+    let saved = load(root)?;
+    let Some(kept) = saved.posts.iter().find(is) else {
+        return Ok(false);
+    };
+    if kept.left {
+        return Ok(true);
+    }
+    let on_board = coordination::load_board_entry(root, &id.to_string());
+    if on_board.map_err(io::Error::other)?.is_none() {
+        if kept.at < now - time::Duration::minutes(1) {
+            give_up(root, &id.to_string())?;
+        }
+        return Ok(false);
     }
     change(root, |saved| {
-        let kept = saved.posts.iter_mut().find(|kept| is(kept));
-        kept.into_iter().for_each(|kept| kept.left = true);
-        Ok(())
+        let kept = saved.posts.iter_mut().find(|kept| is(&&**kept));
+        Ok(kept
+            .filter(|kept| kept.way == Way::Waiting)
+            .map(|kept| kept.left = true)
+            .is_some())
     })
 }
 
@@ -404,6 +437,11 @@ pub fn drop_waiting(root: &Path, account: &str, only: Option<&ComputerId>) -> io
         });
         Ok(())
     })
+}
+
+/// Whether anything was ever said directly in this project.
+pub fn is_used(root: &Path) -> bool {
+    path(root).exists()
 }
 
 /// With whom `question` is talked over directly.

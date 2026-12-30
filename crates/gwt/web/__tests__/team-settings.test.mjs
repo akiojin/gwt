@@ -202,6 +202,10 @@ test("the PMs talk directly after a press for the person and for each new comput
   assert.deepEqual(sent.at(-1), { kind: "team", request_id: 3, action: "agree_to_computer", account: "mio", computer: "bb" });
   await answer(mio({ computers: [{ ...mac, connected: false, clocks_differ: true }] }));
   assert.match(text(), /connects when there is something to say; its clock and the one here may differ/);
+  await answer(mio({ computers: [{ ...mac, connected: false, unused: true }] }));
+  assert.match(text(), /mio: the PMs talk directly/);
+  assert.match(text(), /mio's computer was away for long: a Mac, number 11111 00000 00000 22222Nothing comes from it/);
+  assert.ok(labelled("Talk directly: mio, 11111 00000 00000 22222"));
   labelled("End direct talk: mio").click();
   assert.deepEqual(sent.at(-1), { kind: "team", request_id: 4, action: "talk_directly", account: "mio", enabled: false });
 });
@@ -224,7 +228,7 @@ test("a direct question says that it is not on GitHub, and what did not arrive",
   const reply = { id: "a", from: null, by_person: false, at: "2026-12-25T01:00:00Z", text: "8080", direct: "dropped" };
   await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "waiting", agent_replies_left: 0, replies: [reply] }],
     record: [{ at: reply.at, act: "direct_agreed", role: "person", with: "mio" }] });
-  assert.match(text(), /Tell your PM if it should ask again\. It goes directly, not through GitHub\. It has not arrived yet\./);
+  assert.match(text(), /Tell your PM if it should ask again\. It goes directly, not through GitHub\. Its arrival is not confirmed yet\./);
   assert.match(text(), /arrival was not confirmed, and it is not sent any more/);
   assert.match(text(), /You let the PMs talk directly with mio's computer/);
   await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "refused" }] });

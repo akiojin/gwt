@@ -51,7 +51,7 @@ const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cac
 
 // What arrived says nothing, so that nobody takes it for read.
 const DELIVERY = {
-  waiting: " It has not arrived yet. gwt sends it when both computers are on.",
+  waiting: " Its arrival is not confirmed yet. gwt sends it when both computers are on.",
   dropped: " Its arrival was not confirmed, and it is not sent any more.",
   refused: " The other computer did not take it, and it is not sent again.",
 };
@@ -96,8 +96,8 @@ export function directText({ account, wanted = false, told = false, computers = 
     help: `New questions go from computer to computer. If you two compare, ${account} sees the number ${number ?? "of this computer"} for yours.` };
 }
 
-const computerState = ({ connected, unused, clocks_differ: clocks }) => [
-  connected ? "connected now" : unused ? "not used for so long that nothing comes from it any more" : "connects when there is something to say",
+const computerState = ({ connected, clocks_differ: clocks }) => [
+  connected ? "connected now" : "connects when there is something to say",
   clocks && "its clock and the one here may differ, so check both",
 ].filter(Boolean).join("; ");
 
@@ -111,14 +111,15 @@ function DirectTalk({ account, direct, pending, actions }) {
   return <>
     <SettingsRow {...directText({ ...person, account }, direct.number)}
       details={<>
-        {computers.map(computer => <Help key={computer.id} role="status">{`Their computer is ${computerText(computer)}: ${computerState(computer)}.`}</Help>)}
+        {computers.filter(({ unused }) => !unused).map(computer => <Help key={computer.id} role="status">{`Their computer is ${computerText(computer)}: ${computerState(computer)}.`}</Help>)}
         {hindrance ? <Help role="status">{hindrance}</Help> : null}
       </>}>
       {start ? <Press disabled={!!pending || !!hindrance} aria-label={`Talk directly: ${account}`} onClick={() => actions.talkDirectly(account, true)}>Talk directly</Press> : null}
       {wanted ? <Press disabled={!!pending} aria-label={`End direct talk: ${account}`} onClick={() => actions.talkDirectly(account, false)}>Go back to GitHub</Press> : null}
     </SettingsRow>
-    {offered.map(computer => <SettingsRow key={computer.id} title={`${account} offers a computer: ${computerText(computer)}`}
-      help={`If you do not know of it, ask ${account} for its number in person or by phone first.`}>
+    {[...offered, ...computers.filter(({ unused }) => unused)].map(computer => <SettingsRow key={computer.id}
+      title={computer.unused ? `${account}'s computer was away for long: ${computerText(computer)}` : `${account} offers a computer: ${computerText(computer)}`}
+      help={computer.unused ? "Nothing comes from it any more until you agree to it again." : `If you do not know of it, ask ${account} for its number in person or by phone first.`}>
       <Press disabled={!!pending || !!hindrance} aria-label={`Talk directly: ${account}, ${computer.number}`} onClick={() => actions.agreeToComputer(account, computer.id)}>Talk directly</Press>
     </SettingsRow>)}
   </>;
