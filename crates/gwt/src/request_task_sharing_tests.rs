@@ -363,7 +363,7 @@ fn finished_requests_are_shared_only_as_far_back_as_the_limit() {
     }
     fixture.on("desk", |project| {
         let state = TaskStore::for_repo(project).read().unwrap().unwrap();
-        let records = records(&state, &MachineId::generate()).unwrap();
+        let records = records(&state, &MachineId::generate(), project).unwrap();
         let shared: Vec<&str> = records
             .iter()
             .map(|record| record.item.rsplit(':').next().unwrap())
@@ -399,7 +399,6 @@ fn a_change_from_another_machine_keeps_what_only_the_holder_has() {
     };
     let update = |task: TaskDraft| Action::Update { task };
     on_desk(update(whole.clone()), "whole");
-    on_desk(progress("report", "ask c@example.com"), "next");
     let held = || {
         fixture.on("desk", |project| {
             let state = TaskStore::for_repo(project).read().unwrap().unwrap();
@@ -437,6 +436,7 @@ fn a_change_from_another_machine_keeps_what_only_the_holder_has() {
     assert_eq!(now.draft.completion_conditions, conditions);
     assert_eq!(now.draft.purpose, "tell [REDACTED MAIL]");
 
+    on_desk(progress("report", "ask c@example.com"), "next");
     assert!(applied(ask(&|seen| {
         progress("report", seen.next_action.as_deref().unwrap())
     })));
