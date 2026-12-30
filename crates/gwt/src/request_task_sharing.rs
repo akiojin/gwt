@@ -71,6 +71,13 @@ const HIDDEN: &str = "[REDACTED";
 const MAX_FINISHED: usize = 50;
 const MAX_OUTCOMES: usize = 50;
 
+/// The text as it leaves this machine. The PM shares from its own worktree and
+/// the scan of Issues from the project's folder, so neither is named here: the
+/// holder must know its text again whoever sent it.
+fn as_sent(text: &str) -> String {
+    mask_shared_text(text, Path::new(""))
+}
+
 /// What another machine may see of a request. The rest stays where it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,7 +94,7 @@ pub struct SharedTask {
 
 impl SharedTask {
     /// `task` with its texts as they leave this machine.
-    fn of(task: &Task, project_root: &Path) -> Self {
+    fn of(task: &Task) -> Self {
         let mut shared = Self {
             draft: task.draft.clone(),
             parent_id: task.parent_id.clone(),
@@ -99,7 +106,7 @@ impl SharedTask {
             wait_reason: task.wait_reason.clone(),
         };
         for text in shared.texts() {
-            *text = mask_shared_text(text, project_root);
+            *text = as_sent(text);
         }
         shared
     }
@@ -134,9 +141,9 @@ fn action_texts(action: &mut Action) -> Vec<&mut String> {
 /// Another machine sends back the texts it did not change as it saw them. Here
 /// they stand in full, so they stay what they are. `Err` for a text that was
 /// changed around a part only this machine has.
-fn keep_own_texts(action: &mut Action, task: &Task, project_root: &Path) -> Result<(), ()> {
+fn keep_own_texts(action: &mut Action, task: &Task) -> Result<(), ()> {
     let keep = |text: &mut String, own: &mut Vec<&String>| {
-        let seen = |own: &&String| mask_shared_text(own, project_root);
+        let seen = |own: &&String| as_sent(own);
         if let Some(index) = own.iter().position(|own| seen(own) == *text) {
             *text = own.remove(index).clone();
             return Ok(());
@@ -151,7 +158,17 @@ fn keep_own_texts(action: &mut Action, task: &Task, project_root: &Path) -> Resu
         Action::Update { task: draft } => {
             keep(&mut draft.title, &mut vec![&task.draft.title])?;
             keep(&mut draft.purpose, &mut vec![&task.draft.purpose])?;
-            let mut own = task.draft.completion_conditions.iter().collect();
+            let mut own: Vec<&String> = task.draft.completion_conditions.iter().collect();
+            // Of several that look the same from outside, nobody can say which
+            // one was taken away.
+            let guess = draft.completion_conditions.iter().any(|back| {
+                let same: Vec<_> = own.iter().filter(|own| as_sent(own) == *back).collect();
+                let sent_back = draft.completion_conditions.iter().filter(|it| *it == back);
+                same.iter().any(|own| *own != same[0]) && sent_back.count() < same.len()
+            });
+            if guess {
+                return Err(());
+            }
             for condition in &mut draft.completion_conditions {
                 keep(condition, &mut own)?;
             }
@@ -365,11 +382,7 @@ fn version(state: &Snapshot, task: &Task) -> Version {
     }
 }
 
-fn records(
-    state: &Snapshot,
-    me: &MachineId,
-    project_root: &Path,
-) -> Result<Vec<Record>, SharingError> {
+fn records(state: &Snapshot, me: &MachineId) -> Result<Vec<Record>, SharingError> {
     let mut rows = Vec::new();
     for task in state.tasks.values() {
         let receipt = state.receipts.iter().rev().find(|receipt| {
@@ -379,8 +392,7 @@ fn records(
                 .any(|recorded| recorded.draft.id == task.draft.id)
         });
         let Some(receipt) = receipt else { continue };
-        let body =
-            serde_json::to_value(SharedTask::of(task, project_root)).map_err(io::Error::other)?;
+        let body = serde_json::to_value(SharedTask::of(task)).map_err(io::Error::other)?;
         let actor = Actor {
             person: String::new(),
             machine: me.clone(),
@@ -424,7 +436,6 @@ fn changed_task(action: &Action) -> Option<&str> {
 /// Apply one request of another machine. `Err` means the result is not known
 /// yet and the same request is tried again; it can still take effect only once.
 fn apply(
-    project_root: &Path,
     store: &TaskStore,
     me: &MachineId,
     from: &MachineId,
@@ -468,7 +479,7 @@ fn apply(
             return refused("the request changed after it was read; look at it again".into());
         }
         let mut action = action.clone();
-        if keep_own_texts(&mut action, task, project_root).is_err() {
+        if keep_own_texts(&mut action, task).is_err() {
             return refused("part of the changed text is only on this machine; change it here, or write the whole text anew".into());
         }
         let result = store.apply(
@@ -608,7 +619,7 @@ fn exchange(
             {
                 continue;
             }
-            match apply(project_root, &store, me, &from, request) {
+            match apply(&store, me, &from, request) {
                 Ok(outcome) => {
                     let act = match outcome {
                         ChangeOutcome::Applied { .. } => Act::ChangeMade,
@@ -637,7 +648,7 @@ fn exchange(
         now,
     );
     document.records = match store.read()? {
-        Some(snapshot) => records(&snapshot, me, project_root)?,
+        Some(snapshot) => records(&snapshot, me)?,
         None => Vec::new(),
     };
     issue_work::say(state, &mut document);
@@ -894,7 +905,7 @@ pub fn request_change(
     let mut action = action.clone();
     for text in action_texts(&mut action) {
         if !seen_texts.contains(text) {
-            *text = mask_shared_text(text, project_root);
+            *text = as_sent(text);
         }
     }
     let request = ChangeRequest {
