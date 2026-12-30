@@ -297,3 +297,33 @@ test("a chosen image becomes the browser tab's icon, with the state as a dot", a
   assert.equal(icon(), plain);
   assert.deepEqual(asked, ["one", "two", "gone", "one"]);
 });
+
+test("a project that was left never writes the title or the icon again", async () => {
+  const { document, window: dom } = parseHTML('<html><head><title>gwt</title><link rel="icon" href="data:,"></head><body></body></html>');
+  // linkedom's own window does not know the `signal` of a listener.
+  const window = Object.assign(new EventTarget(), { MutationObserver: dom.MutationObserver, navigator: {},
+    getComputedStyle: () => ({ getPropertyValue: () => "blue" }), Notification: { permission: "default" } });
+  document.hasFocus = () => false;
+  const page = new AbortController(), frames = [], sent = [];
+  const metadata = createProjectPageMetadata({ document, window, project: true, signal: page.signal,
+    scheduleFrame: callback => { frames.push(callback); return () => {}; },
+    send: message => sent.push(message), showIcon: (href, data) => setPageIcon(document, href, data) });
+  metadata.setProjectName("Repo A");
+  metadata.resetConnection();
+  metadata.update({ running_count: 1, block_count: 0, error_count: 0, unread: false, revision: 1 });
+  page.abort();
+  document.title = "Repo B";
+  const icon = document.querySelector('link[rel="icon"]').outerHTML;
+  for (const draw of frames.splice(0)) draw();
+  metadata.setProjectName("Repo A");
+  for (const draw of frames.splice(0)) draw();
+  const reported = sent.length;
+  assert.ok(reported > 0);
+  window.dispatchEvent(new Event("focus"));
+  document.documentElement.dataset.theme = "light";
+  await new Promise(resolve => setImmediate(resolve));
+  for (const draw of frames.splice(0)) draw();
+  assert.equal(document.title, "Repo B");
+  assert.equal(document.querySelector('link[rel="icon"]').outerHTML, icon);
+  assert.equal(sent.length, reported);
+});

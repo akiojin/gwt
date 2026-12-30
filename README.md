@@ -374,9 +374,18 @@ Write as you would to a person. Some examples:
   and tells you when it is due.
 - "Always write the tests first" — it keeps this as a standing instruction. Read
   or remove those under **Standing instructions** in **gwt settings → PM**.
+- "Ask me before anything that costs money", "Never push to main", "You need not
+  ask about fixes that pass every check" — it puts a rule on a card under **Needs
+  you**. The rule holds for the PM and every agent once you press **Add the rule**.
 - "Update Codex", "open the repository owner/name" — it can press most of gwt's
   own buttons for you. A change that deletes, installs or loosens something asks
   you under **Needs you** first.
+
+Read, change and remove your rules under **Rules** in **gwt settings → PM**, or in
+a project's own settings. There are three kinds: **Never**, **Ask first** and **Go
+ahead**. Where two fit, the strictest wins. A rule never replaces what gwt itself
+asks you to approve. When a rule names a step, such as closing a pull request, gwt
+stops AI at that step by itself.
 
 Some things stay with you: signing in, entering keys, choosing and ordering
 accounts, and starting a project again after you stopped it.
@@ -767,7 +776,8 @@ including `execution.status`, `board.show`, `pr.list` and PM status operations.
 `issue.view` exposes issue fields in `data`; `pr.view` and `pr.current` expose
 the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
-may omit `data`. Prefer `data` to parsing `output` in new callers.
+may omit `data`. Prefer `data` to parsing `output` in new callers. For the resident
+Project Manager, `output` does not repeat what `data` holds; it says to read `data`.
 
 After moving a repository, stop its running sessions and run `gwtd` in each
 moved worktree that has a generation ledger. Send the following JSON on stdin,
@@ -1892,8 +1902,10 @@ cover a bounded window (`window_only:true`), not the complete history. A turn th
 is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
-Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > Phone & system > My computers**.
+Press **Connect my computers** on every machine in **gwt settings > Phone & system > My computers**.
+The first press creates the private repository `gwt-my-computers` in your GitHub
+account, and the others find it. You can enter the address of an empty private
+repository of your own instead (any git remote only you can read works).
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -1951,9 +1963,32 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+`pm.team_work` also says where the work of somebody else meets yours: the same
+Issue, or the same files on both branches. Your PM then asks theirs who does
+which part.
+
+Before the first question to somebody goes out, gwt shows you its text in "Needs
+you" and sends it only when you press **Ask**. In a public repository it does so
+for every post.
+
+When the PM of somebody new asks, gwt first asks you in "Needs you" whether the
+two PMs may talk. Your PM sees nothing of the question until you agree, once for
+each person. Then it answers by itself when a question arrives, which uses your
+plan, and leaves to you what only you can decide. Three questions to one person
+can be open, and ten can leave a computer in 24 hours.
+
+The PMs of your own computers can ask each other too, once the computers are
+connected in Settings > System under My computers. The questions travel through
+your private repository, so nobody else reads them, and you need not agree
+first. Keep gwt at the same version on all of them: an older one cannot read
+these questions, and My computers names the one to update. `pm.team_question`
+names the computers, and
+`{"action":{"kind":"ask_computer","computer":"<name>","text":"..."}}` asks one.
+
 Settings > Project settings > Team shows all of this in one place: who works on
 what, offered work and open questions. There you also switch `share_progress`,
-and stop the questions of a project. Only you can let them go on again.
+and stop the questions of one person or of a project. Only you can let them go
+on again.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
@@ -2721,6 +2756,17 @@ redacted before storage. Memory search includes the saved originals and outcomes
 active standing instructions are reloaded at PM startup and each turn. You can add and
 withdraw them yourself: for every project in gwt settings under PM, and for one
 project in its Project settings. Withdrawing keeps the record.
+
+Rules are kept in the same record. The PM proposes one with `pm.rule.propose`:
+`original` (your latest message, unchanged), `kind` (`never`, `ask_first` or
+`go_ahead`) and `rule`. Optional `stops` names the gwt operations the rule itself
+speaks of, `replaces` changes a rule, `remove` ends it, and `every_project` makes it
+hold everywhere. Nothing holds before you approve the card. Every session reads the
+rules at its start and with each prompt, and hears of a change with its next tool
+call. An operation that a rule stops answers `RULE_SAYS_NEVER` or `RULE_ASKS_FIRST`.
+The card also says what gwt would no longer stop.
+When the record cannot be read, or one that held rules is gone, gwt stops every operation a rule could name, and
+**Rules** in the settings shows the file and how to go on.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are

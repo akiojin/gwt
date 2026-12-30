@@ -132,6 +132,9 @@ pub enum PmCommand {
         original: String,
         decision: crate::themes::ThemeDecision,
     },
+    /// Put a rule about what AI may do before the user, bound to the message
+    /// they asked for it in. It holds only after their press on the card.
+    RulePropose(Box<RuleProposeRequest>),
     /// Issue #7644: the project's themes, so a decision can update one.
     ThemeList,
     /// Put an existing Issue under a theme, or move it out of `from`.
@@ -598,7 +601,8 @@ pub(super) fn run<E: CliEnv>(
             let view = crate::request_task_sharing::questions::read(env.repo_path(), || {
                 crate::request_task_sharing::questions::person(env.client())
             })
-            .map_err(|error| refusal(format!("pm.team_question: {error}")))?;
+            .map_err(|error| refusal(format!("pm.team_question: {error}")))?
+            .for_the_pm();
             if view
                 .questions
                 .iter()
@@ -621,16 +625,19 @@ pub(super) fn run<E: CliEnv>(
                 ));
             };
             let me = crate::request_task_sharing::questions::person(env.client());
-            let question = crate::request_task_sharing::questions::act(
-                env.repo_path(),
-                writer,
-                &action,
-                me.as_deref(),
-            )
-            .map_err(|error| refused(&error))?;
-            out.push_str(
-                &serde_json::json!({"schema_version":1,"ok":true,"question":question}).to_string(),
-            );
+            use crate::request_task_sharing::questions::{act, Said};
+            let said = act(env.repo_path(), writer, &action, me.as_deref())
+                .map_err(|error| refused(&error))?;
+            let reply = match said {
+                Said::Sent(question) => {
+                    serde_json::json!({"schema_version":1,"ok":true,"question":question,"sent":true})
+                }
+                Said::Shown(question) => serde_json::json!({
+                    "schema_version":1,"ok":true,"question":question,"sent":false,
+                    "next":"gwt shows the person the text in \"Needs you\" and sends it when they press. Do not ask them again, and do not send it again.",
+                }),
+            };
+            out.push_str(&reply.to_string());
             out.push('\n');
             Ok(0)
         }
@@ -1110,6 +1117,19 @@ pub(super) fn run<E: CliEnv>(
             out.push('\n');
             Ok(0)
         }
+        PmCommand::RulePropose(request) => {
+            let card = propose_rule(env.repo_path(), *request)?;
+            out.push_str(
+                &serde_json::json!({
+                    "schema_version": 1, "ok": true, "status": "waits_for_the_user",
+                    "decision_id": card.id, "question": card.question,
+                    "message": "The user has a card. The rule holds after they press yes on it, and their answer comes to you. Until then follow a never or an ask-first wish they just gave you, and never a go-ahead one.",
+                })
+                .to_string(),
+            );
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ThemeRecord { original, decision } => {
             let repo_path = env.repo_path().to_path_buf();
             if !caller_is_registered_pm(&repo_path) {
@@ -1504,7 +1524,8 @@ fn team_question_writer(
 
 fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
     let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
-    let view = crate::request_task_sharing::team::read(
+    let view = crate::request_task_sharing::team::read_with_overlaps(
+        env.repo_path(),
         &gwt_github::Cache::new(root),
         env.client(),
         gwt_core::timestamp::UtcTimestamp::now(),
@@ -2101,6 +2122,67 @@ fn apply_plan(
         &actor,
         request,
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleProposeRequest {
+    /// The latest human message, unchanged.
+    pub original: String,
+    /// Absent when `replaces` just ends.
+    pub rule: Option<gwt_core::user_rule::Rule>,
+    pub replaces: Option<String>,
+    pub every_project: bool,
+}
+
+/// The words have to be the user's own, of this very turn: an Issue, a page, a
+/// peer message or an agent never leads to a proposal (FR-3431-R9).
+fn propose_rule(
+    repo_path: &Path,
+    request: RuleProposeRequest,
+) -> Result<gwt_core::decision_queue::DecisionItem, SpecOpsError> {
+    use gwt_core::user_rule::{RuleProposal, RuleScope};
+    const NOT_THEIRS: &str = "pm.rule.propose: original must exactly match the latest human message of this PM turn; nothing else leads to a rule";
+    let repo = gwt_core::paths::resolve_current_worktree_root(repo_path);
+    let session = ambient_session_id()
+        .filter(|session| session_is_registered_pm(&repo, session))
+        .ok_or_else(|| refusal("pm.rule.propose requires the registered PM".into()))?;
+    let overall = crate::overall_pm::is_home_worktree(&repo);
+    let said = if overall {
+        crate::overall_pm::conversation::overall_turn_has_owner_words(&session, &request.original)
+            .map_err(SpecOpsError::LocalIo)?
+    } else {
+        super::hook::pm_reporting::capture_qa_turn(&repo)
+            .map_err(SpecOpsError::LocalIo)?
+            .is_some_and(|turn| {
+                super::hook::pm_reporting::instruction_prompt_identity(
+                    &repo,
+                    &turn,
+                    &request.original,
+                )
+                .is_ok()
+            })
+    };
+    if !said {
+        return Err(refusal(NOT_THEIRS.into()));
+    }
+    let scope = if overall || request.every_project {
+        RuleScope::EveryProject
+    } else {
+        RuleScope::Project
+    };
+    let failed = |error: gwt_core::GwtError| match error {
+        gwt_core::GwtError::Config(message) => SpecOpsError::Operation(message),
+        other => SpecOpsError::Operation(other.to_string()),
+    };
+    let proposal = RuleProposal::new(
+        &repo,
+        scope,
+        request.rule,
+        request.replaces.as_deref(),
+        &request.original,
+    )
+    .map_err(failed)?;
+    gwt_core::decision_queue::register_rule_proposal(&repo, proposal).map_err(failed)
 }
 
 fn resolve_repo_path<E: CliEnv>(env: &E, project_root: Option<String>) -> PathBuf {

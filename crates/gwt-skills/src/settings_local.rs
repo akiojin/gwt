@@ -167,6 +167,51 @@ pub fn generate_codex_hooks_for_mode(
         .collect()
 }
 
+/// What Codex passes on of a SessionStart hook's text, in tokens of 4 bytes.
+/// Without it Codex keeps 2,500: of Japanese, some 3,300 characters, the start
+/// and the end of a longer text.
+pub const CODEX_START_CONTEXT_LIMIT: u64 = 10_000;
+
+/// Let what gwt says at the start of a conversation arrive whole, or take that
+/// back for a Codex that does not know the setting: it leaves the setting out
+/// of the identity it trusts, and would ask the user to review the hook.
+///
+/// Only for a file that no other Codex reads. A regeneration keeps the setting.
+pub fn set_codex_start_context_limit(
+    path: &Path,
+    is_known: bool,
+) -> io::Result<Option<HookConfigWrite>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut root = read_existing_settings(path)?;
+    let before = generated_hooks_in(root.get("hooks"));
+    for start in before.iter().filter(|hook| hook.event == "SessionStart") {
+        let handler = &mut root["hooks"]["SessionStart"][start.group]["hooks"][start.handler];
+        let Some(handler) = handler.as_object_mut() else {
+            continue;
+        };
+        if is_known {
+            handler.insert(
+                "additionalContextLimit".into(),
+                CODEX_START_CONTEXT_LIMIT.into(),
+            );
+        } else {
+            handler.remove("additionalContextLimit");
+        }
+    }
+    let root = Value::Object(root);
+    let after = generated_hooks(&root);
+    if after != before {
+        write_settings_atomically(path, &root)?;
+    }
+    Ok(Some(HookConfigWrite {
+        path: path.to_path_buf(),
+        before,
+        after,
+    }))
+}
+
 /// One hook in exactly a form gwt writes, and where it sits. The form alone
 /// never says who wrote it (hook-registration-ownership FR-013).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { MovingRows } from "../components/MovingRows.jsx";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
@@ -8,6 +9,7 @@ import { focusElement } from "../hosts/focus.js";
 import { focusMain } from "../hosts/page.js";
 import { useMenu } from "../hosts/useMenu.js";
 import { useSheet } from "../hosts/useSheet.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
 
 // The frame every page shares (Issue #7740, SPEC #7007 F-1): the header, the
@@ -190,7 +192,7 @@ function SideTasks({ store, onFollow }) {
     <section className="side-tasks" data-side-tasks aria-labelledby="side-tasks-title">
       <h2 className="side-heading" id="side-tasks-title">Tasks</h2>
       {tasks.length || more.length ? (
-        <ul className="side-list">
+        <MovingRows as="ul" order={tasks.map(task => task.id).join()} scene={open} className="side-list">
           {tasks.map(row)}
           {more.length ? (
             <li>
@@ -201,7 +203,7 @@ function SideTasks({ store, onFollow }) {
             </li>
           ) : null}
           {open ? more.map(row) : null}
-        </ul>
+        </MovingRows>
       ) : <p className="side-note">{loaded ? "No tasks in progress" : "Loading tasks…"}</p>}
     </section>
   );
@@ -276,6 +278,7 @@ export function ProjectScreens({ store, onChoose }) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef(null);
   const moreRef = useRef(null);
+  const tabs = useSlidingMark('.project-screens__tab[aria-current="page"]', "::after");
   const rest = model.entries.filter(entry => entry.place === "project-more");
   const current = rest.find(entry => entry.current);
 
@@ -289,7 +292,7 @@ export function ProjectScreens({ store, onChoose }) {
     onChoose(entry.opens);
   };
   return (
-    <nav className="project-screens" aria-label={model.tabsLabel}>
+    <nav className="project-screens" aria-label={model.tabsLabel} ref={tabs}>
       {model.entries.filter(entry => entry.place === "project").map(entry => (
         <button type="button" key={entry.id} className="project-screens__tab" data-destination={entry.id} data-surface={entry.surface}
           title={entry.title} aria-label={entry.ariaLabel} aria-current={entry.current ? "page" : undefined} onClick={() => choose(entry)}>

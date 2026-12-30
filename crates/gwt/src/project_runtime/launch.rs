@@ -503,6 +503,16 @@ pub fn prepare_agent_launch(
                 worktree_path.display()
             )
         })?;
+        // Before the trust is registered, which covers the whole hook.
+        if let Some(is_known) =
+            codex_knows_start_context_limit(&config, runner_health_report.as_ref())
+        {
+            if let Err(error) =
+                gwt::managed_assets::set_pm_codex_start_context_limit(&worktree_path, is_known)
+            {
+                tracing::warn!(%error, "Codex will shorten a long start of the Project Manager");
+            }
+        }
         // Without it the launch still goes on: gwt then only has the words on
         // the screen.
         if let Err(error) = gwt_agent::model_connection::report_claude_stops(
@@ -1679,12 +1689,36 @@ pub fn codex_hook_discovery_mode_from_codex_version_output(
         .find_map(codex_hook_discovery_mode_from_semver)
 }
 
-fn codex_hook_discovery_mode_from_semver(raw: &str) -> Option<gwt_skills::CodexHookDiscoveryMode> {
+fn codex_semver(raw: &str) -> Option<semver::Version> {
     let token = raw
         .trim()
         .trim_start_matches('v')
         .trim_matches(|c| c == ',' || c == ';');
-    let version = semver::Version::parse(token).ok()?;
+    semver::Version::parse(token).ok()
+}
+
+/// Whether this Codex knows `additionalContextLimit` of a hook. `None` when it
+/// is another tool or gwt does not know the version.
+pub fn codex_knows_start_context_limit(
+    config: &gwt_agent::LaunchConfig,
+    health_report: Option<&gwt_agent::HostRunnerHealthReport>,
+) -> Option<bool> {
+    if config.agent_id != gwt_agent::AgentId::Codex {
+        return None;
+    }
+    let version = config
+        .tool_version
+        .as_deref()
+        .and_then(codex_semver)
+        .or_else(|| {
+            let output = health_report?.version_output.as_deref()?;
+            output.split_whitespace().find_map(codex_semver)
+        })?;
+    Some(version >= semver::Version::new(0, 145, 0))
+}
+
+fn codex_hook_discovery_mode_from_semver(raw: &str) -> Option<gwt_skills::CodexHookDiscoveryMode> {
+    let version = codex_semver(raw)?;
     let boundary =
         semver::Version::parse("0.131.0-alpha.21").expect("valid Codex hook discovery boundary");
     // Issue #5194: newer Codex releases do not reliably read the
