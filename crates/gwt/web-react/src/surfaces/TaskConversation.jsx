@@ -253,7 +253,7 @@ function Failure({ failure, actions }) {
       {failure.tries?.length ? <><h3 id="task-failed-tries">Each try that failed</h3>
         <ol className="task-talk__tries" aria-labelledby="task-failed-tries">{failure.tries.map(item => (
           <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
-      <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
+      <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} aria-busy={failure.retrying || undefined} onClick={actions.retry}>
         {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
         {failure.inDocker && actions.startOnHost ? <button type="button" className="wizard-button" data-action="start-on-host" title="Only this start. The project's setting stays as it is" disabled={failure.retrying} onClick={actions.startOnHost}>Start without Docker</button> : null}
         {actions.reportFailure && (failure.canRetry || !failure.held) ? <button type="button" className="text-button" data-action="report-bug" title="For a problem of gwt itself, not of this project" onClick={() => actions.reportFailure(failure)}>Report a gwt bug</button> : null}</div>
@@ -361,7 +361,7 @@ function StopState({ stop, actions }) {
         {act("stop-keep", "Keep it running", { how: "keep" })}
         {act("stop-now", "Stop now", { how: "now" })}
       </> : null}
-      {stop.state === "stopped" ? act("put-back", "Put it back in the queue") : null}
+      {stop.state === "stopped" ? act("put-back", stop.busy ? "Putting it back…" : "Put it back in the queue") : null}
       {stop.error ? <p className="task-talk__error" role="alert">{stop.error}</p> : null}
     </div>
   );
@@ -449,7 +449,7 @@ function FollowUp({ followUp, actions }) {
         onKeyDown={event => {
           if (sendsOnEnter(event)) submit(event);
         }} />
-      <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()}>Add task</button>
+      <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()} aria-busy={busy || undefined}>{busy ? "Adding…" : "Add task"}</button>
       <p className={error ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.")}</p>
     </form>
   );
@@ -593,6 +593,13 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const drop = useFileDrop(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
+  // Where the screen is narrow the details lie over the conversation, so a
+  // press on a tab puts them away.
+  const openTab = tab => {
+    const side = root.current?.querySelector(".task-talk__facts");
+    if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
+    actions.openTab(tab);
+  };
   return (
     <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
@@ -600,7 +607,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label="View" ref={tabs}>
-          {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
+          {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Details</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
