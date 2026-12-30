@@ -485,8 +485,8 @@ and gwt runs none for you:
    and press **Turn on** and **Show QR code**.
 2. Open the address shown there on the phone, scan the code, and allow the phone on the
    PC. You do this once for each PC and project.
-3. After that, open gwt on the phone and choose under **Your computers**. When gwt
-   restarts, the connection is off until you press **Turn on** again.
+3. After that, you only open gwt on the phone; with more than one, choose under **Your
+   computers**. When gwt restarts, the connection is off until you press **Turn on** again.
 
 The steps in full, what to do when it does not connect, how to end a phone's access and
 where the keys are: [docs/phone-connection.md](docs/phone-connection.md).

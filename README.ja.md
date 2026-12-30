@@ -453,8 +453,9 @@ gwt の開発元も持ちません。
    **Turn on** と **Show QR code** を押します。
 2. そこに出たアドレスをスマートフォンで開き、QR を読み、PC で許可します。PC と
    プロジェクトの組ごとに 1 回だけです。
-3. 次からは、スマートフォンで gwt を開き、**Your computers** から選びます。gwt を起動し
-   直すと接続はオフに戻るので、PC でもう一度 **Turn on** を押します。
+3. 次からは、スマートフォンで gwt を開くだけです。2 つ以上足した時は **Your computers**
+   から選びます。gwt を起動し直すと接続はオフに戻るので、PC でもう一度 **Turn on** を
+   押します。
 
 詳しい手順、つながらない時の見方、やめ方、鍵の置き場所は
 [docs/phone-connection.ja.md](docs/phone-connection.ja.md) にあります。

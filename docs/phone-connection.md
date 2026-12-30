@@ -76,7 +76,8 @@ on** again on the computer. Your phones stay allowed and need no new code.
 
 1. On the other computer, or in the other project, follow the steps above until the QR
    code shows.
-2. On the phone, open **Your computers** and tap **Add a computer**.
+2. On the phone, tap **‹** at the top left to open the list **Your computers**, then tap
+   **Add a computer**.
 3. Scan the code and allow the phone as before.
 
 Add them one by one: finish one before you start the next. When the phone knows more
@@ -119,13 +120,16 @@ change a router.
 ## Stop using it
 
 - **One phone:** under **Allowed phones** on the computer, press **End access**. The
-  phone is cut off at once. Do this on every computer the phone was added to.
+  phone is cut off at once. Each line there stands for one time you allowed a phone: one
+  that you added for two projects, or that scanned a new code, has several lines with the
+  same name. End all of them, on every computer the phone was added to.
 - **All phones for now:** press **Turn off** beside **Connect from your phone**.
 - **A lost phone:** press **End access** for it on every computer, then **Remove all
   keys** on one of them. Every phone then needs a new code on each computer.
-- **A computer you no longer want in the list:** tap the pencil beside it on the
-  phone, then **Remove from this phone**. This alone does not end the phone's access;
-  press **End access** on the computer too.
+  When **Remove all keys** is not there, gwt takes the keys back by itself.
+- **A computer you no longer want in the list:** tap the pencil beside it under **Your
+  computers** on the phone, then **Remove from this phone**. This alone does not end the
+  phone's access; press **End access** on the computer too.
 
 If you delete the Home Screen icon, expect to scan a new code for each computer.
 
