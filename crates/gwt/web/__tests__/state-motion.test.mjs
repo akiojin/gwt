@@ -37,7 +37,8 @@ function page({ reduced = false, hidden = false } = {}) {
     return { top: this.localName === "li" ? at * 40 : 0, left: at * 50, width: 50, height: 40, bottom: at * 40 + 40 };
   };
   element.animate = function (frames, options) {
-    const move = { name: this.textContent, frames, options, cancel() { move.oncancel?.(); } };
+    const move = { name: this.textContent, frames, options, playState: "running", cancel() { move.oncancel?.(); },
+      pause() { move.playState = "paused"; }, play() { move.playState = "running"; } };
     moves.push(move);
     return move;
   };
@@ -156,6 +157,57 @@ test("a press in a list shows what it did, also while work goes on", async () =>
   assert.equal(await slid("waiting", "running"), true, "what the person sent with a key");
 });
 
+// A list of two tasks, a press on the first of them, and the server's next word.
+async function pressing() {
+  const { root, moves } = page(), side = createSideList();
+  side.receive(list([task("a", "running", 2), task("b", "running", 1)]));
+  const store = createUiStateStore({ entries: [], brand: "gwt", device: "", navLabel: "gwt", sideLabel: "gwt", navigationOpen: "" });
+  island = mountIsland("app-side", root, { store, side: side.store, onChoose() {}, onFollow() {}, theme: null });
+  await settle();
+  const rows = () => [...root.querySelectorAll("[data-side-task]")];
+  const slides = () => moves.filter(move => move.frames[0].transform?.startsWith("translateY"));
+  return {
+    slides, names: () => rows().map(row => row.dataset.sideTask),
+    states: async (a, b) => { side.receive(list([task("a", a, 2), task("b", b, 1)])); await settle(); },
+    down: () => rows()[0].dispatchEvent(new window.Event("pointerdown", { bubbles: true })),
+    // What the browser sends when the button is let go.
+    async up({ click = true } = {}) {
+      window.dispatchEvent(new window.Event("pointerup"));
+      if (click) rows()[0].click();
+      await new Promise(resolve => setTimeout(resolve, click ? 5 : 100));
+      await settle();
+    },
+  };
+}
+
+test("what is pressed stays under the pointer until it is let go, then the rows take their new places", async () => {
+  const { slides, names, states, down, up } = await pressing();
+  down();
+  await states("running", "waiting");
+  assert.deepEqual([names(), slides().length], [["a", "b"], 0]);
+  await up();
+  assert.deepEqual(names(), ["b", "a"]);
+  assert.equal(slides().length, 2, "the wait takes no movement away");
+});
+
+test("a press that ends without a click lets the rows go on as well", async () => {
+  const { names, states, down, up } = await pressing();
+  down();
+  await states("running", "waiting");
+  await up({ click: false });
+  assert.deepEqual(names(), ["b", "a"]);
+});
+
+test("rows on their way stand still while one of them is pressed", async () => {
+  const { slides, states, down, up } = await pressing();
+  await states("running", "waiting");
+  assert.deepEqual(slides().map(move => move.playState), ["running", "running"]);
+  down();
+  assert.deepEqual(slides().map(move => move.playState), ["paused", "paused"]);
+  await up();
+  assert.deepEqual(slides().map(move => move.playState), ["running", "running"]);
+});
+
 test("what stands under a rule that was removed takes its place, in every group", async () => {
   const { document, root, moves } = page(), replies = createUiStateStore(null), sent = [];
   const places = window.HTMLElement.prototype.getBoundingClientRect;
@@ -181,6 +233,9 @@ test("what stands under a rule that was removed takes its place, in every group"
   await answer(rules.slice(1));
   assert.deepEqual(moves.filter(move => move.frames[0].transform).map(move => [move.name.match(/Rule \w/)?.[0], move.frames[0].transform]),
     [["Rule m", "translateY(40px)"], ["Rule g", "translateY(40px)"], [undefined, "translateY(40px)"]]);
+  // These rows take no press on their way, so one there does not keep them on it.
+  root.querySelector("[data-settle]").dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  assert.deepEqual(moves.filter(move => move.frames[0].transform).map(move => move.playState), ["running", "running", "running"]);
 });
 
 for (const [way, options] of [["that slide", {}], ["that are there at once", { reduced: true }]]) {
@@ -241,12 +296,12 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
   assert.match(rule(".progress-ring__fill"), /transition: stroke-dashoffset var\(--motion-slow\)/);
 });
 
-test("less motion reaches both themes, and a row on its way takes no press", () => {
+test("less motion reaches both themes, and an answer or a rule on its way takes no press", () => {
   const read = name => readFileSync(new URL(`../styles/${name}.css`, import.meta.url), "utf8");
   // The themes name the durations on :root[data-theme], so a plain :root would lose to them.
   assert.match(read("tokens"), /prefers-reduced-motion: reduce\) \{\s*:root\[data-theme\] \{\s*--motion-fast: 0ms;/);
   // What the phone's page shows instead of movement is a slow fade.
   const still = read("tokens").split("prefers-reduced-motion: reduce")[1].split("}")[0];
   assert.doesNotMatch(still, /--motion-pulse:/);
-  assert.match(read("components"), /\[data-moving\] \{ pointer-events: none; \}/);
+  assert.match(read("components"), /\n\[data-settle\] \[data-moving\] \{ pointer-events: none; \}/);
 });
