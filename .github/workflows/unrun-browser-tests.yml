@@ -6,16 +6,25 @@ on:
 permissions:
   contents: read
 jobs:
-  first-letter:
-    name: first-letter-${{ matrix.time }}
+  ime:
+    name: ${{ matrix.what.name }}
     strategy:
       fail-fast: false
       matrix:
-        time: [1, 2, 3]
+        what:
+          - { name: space-before, ref: bridge/a-letter-like-the-last-one-converted, old: d62ade4a0ce758a47d2e1cd097635cc93594dcbe }
+          - { name: space-after, ref: bridge/a-letter-like-the-last-one-converted }
+          - { name: first-letter, ref: bridge/the-first-letter-is-kept }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.what.ref }}
+          fetch-depth: 30
+      - run: git log --oneline -1
+      - if: ${{ matrix.what.old }}
+        run: git show ${{ matrix.what.old }}:crates/gwt/web/terminal-input-commit.js > crates/gwt/web/terminal-input-commit.js && git diff --stat
       - name: Install tray + GTK dependencies (Linux)
         run: mkdir -p ~/.cache; sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
         timeout-minutes: 18
@@ -23,5 +32,5 @@ jobs:
         with:
           node-version: 22
       - run: bash scripts/install-playwright-browsers.sh all
-      - name: Type into a terminal that has just opened
+      - name: Type into a terminal
         run: xvfb-run -a bash scripts/run-visual-tests.sh terminal-ime-commit.spec.ts --workers=1 --retries=0 --repeat-each=5 --headed --reporter=line
