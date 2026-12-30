@@ -713,7 +713,7 @@ fn startup_updates_only_the_tools_chosen_to_update_by_themselves() {
     }
 }
 
-// tools-and-accounts FR-050: while a tool is there in two ways the person
+// tools-and-accounts FR-041: while a tool is there in two ways the person
 // decides first, so the start of gwt neither updates it nor tries to.
 #[cfg(unix)]
 #[test]
