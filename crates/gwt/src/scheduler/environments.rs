@@ -2544,7 +2544,7 @@ mod tests {
         // on with what the computer has, and what it saved stays.
         let mut only = prefs.clone();
         only.execution_environments = listed(&[("claude:hermes", "hermes")]);
-        assert_eq!(pick(&only, 42).as_deref(), Some("claude"));
+        assert_eq!(drawn(&only, 42), ["claude", "codex"]);
         assert_eq!(only.execution_environments[0].tool, "hermes");
 
         execution_environments::mutate(|store| {
