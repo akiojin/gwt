@@ -38,7 +38,7 @@ function Qr({ side, path }) {
 }
 
 function Copy({ onCopy }) {
-  const [said, copy] = useCopied(() => onCopy().then(() => true));
+  const [said, copy] = useCopied(() => onCopy().then(() => true), { failureStays: true });
   return <Press data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: "Copied", failed: "Could not copy" }[said] ?? "Copy code"}</Press>;
 }
 

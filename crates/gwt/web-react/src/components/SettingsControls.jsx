@@ -8,7 +8,7 @@ export const SettingsButton = ({ children, ...rest }) => <button type="button" c
 
 // What copying came to stands on the button that was pressed.
 export function SettingsCopy({ text, onCopy, ...rest }) {
-  const [said, copy] = useCopied(() => onCopy(text));
+  const [said, copy] = useCopied(() => onCopy(text), { failureStays: true });
   return <SettingsButton {...rest} data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: "Copied", failed: "Not copied" }[said] ?? "Copy"}</SettingsButton>;
 }
 

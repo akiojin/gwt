@@ -1457,7 +1457,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 :is(.wizard-button, .text-button)[data-said="copied"] { color: var(--color-state-success); }
 
 /* A button gives a little under the finger. */
-:is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button) { transition: transform var(--motion-fast) var(--motion-curve); }
+:is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button) { transition-property: transform, background-color, border-color, color; transition-duration: var(--motion-fast); transition-timing-function: var(--motion-curve); }
 :is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button):active:enabled { transform: scale(0.97); }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4910,7 +4910,8 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .arrange-button,
 :root[data-theme] .op-edge-handle,
 :root[data-theme] .wizard-button {
-  transition: background var(--motion-fast) var(--motion-curve),
+  transition: transform var(--motion-fast) var(--motion-curve),
+              background var(--motion-fast) var(--motion-curve),
               border-color var(--motion-fast) var(--motion-curve),
               color var(--motion-fast) var(--motion-curve);
 }

@@ -1151,17 +1151,19 @@ module.exports = __toCommonJS(RollingNumber_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_motion = require("src/hosts/motion.js");
+const ROLLED_MS = 400;
 function RollingNumber({ value }) {
   const text = String(value);
   const [shown, setShown] = (0, import_react.useState)({ text, was: null });
   if (shown.text !== text) setShown({ text, was: (0, import_motion.mayShowChange)(globalThis.window) ? shown.text : null });
+  (0, import_react.useEffect)(() => {
+    if (shown.was === null) return void 0;
+    const timer = setTimeout(() => setShown({ text: shown.text, was: null }), ROLLED_MS);
+    return () => clearTimeout(timer);
+  }, [shown]);
   if (shown.was === null || shown.text !== text) return text;
   const [now, before] = shown.was.length === text.length ? [[...text], [...shown.was]] : [[text], [shown.was]];
-  const last = now.findLastIndex((digit, index) => digit !== before[index]);
-  const rest = (event) => {
-    if (event.animationName === "roll-in") setShown({ text, was: null });
-  };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rolling", "data-roll": parseFloat(text) < parseFloat(shown.was) ? "down" : "up", children: now.map((digit, index) => digit === before[index] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: digit }, index) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rolling__digit", "data-was": before[index], onAnimationEnd: index === last ? rest : void 0, children: digit }, `${index}:${text}`)) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rolling", "data-roll": parseFloat(text) < parseFloat(shown.was) ? "down" : "up", children: now.map((digit, index) => digit === before[index] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: digit }, index) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "rolling__digit", "data-was": before[index], children: digit }, `${index}:${text}`)) });
 }
 });
 
@@ -1209,7 +1211,7 @@ var import_useSlidingMark = require("src/hosts/useSlidingMark.js");
 var import_CopyMark = require("src/components/CopyMark.jsx");
 const SettingsButton = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 function SettingsCopy({ text, onCopy, ...rest }) {
-  const [said, copy] = (0, import_useCopied.useCopied)(() => onCopy(text));
+  const [said, copy] = (0, import_useCopied.useCopied)(() => onCopy(text), { failureStays: true });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(SettingsButton, { ...rest, "data-said": said ?? void 0, onClick: copy, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_CopyMark.CopyMark, { copied: said === "copied" }),
     { copied: "Copied", failed: "Not copied" }[said] ?? "Copy"
@@ -2840,7 +2842,7 @@ __export(useCopied_exports, {
 module.exports = __toCommonJS(useCopied_exports);
 var import_react = require("react");
 const SHOWN_MS = 2e3;
-function useCopied(copy) {
+function useCopied(copy, { failureStays = false } = {}) {
   const [said, setSaid] = (0, import_react.useState)(null);
   const timer = (0, import_react.useRef)(null), gone = (0, import_react.useRef)(false);
   (0, import_react.useEffect)(() => {
@@ -2855,7 +2857,7 @@ function useCopied(copy) {
     if (gone.current) return;
     clearTimeout(timer.current);
     setSaid(copied ? "copied" : "failed");
-    timer.current = setTimeout(() => setSaid(null), SHOWN_MS);
+    if (copied || !failureStays) timer.current = setTimeout(() => setSaid(null), SHOWN_MS);
   }];
 }
 });
@@ -12246,7 +12248,7 @@ function Qr({ side, path }) {
   ] });
 }
 function Copy({ onCopy }) {
-  const [said, copy] = (0, import_useCopied.useCopied)(() => onCopy().then(() => true));
+  const [said, copy] = (0, import_useCopied.useCopied)(() => onCopy().then(() => true), { failureStays: true });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Press, { "data-said": said ?? void 0, onClick: copy, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_CopyMark.CopyMark, { copied: said === "copied" }),
     { copied: "Copied", failed: "Could not copy" }[said] ?? "Copy code"

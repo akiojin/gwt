@@ -59,9 +59,8 @@ test("a number that changed rolls, is right from the first moment, and is plain 
   await settle();
   const digit = number().querySelector(".rolling__digit");
   assert.deepEqual([number().textContent, digit.dataset.was, number().querySelector(".rolling").dataset.roll], ["2", "1", "up"]);
-  const ended = new window.Event("animationend", { bubbles: true });
-  ended.animationName = "roll-in";
-  digit.dispatchEvent(ended);
+  // No end of the movement is heard: a screen out of sight has none.
+  await new Promise(resolve => setTimeout(resolve, 450));
   await settle();
   assert.equal(number().innerHTML, "2");
   wait(10);
