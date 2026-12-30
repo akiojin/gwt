@@ -45,36 +45,42 @@ const written = codex && /^Read the complete initial task from the UTF-8 file `(
 if (written) words[0] = fs.readFileSync(written[1], "utf8");
 if (!codex) log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
 if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
-// In a folder it has not run in, it first waits for a key at its welcome, with
-// or without a sign-in. Then it asks whether it may work in this repository, one
-// time for all its worktrees. The person said yes in their usual home; anywhere
-// else nobody is there to say it.
+// What it asks before it works, as 2.1.358 does: its welcome, whether it may run
+// code in this folder, and whether the person answers for what it does without
+// asking. It stays quiet only where the person, or gwt for a folder of its own,
+// has answered. In a walk nobody answers: `rig.until` stops at the first line of
+// questions.jsonl. "No, exit" is chosen first, so Enter alone ends the tool.
 if (!codex) {
   const own = path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json");
-  const seen = () => { try { return JSON.parse(fs.readFileSync(own, "utf8")); } catch { return {}; } };
-  if (!seen().hasCompletedOnboarding) {
-    log("welcomes.jsonl", { cwd: process.cwd(), account });
+  const read = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } };
+  const asks = (question, screen) => {
+    log("questions.jsonl", { at: new Date().toISOString(), tool: "Claude Code", question, cwd: process.cwd(), account });
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
-    process.stdout.write("\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    process.stdout.write(screen.replace(/\n/g, "\r\n"));
     for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
-    fs.writeFileSync(own, JSON.stringify({ ...seen(), hasCompletedOnboarding: true, theme: "auto" }));
+  };
+  if (!read(own).hasCompletedOnboarding) {
+    asks("the text style", "\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    fs.writeFileSync(own, JSON.stringify({ ...read(own), hasCompletedOnboarding: true, theme: "auto" }));
   }
-  let place = process.cwd();
+  // One answer counts for a repository with all its worktrees. Outside of one
+  // it counts for everything under the folder.
+  const answers = read(own).projects ?? {}, yes = folder => answers[folder]?.hasTrustDialogAccepted;
+  const above = folder => yes(folder) || path.dirname(folder) !== folder && above(path.dirname(folder));
+  let place = process.cwd(), trusted = above;
   if (fs.existsSync(path.join(place, ".git"))) {
     const common = fs.realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
-    place = path.basename(common) === ".git" ? path.dirname(common) : common;
+    place = path.basename(common) === ".git" ? path.dirname(common) : common; trusted = yes;
   }
-  const projects = seen().projects ?? {};
-  if (!projects[place]?.hasTrustDialogAccepted) {
-    if (process.env.CLAUDE_CONFIG_DIR) {
-      log("trust-questions.jsonl", { place, account });
-      if (process.stdin.isTTY) process.stdin.setRawMode(true);
-      process.stdout.write(`\n  Trust this repository?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this repository\n\n  enter to confirm \u00b7 esc to cancel\n`);
-      for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
-      process.exit(1);
-    }
-    fs.writeFileSync(`${own}.${process.pid}`, JSON.stringify({ ...seen(), projects: { ...seen().projects, [place]: { hasTrustDialogAccepted: true } } }));
-    fs.renameSync(`${own}.${process.pid}`, own);
+  const kind = place === process.cwd() ? "folder" : "repository";
+  if (!trusted(place)) {
+    asks(`Trust this ${kind}?`, `\n  Trust this ${kind}?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this ${kind}\n\n  enter to confirm \u00b7 esc to cancel\n`);
+    process.exit(1);
+  }
+  const accepted = [path.join(config, "settings.json"), option("--settings")].some(file => file && read(file).skipDangerousModePermissionPrompt);
+  if (argv.includes("--dangerously-skip-permissions") && !accepted) {
+    asks("Bypass Permissions mode", "\n  WARNING: Claude Code running in Bypass Permissions mode\n\n  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.\n\n  \u276f No, exit\n    Yes, I accept\n\n  enter to confirm \u00b7 esc to cancel\n");
+    process.exit(1);
   }
 }
 
