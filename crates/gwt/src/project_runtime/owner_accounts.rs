@@ -14,7 +14,8 @@ pub(crate) struct InputCapture {
     pub bytes: Vec<u8>,
     pub typed: bool,
     pub started: Instant,
-    /// Some of it may have reached the agent, even if the write failed.
+    /// The agent may have it, even if the write failed. What only stands in the
+    /// input line does not count: gwt takes that away before it types again.
     pub began: bool,
 }
 
@@ -237,6 +238,34 @@ impl AccountSwitchState {
         self.start_turn == StartTurn::ToCome && self.start_turn_until.is_some_and(|end| now < end)
     }
 
+    /// The limit was told while `text` was still on its way, and what waits now
+    /// may be only the end of it. Nothing of a person is left out, or asked twice.
+    fn goes_before_what_waits(&mut self, text: String, wakes: bool) {
+        let Some(waits) = self.replay.take() else {
+            return;
+        };
+        let is_question = |text: &str, wakes: bool| !wakes && text.trim_end() != GO_ON.trim_end();
+        self.replay = match (
+            is_question(&text, wakes),
+            is_question(&waits, self.replay_wakes),
+        ) {
+            (true, true) if waits.starts_with(&format!("{}\n\n", text.trim_end())) => Some(waits),
+            (true, true) => {
+                self.replay_ends_with = None;
+                in_order(Some(text), Some(waits))
+            }
+            (true, false) => {
+                self.wake_made_room |= std::mem::take(&mut self.replay_wakes);
+                self.replay_ends_with = None;
+                Some(text)
+            }
+            (false, _) => {
+                self.wake_made_room |= wakes && !self.replay_wakes;
+                Some(waits)
+            }
+        };
+    }
+
     fn start_turn_was_heard(&mut self) {
         if self.start_turn == StartTurn::ToCome {
             self.start_turn = StartTurn::Heard;
@@ -305,11 +334,15 @@ impl AccountSwitchState {
         let (_, text, wakes) = self
             .replay_sent
             .take_if(|(sent_to, text, _)| *sent_to == incarnation && text.as_bytes() == bytes)?;
-        if !began && self.replay.is_none() {
-            self.replay = Some(text);
-            self.replay_wakes = wakes;
-            self.replay_incarnation = Some(incarnation);
-            self.replay_due = Some(now + REPLAY_RETRY);
+        if !began {
+            if self.replay.is_none() {
+                self.replay = Some(text);
+                self.replay_wakes = wakes;
+                self.replay_incarnation = Some(incarnation);
+                self.replay_due = Some(now + REPLAY_RETRY);
+            } else {
+                self.goes_before_what_waits(text, wakes);
+            }
         }
         Some(if wakes {
             InputBy::Wake
@@ -669,6 +702,9 @@ impl OwnerState {
                 Instant::now(),
             )
         });
+        if let Some(state) = self.account_switches.get_mut(&input.id) {
+            state.look_again(&self.root);
+        }
         if replay.is_some() && !written && input.began {
             self.account_switch_notice(&input.id, REPLAY_IN_DOUBT);
         }
@@ -3137,6 +3173,40 @@ mod tests {
             .is_some());
         drop(wake);
 
+        // The limit of this account opens between the words and Enter. The agent
+        // did not get them, so they still wait, and come once.
+        let mut told = state.events.subscribe();
+        let notices = |told: &mut tokio::sync::broadcast::Receiver<super::OwnerEvent>| {
+            std::iter::from_fn(|| told.try_recv().ok())
+                .filter_map(|event| match event {
+                    super::OwnerEvent::Notice { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let screen = state.runtimes["pane"].pane.clone();
+        state.replay_account_input("pane", 1);
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        loop {
+            let mut pane = screen.lock().unwrap();
+            if pane.screen().contents().contains(QUESTION) {
+                pane.process_bytes("\x1b[2J\x1b[HWhat do you want to do?\r\n\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Upgrade your plan\r\n\r\nEnter to confirm".as_bytes());
+                break;
+            }
+            drop(pane);
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+            assert!(Instant::now() < deadline, "the terminal shows the words");
+            std::thread::yield_now();
+        }
+        assert!(!written(&mut state), "Enter is not for the menu");
+        assert_eq!(waits(&state).as_deref(), Some(QUESTION));
+        assert_eq!(notices(&mut told), Vec::<String>::new());
+        let border = "─".repeat(40);
+        let line =
+            format!("\x1b[2J\x1b[H{border}\r\n❯ {QUESTION}\r\n{border}\r\n  ? for shortcuts");
+        screen.lock().unwrap().process_bytes(line.as_bytes());
+
         state.replay_account_input("pane", 1);
         assert!(written(&mut state));
         assert_eq!(waits(&state), None, "it is given once");
@@ -3158,17 +3228,8 @@ mod tests {
             started: Instant::now(),
             began: true,
         };
-        let mut told = state.events.subscribe();
         state.account_input_written(input, false);
         assert_eq!(waits(&state), None);
-        let notices = |told: &mut tokio::sync::broadcast::Receiver<super::OwnerEvent>| {
-            std::iter::from_fn(|| told.try_recv().ok())
-                .filter_map(|event| match event {
-                    super::OwnerEvent::Notice { message, .. } => Some(message),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
         assert_eq!(notices(&mut told), [super::REPLAY_IN_DOUBT]);
 
         // The pane itself is not there yet.
@@ -3453,6 +3514,36 @@ mod tests {
         }
         state.input.all_of_one_turn();
         assert_eq!(state.input.submitted.as_deref(), Some("three?"));
+    }
+
+    /// The limit can be told while the replay is still on its way. What waited
+    /// before it, and what was asked meanwhile, both go on.
+    #[test]
+    fn a_replay_that_got_nowhere_as_the_limit_came_is_kept() {
+        let after = |sent: &str, wakes: bool, waits: Option<&str>, waits_wakes: bool| {
+            let mut state = AccountSwitchState {
+                replay_sent: Some((2, sent.into(), wakes)),
+                replay: waits.map(Into::into),
+                replay_wakes: waits_wakes,
+                ..Default::default()
+            };
+            state.end_replay(2, sent.as_bytes(), false, Instant::now());
+            let text = state
+                .replay
+                .as_deref()
+                .map(|text| text.trim_end().to_string());
+            (text.unwrap(), state.replay_wakes, state.wake_made_room)
+        };
+        let both = ("one?\n\ntwo?".to_string(), false, false);
+        assert_eq!(after("one?\n\ntwo?\r", false, None, false), both);
+        assert_eq!(after("one?\n\ntwo?\r", false, Some("two?"), false), both);
+        assert_eq!(after("one?\r", false, Some("two?"), false), both);
+        assert_eq!(after("one?\r", false, Some("one?\n\ntwo?"), false), both);
+        let one = ("one?".to_string(), false, false);
+        assert_eq!(after("one?\r", false, Some(super::GO_ON), false), one);
+        let one = ("one?".to_string(), false, true);
+        assert_eq!(after("one?\r", false, Some("wake"), true), one);
+        assert_eq!(after("wake\r", true, Some("one?"), false), one);
     }
 
     /// Keys whose text gwt cannot tell do not take away what waits before them.
