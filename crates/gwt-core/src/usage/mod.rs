@@ -16,7 +16,6 @@ pub mod claude;
 pub mod codex;
 pub mod company_refusal;
 pub mod consumption;
-pub mod context_room;
 pub mod forecast;
 pub mod grok;
 pub(crate) mod incremental;

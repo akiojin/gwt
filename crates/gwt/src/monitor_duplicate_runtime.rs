@@ -2260,7 +2260,6 @@ mod stop_tests {
                         project_deadline_ms: Some(1),
                         by: None,
                         next: crate::scheduler::TaskStopNext::Hold,
-                        renews: false,
                     },
                 )
                 .unwrap()

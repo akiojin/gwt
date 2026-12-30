@@ -9,9 +9,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::item::{Actor, Answer, MachineId, Record, Version};
-use crate::timestamp::UtcTimestamp;
+use crate::{coordination::QuestionEnding, timestamp::UtcTimestamp};
 
-pub const SCHEMA_VERSION: u32 = 2;
+/// A document without lines. A gwt that knows nothing of lines reads it.
+pub const WITHOUT_LINES: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Documents of one purpose are never read for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +55,41 @@ pub struct ChangeResult {
     pub at: UtcTimestamp,
 }
 
+/// What a [`Line`] does to its question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Said {
+    Asked,
+    Answered,
+    Closed { ending: QuestionEnding },
+}
+
+/// What the Project Manager of one machine said to that of another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub id: String,
+    /// The line that asked; its own id for that one.
+    pub question: String,
+    pub to: MachineId,
+    /// One more than the last line its writer had read in the thread.
+    pub turn: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+    pub said: Said,
+    pub text: String,
+    pub at: UtcTimestamp,
+}
+
+impl Line {
+    pub fn ending(&self) -> Option<QuestionEnding> {
+        match self.said {
+            Said::Closed { ending } => Some(ending),
+            Said::Asked | Said::Answered => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
@@ -72,6 +109,8 @@ pub struct Document {
     pub requests: Vec<ChangeRequest>,
     #[serde(default)]
     pub results: Vec<ChangeResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Line>,
 }
 
 impl Document {
@@ -83,7 +122,7 @@ impl Document {
         at: UtcTimestamp,
     ) -> Self {
         Self {
-            schema_version: SCHEMA_VERSION,
+            schema_version: WITHOUT_LINES,
             purpose,
             project: project.into(),
             machine,
@@ -93,7 +132,18 @@ impl Document {
             answers: Vec::new(),
             requests: Vec::new(),
             results: Vec::new(),
+            lines: Vec::new(),
         }
+    }
+
+    /// Name the oldest version that can read what is in here, so that machines
+    /// with an older gwt lose nothing before there is a line to read.
+    pub fn set_version(&mut self) {
+        self.schema_version = if self.lines.is_empty() {
+            WITHOUT_LINES
+        } else {
+            SCHEMA_VERSION
+        };
     }
 
     /// Whether everything but the time is the same.
@@ -127,7 +177,7 @@ pub enum Unusable {
 impl Received {
     pub fn check(&self, purpose: Purpose, project: &str) -> Result<(), Unusable> {
         let document = &self.document;
-        if document.schema_version != SCHEMA_VERSION {
+        if !(WITHOUT_LINES..=SCHEMA_VERSION).contains(&document.schema_version) {
             Err(Unusable::UnknownVersion)
         } else if document.purpose != purpose {
             Err(Unusable::WrongPurpose)
@@ -217,7 +267,26 @@ mod tests {
         });
         assert_eq!(check(&document, &machine), Err(Unusable::WrongSender));
         document.answers.clear();
-        document.schema_version += 1;
-        assert_eq!(check(&document, &machine), Err(Unusable::UnknownVersion));
+        for unknown in [WITHOUT_LINES - 1, SCHEMA_VERSION + 1] {
+            document.schema_version = unknown;
+            assert_eq!(check(&document, &machine), Err(Unusable::UnknownVersion));
+        }
+        document.set_version();
+        assert_eq!(document.schema_version, WITHOUT_LINES);
+        let without = serde_json::to_string(&document).unwrap();
+        assert!(!without.contains("lines"), "an older gwt reads this");
+        document.lines.push(Line {
+            id: "a".into(),
+            question: "a".into(),
+            to: MachineId::generate(),
+            turn: 0,
+            issue: None,
+            said: Said::Asked,
+            text: "?".into(),
+            at: UtcTimestamp::UNIX_EPOCH,
+        });
+        document.set_version();
+        assert_eq!(document.schema_version, SCHEMA_VERSION);
+        assert_eq!(check(&document, &machine), Ok(()));
     }
 }

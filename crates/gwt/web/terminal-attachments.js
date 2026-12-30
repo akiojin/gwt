@@ -33,6 +33,7 @@ export function createTerminalAttachments({
   workspaceWindowElement,
   scheduleTerminalViewportRefresh,
   TERMINAL_SELECTION_DRAG_THRESHOLD,
+  signal,
 }) {
       const SUPPORTED_IMAGE_PASTE_MIME_TYPES = new Set([
         "image/png",
@@ -828,8 +829,8 @@ export function createTerminalAttachments({
           void sendDroppedFileAttachments(windowId, files);
         };
 
-        window.addEventListener("dragover", handleDragOver, true);
-        window.addEventListener("drop", handleDrop, true);
+        window.addEventListener("dragover", handleDragOver, { capture: true, signal });
+        window.addEventListener("drop", handleDrop, { capture: true, signal });
       }
 
       function installNativeFileDropBridge() {
@@ -859,7 +860,7 @@ export function createTerminalAttachments({
             })),
           });
           focusTerminal(terminalMap.get(windowId)?.terminal);
-        });
+        }, { signal });
       }
 
       return {

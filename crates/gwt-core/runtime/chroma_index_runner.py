@@ -8192,9 +8192,23 @@ def _load_board_documents(
                     entry["entry_id"] = entry.get("id")
                 docs.append(entry)
         docs.sort(key=lambda entry: entry.get("created_at", ""))
-        return docs, manifest_entries
+        return _without_question_threads(docs), manifest_entries
 
     return [], []
+
+
+def _without_question_threads(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Leave out what stands in a question to another person.
+
+    Whether an agent may read it depends on what the person agreed to, which can
+    change at any time; `pm.team_question` knows and an index does not.
+    """
+    held = {entry.get("id") for entry in entries if entry.get("person_question")}
+    more = held
+    while more:
+        more = {entry.get("id") for entry in entries if entry.get("parent_id") in more} - held
+        held |= more
+    return [entry for entry in entries if entry.get("id") not in held]
 
 
 def _board_entry_document(entry: Dict[str, Any]) -> str:

@@ -54,6 +54,16 @@ function pageOf(document) {
   return page;
 }
 
+// A page that shows one project after another keeps its frame. The islands that
+// stand now are the frame's; those that come later go with their project, at once.
+export function markIslands(document) {
+  return pageOf(document).read().at(-1)?.id ?? 0;
+}
+export function unmountIslandsAfter(document, mark) {
+  const page = pageOf(document);
+  flushSync(() => page.set(page.read().filter(island => island.id <= mark)));
+}
+
 export function mountInPage(component, container, props) {
   const page = pageOf(container.ownerDocument);
   // Whatever stood there before the island makes way for it.

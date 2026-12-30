@@ -20,6 +20,7 @@ use crate::{
     pm_change::{self, Change, ChangeCard},
     pm_report::{self, PmReportKind, ReportStatus},
     timestamp::UtcTimestamp,
+    user_rule::RuleProposal,
     GwtError, Result,
 };
 
@@ -42,6 +43,8 @@ const ONLY_THE_USER_ENDS_IT: &str =
 const RATIFICATION_TARGET_PREFIX: &str = "pm-operation:";
 /// The target of a card that asks to allow one exact run.
 const CONFIRMATION_TARGET_PREFIX: &str = "pm-confirm:";
+/// The target of a card that asks the user to approve a rule.
+const RULE_TARGET: &str = "user-rule";
 /// How many runs a message to the PM names.
 const NAMED_RUNS: usize = 20;
 /// How many taken back cards a snapshot carries. `list` has them all.
@@ -280,6 +283,10 @@ pub struct DecisionItem {
     /// Absent on every other card and on the ones from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<ChangeCard>,
+    /// The rule the user is asked to approve (pm-agent FR-3431-R9). Only
+    /// [`register_rule_proposal`] writes it, and only the user answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleProposal>,
     /// The user said, after answering, that this need not have been asked
     /// (pm-evaluation-and-audit FR-005). The answer stands as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,6 +402,7 @@ impl DecisionItem {
     fn answer_belongs_in_a_record(&self) -> bool {
         self.kind.reaches_user()
             && self.confirms.is_none()
+            && self.rule.is_none()
             && !self.target.starts_with(FEEDBACK_TARGET_PREFIX)
             && !self.target.starts_with(RATIFICATION_TARGET_PREFIX)
             && !self.is_about_an_audit()
@@ -411,6 +419,7 @@ impl DecisionItem {
         self.status == DecisionStatus::Answered
             && self.kind.reaches_user()
             && self.confirms.is_none()
+            && self.rule.is_none()
             && !self.target.starts_with(FEEDBACK_TARGET_PREFIX)
             && self
                 .answer
@@ -678,6 +687,7 @@ fn new_item(
         deliveries: Vec::new(),
         confirms: None,
         changed: None,
+        rule: None,
     }
 }
 
@@ -1112,6 +1122,102 @@ pub fn register_start_question(
     })
 }
 
+/// One step that an ask-first rule holds back until the user allows it.
+#[derive(Debug, Clone)]
+pub struct RuleQuestion<'a> {
+    pub scope: &'a OperationScope,
+    /// Who wants to take the step, and on which Issue.
+    pub waiter: Waiter,
+    pub issue: Option<u64>,
+    /// What the step does, in plain words.
+    pub act: &'a str,
+    pub rule: &'a str,
+    /// The exact request.
+    pub materials: &'a str,
+    pub changed: ChangeCard,
+}
+
+/// Ask a [`RuleQuestion`]. The open card of the same step is reused, and the
+/// answer goes to everyone who waits on it.
+pub fn register_rule_question(repo_path: &Path, asked: RuleQuestion<'_>) -> Result<DecisionItem> {
+    // Refused, not trimmed: the user must see every part of what they allow.
+    if asked.materials.is_empty() || asked.materials.len() > MAX_TEXT_BYTES || !asked.changed.fits()
+    {
+        return invalid(
+            "the step is too long to show on one card, and the user must see all of what they allow; ask in your own words with `decision.register`",
+        );
+    }
+    update(repo_path, |queue| {
+        if let Some(open) = queue.items.iter_mut().find(|item| {
+            item.status == DecisionStatus::Open && item.confirms.as_ref() == Some(asked.scope)
+        }) {
+            let changed = add_waiter(open, asked.waiter);
+            return Ok((open.clone(), changed));
+        }
+        let who = match asked.waiter {
+            Waiter::Pm => "the PM",
+            Waiter::Session { .. } => "the agent",
+        };
+        let mut item = new_item(
+            DecisionKind::PmDecision,
+            confirmation_target(asked.scope),
+            format!("Allow {who} to {}, just this once?", asked.act),
+            asked.materials.to_string(),
+        );
+        item.issue = asked.issue;
+        item.options = OPERATION_CONFIRMATION_OPTIONS.map(str::to_owned).to_vec();
+        item.reason = Some(format!("You asked to be asked first: {}", asked.rule));
+        item.waiters.push(asked.waiter);
+        item.confirms = Some(asked.scope.clone());
+        item.changed = Some(asked.changed);
+        queue.items.push(item.clone());
+        Ok((item, true))
+    })
+}
+
+/// Ask the user to approve a rule, to change one or to end one. The rule is
+/// made by [`answer`], never by whoever proposed it.
+pub fn register_rule_proposal(repo_path: &Path, proposal: RuleProposal) -> Result<DecisionItem> {
+    update(repo_path, |queue| {
+        let open = |item: &DecisionItem| item.status == DecisionStatus::Open;
+        if let Some(existing) = queue.items.iter().find(|item| {
+            open(item)
+                && item
+                    .rule
+                    .as_ref()
+                    .is_some_and(|asked| asked.asks_the_same(&proposal))
+        }) {
+            return Ok((existing.clone(), false));
+        }
+        let mut item = new_item(
+            DecisionKind::PmDecision,
+            RULE_TARGET.to_string(),
+            proposal.question(),
+            proposal.original.clone(),
+        );
+        item.options = proposal.options().map(str::to_owned).to_vec();
+        item.changed = Some(ChangeCard::of_a_rule(&proposal));
+        item.waiters.push(Waiter::Pm);
+        for replaced in queue.items.iter_mut().filter(|old| {
+            open(old)
+                && old
+                    .rule
+                    .as_ref()
+                    .is_some_and(|asked| proposal.takes_the_place_of(asked))
+        }) {
+            replaced.withdraw(
+                GonePremise::Replaced,
+                item.id.clone(),
+                "Another change of the same rule was proposed.".to_string(),
+            );
+            replaced.tell_waiting_sessions();
+        }
+        item.rule = Some(proposal);
+        queue.items.push(item.clone());
+        Ok((item, true))
+    })
+}
+
 /// How the newest question of one scope stands with the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartAnswer {
@@ -1255,6 +1361,12 @@ pub fn merge(repo_path: &Path, into: &str, ids: &[String]) -> Result<DecisionIte
                 return invalid("a decision cannot be merged into itself");
             }
             let index = open_index(queue, id)?;
+            // Whoever bundles does not choose what the user approves with it.
+            if queue.items[index].rule.is_some() || queue.items[target].rule.is_some() {
+                return invalid(
+                    "a proposed rule is a card of its own; it cannot be bundled with another decision",
+                );
+            }
             if queue.items[index].is_about_an_audit() {
                 return invalid(ONLY_THE_USER_ENDS_IT);
             }
@@ -1293,6 +1405,11 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
     update(repo_path, |queue| {
         let index = open_index(queue, id)?;
         let item = &mut queue.items[index];
+        if item.rule.is_some() && by != AnsweredBy::User {
+            return invalid(format!(
+                "decision {id} asks the user to approve a rule, so only the user answers it, on a gwt screen"
+            ));
+        }
         if item.is_about_an_audit() && by != AnsweredBy::User {
             return invalid(ONLY_THE_USER_ENDS_IT);
         }
@@ -1303,6 +1420,15 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
             by,
             answered_at: UtcTimestamp::now(),
         });
+        // Before the answer is kept: a rule that could not be saved leaves the
+        // card open, and nobody is told that it holds.
+        if let Some(proposal) = &item.rule {
+            if item.picked_option().is_some()
+                && item.picked_option() == item.options.first().map(String::as_str)
+            {
+                proposal.apply(repo_path)?;
+            }
+        }
         item.tell_others(by);
         Ok((item.clone(), true))
     })

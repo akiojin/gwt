@@ -7,7 +7,7 @@ import { setDocumentTheme } from "./react/islands.js";
 const STORAGE_KEY = "gwt:ui:theme";
 const VALID = new Set(["dark", "light", "auto"]);
 
-export function createThemeManager(env) {
+export function createThemeManager(env, { signal } = {}) {
   const storage = env.storage;
   const matchMedia = env.matchMedia;
 
@@ -26,7 +26,7 @@ export function createThemeManager(env) {
       notify(next);
     }
   };
-  mql?.addEventListener?.("change", onSchemeChange);
+  mql?.addEventListener?.("change", onSchemeChange, { signal });
 
   function applyDocument(eff) {
     env.setDocumentTheme?.(eff);

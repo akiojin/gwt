@@ -685,6 +685,20 @@ pub fn overall_turn_is_from_owner(session_id: &str) -> bool {
         .is_ok_and(|turn| turn.session_id == session_id && !turn.messages.is_empty())
 }
 
+/// Whether `text` is one of the owner messages this session's turn answers.
+pub fn overall_turn_has_owner_words(session_id: &str, text: &str) -> io::Result<bool> {
+    let turn = read_turn(&home_key()?)?;
+    if turn.session_id != session_id {
+        return Ok(false);
+    }
+    let conversation = record::conversation()?;
+    Ok(turn
+        .messages
+        .iter()
+        .filter_map(|id| conversation.message(id))
+        .any(|message| same_words(&message.text, text)))
+}
+
 /// This PM began on owner messages it was handed.
 fn note_taken(key: &str, role: &Role, ids: &[String]) -> io::Result<()> {
     let project = match role {

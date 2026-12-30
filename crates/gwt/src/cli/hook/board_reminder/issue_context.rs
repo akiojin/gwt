@@ -36,8 +36,10 @@ pub(super) fn append(output: &mut HookOutput, session: &Session, scope: &BoardAu
     ) {
         Ok(entries) => {
             let owner = number.to_string();
+            let holds = crate::request_task_sharing::questions::holds(&session.worktree_path);
             let mut entries: Vec<_> = entries
                 .into_iter()
+                .filter(|entry| !holds(entry))
                 .filter(|entry| {
                     // Remote providers may return channel-wide history.
                     entry_visible_for_workspace(entry, workspace)
