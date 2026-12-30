@@ -249,7 +249,9 @@ impl AppRuntime {
         &self,
         agent: Option<&str>,
     ) -> Option<&'static str> {
-        if !self.agent_maintenance.busy {
+        // What is left after the last update is to read the versions, which
+        // stops no launch.
+        if !self.agent_updates_are_running() {
             return None;
         }
         let untouched = match (&self.agent_maintenance.scope, catalog_tool(agent)) {

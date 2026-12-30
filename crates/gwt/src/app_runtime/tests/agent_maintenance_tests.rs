@@ -997,8 +997,13 @@ fn restores_wait_only_for_the_update_of_their_own_tool() {
         runtime.agent_maintenance.busy,
         "it still reads the versions"
     );
-    assert_eq!(waiting(&runtime), ["my-agent"]);
+    assert!(waiting(&runtime).is_empty());
     assert!(runtime.scheduler_materializer_ready());
+    assert_eq!(
+        runtime.agent_maintenance_launch_block(Some("my-agent")),
+        None,
+        "new launches go on now, and a refusal would count against their Issue"
+    );
 
     finish_startup_update(&mut runtime);
     assert!(waiting(&runtime).is_empty());
