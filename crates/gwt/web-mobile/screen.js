@@ -22,6 +22,8 @@
   let open;
   /// The one that was chosen before that.
   let chosen = null;
+  /// The files that are on their way to the computer.
+  const sending = new Map();
   /// The connections of the pages, while each lives. gwt's pages connect twice:
   /// for their project, and for the whole computer, which a phone does not get.
   let project = null;
@@ -34,13 +36,34 @@
     start(event.data).catch(error => port.postMessage({ failed: String(error?.message ?? error) }));
   });
 
-  function receive({ open: opened, text, closed, screen }) {
+  function receive({ open: opened, text, closed, screen, file }) {
     if (screen) return open ? open(screen) : void (chosen = screen);
+    if (file) return told(file);
     if (!project) return;
     if (opened) project.opened();
     else if (closed) project.ended();
     else if (typeof text === "string") project.dispatchEvent(new MessageEvent("message", { data: text }));
   }
+
+  /// What the page around says of one of those files.
+  function told({ id, written, kept, problem }) {
+    const waiting = sending.get(id);
+    if (written !== undefined) return waiting?.onProgress?.({ loaded: written, total: waiting.file.size });
+    sending.delete(id);
+    if (kept) waiting?.resolve({ upload_id: kept, filename: waiting.file.name || "file", mime_type: waiting.file.type || null, size: waiting.file.size });
+    else waiting?.reject(new Error(problem));
+  }
+
+  /// In place of gwt's own way over HTTP: see `attachment-upload.js`.
+  const upload = ({ file, onProgress, signal }) => new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    sending.set(id, { file, onProgress, resolve, reject });
+    signal?.addEventListener("abort", () => {
+      port.postMessage({ takeBack: id });
+      told({ id, problem: "upload aborted" });
+    });
+    port.postMessage({ upload: file, name: file.name || "file", id });
+  });
 
   class Connection extends EventTarget {
     static CONNECTING = 0;
@@ -145,6 +168,7 @@
     keepPlace(place);
     for (const name of ["localStorage", "sessionStorage"]) Object.defineProperty(window, name, { value: storage() });
     window.WebSocket = Connection;
+    window.__gwtAttachmentUploader = upload;
     // What only the page around can do for these pages.
     window.gwtPhone = Object.freeze({
       mayShow: screen => {
