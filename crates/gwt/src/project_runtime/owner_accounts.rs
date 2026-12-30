@@ -488,12 +488,18 @@ impl OwnerState {
         let Ok(store) = crate::execution_environments::load_for_project(&self.root) else {
             return false;
         };
-        // One that waits for the person's yes takes no work over.
+        // One that waits for the person's yes takes no work over. While its tool
+        // still has to say what its file is, the look at the accounts decides:
+        // it asks first.
         let waiting = store.accounts_that_wait_for_a_yes();
+        let may_take = |account: &Account| {
+            !waiting.contains(&account.id) || crate::account_homes::claude_file_is_unasked(account)
+        };
         let no_other_account = account_id.as_ref().is_none_or(|current| {
-            !store.accounts.iter().any(|account| {
-                account.tool == tool && account.id != *current && !waiting.contains(&account.id)
-            })
+            !store
+                .accounts
+                .iter()
+                .any(|account| account.tool == tool && account.id != *current && may_take(account))
         });
         // Only the scheduler can go on with another tool, and an exited pane
         // reaches it with its end.
@@ -2484,6 +2490,72 @@ mod tests {
         assert!(file.exists(), "the next agent reads it");
         state.discard_account_switch("pane");
         assert!(!file.exists(), "nothing stays behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_whose_file_was_written_again_is_another_account_at_a_limit() {
+        use super::super::tests::unbound_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let mut plans = Vec::new();
+        crate::execution_environments::mutate(|store| {
+            for _ in 0..2 {
+                plans.push(store.add_pool_account("claude").unwrap());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let plan = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        let sign_in = |of: &crate::execution_environments::Account, file: &str| {
+            let home = std::path::PathBuf::from(of.credential_home.as_deref().unwrap());
+            std::fs::write(home.join(".credentials.json"), file).unwrap();
+            // A key saved beside the plan, like one in the environment.
+            let state = r#"{"oauthAccount":{},"primaryApiKey":"fixture"}"#;
+            std::fs::write(home.join(".claude.json"), state).unwrap();
+            home
+        };
+        for account in &plans {
+            crate::account_homes::claude_said(&sign_in(account, "one"), plan);
+        }
+        let order = [plans[0].id.clone(), plans[1].id.clone()];
+        crate::execution_environments::set_account_order(&order).unwrap();
+        let (mut snapshot, pane) = unbound_fixture(root.path());
+        snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: plans[0].id.clone(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: plans[0].credential_home.clone(),
+            owner_identity: None,
+        });
+        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
+        agent.active.agent_id = "claude".into();
+        state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: "claude".into(),
+            resets_at: None,
+            evidence: None,
+        };
+        let no_other = |state: &mut super::OwnerState| {
+            state.account_switches.clear();
+            let _ = state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now());
+            let request = state.account_switches["pane"].request.as_ref().unwrap();
+            request.no_other_account
+        };
+        assert!(!no_other(&mut state), "both are plans");
+        // Claude Code renewed the sign-in of the other one.
+        let home = sign_in(&plans[1], "written again");
+        assert!(!no_other(&mut state), "the look that follows asks first");
+        // Once it is known to be billed by use, it is no other account.
+        crate::account_homes::claude_said(
+            &home,
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"/login managed key"}"#,
+        );
+        assert!(no_other(&mut state));
     }
 
     /// launch-resolver FR-024: a sign-in that waits for the person's yes is no

@@ -367,12 +367,23 @@ pub fn project_manager_place(
 /// take is billed, and the person has not said yes (tools-and-accounts
 /// FR-008).
 pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Option<String> {
-    let store = store_of_project(project_root)?;
-    if !project_manager_places(&store, saved, &Default::default()).is_empty() {
-        return None;
-    }
-    let tools = project_manager_tools(&store, saved);
-    let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
+    let waits = || {
+        let store = store_of_project(project_root)?;
+        if !project_manager_places(&store, saved, &Default::default()).is_empty() {
+            return None;
+        }
+        let tools = project_manager_tools(&store, saved);
+        let tool = tools
+            .into_iter()
+            .find(|tool| store.tool_waits_for_a_yes(tool))?;
+        Some((store, tool))
+    };
+    let (store, tool) = waits()?;
+    // Nobody may have asked the tool since gwt started. It says so itself
+    // before the person is told to allow what is billed.
+    store.learn_how_it_is_billed(&tool);
+    let (_, tool) = waits()?;
+    let tool = &tool;
     Some(format!(
         "{} Then use Restart Project Manager.",
         crate::execution_environments::waits_for_a_yes_reason(tool) + "."
