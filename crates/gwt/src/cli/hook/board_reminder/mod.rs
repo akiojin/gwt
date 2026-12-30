@@ -991,12 +991,22 @@ fn without_work_updates(output: HookOutput, event: IntentBoundaryEvent) -> HookO
     let HookOutput::HookSpecificAdditionalContext { event, text } = output else {
         return output;
     };
-    let mut kept: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.contains("workspace.update"))
-        .collect();
-    kept.extend(["", texts::NO_RECORD_REMINDER]);
-    HookOutput::hook_specific_additional_context(event, kept.join("\n"))
+    // Only gwt's own words: a post of another agent may speak of them too.
+    let mut text = [
+        texts::USER_PROMPT_REMINDER,
+        texts::USER_PROMPT_REMINDER_SHORT,
+    ]
+    .into_iter()
+    .fold(text, |text, base| {
+        let kept: String = base
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("workspace.update"))
+            .collect();
+        text.replace(base, &kept)
+    });
+    text.push_str("\n\n");
+    text.push_str(texts::NO_RECORD_REMINDER);
+    HookOutput::hook_specific_additional_context(event, text)
 }
 
 /// SPEC-3431 FR-064: swap the implementation-agent reminder for the PM's.
@@ -2807,6 +2817,22 @@ mod tests {
             assert!(said.contains("Board"), "{event}: {said}");
             assert!(asks(&text(&of_an_issue)).is_some(), "{event}");
         }
+        // What another agent wrote on the Board stays whole.
+        let said = "The Host refused workspace.update after the rename.";
+        let mut post = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "Other",
+            gwt_core::coordination::BoardEntryKind::Status,
+            said,
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        post.origin_session_id = Some("another".into());
+        gwt_core::coordination::post_entry(&repo, post).unwrap();
+        let plan = compute_plan("SessionStart", &one_off, UtcTimestamp::now()).unwrap();
+        assert!(additional_context(&plan.unwrap().output).contains(said));
     }
 
     #[test]

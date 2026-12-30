@@ -130,7 +130,7 @@ Board recently; no additional completed-status post is required before stopping.
 current state changed, update it with a `workspace.update` JSON envelope and `params.purpose` for Agent/window title bars.";
 
 /// Work that a person started without an Issue (launch-wizard FR-198).
-pub(super) const NO_RECORD_REMINDER: &str = "This work has no Issue. gwt has named it already and \
+pub(super) const NO_RECORD_REMINDER: &str = "This work has no Issue. gwt names it itself and \
 keeps no Work record for it, so `pane.name`, `workspace.ensure` and `workspace.update` are always \
 refused here. Do not run them, and do not report that as a problem.";
 
