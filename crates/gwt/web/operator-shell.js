@@ -14,19 +14,21 @@ import { createUiStateStore } from "./ui-state-store.js";
 export function initOperatorShell(deps = {}) {
   const doc = deps.document ?? document;
   const win = deps.window ?? window;
+  // Ends when a page of another kind takes over.
+  const { signal } = deps;
 
   const markDegraded = (label, error) => {
     try { console.warn(`operator shell ${label} failed`, error); } catch { /* no-op */ }
   };
 
-  const themeManager = deps.themeManager ?? createThemeManagerSafe(doc, win, markDegraded);
+  const themeManager = deps.themeManager ?? createThemeManagerSafe(doc, win, markDegraded, signal);
   const hotkey = deps.hotkey ?? createHotkeyManager();
 
   let toggleHotkeys = () => {};
   safeWire("theme toggle", () => wireThemeToggle({ doc, themeManager }), markDegraded);
   safeWire("legacy chrome keys", () => removeLegacyChromeKeys(win), markDegraded);
   safeWire("shortcuts", () => {
-    toggleHotkeys = installShortcuts({ document: doc, container: doc.getElementById("op-hotkeys"), hotkey, run: id => runCommand(doc, id) });
+    toggleHotkeys = installShortcuts({ document: doc, signal, container: doc.getElementById("op-hotkeys"), hotkey, run: id => runCommand(doc, id) });
   }, markDegraded);
 
   return { themeManager, hotkey, toggleHotkeys };
@@ -40,9 +42,9 @@ function safeWire(label, fn, onError) {
   }
 }
 
-function createThemeManagerSafe(doc, win, onError) {
+function createThemeManagerSafe(doc, win, onError, signal) {
   try {
-    return createThemeManager(createBrowserEnv(doc, win));
+    return createThemeManager(createBrowserEnv(doc, win), { signal });
   } catch (error) {
     onError("theme manager", error);
     setDocumentTheme(doc, "dark");

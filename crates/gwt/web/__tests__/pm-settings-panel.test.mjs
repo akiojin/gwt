@@ -678,7 +678,7 @@ test("FR-132: app owns one controller and applies pm_status to it", () => {
     1,
     "app must instantiate exactly one shared PM settings controller",
   );
-  assert.match(appJs, /pmSettingsPanel\.bindEntryPoints\(\{\s*document\s*\}\)/);
+  assert.match(appJs, /pmSettingsPanel\.bindEntryPoints\(\{\s*document,\s*signal\s*\}\)/);
   assert.match(
     appJs,
     /case "pm_status":[\s\S]{0,200}applyPmSettingsReceiveEvent\(/,

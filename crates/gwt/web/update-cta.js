@@ -94,6 +94,8 @@ export function updateCheckLabel(payload) {
 
 export function createUpdateCtaController({
   document,
+  // Ends when another project takes over the page.
+  signal,
   send,
   setVersionState = () => {},
   // SPEC #2780 — when present, the "View release notes" button in the
@@ -127,6 +129,8 @@ export function createUpdateCtaController({
   // What the dismissed CTA was showing: the updates screen keeps offering it.
   let dismissedStatus = null;
   let autoApplyTimer;
+  // The countdown draws by itself: it must not go on over the project that came after.
+  signal?.addEventListener("abort", () => clearTimeout(autoApplyTimer));
   // SPEC release-notes-window FR-028: the updates screen reads this one
   // state and calls the same handlers as the CTA; it keeps none of its own.
   let checkedAt = null;
