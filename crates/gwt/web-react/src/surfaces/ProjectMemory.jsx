@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { focusElement, goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { withoutMarks } from "./plain-text.js";
+import { beginning, withoutMarks } from "./plain-text.js";
 
 // What the agents of this project learned (lessons-semantic-search FR-036 to
 // FR-041), in the settings of the project. The host is
@@ -13,11 +13,6 @@ const plural = count => `${count.toLocaleString("en-US")} ${count === 1 ? "entry
 
 // An older entry can be a page long: its row shows the beginning.
 const LONG = 480;
-function beginning(text) {
-  if (text.length <= LONG) return text;
-  const cut = text.slice(0, LONG);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"), LONG - 40)).trimEnd()}…`;
-}
 
 function dateLabel(date) {
   const day = new Date(`${date}T00:00:00Z`);
@@ -58,7 +53,7 @@ function Entry({ entry, busy, returned, actions }) {
   // The keyboard goes on from the entry that was corrected or put back.
   useLayoutEffect(() => { if (returned) focusElement(edit.current); }, []);
   const lead = entry.parts.find(part => part.name === "Learning") || entry.parts[0];
-  const text = withoutMarks(lead?.text || ""), short = beginning(text);
+  const text = withoutMarks(lead?.text || ""), short = beginning(text, LONG);
   const rest = entry.parts.filter(part => part.text && (part !== lead || short !== text));
   const title = entry.title || "Untitled";
   return (

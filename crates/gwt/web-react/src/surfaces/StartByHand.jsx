@@ -1,5 +1,6 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
+import { rowName } from "./plain-text.js";
 import { Sheet } from "./Sheet.jsx";
 
 // Every start a person makes, on one sheet (launch-wizard FR-192). What can be
@@ -23,8 +24,8 @@ function Similar({ advisory, disabled, onOpen }) {
       <p>Similar work is already there. Open it, or go on to start anew.</p>
       <ul tabIndex={0}>{advisory.results.map((result, index) => (
         <li key={index}>
-          <span><b>{result.title}</b><small>{[result.kind, result.subtitle].filter(Boolean).join(" · ")}</small></span>
-          {result.opens ? <button type="button" className="wizard-button is-compact" disabled={disabled} aria-label={`Open ${result.title}`} onClick={() => onOpen(index)}>Open</button> : null}
+          <span><b>{rowName(result.title)}</b><small>{[result.kind, result.subtitle].filter(Boolean).join(" · ")}</small></span>
+          {result.opens ? <button type="button" className="wizard-button is-compact" disabled={disabled} aria-label={`Open ${rowName(result.title)}`} onClick={() => onOpen(index)}>Open</button> : null}
         </li>))}</ul>
     </section>
   );

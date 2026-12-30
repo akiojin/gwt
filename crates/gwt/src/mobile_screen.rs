@@ -1,4 +1,4 @@
-//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-052).
+//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-053).
 //!
 //! The phone's page shows gwt's web pages in a frame that has no keys and no
 //! network. What a page there asks reaches this computer through the phone's
@@ -10,7 +10,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     io::Write as _,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -22,11 +22,53 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::{
+    agent_names::AgentRosterAction,
     mobile_project::{MobileAccess, MobileProjectRequest},
     preset::WindowPreset,
     project_transport::{ClientHub, ClientQueue, DrainStep},
     protocol::{BackendEvent, FrontendEvent},
+    repository_screen::RepositoryRequest,
+    scheduler::AgentScheduleAction,
 };
+
+/// One of the computer's screens that a phone shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PhoneScreen {
+    /// As `split-surfaces.js` calls it.
+    pub id: &'static str,
+    /// What the phone lists it as. Those without one belong to Tasks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<&'static str>,
+}
+
+/// The computer says which there are, so that the phone's page need not change
+/// with them. What they ask and show is decided below.
+pub const SCREENS: [PhoneScreen; 6] = [
+    PhoneScreen {
+        id: "issues",
+        name: None,
+    },
+    PhoneScreen {
+        id: "task",
+        name: None,
+    },
+    PhoneScreen {
+        id: "themes",
+        name: None,
+    },
+    PhoneScreen {
+        id: "specs",
+        name: Some("Specs"),
+    },
+    PhoneScreen {
+        id: "branches",
+        name: Some("Branches"),
+    },
+    PhoneScreen {
+        id: "agents",
+        name: Some("Agent history"),
+    },
+];
 
 /// What a phone may do with one request of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +110,12 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         // Opening the tasks makes their window, which holds no process.
         F::CreateWindow { preset, .. } if preset.canonical_surface_preset() == WindowPreset::Issue => Reach::Read,
         F::CreateWindow { .. } => Reach::Later,
-        F::FrontendReady | F::LoadTerminalSnapshots { .. } | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
+        // What changes these is not on the phone so far.
+        F::Repository { request: RepositoryRequest::SetAutoCleanup { .. }, .. } => Reach::Later,
+        F::AgentRoster { action, .. } if !matches!(action, AgentRosterAction::Read) => Reach::Later,
+        F::AgentSchedule { action } if !matches!(action, AgentScheduleAction::Read) => Reach::Later,
+        F::Repository { .. } | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::LoadSpecs { .. }
+        | F::FrontendReady | F::LoadTerminalSnapshots { .. } | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
         | F::LoadThemes { .. } | F::LoadFinishedWork { .. } | F::RequestRemoteStartWorkBranches { .. }
         | F::CheckKnowledgeRevision { .. } | F::LoadKnowledgeBridge { .. } | F::SearchKnowledgeBridge { .. }
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }
@@ -78,9 +125,9 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         // This Start would also let the agents work without asking.
         F::SetProjectAutonomy { automatic: true, .. } => Reach::Computer,
         F::StopWindow { .. } | F::AddTask { .. } | F::PaneSendInput { .. } | F::AnswerAgentQuestion { .. }
-        | F::EditIssue { .. } | F::ReplyToTaskNote { .. } | F::StartByHand { .. } | F::SaveStartNote { .. }
+        | F::EditIssue { .. } | F::ChangeTheme { .. } | F::ReplyToTaskNote { .. } | F::StartByHand { .. } | F::SaveStartNote { .. }
         | F::ReportMergedCheck { .. } | F::AddFollowUpTask { .. } | F::StopTask { .. }
-        | F::ContinueSession { .. } | F::SetProjectAutonomy { .. } | F::ReorderSchedulerIssues { .. }
+        | F::StageSessionFiles { .. } | F::ContinueSession { .. } | F::SetProjectAutonomy { .. } | F::ReorderSchedulerIssues { .. }
         | F::SchedulerQueuePush { .. } | F::SchedulerQueueRemove { .. } | F::SchedulerQueueMove { .. }
         | F::SchedulerRequeue { .. } => Reach::Act,
         F::AnswerDecision { .. } | F::DeferDecision { .. } => Reach::Question,
@@ -109,8 +156,8 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetAgentKanbanCardCollapsed { .. } | F::CloseWindow { .. } | F::RestartWindow { .. }
         | F::TerminalInput { .. } | F::HomeMessageMove { .. } | F::HomeMessageCancel { .. }
         | F::PmReview { .. } | F::StartOverallPm { .. } | F::StandingInstructions { .. }
-        | F::HomePmSend { .. } | F::Repository { .. } | F::ChangeContainer { .. } | F::ProjectMemory { .. }
-        | F::DeleteTheme { .. } | F::ChangeTheme { .. } | F::ReopenPmRequestTask { .. }
+        | F::HomePmSend { .. } | F::ChangeContainer { .. } | F::ProjectMemory { .. }
+        | F::DeleteTheme { .. } | F::ReopenPmRequestTask { .. }
         | F::CancelPmRequestTask { .. } | F::UpdatePmRequestTask { .. } | F::CompletePmRequestTask { .. }
         | F::ReopenDecision { .. } | F::PasteImage { .. } | F::PasteImageUploaded { .. }
         | F::AttachFiles { .. } | F::ExportLogs { .. } | F::EditIssueSubtask { .. }
@@ -120,7 +167,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetActiveProfile { .. } | F::SaveProfile { .. } | F::DeleteProfile { .. }
         | F::OpenIssueLaunchWizard { .. } | F::OpenStartWorkInAgentKanban { .. }
         | F::OpenAgentKanbanLaunchWizard { .. } | F::ResumeWorkspace { .. } | F::ResumeWorkspaceAgent { .. }
-        | F::StageSessionFiles { .. } | F::ContinueWork { .. } | F::ResumeBranchLatestAgent { .. }
+        | F::ContinueWork { .. } | F::ResumeBranchLatestAgent { .. }
         | F::OpenLaunchWizard { .. } | F::OpenActiveWorkLaunchWizard { .. } | F::LaunchWizardAction { .. }
         | F::SetSchedulerEnabled { .. } | F::SetSchedulerAutonomousMode { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
@@ -145,12 +192,12 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::CloseWork { .. } => Reach::Later,
         F::RefreshOrphanDaemons | F::ProjectClientAttention { .. } | F::NativeNotificationPermission { .. }
         | F::GetNotificationSettings | F::RetryWorkspaceStateLoad | F::ProjectAggregateAck { .. }
-        | F::RefreshUsage | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::AgentSwitch { .. }
+        | F::RefreshUsage | F::AgentSwitch { .. }
         | F::StartupAutoResumeReady { .. } | F::StartupFirstFrame { .. } | F::StartupTerminalReady { .. }
         | F::GetPmRepair { .. } | F::ProjectViewReady { .. } | F::FocusWindow { .. } | F::CycleFocus { .. }
         | F::ActivateWindowTab { .. } | F::UpdateTerminalGrid { .. } | F::UseTerminalHere { .. }
         | F::ListWindows | F::ListFleetPanes | F::LoadPmConversation { .. } | F::LoadHomeConversation { .. }
-        | F::LoadToday { .. } | F::LoadPmOverview { .. } | F::LoadSpecs { .. } | F::LoadContainers { .. }
+        | F::LoadToday { .. } | F::LoadPmOverview { .. } | F::LoadContainers { .. }
         | F::LoadLandedMetric { .. } | F::LoadPmReports { .. } | F::LoadPmRequestTask { .. }
         | F::AttachmentUploadFailed { .. } | F::LoadBranches { .. } | F::LoadBoard { .. }
         | F::LoadBoardHistory { .. } | F::LoadProfile { .. } | F::LoadLogs { .. }
@@ -165,6 +212,41 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::GetProjectBoardConfig { .. } | F::GetMachineSettings | F::GetAutostartStatus
         | F::SaveUiTrace { .. } => Reach::Quiet,
     }
+}
+
+/// The most one file may hold, and all files of one connection.
+const MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_UPLOADS_BYTES: u64 = 256 * 1024 * 1024;
+/// What an empty one counts for, so that they come to an end too.
+const LEAST_UPLOAD_BYTES: u64 = 64 * 1024;
+/// Parts that may wait for the disk. The phone sends more once it hears that
+/// some were written.
+const UPLOAD_PARTS: usize = 16;
+
+/// A file that a phone sends to one of the pages, for an agent.
+pub struct ScreenUpload {
+    pub name: String,
+    pub mime_type: Option<String>,
+    pub size: u64,
+    /// Ends early when the phone stops or its access ends: then nothing is kept.
+    pub parts: Mutex<mpsc::Receiver<Vec<u8>>>,
+    pub steps: mpsc::Sender<UploadStep>,
+}
+
+/// What became of the file so far. Without the last of these it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadStep {
+    /// So many bytes are written.
+    Written(u64),
+    /// The whole file waits under this name for the page to use it.
+    Kept(String),
+}
+
+struct Arriving {
+    id: u64,
+    left: u64,
+    parts: mpsc::Sender<Vec<u8>>,
+    steps: mpsc::Receiver<UploadStep>,
 }
 
 /// What a phone gets of one event.
@@ -215,6 +297,27 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::TaskNoteReply { .. } | B::StartByHandChoices { .. } | B::StartNote { .. }
         | B::MergedChecks { .. } | B::FollowUpTaskResult { .. } | B::StopTaskResult { .. }
         | B::SessionContinueResult { .. } | B::LaunchProgress { .. } | B::TaskNotesChanged {} | B::DecisionResult { .. } => ForPhone::AsIs,
+        // Which tools and models this computer has is for its settings.
+        B::AgentRoster { roster, request_id } => {
+            let mut roster = roster.clone();
+            roster.tuning_choices = None;
+            // An agent of this computer can work for other projects too.
+            let own = |key: &str| key == project.as_str();
+            for member in &mut roster.members {
+                member.active_assignments.retain(|work| own(&work.project_key));
+                let known = &mut member.member;
+                known.only_projects.retain(|key| own(key));
+                known.pm_project_key = known.pm_project_key.take().filter(|key| own(key));
+                if known.last_owner_project_key.as_deref().is_some_and(|key| !own(key)) {
+                    known.last_owner_project_key = None;
+                    known.last_issue_number = None;
+                    known.last_spec_number = None;
+                }
+            }
+            ForPhone::Own(Box::new(B::AgentRoster { roster, request_id: request_id.clone() }))
+        }
+        B::AgentRosterError { .. } | B::AgentSchedule { .. } | B::AgentScheduleError { .. } | B::Repository { .. } | B::Specs { .. } | B::SpecDetail { .. }
+        | B::TaskSpecs { .. } | B::SpecsError { .. } | B::SessionFiles { .. } => ForPhone::AsIs,
         // The rest shows the whole computer, other projects or terminals, or
         // belongs to screens that no phone has so far.
         B::CloseProjectPreview { .. } | B::CloseProjectError { .. } | B::ProjectViewChallenge { .. }
@@ -222,8 +325,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::NativeNotificationPermission { .. } | B::NotificationSettings { .. }
         | B::OrphanDaemonResult { .. } | B::ProjectStartRefused { .. } | B::SideList { .. }
         | B::NoticeList { .. } | B::ProjectNotFound { .. } | B::WindowList { .. } | B::FleetPaneList { .. }
-        | B::AgentRoster { .. } | B::AgentRosterError { .. } | B::AgentSchedule { .. }
-        | B::AgentScheduleError { .. } | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
+        | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
         | B::ProviderUsage { .. } | B::LandedMetric { .. } | B::RuntimeHealth { .. }
         | B::TerminalOutput { .. } | B::TerminalPreview { .. } | B::TerminalSnapshot { .. }
         | B::TerminalPhoneGrid { .. } | B::PmConversation { .. } | B::PmReports { .. }
@@ -234,8 +336,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::PaneCloseAccepted { .. } | B::PaneCloseResult { .. } | B::PaneHuskRemoved { .. }
         | B::FleetPaneCloseResult { .. } | B::WorkCloseResult { .. } | B::PmRestartRejected { .. }
         | B::PmRepair { .. } | B::PmLaunchProfileResult { .. } | B::SchedulerProfiles { .. }
-        | B::Repository { .. } | B::Containers { .. } | B::Specs { .. } | B::SpecDetail { .. }
-        | B::TaskSpecs { .. } | B::SpecsError { .. } | B::ProjectMemory { .. } | B::FirstRunSetup { .. }
+        | B::Containers { .. } | B::ProjectMemory { .. } | B::FirstRunSetup { .. }
         | B::ProjectInspected { .. } | B::ProjectInspectionStep { .. } | B::ProjectFolders { .. }
         | B::SetupChecks { .. } | B::GithubApps { .. } | B::FirstRunSetupError { .. }
         | B::ExecutionEnvironments { .. } | B::PoolAccountLoginStarted { .. }
@@ -253,7 +354,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::CloneProjectParentSelected { .. } | B::GithubRepositorySearchResults { .. }
         | B::GithubRepositorySearchError { .. } | B::CloneProjectProgress { .. } | B::CloneProjectDone { .. }
         | B::CloneProjectError { .. } | B::LaunchWizardState { .. } | B::WorkspaceResumableAgents { .. }
-        | B::WorkspaceResumeAgentError { .. } | B::SessionFiles { .. } | B::WorkspaceResumeAgentStarted { .. }
+        | B::WorkspaceResumeAgentError { .. } | B::WorkspaceResumeAgentStarted { .. }
         | B::ContinueWorkOutcome { .. } | B::ProjectIndexStatus { .. } | B::RuntimeHookEvent { .. }
         | B::UpdateState(_) | B::UpdateCheckResult { .. } | B::UpdateProgress { .. } | B::UpdateReady { .. }
         | B::UpdateDownloadStatus { .. } | B::UpdateAutoApply { .. } | B::UpdateApplyPendingPersisted { .. }
@@ -343,6 +444,12 @@ enum ScreenFrame<'a> {
     /// gwt did not do what the page asked. `why` is one of [`Reach::refusal`].
     #[serde(rename = "screen_refused")]
     Refused { kind: &'a str, why: &'static str },
+    /// So much of the file with this `id` is written.
+    #[serde(rename = "screen_upload")]
+    Upload { id: u64, written: u64 },
+    /// It is whole and waits under `upload_id`, or it failed.
+    #[serde(rename = "screen_uploaded")]
+    Uploaded { id: u64, upload_id: Option<&'a str> },
     /// The events of this page start here; any before were for the last one.
     #[serde(rename = "screen_opened")]
     Opened {},
@@ -386,6 +493,9 @@ pub(crate) struct ScreenLane {
     too_long: bool,
     asked: VecDeque<Instant>,
     files: Option<(mpsc::Receiver<Arc<ScreenFiles>>, Option<String>)>,
+    /// One file at a time.
+    upload: Option<Arriving>,
+    uploaded: u64,
 }
 
 struct ScreenClient {
@@ -422,6 +532,7 @@ impl ScreenLane {
         self.arriving.clear();
         self.too_long = false;
         self.asked.clear();
+        self.upload = None;
     }
 
     /// Take one part of what the page asks. `Some` when gwt has to do it.
@@ -480,6 +591,58 @@ impl ScreenLane {
             }
         }
         matches!(reach, Reach::Read | Reach::Act | Reach::Question).then_some((client_id, event))
+    }
+
+    /// A page is about to get a file. `Some` when it may come.
+    pub(crate) fn begin_upload(
+        &mut self,
+        id: u64,
+        name: String,
+        mime_type: Option<String>,
+        size: u64,
+    ) -> Option<ScreenUpload> {
+        self.client.as_ref()?;
+        let all = self.uploaded.saturating_add(size.max(LEAST_UPLOAD_BYTES));
+        if self.upload.is_some() || size > MAX_UPLOAD_BYTES || all > MAX_UPLOADS_BYTES {
+            self.uploaded(id, None);
+            return None;
+        }
+        self.uploaded = all;
+        let (parts, arriving) = mpsc::channel(UPLOAD_PARTS);
+        let (told, steps) = mpsc::channel(UPLOAD_PARTS);
+        self.upload = Some(Arriving {
+            id,
+            left: size,
+            parts,
+            steps,
+        });
+        Some(ScreenUpload {
+            name,
+            mime_type,
+            size,
+            parts: Mutex::new(arriving),
+            steps: told,
+        })
+    }
+
+    /// One part of the file, in order. An empty one takes the file back.
+    pub(crate) fn upload_part(&mut self, id: u64, part: Vec<u8>) {
+        let Some(upload) = self.upload.as_mut().filter(|upload| upload.id == id) else {
+            return;
+        };
+        let size = part.len() as u64;
+        let goes_on = size > 0 && size <= upload.left && upload.parts.try_send(part).is_ok();
+        if goes_on {
+            upload.left -= size;
+        } else {
+            self.upload = None;
+            self.uploaded(id, None);
+        }
+    }
+
+    fn uploaded(&mut self, id: u64, upload_id: Option<&str>) {
+        self.ready
+            .extend(frame(&ScreenFrame::Uploaded { id, upload_id }));
     }
 
     fn refuse(&mut self, kind: &str, why: &'static str) {
@@ -561,7 +724,12 @@ impl ScreenLane {
     /// Resolves when there may be something new to send. It never resolves
     /// while the phone shows no screen.
     pub(crate) async fn wait(&mut self) {
-        let Self { client, files, .. } = self;
+        let Self {
+            client,
+            files,
+            upload,
+            ..
+        } = self;
         let queue = client.as_ref().map(|client| client.queue.clone());
         let asked = tokio::select! {
             received = async {
@@ -570,6 +738,12 @@ impl ScreenLane {
                     None => std::future::pending().await,
                 }
             } => received,
+            (id, step) = async {
+                match upload {
+                    Some(upload) => (upload.id, upload.steps.recv().await),
+                    None => std::future::pending().await,
+                }
+            } => return self.told(id, step),
             () = async {
                 match &queue {
                     Some(queue) => queue.wait_ready().await,
@@ -580,6 +754,19 @@ impl ScreenLane {
         let have = self.files.take().and_then(|(_, have)| have);
         if let Some(files) = asked {
             self.push_files(&files, have.as_deref());
+        }
+    }
+
+    fn told(&mut self, id: u64, step: Option<UploadStep>) {
+        if let Some(UploadStep::Written(written)) = step {
+            self.ready
+                .extend(frame(&ScreenFrame::Upload { id, written }));
+            return;
+        }
+        self.upload = None;
+        match step {
+            Some(UploadStep::Kept(upload_id)) => self.uploaded(id, Some(&upload_id)),
+            _ => self.uploaded(id, None),
         }
     }
 }
@@ -609,6 +796,28 @@ mod tests {
             (
                 json!({"kind": "create_window", "preset": "settings"}),
                 Reach::Later,
+            ),
+            (json!({"kind": "load_specs", "request_id": 1}), Reach::Read),
+            (
+                json!({"kind": "repository", "request_id": 1, "action": "load"}),
+                Reach::Read,
+            ),
+            // The same screens change what no phone changes so far.
+            (
+                json!({"kind": "repository", "request_id": 1, "action": "set_auto_cleanup", "mode": null}),
+                Reach::Later,
+            ),
+            (
+                json!({"kind": "agent_roster", "action": {"kind": "read"}}),
+                Reach::Read,
+            ),
+            (
+                json!({"kind": "agent_roster", "action": {"kind": "resize", "size": 2}}),
+                Reach::Later,
+            ),
+            (
+                json!({"kind": "agent_schedule", "action": {"kind": "read"}}),
+                Reach::Read,
             ),
             (json!({"kind": "list_issue_monitor"}), Reach::Read),
             (
@@ -655,6 +864,39 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_history_comes_without_what_this_computer_can_run() {
+        let mut roster: crate::protocol::AgentRosterView = serde_json::from_value(json!({
+            "project_key": "0123456789abcdef", "revision": 1, "members": [], "capacity": 1,
+            "past_contributors": [], "past_complete": true, "by_session": {},
+        }))
+        .unwrap();
+        roster.tuning_choices = Some(Vec::new());
+        let work = |key: &str| json!({"project_key": key, "project_name": key, "session_id": key, "issue_number": 7, "state": "Running"});
+        roster.members = serde_json::from_value(json!([{
+            "agent_member_id": "one", "name": "Fuji", "created_at": "2026-12-30T00:00:00Z",
+            "last_issue_number": 9, "last_owner_project_key": "fedcba9876543210",
+            "active_assignments": [work("0123456789abcdef"), work("fedcba9876543210")],
+            "history": [],
+        }]))
+        .unwrap();
+        let event = BackendEvent::AgentRoster {
+            roster,
+            request_id: None,
+        };
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let ForPhone::Own(event) = for_phone(&event, &project) else {
+            panic!("it comes in a copy");
+        };
+        assert!(serde_json::to_value(&event).unwrap()["roster"]["tuning_choices"].is_null());
+        let sent = serde_json::to_string(&event).unwrap();
+        assert!(sent.contains("0123456789abcdef"));
+        assert!(
+            !sent.contains("fedcba9876543210"),
+            "another project: {sent}"
+        );
+    }
+
+    #[test]
     fn a_page_that_asks_without_end_is_cut_off() {
         let hub = ClientHub::default();
         let project = ProjectKey::parse("0123456789abcdef").unwrap();
@@ -676,5 +918,73 @@ mod tests {
         assert!(lane.next_frame().unwrap().contains("screen_closed"));
         assert!(lane.admit(ask, false).is_none(), "until it connects again");
         assert_eq!(hub.scope("phone-screen-1"), None);
+    }
+
+    #[tokio::test]
+    async fn one_file_comes_at_a_time_and_only_whole() {
+        let hub = ClientHub::default();
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let mut lane = ScreenLane::default();
+        assert!(lane.begin_upload(1, "a".into(), None, 1).is_none());
+        assert!(lane.next_frame().is_none(), "no page asked for it");
+        lane.open(&hub, "phone", &project);
+        lane.sent();
+        let told = |lane: &mut ScreenLane| {
+            let frame = lane.next_frame().map(str::to_owned);
+            lane.sent();
+            serde_json::from_str::<serde_json::Value>(&frame.unwrap()).unwrap()
+        };
+        let failed = |id| json!({"type": "screen_uploaded", "id": id, "upload_id": null});
+
+        assert!(lane
+            .begin_upload(2, "a".into(), None, MAX_UPLOAD_BYTES + 1)
+            .is_none());
+        assert_eq!(told(&mut lane), failed(2));
+        let upload = lane.begin_upload(3, "a.txt".into(), None, 5).unwrap();
+        assert!(lane.begin_upload(4, "b".into(), None, 1).is_none());
+        assert_eq!(told(&mut lane), failed(4));
+        lane.upload_part(4, vec![1]);
+        lane.upload_part(3, b"wo".to_vec());
+        lane.upload_part(3, b"rds".to_vec());
+        for part in [&b"wo"[..], b"rds"] {
+            assert_eq!(upload.parts.lock().unwrap().try_recv().unwrap(), part);
+        }
+        upload.steps.send(UploadStep::Written(5)).await.unwrap();
+        lane.wait().await;
+        assert_eq!(
+            told(&mut lane),
+            json!({"type": "screen_upload", "id": 3, "written": 5})
+        );
+        upload
+            .steps
+            .send(UploadStep::Kept("kept".into()))
+            .await
+            .unwrap();
+        lane.wait().await;
+        assert_eq!(
+            told(&mut lane),
+            json!({"type": "screen_uploaded", "id": 3, "upload_id": "kept"})
+        );
+
+        // More than it said, more than may wait, and one that is taken back.
+        for (id, parts) in [
+            (5, vec![vec![0; 21]]),
+            (6, vec![vec![0]; UPLOAD_PARTS + 1]),
+            (7, vec![Vec::new()]),
+        ] {
+            let upload = lane.begin_upload(id, "a".into(), None, 20).unwrap();
+            for part in parts {
+                lane.upload_part(id, part);
+            }
+            assert_eq!(told(&mut lane), failed(id));
+            assert!(upload.steps.is_closed(), "nobody waits for it any more");
+        }
+        // The disk is full, or the thread did not start.
+        drop(lane.begin_upload(8, "a".into(), None, 20).unwrap());
+        lane.wait().await;
+        assert_eq!(told(&mut lane), failed(8));
+        let upload = lane.begin_upload(9, "a".into(), None, 20).unwrap();
+        lane.close();
+        assert!(upload.steps.is_closed());
     }
 }

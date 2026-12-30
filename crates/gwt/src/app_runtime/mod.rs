@@ -6414,6 +6414,12 @@ impl AppRuntime {
         if self.startup_generation_reaper_pending || self.pending_startup_restore_log.is_some() {
             return Vec::new();
         }
+        // A new launch may choose a tool that is being updated, and a refusal
+        // would count against its Issue.
+        if self.agent_updates_are_running() && self.deferred_scheduler_launches.is_some() {
+            self.agent_maintenance.deferred_startup_ready = true;
+            return Vec::new();
+        }
         let mut events = Vec::new();
         for launch in self.deferred_scheduler_launches.take().unwrap_or_default() {
             events.extend(self.scheduler_launch_request_events(launch));
@@ -13681,14 +13687,7 @@ impl AppRuntime {
                 self.agent_switch_events(context, &client_id, action)
             }
             FrontendEvent::RefreshUsage => self.request_usage_refresh_events(),
-            FrontendEvent::StartupAutoResumeReady { .. } => {
-                if self.agent_maintenance.busy {
-                    self.agent_maintenance.deferred_startup_ready = true;
-                    Vec::new()
-                } else {
-                    self.startup_auto_resume_ready_events()
-                }
-            }
+            FrontendEvent::StartupAutoResumeReady { .. } => self.startup_auto_resume_ready_events(),
             FrontendEvent::StartupFirstFrame { navigation_ms, .. } => {
                 gwt::perf::startup::first_frame(navigation_ms);
                 gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::ShellInteractive);

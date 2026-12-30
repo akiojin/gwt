@@ -69,12 +69,15 @@ fn parse_credits(value: &Value) -> Option<CodexCredits> {
         .get("balance")
         .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
         .filter(|balance| balance.is_finite() && *balance >= 0.0);
+    let has_credits = object.get("has_credits").and_then(Value::as_bool)?;
+    let unlimited = object.get("unlimited").and_then(Value::as_bool);
+    // Not said is not off.
+    if !has_credits && unlimited.is_none() {
+        return None;
+    }
     Some(CodexCredits {
-        has_credits: object.get("has_credits").and_then(Value::as_bool)?,
-        unlimited: object
-            .get("unlimited")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        has_credits,
+        unlimited: unlimited.unwrap_or(false),
         balance,
     })
 }
@@ -992,12 +995,18 @@ mod tests {
             serde_json::to_value(read_codex_account(home.path(), now())).unwrap()["credits"],
             serde_json::json!({"has_credits":false,"unlimited":false,"balance":0.0})
         );
-        event["payload"]["rate_limits"]["credits"] = serde_json::json!({"balance":200});
-        fs::write(&rollout, event.to_string()).unwrap();
-        assert!(serde_json::to_value(read_codex_account(home.path(), now()))
-            .unwrap()
-            .get("credits")
-            .is_none());
+        // What does not say it all is no answer, least of all that there are none.
+        for unsaid in [
+            serde_json::json!({"balance":200}),
+            serde_json::json!({"has_credits":false}),
+        ] {
+            event["payload"]["rate_limits"]["credits"] = unsaid;
+            fs::write(&rollout, event.to_string()).unwrap();
+            assert!(serde_json::to_value(read_codex_account(home.path(), now()))
+                .unwrap()
+                .get("credits")
+                .is_none());
+        }
         event["payload"]["rate_limits"]["credits"] = Value::Null;
         fs::write(&rollout, event.to_string()).unwrap();
         assert!(serde_json::to_value(read_codex_account(home.path(), now()))
