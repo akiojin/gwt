@@ -322,10 +322,11 @@ const PACK_FROM_BYTES: usize = 1024;
 const CHUNK_BYTES: usize = 12_000;
 
 #[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type")]
 enum ScreenFrame<'a> {
     /// A part of an event, or of the files.
-    ScreenChunk {
+    #[serde(rename = "screen_chunk")]
+    Chunk {
         id: &'a str,
         index: usize,
         count: usize,
@@ -334,13 +335,17 @@ enum ScreenFrame<'a> {
     },
     /// Which files this computer's screens are made of. The phone has them, or
     /// they follow under the id `files`.
-    ScreenFiles { hash: &'a str, same: bool },
+    #[serde(rename = "screen_files")]
+    Files { hash: &'a str, same: bool },
     /// gwt did not do what the page asked. `why` is one of [`Reach::refusal`].
-    ScreenRefused { kind: &'a str, why: &'static str },
+    #[serde(rename = "screen_refused")]
+    Refused { kind: &'a str, why: &'static str },
     /// The events of this page start here; any before were for the last one.
-    ScreenOpened {},
+    #[serde(rename = "screen_opened")]
+    Opened {},
     /// The page has to connect again.
-    ScreenClosed {},
+    #[serde(rename = "screen_closed")]
+    Closed {},
 }
 
 fn frame(frame: &ScreenFrame) -> Option<String> {
@@ -353,7 +358,7 @@ fn chunks(id: &str, bytes: &[u8], gzip: bool) -> Vec<String> {
     parts
         .enumerate()
         .filter_map(|(index, part)| {
-            frame(&ScreenFrame::ScreenChunk {
+            frame(&ScreenFrame::Chunk {
                 id,
                 index,
                 count,
@@ -405,7 +410,7 @@ impl ScreenLane {
             queue: hub.register_phone_screen(id.clone(), project.clone()),
             id,
         });
-        self.ready.extend(frame(&ScreenFrame::ScreenOpened {}));
+        self.ready.extend(frame(&ScreenFrame::Opened {}));
     }
 
     pub(crate) fn close(&mut self) {
@@ -476,13 +481,13 @@ impl ScreenLane {
 
     fn refuse(&mut self, kind: &str, why: &'static str) {
         self.ready
-            .extend(frame(&ScreenFrame::ScreenRefused { kind, why }));
+            .extend(frame(&ScreenFrame::Refused { kind, why }));
     }
 
     /// The page hears that it is on its own, and asks again when it can.
     fn end(&mut self) {
         self.close();
-        self.ready.extend(frame(&ScreenFrame::ScreenClosed {}));
+        self.ready.extend(frame(&ScreenFrame::Closed {}));
     }
 
     /// The phone wants the files, unless it has the ones named `have`.
@@ -495,7 +500,7 @@ impl ScreenLane {
     fn push_files(&mut self, files: &ScreenFiles, have: Option<&str>) {
         let same = have == Some(files.hash());
         self.file_parts.clear();
-        self.file_parts.extend(frame(&ScreenFrame::ScreenFiles {
+        self.file_parts.extend(frame(&ScreenFrame::Files {
             hash: files.hash(),
             same,
         }));

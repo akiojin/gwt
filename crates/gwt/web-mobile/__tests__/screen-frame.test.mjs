@@ -10,6 +10,11 @@ import { phoneStorage } from "./phone-storage.mjs";
 import { ScreenFrame, forgetFiles } from "../screen-frame.js";
 
 const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
+/// A busy computer takes its time.
+async function until(there) {
+  for (let times = 0; times < 500 && !there(); times++) await settle(10);
+  assert.ok(there(), String(there));
+}
 const KEY = "0123456789abcdef";
 const FILES = { "/": "<html>", "/app.js": "start();" };
 const pack = files => {
@@ -63,9 +68,8 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } =
   const start = async () => {
     screens.follows(connection);
     screens.show();
-    await settle();
-    shown.at(-1)?.onload();
-    await settle();
+    await until(() => shown.length);
+    shown.at(-1).onload();
   };
   const note = () => (screens.note.hidden ? "" : screens.note.textContent);
   open.push(screens);
@@ -81,12 +85,12 @@ test("the computer's screens run in a frame without this page's origin", async (
   assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false });
 
   page({ connect: true });
-  await settle();
+  await until(() => heard.length);
   assert.deepEqual(heard, [{ open: true }]);
   // Long words take several frames, in order, none cut inside a character.
   const words = "あ😀".repeat(6_000);
   page({ ask: words });
-  await settle();
+  await until(() => sent.at(-1).more === false);
   const asks = sent.filter(({ type }) => type === "screen_ask");
   assert.ok(asks.length > 1 && asks.every(ask => new TextEncoder().encode(JSON.stringify(ask)).length <= 16 * 1024));
   assert.equal(asks.map(({ part }) => part).join(""), words);
@@ -94,7 +98,7 @@ test("the computer's screens run in a frame without this page's origin", async (
 
   const long = JSON.stringify({ kind: "themes", text: "x".repeat(200_000) });
   for (const part of [...parts("event-1", gzipSync(long), true), ...parts("event-2", Buffer.from("{}"), false)]) screens.receive(part);
-  await settle();
+  await until(() => heard.length === 3);
   assert.deepEqual(heard.slice(1), [{ text: long }, { text: "{}" }]);
 });
 
@@ -108,7 +112,7 @@ test("files that are not what the computer named are not used or kept", async ()
   } };
   screens.follows(wrong);
   screens.show();
-  await settle();
+  await until(note);
   assert.equal(shown.length, 0);
   assert.match(note(), /did not arrive/);
   assert.equal(storage.kept.get("studio"), undefined);
@@ -138,13 +142,13 @@ test("what a page in the frame wants is looked at first", async () => {
   page({ terminal: "claude-1" });
   page({ go: "/p/fedcba9876543210?view=issues" });
   page({ go: "https://example.com/" });
-  await settle();
+  await until(() => opened.length === 2 && /not on the phone yet/.test(note()));
   assert.deepEqual(opened, ["https://github.com/fixture/alpha/issues/2", "terminal claude-1"]);
   assert.match(note(), /not on the phone yet/);
   assert.equal(shown.length, 1);
 
   page({ go: `/p/${KEY}?issue=2` });
-  await settle();
+  await until(() => shown.length === 2);
   shown.at(-1).onload();
   assert.equal(shown.length, 2);
   assert.equal(shown[1].started.place, `/p/${KEY}?issue=2`);
@@ -154,24 +158,24 @@ test("what a page in the frame wants is looked at first", async () => {
 });
 
 test("nothing meant for a page that is gone reaches the next one", async () => {
-  const { screens, connection, page, heard, start } = phone();
+  const { screens, page, heard, start } = phone();
   await start();
   page({ connect: true });
-  await settle();
+  await until(() => heard.length);
   const [first] = parts("event-3", Buffer.from("x".repeat(20_000)), false);
   screens.receive(first);
   screens.ended();
-  screens.follows({ send() {} });
+  const asked = [];
+  screens.follows({ send: frame => asked.push(frame) });
   page({ connect: true });
-  await settle();
+  await until(() => asked.length);
   for (const part of parts("event-3", Buffer.from("x".repeat(20_000)), false)) screens.receive(part);
   await settle();
   assert.deepEqual(heard, [{ open: true }, { closed: true }]);
   screens.receive({ type: "screen_opened" });
   for (const part of parts("event-1", Buffer.from("new"), false)) screens.receive(part);
-  await settle();
+  await until(() => heard.length === 4);
   assert.deepEqual(heard.slice(2), [{ open: true }, { text: "new" }]);
-  assert.ok(connection);
 });
 
 /// Every file that gwt puts into the download, as `embedded_web.rs` lists them.
@@ -212,7 +216,7 @@ test("gwt's own pages start in the frame", async () => {
   vm.runInNewContext(script, window);
   const port = { postMessage: message => said.push(message) };
   begin({ source: parent, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true } });
-  await settle();
+  await until(() => said.length || document.querySelector('script[type="importmap"]'));
   const { imports } = JSON.parse(document.querySelector('script[type="importmap"]').textContent);
   for (const path of Object.keys(files).filter(name => /\.m?js$/.test(name))) {
     const text = texts.get(imports[`gwt:${path}`]);
