@@ -381,6 +381,14 @@ fn a_claude_turn_that_an_error_ended_goes_on_once_when_the_error_passes() {
     assert!(!billing.detail.unwrap().ends_with(GOES_ON_BY_ITSELF));
     assert_eq!(told().as_deref(), Some("Payment required"));
 
+    // A limit is no news for the PM, also while its time is not drawn yet
+    // (agent-interruption-lifecycle FR-090).
+    policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
+    let limit = "You've hit your weekly limit";
+    let limited = policy_owner_turn_failure(&owner, &pane, "rate_limit", limit);
+    assert!(limited.policy.quota_candidate_due.is_some());
+    assert_eq!(told(), None);
+
     // The next turn ends on one that passes, already painted when it is told.
     policy_owner_hook(&owner, &pane, "UserPromptSubmit", "running");
     assert_eq!(probe().status, WindowProcessStatus::Running);
