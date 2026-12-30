@@ -24,7 +24,7 @@ use crate::cli::hook::{
 };
 
 mod hook_delivery;
-pub(crate) use hook_delivery::tell_untold_state;
+pub(crate) use hook_delivery::{move_untold_state, tell_untold_state};
 pub use hook_delivery::{hook_live_delivery_health, HookLiveDeliveryHealth};
 
 /// Per-attempt budget of a hook-live POST. Tests that assert delivery pin it

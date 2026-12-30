@@ -22,6 +22,9 @@ pub struct HookLiveDeliveryHealth {
     pub pending_runtime_state: bool,
 }
 
+/// A hook holds the record while it sends, for half a second at most.
+const MOVE_WAITS_FOR_A_HOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct DeliveryState {
     health: HookLiveDeliveryHealth,
@@ -186,6 +189,47 @@ pub(crate) fn tell_untold_state(
     state.save(&path)?;
     tell(news);
     Ok(())
+}
+
+/// Take what nobody heard along when another owner takes the agent over: it
+/// looks only at the record under its own process. What a hook has kept there
+/// since is newer and stays. `from` and `to` are the runtime paths of one
+/// Session. Nothing is left at the old place, so nothing is told twice.
+pub(crate) fn move_untold_state(from: &Path, to: &Path) -> io::Result<()> {
+    let (Some(old), Some(new)) = (delivery_path(from), delivery_path(to)) else {
+        return Ok(());
+    };
+    if old == new || !old.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(new.parent().expect("delivery path has a parent"))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + MOVE_WAITS_FOR_A_HOOK,
+    );
+    let mut locks = Vec::new();
+    for path in [&new, &old] {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        gwt_core::operation_deadline::lock_exclusive(&lock)?;
+        locks.push(lock);
+    }
+    let left: DeliveryState = serde_json::from_slice(&fs::read(&old)?).map_err(io::Error::other)?;
+    let mut state: DeliveryState = match fs::read(&new) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => DeliveryState::default(),
+        Err(error) => return Err(error),
+    };
+    if state.pending.is_none() && state.refused.is_none() {
+        state.pending = left.pending;
+        state.refused = left.refused;
+        state.health.pending_runtime_state = state.pending.is_some() || state.refused.is_some();
+        state.save(&new)?;
+    }
+    fs::remove_file(&old)
 }
 
 impl HookLiveDeliveryHealth {
@@ -430,6 +474,46 @@ mod tests {
             assert_eq!(sent, std::slice::from_ref(next));
             tell_untold_state(&path, |_| panic!("the agent went on")).unwrap();
         }
+    }
+
+    #[test]
+    fn another_owner_takes_along_what_nobody_heard() {
+        let home = tempfile::tempdir().unwrap();
+        let [old, new] = [123, 456].map(|owner| {
+            home.path()
+                .join(format!("runtime/{owner}/session-test.json"))
+        });
+        let handed = |path: &Path| {
+            let mut handed = Vec::new();
+            tell_untold_state(path, |news| handed.extend(news)).unwrap();
+            handed
+        };
+        move_untold_state(&old, &new).unwrap();
+        assert!(!delivery_path(&new).unwrap().exists(), "no hook ever ran");
+
+        let mut stop = event(RuntimeHookEventKind::RuntimeState, Some("Idle"));
+        stop.source_event = Some("Stop".into());
+        let lost = |path: &Path, event: &RuntimeHookEvent| {
+            assert!(deliver(path, event, |_| Err("nobody is there".into())).is_err());
+        };
+        lost(&old, &stop);
+        move_untold_state(&old, &new).unwrap();
+        assert!(handed(&old).is_empty(), "it is told once");
+        assert_eq!(handed(&new), vec![stop.clone()]);
+        assert!(handed(&new).is_empty());
+
+        // A hook that already found the new place has the newer word.
+        lost(&old, &stop);
+        let running = event(RuntimeHookEventKind::RuntimeState, Some("Running"));
+        lost(&new, &running);
+        move_untold_state(&old, &new).unwrap();
+        assert!(handed(&old).is_empty());
+        assert_eq!(handed(&new), vec![running]);
+
+        // The same owner goes on.
+        lost(&new, &stop);
+        move_untold_state(&new, &new).unwrap();
+        assert_eq!(handed(&new), vec![stop]);
     }
 
     #[test]
