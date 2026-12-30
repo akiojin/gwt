@@ -4049,7 +4049,8 @@ function DeletionImpact({ impact }) {
 function whatGoes(row) {
   if (!row.account) return `The sign-in inside ${row.toolName} stays.`;
   if (row.keyMaker) return `gwt deletes this key from this computer once no task uses it. It stays valid at ${row.keyMaker} until you delete it there.`;
-  return "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.";
+  const gone = "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.";
+  return row.endsAt ? `${gone} ${row.endsAt}` : gone;
 }
 function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   const projects = row.environment.projects || [];
