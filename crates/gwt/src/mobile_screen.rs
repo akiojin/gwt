@@ -126,7 +126,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }
         | F::LoadTaskNotes { .. } | F::LoadTaskTokens { .. } | F::LoadStartByHand { .. }
         | F::LoadStartNote { .. } | F::LoadMergedChecks { .. } | F::GetRepositoryLabels { .. }
-        | F::ListScheduler | F::GetProjectBaseBranch | F::ListProjectPictures
+        | F::ListScheduler | F::GetProjectBaseBranch
         | F::ProjectMemory { change: None, .. } => Reach::Read,
         F::StandingInstructions { request, .. } => standing(request),
         F::SetSchedulerAutonomousMode { enabled: true } => Reach::Computer,
@@ -137,7 +137,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::ReportMergedCheck { .. } | F::AddFollowUpTask { .. } | F::StopTask { .. }
         | F::StageSessionFiles { .. } | F::ContinueSession { .. } | F::SetProjectAutonomy { .. } | F::ReorderSchedulerIssues { .. }
         | F::SchedulerQueuePush { .. } | F::SchedulerQueueRemove { .. } | F::SchedulerQueueMove { .. }
-        | F::SchedulerRequeue { .. } | F::SetProjectMark { .. } | F::SetProjectBaseBranch { .. }
+        | F::SchedulerRequeue { .. } | F::SetProjectBaseBranch { .. }
         | F::SetSchedulerDeliveryLimits { .. } | F::SetSchedulerAutonomousMode { enabled: false }
         | F::ProjectMemory { .. } => Reach::Act,
         F::AnswerDecision { .. } | F::DeferDecision { .. } => Reach::Question,
@@ -181,7 +181,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::OpenLaunchWizard { .. } | F::OpenActiveWorkLaunchWizard { .. } | F::LaunchWizardAction { .. }
         | F::SetSchedulerEnabled { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
-        | F::SetAutoApplyUpdates { .. } | F::SetUpdateHours { .. }
+        | F::SetAutoApplyUpdates { .. } | F::SetUpdateHours { .. } | F::SetProjectMark { .. }
         | F::ModelServer { .. } | F::MovePoolAccount { .. }
         | F::UsePoolAccount { .. } | F::SetAccountOrder { .. } | F::SetAccountUsed { .. }
         | F::RenamePoolAccount { .. } | F::DeletePoolAccount { .. } | F::ResumeNextPoolAccount { .. }
@@ -213,7 +213,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadCommandOutput { .. } | F::ReportKnowledgeError { .. } | F::SearchProjectIndex { .. }
         | F::RequestWorkAdvisory { .. } | F::SyncBranchCleanup { .. } | F::RefreshIndexStatus { .. }
         | F::ListResumableAgents { .. } | F::GetUpdateSettings | F::GetHookDoctor { .. } | F::Team { .. }
-        | F::GetSchedulerProfiles
+        | F::ListProjectPictures | F::GetSchedulerProfiles
         | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. } | F::GetExecutionEnvironments
         | F::GetProjectEnvironmentSet | F::OpenScheduler | F::GetUpdateRestartImpact { .. }
         | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
@@ -332,7 +332,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::TaskNoteReply { .. } | B::StartByHandChoices { .. } | B::StartNote { .. }
         | B::MergedChecks { .. } | B::FollowUpTaskResult { .. } | B::StopTaskResult { .. }
         | B::SessionContinueResult { .. } | B::LaunchProgress { .. } | B::TaskNotesChanged {} | B::DecisionResult { .. }
-        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::ProjectBaseBranch { .. } | B::ProjectMemory { .. } => ForPhone::AsIs,
+        | B::ProjectBaseBranch { .. } | B::ProjectMemory { .. } => ForPhone::AsIs,
         // Which tools and models this computer has is for its settings.
         B::AgentRoster { roster, request_id } => {
             let mut roster = roster.clone();
@@ -390,7 +390,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::UpdateRestartImpact { .. } | B::SystemSettings { .. } | B::MachineSettings { .. }
         | B::ProjectsFolderLook { .. }
-        | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
+        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,

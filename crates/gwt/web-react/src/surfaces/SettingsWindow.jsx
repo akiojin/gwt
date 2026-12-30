@@ -82,7 +82,7 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
     <div ref={root} className="settings-root" data-settings-section={target} data-settings-screen={screen} onMouseDown={actions.pressed}>
       <Heading screen={screen} project={project} phone={phone} actions={actions} />
       <div className="settings-layout">
-        <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs} hidden={phone}>
+        {phone ? null : <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs}>
           {groups.map(({ scope, screen: place, label, sections: entries }) => (
             <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
               {label ? <span className="settings-label">{label}</span> : null}
@@ -93,7 +93,7 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
               ))}
             </div>
           ))}
-        </nav>
+        </nav>}
         <div ref={scroller} className="settings-body" data-system-settings-content="">
           {groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => (
             <section key={id} ref={id === target ? panel : undefined} id={panelId(id)} role="tabpanel" aria-labelledby={tabId(id)} data-settings-panel={id}

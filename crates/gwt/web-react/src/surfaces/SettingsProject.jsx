@@ -224,7 +224,7 @@ export function SettingsProject({ windowId, active, project, phone, reportsNote,
   const { environments = null, environmentsError = null } = state;
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
-    {project.root ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
+    {project.root && !phone ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
     {project.root && !phone ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns active={active} project={project} phone={phone} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
