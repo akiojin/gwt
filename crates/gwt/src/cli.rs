@@ -596,21 +596,6 @@ fn parse_named_u64(args: &[String], flag: &'static str) -> Result<u64, CliParseE
     raw.parse().map_err(|_| CliParseError::InvalidNumber(raw))
 }
 
-/// What an agent reads when it calls `operation`.
-#[cfg(test)]
-pub(crate) fn operate_for_test(
-    repo: &std::path::Path,
-    operation: &str,
-    params: &serde_json::Value,
-) -> String {
-    let command = json_envelope::parse_operation(operation, params).unwrap();
-    let mut env = TestEnv::new(repo.to_path_buf());
-    let (code, output) = run_collect(&mut env, command)
-        .unwrap_or_else(|error| panic!("{operation} {params}: {error:?}"));
-    assert_eq!(code, 0, "{output}");
-    output
-}
-
 /// Dispatch a parsed [`CliCommand`] against the given [`CliEnv`].
 ///
 /// SPEC-1942 family-nested form: each parent variant carries the family enum
