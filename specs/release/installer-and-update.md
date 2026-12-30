@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 19
+version: 20
 revision: 1
 status: current
 depends_on:
@@ -153,7 +153,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-024**: Windows MSI は per-user installer とし、管理者権限なしで `%LOCALAPPDATA%\Programs\GWT` に `gwt.exe` / `gwtd.exe` を配置しなければならない。
 - **FR-025**: Windows MSI は install folder を user `PATH` に追加し、アンインストール時にこの PATH 追加を削除しなければならない。
 - **FR-026**: Windows MSI は Start Menu に `GWT` shortcut を作成し、アンインストール時に削除しなければならない。Desktop shortcut は作成しない。
-- **FR-027**: Windows build は旧 Tauri アイコン資産を復元し、Windows executable resource、MSI metadata、Start Menu shortcut、native window icon に同じ GWT アイコンを使用しなければならない。
+- **FR-027**: Windows build は、Windows executable resource、MSI metadata、Start Menu shortcut、native window icon に同じ GWT アイコンを使用しなければならない。アイコンの形は FR-124 に従う。
 - **FR-028**: 旧 per-machine MSI が `Program Files\GWT` に存在する場合、新 per-user MSI は side-by-side install を避けるため install を停止し、旧版アンインストール後の再実行を案内しなければならない。
 
 ### 2026-04-21 更新: release asset contract の single source 化
@@ -338,6 +338,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-8211-3**（Issue #8211）：自動の再適用を止める判断と、画面の表示に使う最終適用結果は、そのインストール自身のものだけとする。実行ファイルの記録が無い旧い版のマーカーと結果は、版の更新をまたぐ再開を失わないよう、これまでどおり自分のものとして扱う。旧い版の Windows の配置から移る更新も、起動し直す場所が変わるため記録しない。
 - **FR-121**: Windows で MSI を直接起動すると、インストールの進捗と完了が表示される。失敗した場合はエラーが表示され、旧 per-machine 版を検出した場合は FR-028 のアンインストール案内が表示される。（原典 Issue #3019 の節の箇条 1。元は ID なし、転記時に付番）
 - **FR-122**: 通常権限の自動適用は `/quiet /norestart`、昇格を許可する更新経路は `/passive` を維持し、いずれも完了ダイアログへの操作を要求しない。（原典 Issue #3019 の節の箇条 2。元は ID なし、転記時に付番）
+- **FR-124**（アプリのアイコン、2026-12-30）: gwt のアイコンは、左の丸から右の2つの丸へ分かれる枝と、その間の短い線とする。背景（`#3a3178`）、枝（`#8ab8ff`）、短い線（`#d0b0ff`）の単色の面だけで描き、グラデーション、影、光、縁の線は使わない。すべての場所の画像は `assets/icons/source/` の元の絵から `scripts/build-icons.py` が作り、元の絵だけを変えて画像を作り直していない時は検査が失敗しなければならない。32px 以下は、同じ形で線と丸を太くした絵を使う。Mac は、1024 の中の 824 の枠に入れた `icon.icns` と、macOS 26 以降の明るい、暗い、透明、色付きの見え方のための Icon Composer のファイル（リリースの時に `Assets.car` へ変える）の両方を同梱する。スマホのホーム画面には、角まで塗った画像を渡す。
 
 ### RC チャンネルを前提にした自動更新（オーナー指示 2026-12-05、実施の前倒し 2026-12-10、Issue #8213）
 
@@ -533,6 +534,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-123**: MSI が 3010 で終わった後に古い版で開くと、失敗の記録が増えず、Windows の再起動を求める知らせが出て、更新の画面に更新の操作が出ない。Windows の再起動の後に新しい版で開くと成功、古い版のままなら失敗になる。（検証方法：自動テストと画面の確認。実際の Windows の MSI では未確認）（FR-108）
 - **AC-124**: 取得の途中は `Download`、全部届くと `Check`、再起動を確かめた後は `Restart` が、いまの段になる。接続が切れる前に古い gwt が版を答えても閉じず、つながり直した gwt が答えると閉じる。古い版で戻った時は、更新の失敗が出て、`ready` には戻らない。再起動を断られた時は `failed` になる。取得し直す時は `Download` から始まる。（検証方法：frontend unit）（FR-123）
 - **AC-125**: Mac の署名で、時刻の印が2回返らず3回目に返ると、署名が済む。3回とも返らない時、ほかの理由で断られた時、印の無い署名ができた時は、公開の前に失敗する。（検証方法：`release_workflow_contract_test` の `sign` の試験。本物の Mac では、次の RC の実行で確かめる）（FR-022）
+- **AC-126**: `assets/icons/source/` の絵、または `scripts/build-icons.py` だけを変えて画像を作り直さずに検査を流すと、作り直す命令を示して失敗する。Mac の配布物には `icon.icns` と `Assets.car` の両方が入っている（FR-124）。
 
 ## 非機能要件
 
@@ -582,3 +584,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v17 r1（2026-12-27、#7007、全体のモックとの比べ直し）：意味変更。更新のいまの段と、再起動の後につながり直すまでの表示を足した（FR-123、AC-124）。
 - v18 r1（2026-12-27、#7007）：意味変更。更新の失敗の `Open log` は、プロジェクトを開いていないページでも、gwt のログをその場の画面で開く（FR-065、AC-025。画面の決まりは logs-window FR-028）。
 - v19 r1（2026-12-29）：意味追加。Mac の署名で、Apple の時刻の印が返らない時だけ合計3回まで試し、印が付いていることを確かめる定め（FR-022、AC-125）を加えた。印が1回返らなかっただけで、約30分の組み立てごと失敗した RC があったためである。
+- v20 r1（2026-12-30）：意味変更。アプリのアイコンを、枝と短い線の単色の絵に替え、すべての大きさを1つの元の絵から作る定めと、macOS 26 以降の見え方の定めを加えた（FR-124、AC-126）。FR-027 から、旧 Tauri のアイコンを復元する定めを外した。

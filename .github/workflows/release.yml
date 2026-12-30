@@ -473,6 +473,8 @@ jobs:
             <string>gwt</string>
             <key>CFBundleIconFile</key>
             <string>icon</string>
+            <key>CFBundleIconName</key>
+            <string>gwt</string>
             <key>CFBundleIdentifier</key>
             <string>io.github.akiojin.gwt</string>
             <key>CFBundleName</key>
@@ -491,6 +493,14 @@ jobs:
           cp dist/gwt dist/GWT.app/Contents/MacOS/gwt
           cp dist/gwtd dist/GWT.app/Contents/MacOS/gwtd
           cp assets/icons/icon.icns dist/GWT.app/Contents/Resources/icon.icns
+          # macOS 26 and later take the light, dark, clear and tinted icon from
+          # this catalog; icon.icns stays for a system that does not read it.
+          xcrun actool assets/icons/gwt.icon --compile dist/GWT.app/Contents/Resources \
+            --platform macosx --target-device mac --minimum-deployment-target 11.0 \
+            --app-icon gwt --output-partial-info-plist "$RUNNER_TEMP/icon.plist" \
+            --output-format human-readable-text --errors --warnings
+          rm -f dist/GWT.app/Contents/Resources/gwt.icns
+          test -s dist/GWT.app/Contents/Resources/Assets.car
           chmod +x dist/GWT.app/Contents/MacOS/gwt
           chmod +x dist/GWT.app/Contents/MacOS/gwtd
           test "$(lipo -archs "dist/GWT.app/Contents/MacOS/gwt")" = "${{ matrix.expected_arch }}"

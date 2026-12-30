@@ -13,14 +13,15 @@ const TOLD = { works: "You said it works. The PM certifies it next.", fails: "Yo
 
 function Check({ check, onReport }) {
   const [note, setNote] = useState(null);
-  const [busy, setBusy] = useState(false);
+  // What is on its way: that it works, or what does not.
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const mine = check.by === "user" && !check.done;
   const report = async (works, text) => {
-    setBusy(true);
+    setBusy(works ? "works" : "fails");
     setError("");
     const failed = await onReport(check, works, text);
-    setBusy(false);
+    setBusy("");
     setError(failed);
     if (!failed) setNote(null);
   };
@@ -32,14 +33,14 @@ function Check({ check, onReport }) {
       <div className="task-checks__what"><b>{check.text}</b><small>{facts.join(" · ")}</small>
         {check.evidence && !check.done ? <small>{`Last result: ${check.evidence}`}</small> : null}</div>
       {mine && !check.told && note === null ? <div className="task-checks__answers">
-        <button type="button" className="wizard-button primary" data-action="check-works" disabled={busy} onClick={() => report(true, "")}>It works</button>
-        <button type="button" className="wizard-button" data-action="check-fails" disabled={busy} onClick={() => setNote("")}>It does not</button>
+        <button type="button" className="wizard-button primary" data-action="check-works" disabled={Boolean(busy)} aria-busy={busy === "works" || undefined} onClick={() => report(true, "")}>{busy ? "Telling the PM it works…" : "It works"}</button>
+        <button type="button" className="wizard-button" data-action="check-fails" disabled={Boolean(busy)} onClick={() => setNote("")}>It does not</button>
       </div> : null}
       {note === null ? null : <form className="task-talk__answer" onSubmit={fails}>
-        <textarea rows={2} autoFocus aria-label="What does not work?" placeholder="What does not work?" value={note} readOnly={busy}
+        <textarea rows={2} autoFocus aria-label="What does not work?" placeholder="What does not work?" value={note} readOnly={Boolean(busy)}
           onChange={event => setNote(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setNote(null); else if (sendsOnEnter(event)) fails(event); }} />
-        <button type="submit" className="wizard-button primary" data-action="check-send" disabled={busy || !note.trim()}>{busy ? "Sending…" : "Tell the PM"}</button>
-        <button type="button" className="text-button" data-action="check-cancel" disabled={busy} onClick={() => setNote(null)}>Cancel</button>
+        <button type="submit" className="wizard-button primary" data-action="check-send" disabled={Boolean(busy) || !note.trim()} aria-busy={busy === "fails" || undefined}>{busy ? "Telling the PM…" : "Tell the PM"}</button>
+        <button type="button" className="text-button" data-action="check-cancel" disabled={Boolean(busy)} onClick={() => setNote(null)}>Cancel</button>
       </form>}
       {error ? <p className="task-talk__error" role="alert">{error}</p> : null}
     </li>

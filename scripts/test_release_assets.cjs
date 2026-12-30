@@ -326,7 +326,7 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   // SPEC #2920 Phase 4 + 5: the legacy `native_window_icon()` helper
   // attached the GWT icon to a `tao::Window` for the wry WebView GUI
   // path. The tray-resident process no longer constructs a Window —
-  // `main.rs` decodes the same `assets/icons/icon.png` into RGBA via
+  // `main.rs` decodes `assets/tray/tray.png` into RGBA via
   // `load_tray_icon_rgba()` and hands it to `tray_icon::Icon::from_rgba`.
   // Pin both the decoder helper and the asset import so a regression
   // (renaming the helper or dropping the include_bytes!) is caught at
@@ -343,8 +343,8 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   );
   assert.match(
     mainRs,
-    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/icons\/icon\.png"\)/,
-    "load_tray_icon_rgba must embed assets/icons/icon.png at compile time"
+    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/tray\/tray\.png"\)/,
+    "load_tray_icon_rgba must embed assets/tray/tray.png at compile time"
   );
   assert.match(
     mainRs,
@@ -373,6 +373,15 @@ run("macOS app bundle declares and ships the CFBundleIconFile resource", () => {
     /cp assets\/icons\/icon\.icns dist\/GWT\.app\/Contents\/Resources\/icon\.icns/,
     "build-dmg must copy assets/icons/icon.icns into Contents/Resources/icon.icns"
   );
+  // macOS 26 and later draw the light, dark, clear and tinted icon from this.
+  assert.match(workflow, /<key>CFBundleIconName<\/key>\s*\n\s*<string>gwt<\/string>/);
+  assert.match(
+    workflow,
+    /xcrun actool assets\/icons\/gwt\.icon --compile dist\/GWT\.app\/Contents\/Resources[\s\S]*?--app-icon gwt[\s\S]*?test -s dist\/GWT\.app\/Contents\/Resources\/Assets\.car/,
+    "build-dmg must compile the icon and check the result"
+  );
+  // The bundle is signed with everything in it.
+  assert.ok(workflow.indexOf("xcrun actool") < workflow.indexOf("- name: Sign app bundle"));
 });
 
 run("macOS app bundle hides the Dock icon via LSUIElement=true (SPEC #2920)", () => {
@@ -808,6 +817,36 @@ run("portable zip extraction survives a broken PowerShell Archive module", () =>
 
   assert.equal(fs.readFileSync(path.join(binDir, "gwt.exe"), "utf8"), "windows-binary");
   assert.equal(fs.readFileSync(path.join(binDir, "gwtd.exe"), "utf8"), "windows-daemon");
+});
+
+run("every icon is the one its source draws, in every size a system asks for", () => {
+  const root = path.join(__dirname, "..");
+  const read = (name) => fs.readFileSync(path.join(root, name));
+  const digest = (data) => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const built = JSON.parse(read("assets/icons/source/built.json"));
+  const again = "draw the icons again: python3 scripts/build-icons.py";
+  assert.equal(Object.keys(built.sources).length, 4);
+  for (const [name, expected] of Object.entries(built.sources)) {
+    assert.equal(digest(read(name).toString("utf8").replaceAll("\r\n", "\n")), expected, `${name} changed; ${again}`);
+  }
+  for (const [name, expected] of Object.entries(built.files)) {
+    const data = /\.(svg|json)$/.test(name) ? read(name).toString("utf8").replaceAll("\r\n", "\n") : read(name);
+    assert.equal(digest(data), expected, `${name} is not what its source draws; ${again}`);
+  }
+
+  const ico = read("assets/icons/icon.ico");
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, index) => ico[6 + index * 16] || 256);
+  assert.deepEqual(sizes.sort((a, b) => a - b), [16, 24, 32, 48, 64, 256]);
+  const icns = read("assets/icons/icon.icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const types = [];
+  for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4)) types.push(icns.toString("latin1", at, at + 4));
+  assert.deepEqual(types, ["is32", "s8mk", "il32", "l8mk", "ic11", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"]);
+  // iOS fills a transparent corner with black, and Android cuts its own shape.
+  for (const [name, size] of [["apple-touch-icon.png", 180], ["icon-maskable.png", 512]]) {
+    const png = read(`assets/icons/${name}`);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [size, size, 2], `${name} must be opaque`);
+  }
 });
 
 if (failed) {
