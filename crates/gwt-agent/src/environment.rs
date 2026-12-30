@@ -808,9 +808,9 @@ mod tests {
 
     use super::*;
 
-    #[cfg(unix)]
     /// tools-and-accounts AC-044: the version belongs to the tool, so moving to
     /// another account, or going on in a conversation, keeps it.
+    #[cfg(unix)]
     #[test]
     fn every_account_of_a_tool_starts_its_kept_version() {
         let home = tempfile::tempdir().unwrap();
@@ -898,6 +898,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn host_process_env_lossily_decodes_non_unicode_entries() {
         use std::os::unix::ffi::OsStringExt;
