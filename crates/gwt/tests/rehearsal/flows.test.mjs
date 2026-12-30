@@ -38,7 +38,11 @@ async function walk(options, body) {
     }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
-    await step("nothing stopped a stand-in part", () => assert.deepEqual(rig.lines("mistakes.jsonl"), []));
+    await step("nothing stopped a stand-in part", () => {
+      assert.deepEqual(rig.lines("mistakes.jsonl"), []);
+      // Only while gwt starts again may a note of an agent not get there.
+      if (!rig.startedAgain) assert.deepEqual(rig.lines("notes-not-taken.jsonl"), []);
+    });
     console.log(passed.join("\n"));
   } catch (error) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
@@ -129,6 +133,12 @@ function watching(rig) {
     told: words => rig.lines("typed.jsonl").filter(row => row.text === words).map(row => row.cwd),
     said: async (words, from = 0) => (await rig.all()).messages.slice(from).find(row => row.author === "pm" && !row.decision && words.test(row.text)),
     isClaimed: async () => (await rig.github()).issues.find(issue => issue.number === NUMBER).comments.some(row => /gwt-auto-improve:/.test(row.body) && /"status":\s*"active"/.test(row.body)),
+    // The last turn of the PM is over, and what was typed last had its turn.
+    pmRests() {
+      const typed = rig.lines("typed.jsonl").findLast(row => isPm(row.cwd));
+      const last = rig.lines("hooks.jsonl").findLast(row => row.session === typed?.session);
+      return last?.event === "Stop" && last.at > typed.at && Date.now() - Date.parse(last.at) > 1500 && typed;
+    },
     async asks() {
       await rig.tell(ASKED);
       await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
@@ -138,6 +148,13 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
+    // gwt keeps words for a PM between two accounts. It says no only while it
+    // types something of its own.
+    takes: words => rig.until("gwt takes the words", async () => {
+      const sent = await rig.tell(words);
+      assert.ok(sent.ok || /another protected PTY input transaction is active/.test(sent.error), JSON.stringify(sent));
+      return sent.ok;
+    }, 60_000, 1000),
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
@@ -195,6 +212,10 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     // anyone signs in: its windows then have other ids.
     await step("an ended sign-in is one notice for each that it stops, and says what to do", async () => {
       const told = () => rig.notices().filter(row => row.category === "decision" || /reauthentication/.test(row.details));
+      // Not into the turn that the PM goes on with after the limit. It would be
+      // refused twice at once, and the question counts as an answer to the first
+      // notice, so gwt waits up to a minute until it shows the second.
+      await rig.until("the PM is through with its turn", () => rig.pmRests());
       rig.weather({ signedOut: true });
       rig.tell("How is it going?");
       await rig.until("the notices on the sign-in", () => told().length >= 2);
@@ -225,6 +246,34 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
+  }));
+
+  // scheduler AC-048. A limit takes the task off its agent for a moment, and the
+  // next look, some 20 seconds later, gives it back.
+  test("a limit, and the machine goes down right after it", () => walk({ pace: 12 }, async (rig, step) => {
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const limit = limitFor(100_000), recorded = rig.at(".gwt/usage/account-limits.json");
+    await step("the limit is recorded, and all ends", async () => {
+      rig.weather(limit);
+      rig.answer(question);
+      const end = Date.now() + 60_000;
+      while (!existsSync(recorded)) { assert.ok(Date.now() < end, "no limit was recorded"); await sleep(5); }
+      await rig.powerCut();
+    });
+    const agents = () => rig.lines("claude-starts.jsonl").filter(row => isAgent(row.cwd));
+    const before = agents().length;
+    await step("the agent is back in its conversation", async () => {
+      await rig.start(); await rig.openProject();
+      const back = await rig.until("the agent starts again", () => agents()[before], 60_000);
+      assert.ok(back.argv.includes("--resume"), JSON.stringify(back.argv));
+    });
+    await step("it goes on by itself after the limit", async () => {
+      await sleep(Math.max(0, limit.until - Date.now()));
+      await rig.goesOn("the agent works after the limit");
+      assert.equal(agents().length, before + 1, "nothing else started for the task");
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
   }));
 
   // The seat host is off until a person turns it on. With it, an agent outlives
@@ -309,39 +358,60 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const second = await step("the person adds a second account", () => signedInTwice(rig));
       // The conversation that `own` has on the first account goes on with the second.
       const moves = async (what, own, limit) => {
-        const session = rig.lines("typed.jsonl").findLast(row => own(row.cwd)).session, file = rig.at(FIRST, conversationIn(rig.at(FIRST), session));
-        const before = second.starts(own).length;
+        // A wake by gwt may have met the limit before this, and moved the PM.
+        const { session } = rig.lines("typed.jsonl").findLast(row => own(row.cwd) && conversationIn(rig.at(FIRST), row.session)), file = rig.at(FIRST, conversationIn(rig.at(FIRST), session));
         await limit();
-        const start = await rig.until(`${what} starts on the second account`, () => second.starts(own)[before], 90_000), stays = sum(file);
+        const start = await rig.until(`${what} starts on the second account`, () => second.starts(own)[0], 90_000), stays = sum(file);
         if (length === "short") {
           assert.ok(start.argv.includes("--fork-session"), JSON.stringify(start.argv));
           assert.equal(start.argv[start.argv.indexOf("--resume") + 1], file);
         } else {
           assert.ok(!start.argv.includes("--resume") && !start.argv.includes("--fork-session"), JSON.stringify(start.argv));
-          // Claude Code cuts off what is longer than this.
+          // Claude Code cuts off what is longer than this. The limit is the last it said.
           await rig.until("it is told what the one before knew", () => rig.lines("hooks.jsonl").some(row => row.event === "SessionStart" && second.sessions(own).has(row.session)
-            && /You go on from another conversation[^]*The last exchange, word for word/.test(JSON.parse(row.stdout).hookSpecificOutput.additionalContext.slice(0, 10_000))));
+            && /You go on from another conversation[^]*The last exchange, word for word[^]*You've hit your 5-hour limit/.test(JSON.parse(row.stdout).hookSpecificOutput.additionalContext.slice(0, 10_000))));
         }
         return () => assert.equal(sum(file), stays, "the conversation before stays as it was");
       };
       await step("the PM makes a theme and one task", () => rig.asks());
       const question = await step("the agent starts and asks", () => rig.question());
       assert.deepEqual(second.starts(), [], "the first account comes first");
+      // Its menu stays open: nobody is there to close it, and gwt types nothing in it.
+      const menu = length === "short";
       const agentStays = await step("the agent reaches the limit and goes on with the second account", () => moves("the agent", isAgent, () => {
-        rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
+        rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), menu } } });
         rig.answer(question);
       }));
       await step("it works on", () => rig.until("the agent works on the second account", () => second.works(isAgent) > 3));
       const HOW = "How is this project doing?";
-      const pmStays = await step("the PM reaches the limit at a question", () => moves("the PM", isPm, () => rig.tell(HOW)));
+      const pmStays = await step("the PM reaches the limit at a question", () => moves("the PM", isPm, () => rig.takes(HOW)));
       await step("and answers it from the second account", () => rig.until("the answer", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && row.params.question === HOW), 90_000, 1000));
       const first = second.first().length;
       await step("checked, reviewed, merged and reported", () => rig.finishes());
       agentStays(); pmStays();
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
       assert.equal(second.first().length, first, "nothing starts on the account at its limit, the reviewer neither");
       assert.deepEqual(rig.notices().filter(row => /limit|account/i.test(row.title)), [], "nothing is left to say about the limit");
     }));
   }
+
+  // launch-resolver FR-024. The first words of a long task only name its file.
+  test("two accounts: a reviewer meets a limit nobody knew of with its first words", () => walk({ pace: 12 }, async (rig, step) => {
+    const second = await step("the person adds a second account", () => signedInTwice(rig)), isReviewer = cwd => cwd.endsWith("/.intake");
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), in: "/.intake" } } });
+    rig.answer(question);
+    // gwt closes the reviewer on its verdict, so what gwt keeps says that it took it.
+    await step("gwt takes the verdict", () => rig.until("the review has passed", () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8"))
+      .autonomous_records?.some(row => row.issue_number === NUMBER && row.review_passed), 300_000));
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    assert.equal(second.first(isReviewer).length, 1);
+    assert.deepEqual(second.starts(isAgent), [], "the agent at work met no limit");
+    const verdicts = file => rig.lines(file).filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [true]);
+    assert.ok(verdicts("operations.jsonl").every(row => row.ok));
+  }));
 
   // The person's own "go on with the next account", at no limit at all.
   test("two accounts: the person moves an agent that waits for an answer", () => walk({ pace: 12 }, async (rig, step) => {
@@ -371,10 +441,17 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const second = await step("the person adds a second account", () => signedInTwice(rig));
       await step("the PM makes a theme and one task", () => rig.asks());
       const question = await step("the agent starts and asks", () => rig.question());
+      // The limits come once gwt has told the PM of the agent, a minute after its
+      // last turn, and the PM has read it. A question that meets these words is
+      // gone when the machine goes down, and one asked after both accounts
+      // refused them is not taken until an account is free (#9703 solves this).
+      if (killed === "powerCut") await step("gwt has told the PM of the agent", () => rig.until("the PM is through with it", () => rig.pmRests()?.text?.startsWith("[gwt]"), 120_000));
       const soon = limitFor(100_000), late = limitFor(LONG);
       const shown = () => rig.messages.findLast(said => said.kind === "terminal_status" && said.status === "waiting")?.detail ?? "";
       await step("it waits for the account that has room again first", async () => {
-        rig.weather({ limits: { [FIRST]: soon, [second.home]: late } });
+        // With its menu open, on both: the person is told all the same.
+        const menu = !killed;
+        rig.weather({ limits: { [FIRST]: { ...soon, menu }, [second.home]: { ...late, menu } } });
         rig.answer(question);
         await rig.until("the agent started on both", () => second.starts(isAgent).length === 1);
         await rig.until("the window says until when", () => shown().includes(new Date(soon.until).toISOString().slice(0, 16)));
@@ -384,7 +461,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       });
       const HOW = "How is this project doing?";
       await step("the PM waits too, with a question it was asked", async () => {
-        await rig.tell(HOW);
+        await rig.takes(HOW);
         await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
         await sleep(3000);
         assert.equal(await rig.answers(), 0);
@@ -413,6 +490,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       });
       await step("checked, reviewed, merged and reported", () => rig.finishes());
       assert.equal(second.starts(isAgent).length, starts, "nothing starts on the account at its limit any more");
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
     }));
   }
 

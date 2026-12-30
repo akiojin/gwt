@@ -164,7 +164,7 @@ test("each criterion shows its Issue and evidence, read-only", async () => {
   const entry = (id, value) => ({ id, nodes: paragraph(`Text of ${id}`), progress: value });
   const sections = entries => detail(SPECS[0], { sections: [{ kind: "requirements", entries }] });
   await page.reply({ kind: "spec_detail", request_id: 2, view: sections([entry("FR-001", progress("unassigned"))]) });
-  assert.match(page.find("[data-spec-progress]").textContent, /No Issue takes on this spec's criteria yet/);
+  assert.match(page.find("[data-spec-progress]").textContent, /No task takes on this spec's criteria yet/);
   assert.equal(page.find('[data-spec-item="FR-001"] [data-state]'), null, "not repeated on every row");
 
   await page.click("[data-specs-refresh]");
@@ -174,11 +174,11 @@ test("each criterion shows its Issue and evidence, read-only", async () => {
     entry("FR-003", progress("unassigned")),
     entry("FR-004", progress("met", [23], { text: null, certified_at: "2026-12-24T00:00:00Z" })),
   ]) });
-  assert.equal(page.find("[data-spec-progress]").textContent, "Met 2More than one Issue 1No Issue 1");
+  assert.equal(page.find("[data-spec-progress]").textContent, "Met 2More than one task 1No task 1");
   const row = id => page.find(`[data-spec-item="${id}"]`);
   assert.match(row("FR-001").textContent, /Met#21EvidenceThe test passes\.Certified/);
-  assert.match(row("FR-002").textContent, /More than one Issue#21#22/);
-  assert.match(row("FR-003").textContent, /No Issue/);
+  assert.match(row("FR-002").textContent, /More than one task#21#22/);
+  assert.match(row("FR-003").textContent, /No task/);
   assert.match(row("FR-004").textContent, /completed with every criterion certified/);
   await page.click('[data-spec-item="FR-002"] [data-criterion-issue="22"]');
   assert.deepEqual(page.issues, [22]);
@@ -197,7 +197,7 @@ test("no GitHub link is offered for a spec that has none", async () => {
   page.specs.dispose();
 });
 
-test("an Issue names its specs, and a spec opened from it leads back", async () => {
+test("a task names its specs, and a spec opened from it is read there and leads back", async () => {
   const page = fixture();
   assert.deepEqual(page.specs.specsForIssue(7), []);
   page.specs.loadOnce();
@@ -207,16 +207,53 @@ test("an Issue names its specs, and a spec opened from it leads back", async () 
   assert.equal(page.calls.changes, 1);
   assert.deepEqual(page.specs.specsForIssue(7).map(row => row.id), ["alpha", "gamma"]);
 
-  page.specs.openSpec("gamma", { fromIssue: 7 });
+  // AC-012: what the task takes care of, asked when it is opened.
+  const rule = id => ({ id, nodes: paragraph(`Text of ${id}`) });
+  page.specs.loadRules(7);
+  assert.deepEqual(page.sent.at(-1), { kind: "load_specs", request_id: 2, issue: 7 });
+  await page.reply({ kind: "task_specs", request_id: 2, specs: [{ id: "alpha", title: "Title of alpha", status: "current", rules: [rule("FR-001")] },
+    { id: "beta", title: "Title of beta", status: "retired", rules: [rule("AC-002")] }] });
+  assert.equal(page.calls.changes, 2);
+  assert.deepEqual(page.specs.specsForIssue(7).map(row => [row.id, row.retired, row.rules.map(({ id }) => id)]),
+    [["alpha", false, ["FR-001"]], ["gamma", false, []], ["beta", true, ["AC-002"]]]);
+  assert.deepEqual(page.specs.specsForIssue(8).map(row => [row.id, row.rules]), [["gamma", []]], "another task's rules are not its own");
+  // A refusal leaves what is known, and says nothing on the Specs screen.
+  page.specs.loadRules(7);
+  await page.reply({ kind: "specs_error", request_id: 3, message: "Git is busy.", missing: false });
+  assert.deepEqual(page.specs.specsForIssue(7)[0].rules.length, 1);
+  assert.equal(page.find('[role="alert"]'), null);
+  page.specs.loadRules(8);
+  page.specs.updateConnection(false);
+  page.specs.updateConnection(true);
+  assert.deepEqual(page.sent.at(-1), { kind: "load_specs", request_id: 5, issue: 8 }, "an unanswered request is asked again");
+
+  assert.equal(page.specs.fromTask(), false);
+  page.specs.openSpec("gamma", { fromIssue: 7, fromTitle: "Count the stock" });
   await settle();
-  assert.equal(page.find("[data-spec-back-issue]").textContent, "← Back to #7");
+  assert.equal(page.specs.fromTask(), true);
+  assert.equal(page.find("[data-spec-back-issue]").textContent, "‹ Count the stock");
+  assert.equal(page.find(".project-specs").dataset.specsView, "task");
+  assert.equal(page.find("[data-specs-back]"), null, "there is no list to go back to");
+  const entry = (id, issues) => ({ id, nodes: paragraph(`Text of ${id}`), progress: progress("open", issues) });
+  await page.reply({ kind: "spec_detail", request_id: page.sent.at(-1).request_id, view: detail(SPECS[2], { sections: [{ kind: "requirements", entries: [entry("FR-001", [7]), entry("FR-002", [8])] }] }) });
+  const row = id => page.find(`[data-spec-item="${id}"]`);
+  assert.match(row("FR-001").textContent, /In progressThis task/);
+  assert.equal(row("FR-001").querySelector("[data-criterion-issue]"), null, "it is open already");
+  assert.match(row("FR-002").textContent, /In progress#8/);
   await page.click("[data-spec-back-issue]");
   assert.deepEqual(page.issues, [7]);
-  assert.equal(page.find("[data-spec-back-issue]"), null);
+  assert.equal(page.specs.fromTask(), true, "the browser's Back finds the spec as it was read, in the task");
+
+  // The spec left the branch: that is said where the reader stands.
+  page.specs.openSpec("gamma", { fromIssue: 7 });
+  await page.reply({ kind: "specs_error", request_id: page.sent.at(-1).request_id, message: "The spec gamma is no longer in develop.", missing: true });
+  assert.match(page.find("[data-specs-detail]").textContent, /no longer in develop/);
+  assert.equal(page.find("[data-spec-back-issue]").textContent, "‹ Task #7");
   page.specs.openSpec("gamma", { fromIssue: 7 });
   page.specs.forgetIssue();
   await settle();
   assert.equal(page.find("[data-spec-back-issue]"), null, "the rail opens the screen without an Issue");
+  assert.equal(page.find("[data-specs-view]").dataset.specsView, "list", "a narrow screen shows the list, not the spec that was read in the task");
   page.specs.dispose();
 });
 
@@ -259,6 +296,9 @@ test("a lost connection is said, and an unanswered request is asked again", asyn
   offline.specs.reload();
   await settle();
   assert.match(offline.find('[role="alert"]').textContent, /Not connected to gwt/);
+  offline.specs.loadRules(7);
+  offline.specs.updateConnection(true);
+  assert.deepEqual(offline.sent.at(-1), { kind: "load_specs", request_id: 3, issue: 7 }, "the rules of a task opened offline are asked for later");
   offline.specs.dispose();
 
   const page = fixture();

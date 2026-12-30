@@ -5,7 +5,6 @@
 //! cargo test -p gwt --test startup_tray_performance <fixture_name> -- --exact --ignored --test-threads=1 --nocapture
 //! PR CI selects only startup_metric_and_native_command_contract with --exact
 //! and without --ignored; the 1500-session Git-spawn budget runs as a unit test.
-//! Nightly selects startup_tray_under_large_stopped_session_load explicitly.
 //! The update-marker fixture remains dev-host-only (Issues #4839 / #4821).
 //! This observes the native tray window and sends the real muda WM_COMMAND route;
 //! it does NOT prove Explorer icon painting or a physical notification-area click.

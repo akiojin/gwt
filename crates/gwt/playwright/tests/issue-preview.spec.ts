@@ -83,7 +83,7 @@ test.describe("Issue preview placement", () => {
     if (!liveUrl) await installEmbeddedRoutes(page);
     await installIssuePreviewBackend(page); await page.goto(liveUrl || APP_URL); await openIssue(page);
     const detail = page.locator(".knowledge-detail-pane");
-    await expect(detail.locator(".task-talk__tabs button")).toHaveText(["Conversation", "Terminal", "Issue"]);
+    await expect(detail.locator(".task-talk__tabs button")).toHaveText(["Conversation", "Terminal", "Details"]);
     await expect(detail.locator(".terminal-root")).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("issue-one-terminal.png") });
     await page.evaluate(() => window.__emitAgentOutput("ISSUE LIVE OUTPUT"));

@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -94,10 +94,22 @@ pub fn run_maintenance(
     let operation = (|| -> Result<String, String> {
         let mut checked_target = None;
         let mut update_source = None;
+        let other_grok = (descriptor.id == AgentId::GrokBuild)
+            .then(|| grok_npm_would_replace(&environment.0))
+            .flatten();
         let (program, args) = match action {
-            MaintenanceAction::Install => install_command(descriptor).ok_or_else(|| {
-                "No installer is available; install this CLI manually".to_string()
-            })?,
+            MaintenanceAction::Install => {
+                if let Some(grok) = other_grok {
+                    return Err(format!(
+                        "{} is already installed at {}, and npm would replace it. Add its folder to the active profile's PATH and restart gwt.",
+                        descriptor.display_name,
+                        grok.display()
+                    ));
+                }
+                install_command(descriptor).ok_or_else(|| {
+                    "No installer is available; install this CLI manually".to_string()
+                })?
+            }
             MaintenanceAction::Update => {
                 if detected.is_none() {
                     return Err(format!(
@@ -155,6 +167,12 @@ pub fn run_maintenance(
                             descriptor.command.into(),
                             vec!["update".into(), "--version".into(), latest.clone()],
                         ),
+                        GrokInstallSource::NpmGlobal if other_grok.is_some() => {
+                            return Err(format!(
+                                "This computer has two copies of {0}: one from npm and one from the Grok installer (~/.grok). Updating the npm one would replace the other, so gwt left both. Update it in a terminal, or remove the one you do not use.",
+                                descriptor.display_name
+                            ));
+                        }
                         GrokInstallSource::NpmGlobal => (
                             "npm".into(),
                             vec!["install".into(), "-g".into(), format!("{package}@{latest}")],
@@ -184,6 +202,7 @@ pub fn run_maintenance(
                 }
             }
         };
+        let (program, args) = without_cmd(program, args);
         let output = execute(&program, &args, &environment, cwd, INSTALL_TIMEOUT)?;
         if !output.success() {
             if let Some(source) = update_source {
@@ -204,6 +223,12 @@ pub fn run_maintenance(
                 process_failure(&output)
             ));
         }
+        // The installer may have made its folder, or added it to the `PATH`.
+        let environment = LaunchEnvironment::from_active_profile(
+            config_path,
+            gwt_agent::LaunchRuntimeTarget::Host,
+        )?
+        .into_parts();
         let after = AgentDetector::detect_by_command_with_environment(
             agent_id,
             &environment.0,
@@ -215,7 +240,12 @@ pub fn run_maintenance(
         ))?;
         result.after_version = after.version;
         if action == MaintenanceAction::Install {
-            installed_path = Some(after.path);
+            // A `.cmd` runs in `cmd.exe`, whose folder is not the one to name.
+            let own = environment
+                .0
+                .get("PATH")
+                .and_then(|path| which::which_in(descriptor.command, Some(path), cwd).ok());
+            installed_path = Some(own.unwrap_or(after.path));
         }
         if let Some(target) = checked_target {
             let actual = result
@@ -336,7 +366,7 @@ impl GrokInstallSource {
     }
 }
 
-fn home_directory(environment: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+fn home_directory(environment: &HashMap<String, String>) -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .iter()
         .find_map(|key| {
@@ -395,6 +425,47 @@ fn grok_install_source(executable: &Path, package: &str, home: Option<&Path>) ->
         }
     }
     GrokInstallSource::Other
+}
+
+/// The Grok in `~/.grok/bin` that is the Grok installer's. The npm package's own
+/// install step can put its version in that place over the one that is there, so
+/// npm is not run beside it.
+fn grok_npm_would_replace(environment: &HashMap<String, String>) -> Option<PathBuf> {
+    let root = environment
+        .get("GROK_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(home_directory(environment)?.join(".grok")))?;
+    let grok = root
+        .join("bin")
+        .join(if cfg!(windows) { "grok.exe" } else { "grok" });
+    std::fs::symlink_metadata(&grok).ok()?;
+    // Only that installer keeps its downloads, and they stay after npm has put
+    // its version in the place once.
+    let installers = std::fs::read_dir(root.join("downloads")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("grok"))
+    });
+    let from_npm = if installers {
+        false
+    } else if cfg!(windows) {
+        // A copy there, so only the settings tell who made it.
+        std::fs::read_to_string(root.join("config.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|config| Some(config.get("cli")?.get("installer")?.as_str()? == "npm"))
+            .unwrap_or(true)
+    } else {
+        // npm links `grok` to `grok-<version>` beside it.
+        std::fs::read_link(&grok).is_ok_and(|target| {
+            target
+                .to_str()
+                .and_then(|name| name.strip_prefix("grok-"))
+                .is_some_and(|version| semver::Version::parse(version).is_ok())
+        })
+    };
+    (!from_npm).then_some(grok)
 }
 
 fn version_check_command(descriptor: &BuiltinAgentDescriptor) -> String {
@@ -693,6 +764,37 @@ fn shell_command(command: String) -> (String, Vec<String>) {
     (program.into(), vec![flag.into(), command])
 }
 
+/// Where PowerShell looks for its own commands. gwt started from PowerShell 7
+/// gets the folders of that one, and the PowerShell of Windows then lacks
+/// commands that installers use, such as `Get-FileHash`. Without the variable
+/// it uses its own.
+pub(crate) const POWERSHELL_MODULES: &str = "PSModulePath";
+
+/// Starts PowerShell itself where `cmd` would. `cmd` hands the quotes around the
+/// script on, and PowerShell then prints the script instead of running it.
+pub(crate) fn without_cmd(program: String, args: Vec<String>) -> (String, Vec<String>) {
+    let direct = args
+        .last()
+        .filter(|_| program == "cmd")
+        .and_then(|command| {
+            command
+                .strip_prefix("powershell ")?
+                .strip_suffix('"')?
+                .split_once('"')
+        })
+        .map(|(options, script)| {
+            options
+                .split_whitespace()
+                .chain([script])
+                .map(str::to_owned)
+                .collect()
+        });
+    match direct {
+        Some(args) => ("powershell".into(), args),
+        None => (program, args),
+    }
+}
+
 /// Compare vendor CLI version output with registry metadata, including prereleases.
 pub fn update_available(installed: &str, latest: &str) -> bool {
     match (parse_version(installed), parse_version(latest)) {
@@ -849,7 +951,9 @@ fn execute(
         .inherit_env(false)
         .forward_output(false);
     for (key, value) in &environment.0 {
-        options = options.env(key, value);
+        if program != "powershell" || !key.eq_ignore_ascii_case(POWERSHELL_MODULES) {
+            options = options.env(key, value);
+        }
     }
     for key in &environment.1 {
         options = options.env_remove(key);
@@ -970,6 +1074,51 @@ mod tests {
         assert_eq!(install_plan("agy").unwrap().source, "antigravity.google");
         assert!(install_plan("hermes").unwrap().also_installs.is_some());
         assert_eq!(install_plan("someone-elses"), None);
+    }
+
+    #[test]
+    fn powershell_gets_the_script_of_an_installer_as_one_argument() {
+        for tool in ["agy", "hermes", "muse"] {
+            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool).unwrap();
+            let command = descriptor.distribution.install_shell_command_on(true);
+            let (program, args) = without_cmd("cmd".into(), vec!["/C".into(), command.unwrap()]);
+            assert_eq!(program, "powershell");
+            assert_eq!(args[..args.len() - 1], ["-NoProfile", "-Command"]);
+            let script = args.last().unwrap();
+            assert!(
+                script.contains("https://") && !script.contains('"'),
+                "{script}"
+            );
+        }
+        let other = ("npm".to_owned(), vec!["install".to_owned()]);
+        assert_eq!(without_cmd(other.0.clone(), other.1.clone()), other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_script_of_an_installer_runs_on_windows() {
+        let folder = tempfile::tempdir().unwrap();
+        let (program, args) = shell_command(
+            r#"powershell -NoProfile -Command "'ran' > ran.txt; (Get-FileHash ran.txt).Algorithm | Set-Content made.txt""#.to_owned(),
+        );
+        let (program, args) = without_cmd(program, args);
+        // As when gwt was started from another PowerShell.
+        let mut environment: HashMap<_, _> = std::env::vars().collect();
+        environment.retain(|key, _| !key.eq_ignore_ascii_case(POWERSHELL_MODULES));
+        let elsewhere = folder.path().display().to_string();
+        environment.insert(POWERSHELL_MODULES.into(), elsewhere);
+        let environment = (environment, Vec::new());
+        let output = execute(
+            &program,
+            &args,
+            &environment,
+            folder.path(),
+            INSTALL_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.success(), "{}", process_failure(&output));
+        let made = std::fs::read_to_string(folder.path().join("made.txt")).unwrap();
+        assert_eq!(made.trim(), "SHA256");
     }
 
     #[test]
@@ -1637,6 +1786,55 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
         assert!(!calls.contains("npm install"), "{calls}");
     }
 
+    // The npm package puts its version in `~/.grok/bin`, so npm does not run
+    // while the Grok installer's one is there. What npm itself put there is fine.
+    #[cfg(unix)]
+    #[test]
+    fn npm_never_replaces_the_grok_of_its_own_installer() {
+        for (target, downloads, npm_runs) in [
+            ("../downloads/grok-macos-aarch64", true, false),
+            ("grok-stable-1.0.77", false, false),
+            // npm put its version there once before.
+            ("grok-1.0.77", true, false),
+            ("grok-1.0.77", false, true),
+        ] {
+            let fixture = grok_fixture(
+                "lib/node_modules/@xai-official/grok/bin/grok",
+                "printf 'grok 1.0.77\\n'",
+            );
+            let home = fixture.root.path();
+            let installers = home.join(".grok/bin");
+            std::fs::create_dir_all(&installers).unwrap();
+            std::os::unix::fs::symlink(target, installers.join("grok")).unwrap();
+            if downloads {
+                let kept = home.join(".grok/downloads");
+                std::fs::create_dir_all(&kept).unwrap();
+                std::fs::write(kept.join("grok-macos-aarch64"), "").unwrap();
+            }
+
+            let updated = run_grok_update(&fixture);
+            assert!(!updated.success);
+            assert_eq!(
+                updated.message.contains("two copies"),
+                !npm_runs,
+                "{target}"
+            );
+            // gwt does not find it, as when its folder is not on the PATH.
+            std::fs::remove_file(home.join("bin/grok")).unwrap();
+            let installed =
+                run_maintenance("grok", MaintenanceAction::Install, &fixture.config, home);
+            assert!(!installed.success);
+            assert_eq!(
+                installed.message.contains("already installed at"),
+                !npm_runs,
+                "{target}: {}",
+                installed.message
+            );
+            let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+            assert_eq!(calls.contains("npm install"), npm_runs, "{target}: {calls}");
+        }
+    }
+
     // Issue #7819 AC-1: an npm global install keeps the npm route.
     #[cfg(unix)]
     #[test]
@@ -1752,5 +1950,37 @@ printf 'grok 1.0.77 (50ca579fa996)\n'"#,
             result.after_version.as_deref(),
             Some("grok 1.0.77 (50ca579fa996)")
         );
+    }
+
+    /// Installs real tools for whoever runs it, so only the workflow that runs
+    /// the real installers does.
+    #[test]
+    #[ignore = "installs the real tools on this machine"]
+    fn an_installed_tool_is_found_and_runs_right_away() {
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_some(),
+            "only for a machine that is thrown away"
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.toml");
+        gwt_config::Settings::default().save(&config).unwrap();
+        let mut failed = Vec::new();
+        for tool in ["claude", "agy", "muse"] {
+            let result = run_maintenance(tool, MaintenanceAction::Install, &config, folder.path());
+            println!("== {tool}: {} {}", result.success, result.message);
+            if !result.success || result.after_version.is_none() {
+                failed.push(tool);
+            }
+        }
+        // What gwt does when it starts, here with the `PATH` from before.
+        gwt_agent::environment::apply_host_path_hydration_to_std_env();
+        for tool in ["claude", "agy", "muse"] {
+            let found = which::which(tool);
+            println!("== {tool} after a new start: {found:?}");
+            if found.is_err() {
+                failed.push(tool);
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
     }
 }

@@ -360,23 +360,30 @@ fn every_release_keeps_its_symbols_apart_from_what_ships() {
     assert!(upload.contains("pattern: gwt-*\n") && !upload.contains("symbols"));
 }
 
-/// Only a candidate may trade speed of the program for a shorter build. The
-/// formal release, and any run that is not known to be a candidate, uses the
-/// slow settings that Cargo.toml also states.
+/// What ships is built as the candidate that was tried (release-flow FR-RC5).
+/// The formal release once had settings of its own, and its Windows build ran
+/// out of memory (v9.187.0), which no candidate could show.
 #[test]
-fn the_formal_release_keeps_the_full_link_step() {
+fn a_candidate_and_the_formal_release_are_built_with_the_same_settings() {
     let workflow = release_workflow();
     let build = release_job(&workflow, "build-gwt");
-    for setting in [
-        "CARGO_PROFILE_RELEASE_LTO: ${{ needs.create-tag.outputs.prerelease == 'true' && 'thin' || 'fat' }}",
-        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.create-tag.outputs.prerelease == 'true' && '16' || '1' }}",
-    ] {
-        assert!(build.contains(setting), "build-gwt must set: {setting}");
-    }
+    let profile: Vec<_> = build
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("CARGO_PROFILE_") || line.contains("cargo build"))
+        .collect();
+    assert_eq!(
+        profile,
+        [
+            "CARGO_PROFILE_RELEASE_STRIP: none",
+            "CARGO_PROFILE_RELEASE_DEBUG: ${{ runner.os == 'Windows' && 'line-tables-only' || 'none' }}",
+            "run: cargo build --release -p gwt --target ${{ matrix.target }} --bin gwt --bin gwtd",
+        ]
+    );
     let manifest = std::fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
     let profile = manifest.split("\n[profile.release]\n").nth(1).unwrap();
     let profile = profile.split("\n[").next().unwrap();
-    assert!(profile.contains("\nlto = true\n") && profile.contains("\ncodegen-units = 1\n"));
+    assert!(profile.contains("\nlto = \"thin\"\n") && profile.contains("\ncodegen-units = 16\n"));
 }
 
 /// The candidate is built from develop, whose Cargo.toml carries the last
@@ -524,4 +531,126 @@ fn prepare_release_promotes_a_published_candidate_that_covers_develop() {
         workflow.contains("grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'"),
         "the previous tag must be a formal tag, never a candidate tag"
     );
+}
+
+/// The candidate rule reads the published releases through `gh`, which refuses
+/// to run inside Actions without a token. The second of the two steps that ask
+/// had none, so no formal release could be prepared.
+#[test]
+fn every_step_that_asks_the_candidate_rule_has_a_token() {
+    let workflow = prepare_release_workflow();
+    let steps: Vec<_> = workflow
+        .split("\n      - name: ")
+        .filter(|step| step.contains("python3 scripts/release_candidate.py"))
+        .collect();
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        assert!(
+            step.contains("\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n"),
+            "{step}"
+        );
+    }
+}
+
+/// Every signature of the release goes through the one script, which never
+/// signs without Apple's time stamp. The checks after it stay.
+#[test]
+fn every_macos_signature_is_made_by_the_script() {
+    let workflow = release_workflow();
+    assert_eq!(workflow.matches("scripts/macos-sign.sh ").count(), 6);
+    assert!(!workflow.contains("codesign --force"));
+    assert!(!workflow.contains("--sign "));
+    assert_eq!(workflow.matches("codesign --verify ").count(), 5);
+}
+
+#[cfg(unix)]
+mod sign {
+    use super::*;
+    use gwt_core::process::{resolved_command, ProcessPlanRequest};
+    use std::os::unix::fs::PermissionsExt;
+
+    const NO_TIME: &str = "gwt: A timestamp was expected but was not found.";
+
+    /// Runs the script with a stand-in codesign: each answer is what one
+    /// signing prints, and it fails unless the answer is "ok". Returns whether
+    /// the script succeeded, how often it signed, and with what.
+    fn sign(answers: &[&str], shown: &str) -> (bool, usize, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for (number, answer) in answers.iter().enumerate() {
+            fs::write(at(&format!("answer-{}", number + 1)), answer).unwrap();
+        }
+        fs::write(at("shown"), shown).unwrap();
+        fs::write(
+            at("codesign"),
+            r#"#!/usr/bin/env bash
+here="$(dirname "$0")"
+if [[ "$1" == --display ]]; then cat "$here/shown" >&2; exit 0; fi
+echo "$*" >> "$here/signed"
+answer="$here/answer-$(($(wc -l < "$here/signed")))"
+[[ "$(cat "$answer")" == ok ]] && exit 0
+echo "gwt: replacing existing signature" >&2
+cat "$answer" >&2
+exit 3
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(at("codesign"), fs::Permissions::from_mode(0o755)).unwrap();
+        let script = repo_root().join("scripts/macos-sign.sh");
+        let output = resolved_command(ProcessPlanRequest::new("bash").args([
+            script.to_str().unwrap(),
+            "--options",
+            "runtime",
+            "gwt",
+        ]))
+        .unwrap()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", dir.path().to_str().unwrap()),
+        )
+        .env("GWT_CODESIGN_IDENTITY", "the-identity")
+        .env("GWT_SIGN_RETRY_SECONDS", "0")
+        .output()
+        .unwrap();
+        let signed = fs::read_to_string(at("signed")).unwrap_or_default();
+        (output.status.success(), signed.lines().count(), signed)
+    }
+
+    #[test]
+    fn a_missing_time_stamp_is_asked_for_again_three_times_in_all() {
+        let stamped = "Timestamp=Dec 29, 2026 at 16:25:36";
+        let (signed, times, how) = sign(&[NO_TIME, NO_TIME, "ok"], stamped);
+        assert!(signed);
+        assert_eq!(times, 3);
+        for line in how.lines() {
+            assert_eq!(
+                line,
+                "--force --timestamp --sign the-identity --options runtime gwt"
+            );
+        }
+        assert_eq!(sign(&["ok"], stamped).1, 1);
+        let (signed, times, _) = sign(&[NO_TIME, NO_TIME, NO_TIME, "ok"], stamped);
+        assert!(!signed);
+        assert_eq!(times, 3);
+    }
+
+    #[test]
+    fn any_other_failure_stops_at_once() {
+        for refusal in [
+            "error: The specified item could not be found in the keychain.",
+            "gwt: errSecInternalComponent",
+            "gwt: A timestamp was expected but was not found.\ngwt: errSecInternalComponent",
+        ] {
+            let (signed, times, _) = sign(&[refusal, "ok"], "Timestamp=now");
+            assert!(!signed, "{refusal}");
+            assert_eq!(times, 1, "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_signature_without_the_time_stamp_is_refused() {
+        let (signed, times, _) = sign(&["ok", "ok"], "Signed Time=Dec 29, 2026 at 16:25:36");
+        assert!(!signed);
+        assert_eq!(times, 1);
+    }
 }

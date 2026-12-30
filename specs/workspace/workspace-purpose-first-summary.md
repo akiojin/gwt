@@ -2,8 +2,8 @@
 id: workspace-purpose-first-summary
 title: Work サマリーを PR タイトルから目的優先で表示する
 area: workspace
-version: 2
-revision: 2
+version: 3
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -52,6 +52,7 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - **FR-004**: purpose は per-work に owner から解決し、他 Work の owner/title が混入しない（#3065 の汚染と独立して、設計として食い違いを防ぐ）。
 - **FR-005**: coordination_guidance / board_reminder を改定し、agent に「summary に状態を手書きする」のではなく purpose と status を分けて更新するよう誘導する。
 - **FR-006**: （任意・補助 / follow-up）AI が有効な場合に限り、構造化メタ（commit subject + PR(cache) + Board 履歴 + owner title + branch/commit）から purpose 要約を 1 行へ磨いて差し替えてよい。入力は構造化メタのみとし session transcript は外部送信しない。生成は background、`summary_enabled` & `is_enabled()` の二重ガード、AI 無効/エラー時は FR-001 の commit/PR ベースにフォールバックする（フォールバック常時）。本 FR は別 PR に分離してよく、merge/release commit 等のノイズ改善はこの磨きで吸収する。
+- **FR-007**: リポジトリに 1 つだけの共有の記録（今の Work の題、owner、要約、進み具合、次にすること）は、その Work の担当の言葉だけで書き換える。別の Work に割り当てられた担当の報告は、その担当と、その Work の履歴にだけ残す。記録が別の Work に移る時は、前の Work の進み具合も残さない。記録の言葉で足りない所を補うのも、同じ Work の履歴だけにする。
 
 差異注記（FR-006 配信後の優先順。原典 tasks 節の Delivery Status）: FR-006 の AI 磨き（PR #3086）の配信後、優先順は「PR title → title-summary → **AI 磨き** → raw commit subject → branch」。AI 無効が既定で回帰なし。
 
@@ -73,6 +74,7 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - **AC-006**: Workspace をクリックした detail でも主見出しが目的になり、ブランチ名はサブ表示で、rail と一貫する。（検証方法：原典 成功基準 2 項目め）
 - **AC-007**: AI 設定の有無に関わらず目的が表示される（PR title / commit subject ベース。AI は任意の磨きに限定）。（検証方法：原典 成功基準 3 項目め）
 - **AC-008**: 表示される目的が状態文・skill 名・work-id・branch そのものにならない。（検証方法：原典 成功基準 4 項目め）
+- **AC-009**: Given 課題の Work の担当が進み具合を報告している、When 課題の無い新しい Work を始め、前の担当が報告を続ける、Then 新しい Work の「Now」「Next」にも履歴にも、前の Work の文が出ない。前の Work の側には残る。（検証方法：Rust unit）（FR-007）
 
 ## 非機能要件
 
@@ -92,3 +94,4 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - v1（2026-12-04、#8148）：Issue #3075 から転記。ユーザーストーリーの受け入れ・成功基準へ AC 番号を付番した。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3075 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-006、AC-001〜AC-008、目的と対象範囲・対象外・用語・振る舞い・依存仕様。FR-004〜FR-006 には原典の FR ではなく Follow-up 風の内容が入っていた）。
 - v2 r2（2026-12-09、#8149）：原典（Issue #3075 の本文）と箇条単位で照合した。FR-001〜FR-006、AC-001〜AC-008 は原典と同文で変更なし。原典 tasks 節の Follow-up のうち差異注記に無かった 2 件（2026-06-15 の branch fallback の副題表示と merge 済み Workspace の `Merged`／`Clean Up` 表示、2026-06-17 の progress summary の reminder・detail layout の再構成・legacy 行の backfill）を、原典の文面で差異注記に足した。ID つきの行の差し替え 0 件、追加 0 件。
+- v3 r1（2026-12-29、#7007）：意味変更。共有の記録に、別の Work の担当の言葉を書かないようにした（FR-007、AC-009）。課題の無い担当の会話の「Now」に、関係の無い課題の進み具合が出ていた。

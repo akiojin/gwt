@@ -8626,15 +8626,20 @@ pub(super) fn issue_plan_tools(
             })
     };
     let own = profile(None);
+    let offered = prefs.tools_for_issue(issue_number);
     let mut tools = vec![gwt::LaunchWizardToolCandidate {
         tool: None,
         unavailable_reason: full.clone().or_else(|| {
-            own.is_none()
-                .then(|| "No tool can start this work now. The reasons are below.".to_string())
+            let why = if offered.is_empty() {
+                "This project has no tool to start with. Look in Tools and accounts."
+            } else {
+                "No tool can start this work now."
+            };
+            own.is_none().then(|| why.to_string())
         }),
         profile: own,
     }];
-    for (tool, reason) in prefs.tools_for_issue(issue_number) {
+    for (tool, reason) in offered {
         let name = gwt_agent::resolve_agent_id(&tool)
             .map_or_else(|| tool.clone(), |agent| agent.display_name().to_string());
         let profile = profile(Some(&tool));
@@ -9712,6 +9717,69 @@ mod execution_environment_choice_tests {
         }
     }
 
+    /// FR-105, AC-072: the start itself refuses while only the Project Manager's
+    /// share is left, and the scheduler takes that refusal for a wait.
+    #[test]
+    fn a_start_is_refused_until_a_tool_has_more_than_the_project_managers_share() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageProvider, UsageState};
+        use gwt_core::usage::{UsageWindow, WindowKind};
+        let project = Project::with_saved_settings(serde_json::json!({
+            "launch_profiles": [
+                {"agent_id":"claude","agent_member_id":"m-claude"},
+                {"agent_id":"codex","agent_member_id":"m-codex"}
+            ],
+            "agent_roster": {"schema_version":1,"revision":1,"members":[
+                {"agent_member_id":"m-claude","agent_id":"claude","name":"A","created_at":"now"},
+                {"agent_member_id":"m-codex","agent_id":"codex","name":"B","created_at":"now"}
+            ]}
+        }));
+        environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let used = |claude: f32, codex: f32| {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z");
+            let rows = [
+                (UsageProvider::ClaudeCode, claude),
+                (UsageProvider::Codex, codex),
+            ]
+            .map(|(provider, used)| ProviderUsage {
+                windows: vec![UsageWindow::new(WindowKind::Weekly, used, reset)],
+                ..ProviderUsage::degraded(provider, UsageState::Ok)
+            });
+            let path = snapshot_store::provider_usage_snapshot_path();
+            snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
+        };
+        used(85.0, 85.0);
+        let refused = project.choose(signed_in).unwrap_err();
+        assert!(
+            refused.contains("kept for the Project Manager"),
+            "{refused}"
+        );
+        assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
+
+        used(85.0, 70.0);
+        let started = project.choose(signed_in).unwrap();
+        assert_eq!(started.selected_agent_id.as_deref(), Some("codex"));
+        // One has room but is signed out, and the other keeps the rest: that
+        // is over once the other has room again.
+        fn codex_signed_out(agent_id: &str) -> ProviderAuthState {
+            if agent_id == "codex" {
+                ProviderAuthState::Unauthenticated
+            } else {
+                ProviderAuthState::Unknown
+            }
+        }
+        let refused = project.choose(codex_signed_out).unwrap_err();
+        assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
+        // A sign-in that is missing is not a limit.
+        let refused = project.choose(all_signed_out).unwrap_err();
+        assert!(!gwt::scheduler::waits_for_room(&refused), "{refused}");
+    }
+
     #[test]
     fn an_existing_project_launches_the_same_before_and_after_the_carry_over() {
         let project = Project::with_saved_settings(two_candidates());
@@ -9914,12 +9982,11 @@ fn scheduler_owner_launch_profile_choice(
         .is_some_and(|profile| profile.agent_member_id.is_some())
         && pool.is_empty()
     {
-        let mut waiting = "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".to_string();
-        let tools = prefs.unavailable_tools_reason(issue_number);
-        if !tools.is_empty() {
-            waiting.push_str(&format!(". {tools}"));
-        }
-        return Err(waiting);
+        return Err(gwt::scheduler::no_agent_ready_refusal(
+            &prefs.unavailable_tools_reason_with(issue_number, |tool| {
+                auth_state(tool) == ProviderAuthState::Unauthenticated
+            }),
+        ));
     }
     if !pool.is_empty() {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();

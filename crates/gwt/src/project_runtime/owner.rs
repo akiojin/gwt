@@ -2813,16 +2813,7 @@ impl OwnerState {
                 } => {
                     self.input_jobs -= 1;
                     if let Some(input) = input {
-                        if result.is_ok() {
-                            self.remember_account_input(
-                                &input.id,
-                                input.incarnation,
-                                &input.bytes,
-                                input.typed,
-                                input.started,
-                            );
-                        }
-                        self.account_input_finished(&input.id);
+                        self.account_input_written(input, result.is_ok());
                     }
                     let _ = reply.send(
                         result.map(|observation| json!({"ok":true,
@@ -2854,7 +2845,7 @@ impl OwnerState {
                                 &identity.id,
                                 identity.incarnation,
                                 &data,
-                                false,
+                                accounts::InputBy::Keys,
                                 started,
                             );
                         }
@@ -2876,7 +2867,7 @@ impl OwnerState {
                             &id,
                             incarnation,
                             text.as_bytes(),
-                            true,
+                            accounts::InputBy::Wake,
                             started,
                         );
                     }
@@ -4699,16 +4690,18 @@ impl OwnerState {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
                         }
+                        let began = std::cell::Cell::new(false);
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input(
+                            None => super::agent_dispatch::write_current_pane_input_noting(
                                 &writers,
                                 &id,
                                 &entry,
                                 text.as_deref().expect("typed input"),
                                 None,
+                                &began,
                             ),
                         };
                         let result = result
@@ -4722,6 +4715,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
+                            began: began.get(),
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,
@@ -4993,6 +4987,13 @@ impl OwnerState {
                     self.start_close(id, runtime, cause, reply);
                     return;
                 }
+            }
+            // The page lays a pane out anew as it stops. A pane that is going, or
+            // gone, has no size left to change, and nobody is to be told so.
+            OwnerCommand::Resize { id, .. }
+                if !self.runtimes.contains_key(&id) || self.closing.contains_key(&id) =>
+            {
+                Ok(json!({"ok":true}))
             }
             OwnerCommand::Resize {
                 id,
@@ -11817,6 +11818,11 @@ impl OwnerState {
                 agent.monitor_startup_at = None;
             }
         }
+        if progress || event.source_event.as_deref() == Some("Stop") {
+            self.account_turn_was_heard(&id);
+        }
+        self.account_input_was_told(&id, event.source_event.as_deref());
+        let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
             .last_heartbeat
@@ -13153,9 +13159,6 @@ impl OwnerState {
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
-        if exit_confirmed {
-            runtime._initial_prompt_file = None;
-        }
         runtime.detail = outcome.detail.clone();
         runtime.ordinary_error_detail = outcome.ordinary_error_detail;
         if exit_confirmed
@@ -13170,6 +13173,14 @@ impl OwnerState {
             return;
         }
         let runtime = self.runtimes.get_mut(&id).expect("exact owner status");
+        // Nobody reads the task any more. A pane that goes on with another
+        // account keeps it: a limit can come before the agent has read it.
+        if exit_confirmed {
+            runtime._initial_prompt_file = None;
+            if let Some(switch) = self.account_switches.get_mut(&id) {
+                switch.drop_task_files();
+            }
+        }
         let pm_generic_crash = pm_generic_crash && outcome.quota_hold.is_none();
         let retire = pm_generic_crash
             || outcome.auto_close
@@ -17915,6 +17926,43 @@ mod tests {
             matches!(result, Ok(Err(error)) if error.code == crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch),
             "an unbound readiness request must receive an explicit owner refusal"
         );
+    }
+
+    #[test]
+    fn a_pane_that_is_stopping_or_gone_takes_a_resize_without_a_complaint() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _receiver, _handle) = owner_fixture(root.path());
+        state.closing.insert(
+            "stopping".into(),
+            ClosingRuntime {
+                incarnation: 3,
+                pm_worktree: false,
+                held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
+            },
+        );
+        let mut answer = |command| {
+            let (reply, mut answer) = oneshot::channel();
+            state.request(request(command), reply);
+            answer.try_recv().expect("answered at once")
+        };
+        for id in ["stopping", "gone"] {
+            let resize = OwnerCommand::Resize {
+                id: id.into(),
+                incarnation: 3,
+                cols: 90,
+                rows: 30,
+            };
+            assert!(answer(resize).is_ok(), "{id}");
+        }
+        // What a person typed is never dropped in silence.
+        let typed = OwnerCommand::Input {
+            id: "gone".into(),
+            incarnation: 3,
+            data: b"x".to_vec(),
+        };
+        assert!(answer(typed).is_err());
     }
 
     #[test]

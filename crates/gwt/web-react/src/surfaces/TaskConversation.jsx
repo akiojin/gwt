@@ -1,3 +1,4 @@
+import { ThemeKind } from "../components/ThemeKind.jsx";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
@@ -401,7 +402,7 @@ function Glance({ view, actions }) {
   if (!facts.length && !view.theme) return null;
   return (
     <p className="task-talk__glance">
-      {view.theme ? <button type="button" className="text-button" data-action="open-theme" title="Open this theme" onClick={() => actions.openTheme?.(view.theme.number)}>{view.theme.title}</button> : null}
+      {view.theme ? <button type="button" className="task-theme" data-action="open-theme" title="Open this theme" onClick={() => actions.openTheme?.(view.theme.number)}><ThemeKind />{view.theme.title}<span aria-hidden="true">›</span></button> : null}
       {facts.map(([label, value]) => <span key={label} data-fact={label}>{label === "Context left" ? `${value} context left` : label === "Reasoning" ? `${value} reasoning` : value}</span>)}
     </p>
   );
@@ -585,7 +586,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length || (view.number && actions.openIssue) ? <div className="task-talk__tabs" role="group" aria-label="View">
           {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
-          {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Issue</button> : null}
+          {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Details</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
         {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" ref={stopButton} aria-expanded={stopping === selected.id}

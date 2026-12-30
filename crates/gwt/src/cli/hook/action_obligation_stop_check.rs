@@ -1,7 +1,7 @@
 //! Prompt-to-action Stop gate (SPEC-3248 P11 core, T-242 core).
 //!
 //! Execution-lane sessions with OPEN producing obligations (armed by
-//! request-form prompts, `action_obligation::mark_from_prompt`) cannot
+//! request-form prompts, `action_obligation::mark_from_prompt_of`) cannot
 //! stop: settle them with the canonical operations — `issue.comment` /
 //! `issue.spec.edit` for issue updates, an all-passing `verify.run` for
 //! implementation/verification, `pr.create` / `pr.edit` / `pr.ready` for
@@ -48,6 +48,16 @@ fn issue_at_work(worktree: &Path, session: &str) -> Option<u64> {
                 && execution_state::integrity_ok(record)
         })
         .map(|record| record.owner_number)
+}
+
+/// Whether gwt knows that this session works on no Issue. A record that cannot
+/// be read says nothing, so the gate stays as it is.
+fn works_on_no_issue(worktree: &Path, session: &str) -> bool {
+    let path = gwt_core::paths::gwt_sessions_dir().join(format!("{session}.toml"));
+    gwt_agent::validate_session_id_path_component(session).is_ok()
+        && gwt_agent::Session::load(&path)
+            .is_ok_and(|session| super::coordination_event::linked_issue_number(&session).is_none())
+        && matches!(execution_state::load(worktree), Ok(None))
 }
 
 fn prompt_of(input: &str) -> Option<String> {
@@ -183,7 +193,10 @@ pub(crate) fn handle_user_prompt_submit_with_context(
     let recorded = if scope_changed {
         action_obligation::mark_scope_change(&resolved, &session_id, &prompt)
     } else {
-        action_obligation::mark_from_prompt(&resolved, &session_id, &prompt).map(|_| ())
+        let has_issue =
+            super::is_resident_pm_worktree(worktree) || !works_on_no_issue(&resolved, &session_id);
+        action_obligation::mark_from_prompt_of(&resolved, &session_id, &prompt, has_issue)
+            .map(|_| ())
     };
     if let Err(error) = recorded {
         tracing::warn!(?error, "action obligation arming failed");
@@ -451,6 +464,54 @@ mod tests {
             say("読むだけです。残りの一覧を作って"),
             HookOutput::StopBlock { .. }
         ));
+    }
+
+    /// managed-hooks-v2 FR-144: an agent on no Issue that was told to read, and
+    /// what not to do, may stop. What it is really asked for still holds it.
+    #[test]
+    fn an_agent_on_no_issue_may_stop_after_it_only_read() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = mk_worktree();
+        let mut session =
+            gwt_agent::Session::new(dir.path(), "work/one-off", gwt_agent::AgentId::Codex);
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            &session.id,
+        );
+        let mut say = |issue, prompt: &str| {
+            session.linked_issue_number = issue;
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let input = serde_json::json!({ "prompt": prompt }).to_string();
+            handle_user_prompt_submit(dir.path(), &input);
+            let held = match handle_with_input(dir.path(), "{}", Some(&session.id)) {
+                HookOutput::StopBlock { reason } => Some(reason),
+                output => {
+                    assert_eq!(output, HookOutput::Silent);
+                    None
+                }
+            };
+            action_obligation::defer_all_best_effort(dir.path(), &session.id, "next");
+            held
+        };
+        let only_reads = "Read the files under specs/monitor one at a time and say what is unclear. Do not change, create or delete any file, do not commit or push, and do not write to GitHub.";
+        for issue in [None, Some(42)] {
+            assert_eq!(say(issue, only_reads), None, "{issue:?}");
+            for prompt in [
+                "Update issue #42 with the result",
+                "結果を Issue に記録して",
+            ] {
+                let reason = say(issue, prompt).expect("the update is asked for");
+                assert!(reason.contains("open: [issue_update]"), "{reason}");
+            }
+        }
+        // The specification only says what to fix, and there is no Issue.
+        let fix = "Fix the bug described in specs/gui/tasks.md";
+        assert!(say(None, fix).unwrap().contains("open: [implementation]"));
+        assert!(say(Some(42), fix).unwrap().contains("open: [issue_update]"));
     }
 
     /// Issue #5790: the PM cannot settle execution obligations, including

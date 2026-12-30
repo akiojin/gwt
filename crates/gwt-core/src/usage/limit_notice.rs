@@ -99,7 +99,11 @@ fn detect_provider_limit_screen_match_with_clock(
         let (provider, region, pattern) = if trimmed == "What do you want to do?"
             && response[1..].iter().any(|line| {
                 let option = line.trim();
-                option.starts_with("❯ ") && option.contains("Wait for limit to reset")
+                // Claude Code 2.1.291 says "Wait", and 2.1.358 "Stop and wait".
+                option.starts_with("❯ ")
+                    && option
+                        .to_ascii_lowercase()
+                        .contains("wait for limit to reset")
             }) {
             (
                 UsageProvider::ClaudeCode,
@@ -382,12 +386,14 @@ fn normalize_tail(screen: &str) -> String {
 
 /// Pull the first reset instant the notice states, in the caller's zone.
 fn parse_reset(tail: &str, haystack: &str, now: OffsetDateTime) -> Option<UtcTimestamp> {
-    const ANCHORS: [&str; 5] = [
+    const ANCHORS: [&str; 6] = [
         "try again at ",
         "will reset at ",
         "resets at ",
         "reset at ",
         "resets ",
+        // The limit menu of Claude Code 2.1.358.
+        "continue automatically at ",
     ];
     let local_now = PrimitiveDateTime::new(now.date(), now.time());
     for anchor in ANCHORS {
@@ -1046,6 +1052,25 @@ You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)
             .expect("the CLI's rate-limit-options menu is a structural refusal");
         assert_eq!(notice.provider, Some(UsageProvider::ClaudeCode));
         assert_eq!(notice.resets_at, None);
+    }
+
+    /// The words of Claude Code 2.1.358 at the real weekly limit of a plan whose
+    /// credits are used up too.
+    #[test]
+    fn the_limit_menu_of_a_newer_claude_is_a_refusal() {
+        let refusal = "You've hit your monthly spend limit · raise it at clau.de/usage-credits\nYour weekly limit resets Dec 31 at 6am (Asia/Tokyo)";
+        let menu = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at Dec 31 at 6am\n  3. Add funds to continue with usage credits";
+        let now = datetime!(2026-12-29 19:32:00 +09:00);
+        let shown = notice_at(&format!("{refusal}\n\n{menu}"), now).expect("the menu");
+        assert_eq!(shown.provider, Some(UsageProvider::ClaudeCode));
+        let reset = Some("2026-12-30T21:00:00Z".parse().unwrap());
+        assert_eq!(shown.resets_at, reset);
+        // By itself the screen is no refusal while someone moves in the menu.
+        let paying = menu.replace("❯ 1", "  1").replace("  3", "❯ 3");
+        assert_eq!(notice_at(&paying, now), None);
+        let closed = format!("{refusal}\n/usage-credits to finish what you're working on.\n\n❯ ");
+        let closed = notice_at(&closed, now).expect("what is left without the menu");
+        assert_eq!(closed.resets_at, reset);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 id: development-build-profiles
 title: 開発・テストビルドの Cargo プロファイル（デバッグ情報の軽量化と rust-lld）
 area: ci
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -22,7 +22,7 @@ supersedes_issues: []
 - workspace メンバークレートと依存クレートの dev プロファイルの `debug` 設定（test プロファイルは dev を継承する）
 - `x86_64-pc-windows-msvc` ターゲットのリンカ選択
 - プロファイル／リンカ変更の採用判定（計測方法としきい値）と、ローカル受け入れの手順
-- CI におけるビルドプロファイル変更の観測（比較計測の実行と解釈の規則）
+- ビルドプロファイル変更の比較計測（実行と解釈の規則）
 
 ## 対象外
 
@@ -33,13 +33,13 @@ supersedes_issues: []
 
 - **冷間（cold）ビルド**：対象 target を消去した状態からのビルド。計測は `cargo clean` ではなく対象 target のみの除去で行う。
 - **ペアサンプル**：同一ホスト・同一 target・同一コマンドで、変更前（ベースライン）と変更後を対にした冷間計測。`target` の容量は各計測の直後に測る。
-- **valid_for_comparison**：CI 観測の比較が有効かどうかを示すフラグ。ベースラインと候補の双方で、計測と復元の全 run が揃った比較だけが true になる。
+- **valid_for_comparison**：比較が有効かどうかを示すフラグ。ベースラインと候補の双方で、計測と復元の全 run が揃った比較だけが true になる。
 
 ## 振る舞い
 
 - プロファイル／リンカの変更候補は、ペアサンプル（変更前・変更後の冷間 `cargo test --no-run` を各2回）で評価する。中央値の改善が両サンプルとも採用しきい値（10%）以上で、かつ容量が増えない候補だけを残す。片方のサンプルでも悪化した候補は、平均で速くても残さない。
 - 採用した変更は、ローカル受け入れ（Windows フルテスト、バックトレースの位置確認、release ビルド）を通してから確定する。
-- CI では、プロファイル／リンカ設定に触る変更について、候補ビルドの後に設定を復元してベースラインと比較する観測を走らせる。観測は必須チェックを置き換えず、失敗してもマージを妨げない。
+- プロファイル／リンカ設定に触る変更は、手元で候補ビルドの後に設定を復元してベースラインと比較し、結果を pull request に書く。CI では計測しない（合否を決めない計測を流さないため。`specs/ci/pr-ci-throughput.md` FR-030）。
 
 ## 機能要件
 
@@ -48,7 +48,7 @@ supersedes_issues: []
 - **FR-003**: `x86_64-pc-windows-msvc` uses the Rust toolchain's `rust-lld` linker. This target setting applies to release builds too. Other targets keep their default linker. The existing `incremental = false` setting is unchanged.
 - **FR-004**: プロファイル／リンカ変更の採用・維持は、ペアサンプルの中央値改善が両サンプルとも 10% 以上であることを条件とする。片方のサンプルでも悪化した候補は採用しない。
 - **FR-005**: The local acceptance suite includes full Windows tests for `gwt-core` and `gwt` with all features, a workspace backtrace location check, and a release build to exercise the linker outside the development profile.
-- **FR-006**: Linux Build and Windows Check compare profile/configuration changes using `python scripts/measure-build-profile.py measure --base HEAD^`. On pull requests, the checkout is GitHub's merge commit and its first parent is the base branch. For another local comparison, pass an explicit baseline revision with `--base`. The script applies baseline profiles and Cargo configuration to the same current source and lockfile, uses independent empty target directories, and measures cold/warm `cargo test -p gwt --no-run --locked` time and target bytes for both settings. It restores the original file bytes, records toolchain/settings and exit codes, and removes only its own temporary directories. Results appear in the job summary and `build-profile-Linux` / `build-profile-Windows` artifacts. These observations have a 15-minute limit and are non-blocking. They add no test execution suite and do not replace the existing required checks on Linux, Windows, and macOS.
+- **FR-006**: Profile/configuration changes are compared locally with `python scripts/measure-build-profile.py measure --base <baseline revision>`. CI does not run this comparison. The script applies baseline profiles and Cargo configuration to the same current source and lockfile, uses independent empty target directories, and measures cold/warm `cargo test -p gwt --no-run --locked` time and target bytes for both settings. It restores the original file bytes, records toolchain/settings and exit codes, and removes only its own temporary directories. It has a 15-minute limit. It adds no test execution suite and does not replace the existing required checks on Linux, Windows, and macOS.
 - **FR-007**: A timed-out, failed, incomplete, or unrestored comparison is not acceptance evidence; inspect `valid_for_comparison` and all four runs.
 - **FR-008**: For a debugging session needing full symbols, temporarily override the relevant Cargo profile settings instead of making full dependency symbols the default.（元は ID なし、転記時に付番。原典 `docs/build-profiles.md` の「Settings and tradeoffs」）
 - **FR-009**: Each sample requires an actual, positive native timing and successful link; a cached Cargo invocation cannot qualify.（元は ID なし、転記時に付番。原典 `docs/build-profiles.md` の「Windows linker comparison」。リンカ比較のサンプルの条件）
@@ -57,7 +57,7 @@ supersedes_issues: []
 
 - **AC-001**: 採用したプロファイルとリンカのもとで、既存のパニック捕捉テスト `cli::hook::envelope::tests::stop_additional_context_panics_in_debug_and_falls_back_in_release` が `RUST_BACKTRACE=full` で通過し、バックトレースに workspace のフレームが `crates/gwt/src/cli/hook/envelope.rs:178`、`:246`、`:360` で残る（パニックのヘッダー以外にも file／line 情報があることの確認）（検証方法：テスト実行とバックトレース出力の確認）
 - **AC-002**: 採用変更のローカル受け入れ（Windows フルテスト、バックトレース位置確認、release ビルド）が全て通過する（検証方法：各コマンドの実行結果）
-- **AC-003**: プロファイル／リンカ設定に触る変更の CI で比較がジョブサマリと成果物に出力され、`valid_for_comparison` が false の比較が受け入れ証拠として使われていない（検証方法：CI ジョブサマリと成果物の確認）
+- **AC-003**: プロファイル／リンカ設定に触る変更の pull request に手元の比較の結果が書かれ、`valid_for_comparison` が false の比較が受け入れ証拠として使われていない（検証方法：pull request の記録の確認）
 
 ## 非機能要件
 
@@ -92,3 +92,4 @@ supersedes_issues: []
 - v1 r1（2026-12-04）：`docs/build-profiles.md`（Issue #4824）から移行（初版）。原典に基準 ID がないため FR-001〜FR-007・AC-001〜AC-003 を転記時に付番した（対応は MIGRATION.md の対応表に記録）。
 - v2 r1（2026-12-08、#8149）：AC-001 と設計節の計測要約を原典（`docs/build-profiles.md`、CI 観測の証跡は Issue #4824 のコメント 5940385210・5940928533）から転記し直した。v1 の AC-001 のバックトレース位置（`test/unit/terminal.rs:106`／`:111`）と、設計節の日付 2026-07-12・候補 A〜E とその数値・PR #4827 は原典に無かった（原典は `crates/gwt/src/cli/hook/envelope.rs:178`／`:246`／`:360`、2026-10-02、候補 4 つとリンカ比較、PR #4893）。FR-001〜FR-007、AC-002・AC-003 は変えていない。
 - v3 r1（2026-12-09、#8149）：原典（`docs/build-profiles.md`）と箇条単位で照合し、和訳で原典の文が落ちていた 6 件（FR-001・FR-002・FR-003・FR-005・FR-006・FR-007）を原典の全文（英文のまま）へ差し替えた（FR-001・FR-002 のトレードオフの文、FR-003 の「This target setting applies to release builds too」、FR-005 の「for `gwt-core` and `gwt` with all features」と release ビルドの目的、FR-006 の `--base HEAD^`・計測スクリプトの動作・成果物名、FR-007 の原文。v2 の FR-007 の「詳細記録へのリンクはジョブサマリに残す」は原典に無い）。原典にあって本ファイルに無かった ID なしの規範文 2 件を FR-008・FR-009 として原文で追加した。FR-004 と AC-001〜AC-003 は変えていない。（差し替え 6 件、追加 2 件）
+- v4 r1（2026-12-30、#5170）：意味変更。CI での比較の計測をやめ、手元の計測だけにした（FR-006・AC-003 と振る舞いの該当の語）。結果で何も止めない計測を CI で流さない定め（`specs/ci/pr-ci-throughput.md` FR-030）に合わせた。計測の道具と採用の基準は変えていない。

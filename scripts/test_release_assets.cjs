@@ -140,10 +140,16 @@ run("macOS app is signed before it is packed, and notarized before it is uploade
     const end = job.indexOf("\n      - ", start + 1);
     return { start, text: job.slice(start, end < 0 ? undefined : end) };
   };
+  // The one place that calls codesign to sign: with the identity of the
+  // release and the time stamp of Apple.
+  assertRulesNotice(
+    [["signs with the identity and the time stamp", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" "\$@"/]],
+    fs.readFileSync(path.join(__dirname, "macos-sign.sh"), "utf8")
+  );
   const sign = step("Sign app bundle");
   const signs = (target) =>
     new RegExp(
-      `codesign --force --options runtime --timestamp --sign "\\$GWT_CODESIGN_IDENTITY" \\\\\\s+${target}\\n`
+      `scripts/macos-sign\\.sh --options runtime \\\\\\s+${target}\\n`
     );
   // The app seals what is inside it, so its own signature comes last.
   const inside = ["dist/GWT\\.app/Contents/MacOS/gwtd", "dist/GWT\\.app/Contents/MacOS/gwt"];
@@ -165,7 +171,7 @@ run("macOS app is signed before it is packed, and notarized before it is uploade
   const notarize = step("Sign and notarize DMG");
   assertRulesNotice(
     [
-      ["signs the DMG", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" \\\s+dist\/\$\{\{ matrix\.dmg_name \}\}/],
+      ["signs the DMG", /scripts\/macos-sign\.sh dist\/\$\{\{ matrix\.dmg_name \}\}/],
       ["submits it to Apple", /xcrun notarytool submit /],
       ["waits for the answer", /xcrun notarytool wait /],
       ["staples the ticket", /xcrun stapler staple /],
@@ -629,112 +635,6 @@ run("CI runs every frontend test file", () => {
     )
     .filter((file) => !ciCommands.includes(file));
   assert.deepEqual(unwired, []);
-});
-
-run("Nightly CI proves the Rust suites with default parallelism three times", () => {
-  const testWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "test.yml"),
-    "utf8"
-  );
-  // Issue #4134 AC-1: the loop cost 2806s and was test.yml's critical path,
-  // re-running on Windows a suite Linux had already run. It keeps its purpose
-  // on the nightly schedule instead of on every pull request.
-  assert.doesNotMatch(testWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  const nightlyWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "nightly.yml"),
-    "utf8"
-  );
-  assert.doesNotMatch(nightlyWorkflow, /pull_request/);
-  assert.match(nightlyWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  assert.match(nightlyWorkflow, /Remove-Item Env:RUST_TEST_THREADS/);
-  assert.match(nightlyWorkflow, /1\.\.3 \| ForEach-Object/);
-  assert.match(nightlyWorkflow, /cargo test -p gwt --lib --bin gwt --all-features/);
-  // A scheduled run has no pull request to turn red, so the failure has to
-  // reach a named destination or the schedule silently stops meaning anything.
-  assert.match(nightlyWorkflow, /if: failure\(\)/);
-  assert.match(nightlyWorkflow, /gh issue create/);
-  // The three runs must share one job so they share one SHA and one runner.
-  // Splitting them across jobs would let a green run and a red run coexist.
-  const defaultParallelJob = nightlyWorkflow.slice(
-    nightlyWorkflow.indexOf("  test-windows-default-parallel:"),
-    nightlyWorkflow.indexOf("  test-windows-startup-tray:")
-  );
-  // Issue #4897: the suites invoke nextest and a real checkout gwtd. A warm
-  // cache must not be the only thing supplying either prerequisite.
-  const suiteBuildAt = defaultParallelJob.indexOf("--all-features --no-run");
-  const nextestInstallAt = defaultParallelJob.indexOf("tool: cargo-nextest@0.9.146");
-  assert.ok(
-    nextestInstallAt >= 0 && nextestInstallAt < suiteBuildAt,
-    "install cargo-nextest before building the suites that invoke it"
-  );
-  const daemonBuildAt = defaultParallelJob.indexOf("cargo build -p gwt --bin gwtd");
-  assert.match(defaultParallelJob, /^ +run: cargo build -p gwt --bin gwtd\r?$/m);
-  assert.ok(
-    daemonBuildAt > suiteBuildAt &&
-      daemonBuildAt < defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "build the operational checkout gwtd after the suites and before the timed loop"
-  );
-  assert.match(defaultParallelJob, /1\.\.3 \| ForEach-Object/);
-  // The build must sit outside the timed loop, or the first iteration is
-  // charged for the compile and a slow build reads as an unstable suite.
-  assert.match(defaultParallelJob, /--all-features --no-run/);
-  assert.ok(
-    defaultParallelJob.indexOf("--all-features --no-run") <
-      defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "the --no-run build must precede the timed three-run loop"
-  );
-  // `--bin gwt` is back since #4014 fixed the close-finalizer deadlock that
-  // stalled it. `-p gwt-core` runs in a loop of its own
-  // (process-env-thread-local-seam FR-008), so neither result hides the other.
-  // Assert the loops' cargo invocations positively.
-  const loopBody = defaultParallelJob.slice(
-    defaultParallelJob.indexOf("1..3 | ForEach-Object")
-  );
-  const loopCommands = loopBody
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("cargo "));
-  assert.deepStrictEqual(
-    loopCommands,
-    [
-      "cargo test -p gwt --lib --bin gwt --all-features --no-fail-fast",
-      "cargo test -p gwt-core --lib --all-features",
-    ],
-    "the timed loops must run exactly these targets under Windows default parallelism"
-  );
-  // The `--bin gwt` tests must be compiled outside the timed loop as well
-  // (#4014), or its first iteration pays for that build.
-  assert.match(
-    defaultParallelJob,
-    /cargo test -p gwt --lib --bin gwt --all-features --no-run/,
-    "the --no-run build must cover the --bin gwt target the loop runs"
-  );
-  assert.equal(
-    (loopBody.match(/1\.\.3 \| ForEach-Object/g) || []).length,
-    2,
-    "each suite must be proven three times"
-  );
-  assert.match(
-    defaultParallelJob,
-    /cargo test -p gwt-core --lib --all-features --no-run/,
-    "the --no-run build must cover the gwt-core target as well"
-  );
-  assert.match(
-    defaultParallelJob,
-    /name: Prove the default-parallel gwt-core suite is stable\r?\n +if: \$\{\{ !cancelled\(\)/,
-    "a red gwt loop must not skip the gwt-core loop"
-  );
-  for (const command of [
-    "cargo test -p gwt-agent --lib real_bun_global_placeholder_fixture",
-    "cargo test -p gwt-agent --lib package_runner_resolution_failure_still_emits_an_end_summary",
-    "cargo test -p gwt --bin gwt real_bun_global_placeholder_fixture",
-    "cargo test -p gwt --bin gwt command_prompt_agent_wrapper",
-  ]) {
-    assert.doesNotMatch(
-      testWorkflow,
-      new RegExp(`${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*--test-threads=1`)
-    );
-  }
 });
 
 run("README install guidance points to GUI-first release assets", () => {

@@ -4,10 +4,11 @@
 //! by the terminal's gwtd on its behalf (see [`crate::terminal_gwtd`]).
 //!
 //! Account-level usage is sourced here:
-//! - Codex: local rollout files (always allowed when enabled).
-//! - Claude: undocumented `/api/oauth/usage`, opt-in, rate-limited to
-//!   `CLAUDE_MIN_FETCH_SECS`; the last successful result is cached between
-//!   fetch windows so the UI keeps showing the value (with staleness applied).
+//! - Codex: local rollout files (always allowed when enabled), and what Codex
+//!   itself answers when those are old, asked at most every `ASK_AGAIN_SECS`.
+//! - Claude: what Claude Code itself answers to `/usage`, opt-in and asked at
+//!   most every `ASK_AGAIN_SECS`; the last successful result is cached
+//!   in between so the UI keeps showing the value (with staleness applied).
 //!
 //! Per-session rows are gathered by [`collect_sessions`], which enumerates the
 //! gwt session store and reads each session's local rollout / transcript.
@@ -24,7 +25,7 @@ use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
     forecast::{usage_pace_path, UsagePace},
-    state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
+    state::{age_secs, apply_staleness, may_ask_again, DEFAULT_STALE_AFTER_SECS},
     ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
     UsageSnapshot, UsageState, WindowKind,
 };
@@ -33,8 +34,8 @@ use time::Duration as SignedDuration;
 #[path = "usage_collection_sources.rs"]
 mod sources;
 
-/// Base polling cadence. Codex (local) refreshes every tick; Claude is further
-/// gated by [`should_fetch_claude`].
+/// Base polling cadence. What Codex wrote on this computer is read every tick;
+/// a tool is asked only as often as [`may_ask_again`] lets it.
 pub const TICK_SECS: u64 = 30;
 
 /// Consumption aggregation scans many local files, so it is recomputed at most
@@ -167,13 +168,18 @@ fn publish_accounts(accounts: &[ProviderUsage], now: UtcTimestamp) {
 }
 
 /// Per-account fetch state: the identity last seen in the account's home, the
-/// Codex observation boundary, and the Claude cache and HTTP cadence.
+/// Codex observation boundary, and the Claude cache and cadence.
 #[derive(Default)]
 struct AccountState {
     codex_account_id: Option<String>,
     codex_auth_observed: bool,
     codex_authenticated_at: Option<UtcTimestamp>,
+    /// What Codex itself last said is left of the plan, and when.
+    codex_answer: Option<(codex::CodexAccount, UtcTimestamp)>,
+    last_codex_ask: Option<UtcTimestamp>,
     claude_account_id: Option<String>,
+    /// The name of the plan, asked for once per sign-in.
+    claude_plan: Option<String>,
     cached_claude: Option<ProviderUsage>,
     last_claude_fetch: Option<UtcTimestamp>,
 }
@@ -185,12 +191,13 @@ impl AccountState {
             return false;
         }
         self.claude_account_id = identity;
+        self.claude_plan = None;
         self.cached_claude = None;
         true
     }
 }
 
-/// Mutable state carried across polls (Claude cache + cadence + UA +
+/// Mutable state carried across polls (Claude cache + cadence + version +
 /// consumption cache).
 #[derive(Default)]
 pub struct Poller {
@@ -205,7 +212,8 @@ pub struct Poller {
     /// own home had a part in. Account homes share `sessions/`, so what the
     /// rollouts say is attributed here.
     codex_owners: CodexOwners,
-    cached_user_agent: Option<String>,
+    /// Whether the installed Claude Code answers `/usage` with numbers.
+    claude_tells_usage: bool,
     cached_consumption: Vec<ProviderConsumption>,
     last_consumption_at: Option<UtcTimestamp>,
     known_past: Option<KnownPast>,
@@ -328,13 +336,30 @@ fn codex_ran(
     }
 }
 
-/// One Codex account's row from what `ran` says is its own.
+/// How a Codex account is asked for its limits: with its `CODEX_HOME`.
+type AskCodex = fn(&std::path::Path) -> Option<codex::CodexAccount>;
+
+/// Whether Codex is to be asked, because the numbers at hand are old or a
+/// limit has started again since. While its sessions run they write new ones.
+fn codex_is_to_be_asked(row: &ProviderUsage, now: UtcTimestamp) -> bool {
+    may_ask_again(row.fetched_at, now)
+        || row
+            .windows
+            .iter()
+            .any(|window| window.resets_at.is_some_and(|at| at <= now))
+}
+
+/// One Codex account's row from what `ran` says is its own, or from what
+/// Codex answers when that is old.
+#[allow(clippy::too_many_arguments)]
 fn codex_row(
     transcripts: &mut UsageCache,
     state: &mut AccountState,
     home: &std::path::Path,
     ran: impl Fn(&std::path::Path, Option<UtcTimestamp>) -> bool,
+    ask: AskCodex,
     now: UtcTimestamp,
+    force: bool,
 ) -> (ProviderUsage, bool) {
     let identity = codex::read_auth_account_identity(home);
     let changed = !state.codex_auth_observed || state.codex_account_id != identity;
@@ -346,8 +371,33 @@ fn codex_row(
         };
         state.codex_account_id = identity;
         state.codex_auth_observed = true;
+        state.codex_answer = None;
+        state.last_codex_ask = None;
     }
-    let account = transcripts.codex_account_matching(home, now, state.codex_authenticated_at, ran);
+    let mut read = |state: &AccountState| {
+        transcripts.codex_account_matching(
+            home,
+            now,
+            state.codex_authenticated_at,
+            state.codex_answer.clone(),
+            &ran,
+        )
+    };
+    let mut account = read(state);
+    if state.codex_account_id.is_some()
+        && account.account_id == state.codex_account_id
+        && (force
+            || may_ask_again(state.last_codex_ask, now) && codex_is_to_be_asked(&account, now))
+    {
+        state.last_codex_ask = Some(now);
+        // Whoever signed in meanwhile, the next read says whose row this is.
+        if let Some(limits) = ask(home) {
+            if codex::read_auth_account_identity(home) == state.codex_account_id {
+                state.codex_answer = Some((limits, now));
+            }
+        }
+        account = read(state);
+    }
     if account.account_id != state.codex_account_id {
         // The auth file changed during collection. Publish identity only;
         // the next tick will establish the new observation boundary.
@@ -362,94 +412,120 @@ fn codex_row(
     (account, changed)
 }
 
-/// One Claude account's row. `resolve` reads only that account's own
-/// credentials. Returns whether the identity changed.
-async fn claude_row(
+/// How a Claude account is asked, each with the account's own
+/// `CLAUDE_CONFIG_DIR` (`None` is Claude Code's usual home).
+struct AskClaude {
+    version: fn() -> Result<semver::Version, String>,
+    usage: fn(Option<&std::path::Path>) -> Option<String>,
+    plan: fn(Option<&std::path::Path>) -> Option<String>,
+}
+
+const ASK_CLAUDE: AskClaude = AskClaude {
+    version: claude::claude_version,
+    usage: crate::account_homes::ask_claude_usage,
+    plan: crate::account_homes::ask_claude_plan,
+};
+
+/// One Claude account's row, from what Claude Code answers in that account's
+/// own home. Returns whether the identity changed.
+fn claude_row(
     state: &mut AccountState,
-    cached_user_agent: &mut Option<String>,
+    tells_usage: &mut bool,
     home: &std::path::Path,
-    resolve: fn(&std::path::Path) -> Option<claude::ClaudeCreds>,
+    config_dir: Option<&std::path::Path>,
+    ask: &AskClaude,
     now: UtcTimestamp,
     force: bool,
 ) -> (ProviderUsage, bool) {
-    let creds = resolve(home);
-    let mut changed =
-        state.observe_claude_identity(creds.as_ref().and_then(|creds| creds.account_id.clone()));
-    let Some(creds) = creds else {
-        return (
-            ProviderUsage::degraded(
-                UsageProvider::ClaudeCode,
-                UsageState::Unavailable {
-                    reason: "no credentials".to_string(),
-                },
-            ),
-            changed,
-        );
-    };
-    if force || should_fetch_claude(state.last_claude_fetch, now) {
-        let user_agent = match cached_user_agent.clone() {
-            Some(user_agent) => user_agent,
-            None => match claude::claude_user_agent() {
-                Ok(user_agent) => {
-                    *cached_user_agent = Some(user_agent.clone());
-                    user_agent
-                }
-                Err(error) => {
-                    state.last_claude_fetch = Some(now);
-                    return (
-                        serve_stale_cached_or(
-                            &state.cached_claude,
-                            now,
-                            ProviderUsage::degraded(
-                                UsageProvider::ClaudeCode,
-                                UsageState::Unavailable {
-                                    reason: format!("Claude version probe unavailable: {error}"),
-                                },
-                            ),
-                        ),
-                        changed,
-                    );
-                }
-            },
+    let mut changed = state.observe_claude_identity(claude::read_profile_account_identity(home));
+    if !force && !may_ask_again(state.last_claude_fetch, now) {
+        // Asked a moment ago: reuse the cached value with staleness.
+        let nothing = ProviderUsage {
+            account_id: state.claude_account_id.clone(),
+            ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
         };
-        let fresh = claude::fetch_claude_account(&creds, &user_agent, now).await;
-        state.last_claude_fetch = Some(now);
-        let current_identity = resolve(home).and_then(|creds| creds.account_id);
-        if current_identity != creds.account_id {
-            changed |= state.observe_claude_identity(current_identity);
-            return (
-                ProviderUsage {
-                    account_id: state.claude_account_id.clone(),
-                    ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
-                },
-                changed,
-            );
-        }
-        // Only a successful fetch (windows or credits) replaces the cache. A
-        // transient failure (429 / auth / network) keeps the last good
-        // value shown as stale instead of wiping the display.
-        if !fresh.windows.is_empty() || fresh.extra_usage.is_some() {
-            state.cached_claude = Some(fresh.clone());
-            return (fresh, changed);
-        }
-        return (
-            serve_stale_cached_or(&state.cached_claude, now, fresh),
-            changed,
-        );
+        return (serve_cached_or(&state.cached_claude, now, nothing), changed);
     }
-
-    // Within the cooldown window: reuse the cached value with staleness.
-    (
-        serve_cached_or(
-            &state.cached_claude,
-            now,
+    state.last_claude_fetch = Some(now);
+    let answer = claude_answer(tells_usage, config_dir, ask);
+    let current = claude::read_profile_account_identity(home);
+    if current != state.claude_account_id {
+        // Somebody signed in meanwhile: whose numbers these are is not known.
+        changed |= state.observe_claude_identity(current);
+        return (
             ProviderUsage {
                 account_id: state.claude_account_id.clone(),
                 ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData)
             },
+            changed,
+        );
+    }
+    let unavailable = |reason: String| ProviderUsage {
+        account_id: state.claude_account_id.clone(),
+        ..ProviderUsage::degraded(
+            UsageProvider::ClaudeCode,
+            UsageState::Unavailable { reason },
+        )
+    };
+    let row = match answer {
+        Ok(claude::UsageAnswer::Plan(account)) => {
+            if state.claude_plan.is_none() {
+                state.claude_plan = (ask.plan)(config_dir);
+            }
+            let row = ProviderUsage {
+                account_id: state.claude_account_id.clone(),
+                plan: state.claude_plan.clone(),
+                windows: account.windows,
+                extra_usage: account.extra_usage,
+                limit_reached: account.limit_reached,
+                fetched_at: Some(now),
+                ..ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::Ok)
+            };
+            state.cached_claude = Some(row.clone());
+            row
+        }
+        // Not a passing failure: what was read before is not this sign-in's.
+        Ok(claude::UsageAnswer::NoPlan) => {
+            let row = unavailable("Claude Code is not signed in to a plan".into());
+            state.cached_claude = None;
+            row
+        }
+        // A passing failure keeps the last good value shown as stale instead
+        // of wiping the display.
+        Ok(claude::UsageAnswer::NotNow) => serve_stale_cached_or(
+            &state.cached_claude,
+            now,
+            unavailable("Claude Code could not get the usage just now".into()),
         ),
-        changed,
-    )
+        Err(reason) => serve_stale_cached_or(&state.cached_claude, now, unavailable(reason)),
+    };
+    (row, changed)
+}
+
+/// An older Claude Code answers without numbers, so it is not asked.
+fn claude_answer(
+    tells_usage: &mut bool,
+    config_dir: Option<&std::path::Path>,
+    ask: &AskClaude,
+) -> Result<claude::UsageAnswer, String> {
+    if !*tells_usage {
+        let version = (ask.version)()
+            .map_err(|error| format!("Claude version probe unavailable: {error}"))?;
+        if version < claude::TELLS_USAGE_SINCE {
+            return Err(format!(
+                "Claude Code {version} does not tell its usage; {} or later does",
+                claude::TELLS_USAGE_SINCE
+            ));
+        }
+        *tells_usage = true;
+    }
+    let answer = (ask.usage)(config_dir).and_then(|output| claude::parse_usage_answer(&output));
+    // Another version may have been put in its place.
+    *tells_usage = matches!(
+        answer,
+        Some(claude::UsageAnswer::Plan(_) | claude::UsageAnswer::NotNow)
+    );
+    answer.ok_or_else(|| "Claude Code did not answer".into())
 }
 
 impl Poller {
@@ -550,7 +626,7 @@ impl Poller {
                 descriptor
             })
             .collect();
-        accounts.extend(self.pool_accounts(&config, &store, now, force).await);
+        accounts.extend(self.pool_accounts(&config, &store, now, force));
         gwt_core::usage::account_limits::attach_account_limits(
             &mut accounts,
             &gwt_core::usage::account_limits::read_account_limits(
@@ -595,7 +671,7 @@ impl Poller {
     /// Issue #7841: one row per pool account other than the default homes,
     /// in pool order. Tools gwt cannot read usage for say so. The default
     /// homes' rows come from the usage source registry (SPEC #7347).
-    async fn pool_accounts(
+    fn pool_accounts(
         &mut self,
         config: &UsageConfig,
         store: &crate::execution_environments::Store,
@@ -630,7 +706,9 @@ impl Poller {
                         state,
                         &home,
                         |rollout, at| codex_ran(owners, Some(&account.id), rollout, at),
+                        crate::account_homes::ask_codex_limits,
                         now,
+                        force,
                     )
                     .0
                 }
@@ -639,13 +717,13 @@ impl Poller {
                     let mut state = self.pool.remove(&account.id).unwrap_or_default();
                     let row = claude_row(
                         &mut state,
-                        &mut self.cached_user_agent,
+                        &mut self.claude_tells_usage,
                         &home,
-                        claude::resolve_claude_config_dir_creds,
+                        Some(&home),
+                        &ASK_CLAUDE,
                         now,
                         force,
                     )
-                    .await
                     .0;
                     self.pool.insert(account.id.clone(), state);
                     row
@@ -717,7 +795,12 @@ impl Poller {
 
     /// The default Codex home's row. Conversations run by another pool
     /// account are that account's, not this one's.
-    fn codex_account(&mut self, config: &UsageConfig, now: UtcTimestamp) -> ProviderUsage {
+    fn codex_account(
+        &mut self,
+        config: &UsageConfig,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> ProviderUsage {
         if !config.codex_enabled {
             return ProviderUsage::degraded(UsageProvider::Codex, UsageState::Disabled);
         }
@@ -730,7 +813,9 @@ impl Poller {
             &mut self.primary,
             &home,
             |rollout, at| codex_ran(owners, None, rollout, at),
+            crate::account_homes::ask_codex_limits,
             now,
+            force,
         );
         if changed {
             self.last_consumption_at = None;
@@ -739,7 +824,7 @@ impl Poller {
     }
 
     /// The default Claude home's row.
-    async fn claude_account(
+    fn claude_account(
         &mut self,
         config: &UsageConfig,
         now: UtcTimestamp,
@@ -751,15 +836,20 @@ impl Poller {
         let Some(home) = claude::claude_home() else {
             return ProviderUsage::degraded(UsageProvider::ClaudeCode, UsageState::NoData);
         };
+        // Set, it is where Claude Code looks when the person starts it.
+        let config_dir = gwt_core::env::var("CLAUDE_CONFIG_DIR")
+            .ok()
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
         let (account, changed) = claude_row(
             &mut self.primary,
-            &mut self.cached_user_agent,
+            &mut self.claude_tells_usage,
             &home,
-            claude::resolve_claude_creds,
+            config_dir.as_deref(),
+            &ASK_CLAUDE,
             now,
             force,
-        )
-        .await;
+        );
         if changed {
             self.last_consumption_at = None;
         }
@@ -2319,14 +2409,109 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        assert!(!poller.codex_account(&config, now()).windows.is_empty());
+        assert!(!poller
+            .codex_account(&config, now(), false)
+            .windows
+            .is_empty());
         std::fs::remove_file(home.path().join("auth.json")).unwrap();
-        let lost = poller.codex_account(&config, now());
+        let lost = poller.codex_account(&config, now(), false);
         assert!(lost.windows.is_empty());
         assert!(lost.account_id.is_none());
     }
 
     // Issue #7841 T-301: account homes share one `sessions/` directory, so
+    // FR-057: with old numbers, or once a limit has started again, Codex
+    // itself is asked, no more often than the pause between two asks.
+    #[test]
+    fn a_codex_row_with_old_numbers_is_what_codex_says_now() {
+        thread_local!(static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn answers(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            codex::parse_answered_limits(&serde_json::json!({"rateLimits":{"planType":"pro",
+                "primary":{"usedPercent":3,"windowDurationMins":300,"resetsAt":1780018000}}}))
+        }
+        fn silent(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            None
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        let sign_in = |account: &str| {
+            std::fs::write(
+                home.path().join("auth.json"),
+                format!(r#"{{"tokens":{{"account_id":"{account}"}}}}"#),
+            )
+            .unwrap();
+        };
+        sign_in("account-a");
+        let wrote = |used: u32, at: UtcTimestamp, resets_at: i64| {
+            let event = serde_json::json!({"timestamp":at.to_rfc3339(), "type":"event_msg",
+                "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":used,
+                "window_minutes":300,"resets_at":resets_at}}}});
+            std::fs::write(
+                home.path()
+                    .join("sessions/rollout-2026-11-24T01-00-00-one.jsonl"),
+                event.to_string(),
+            )
+            .unwrap();
+        };
+        let mut state = AccountState {
+            codex_auth_observed: true,
+            codex_account_id: codex::read_auth_account_identity(home.path()),
+            codex_authenticated_at: Some(now() - SignedDuration::hours(9)),
+            ..Default::default()
+        };
+        let mut row = |ask: AskCodex, seconds: i64, force: bool| {
+            let at = now() + SignedDuration::seconds(seconds);
+            let mut transcripts = UsageCache::default();
+            let row = codex_row(
+                &mut transcripts,
+                &mut state,
+                home.path(),
+                |_, _| true,
+                ask,
+                at,
+                force,
+            )
+            .0;
+            let used = row.windows.first().map(|window| window.used_percent);
+            (
+                used,
+                row.fetched_at.map(|read| (at - read).whole_seconds()),
+                ASKED.take(),
+            )
+        };
+        let later = now().timestamp() + 3600;
+
+        // A session has just written: nothing to ask.
+        wrote(40, now(), later);
+        assert_eq!(row(answers, 60, false), (Some(40.0), Some(60), 0));
+        // It stopped. When Codex does not answer, what it wrote stays, with
+        // its time, and Codex is left alone for a while.
+        assert_eq!(row(silent, 200, false), (Some(40.0), Some(200), 1));
+        assert_eq!(row(answers, 300, false), (Some(40.0), Some(300), 0));
+        assert_eq!(row(answers, 380, false), (Some(3.0), Some(0), 1));
+        // The answer is kept until it is old too.
+        assert_eq!(row(answers, 500, false), (Some(3.0), Some(120), 0));
+        assert_eq!(row(answers, 560, false), (Some(3.0), Some(0), 1));
+        // A person who asks does not wait.
+        assert_eq!(row(answers, 570, true), (Some(3.0), Some(0), 1));
+        // A session runs again, and its limit starts again under it.
+        wrote(
+            50,
+            now() + SignedDuration::seconds(800),
+            now().timestamp() + 830,
+        );
+        assert_eq!(row(answers, 820, false), (Some(50.0), Some(20), 0));
+        assert_eq!(row(answers, 840, false), (Some(3.0), Some(0), 1));
+
+        // Somebody else signed in: the answer was not about them.
+        sign_in("account-b");
+        assert_eq!(row(silent, 850, false), (None, None, 1));
+        std::fs::remove_file(home.path().join("auth.json")).unwrap();
+        assert_eq!(row(answers, 2000, true), (None, None, 0));
+    }
+
     // each Codex pool account reads only the conversations it ran, and the
     // default home's row no longer counts another account's conversations.
     #[test]
@@ -2411,11 +2596,9 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let default_row = poller.codex_account(&config, now());
+        let default_row = poller.codex_account(&config, now(), false);
         assert_eq!(default_row.windows[0].used_percent, 40.0);
-        let rows = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(poller.pool_accounts(&config, &store, now(), false));
+        let rows = poller.pool_accounts(&config, &store, now(), false);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].pool_account_id.as_deref(), Some("codex-2"));
         assert_eq!(rows[0].windows[0].used_percent, 90.0);
@@ -2466,10 +2649,9 @@ mod tests {
             }
             poller.codex_owners = codex_owners(runs);
             poller.transcripts.begin_poll();
-            let first = poller.codex_account(&config, now());
-            let second = tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(poller.pool_accounts(&config, &store, now(), false))
+            let first = poller.codex_account(&config, now(), false);
+            let second = poller
+                .pool_accounts(&config, &store, now(), false)
                 .remove(0);
             [first, second].map(|row| {
                 let used = row.windows.first().map(|window| window.used_percent);
@@ -2506,8 +2688,8 @@ mod tests {
     // source say so; the default homes stay the rows Issues reads. SPEC #7347:
     // the default homes' rows come from the source registry, so the pool adds
     // only the accounts with a home of their own.
-    #[tokio::test]
-    async fn tools_without_a_usage_source_report_unknown_and_issues_reads_the_default_rows() {
+    #[test]
+    fn tools_without_a_usage_source_report_unknown_and_issues_reads_the_default_rows() {
         let mut store = crate::execution_environments::Store::default();
         for tool in ["claude", "grok", "gh", "agy"] {
             store.register_account(tool);
@@ -2531,9 +2713,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let rows = Poller::default()
-            .pool_accounts(&config, &store, now(), false)
-            .await;
+        let rows = Poller::default().pool_accounts(&config, &store, now(), false);
         let keys: Vec<_> = rows
             .iter()
             .map(|row| (row.provider, row.pool_account(), row.state.clone()))
@@ -2566,86 +2746,176 @@ mod tests {
             codex_enabled: false,
             claude_account_enabled: false,
         };
-        let account = poller.codex_account(&config, now());
+        let account = poller.codex_account(&config, now(), false);
         assert_eq!(account.provider, UsageProvider::Codex);
         assert_eq!(account.state, UsageState::Disabled);
     }
 
-    #[tokio::test]
-    async fn claude_disabled_yields_disabled_state() {
+    #[test]
+    fn claude_disabled_yields_disabled_state() {
         let mut poller = Poller::default();
         let config = UsageConfig {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let account = poller.claude_account(&config, now(), false).await;
+        let account = poller.claude_account(&config, now(), false);
         assert_eq!(account.provider, UsageProvider::ClaudeCode);
         assert_eq!(account.state, UsageState::Disabled);
-        // No fetch should have happened.
+        // Claude Code was not started for it.
         assert!(poller.primary.last_claude_fetch.is_none());
     }
 
-    #[cfg(not(target_os = "macos"))]
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn claude_switch_invalidates_cache_during_http_cooldown() {
-        let _env = gwt_core::test_support::env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    const PLAN_ANSWER: &str = r#"{"type":"assistant","usage_report":{"rate_limits":{"limits":[
+        {"kind":"weekly_all","percent":41,"resets_at":"2027-01-02T00:00:00Z"},
+        {"kind":"weekly_scoped","percent":62,"resets_at":"2027-01-02T00:00:00Z",
+         "scope":{"model":{"display_name":"Fable"}}}]}}}"#;
+
+    fn one_line(answer: &str) -> Option<String> {
+        Some(answer.replace('\n', ""))
+    }
+
+    /// A Claude Code on a plan, with these limits.
+    const ON_A_PLAN: AskClaude = AskClaude {
+        version: || Ok(claude::TELLS_USAGE_SINCE),
+        usage: |_| one_line(PLAN_ANSWER),
+        plan: |_| Some("max".into()),
+    };
+
+    fn sign_in_as(home: &std::path::Path, account: &str) {
+        std::fs::write(
+            home.join(".claude.json"),
+            serde_json::json!({"oauthAccount": {"accountUuid": account}}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn ask_row(
+        state: &mut AccountState,
+        home: &std::path::Path,
+        ask: &AskClaude,
+        at: UtcTimestamp,
+    ) -> ProviderUsage {
+        claude_row(state, &mut true, home, Some(home), ask, at, false).0
+    }
+
+    // FR-004, FR-027: the row is what Claude Code said, with the time it said
+    // it. A later answer without numbers keeps it, as an old one.
+    #[test]
+    fn a_claude_row_is_what_claude_code_said_and_when() {
         let home = tempfile::tempdir().unwrap();
-        let _home =
-            gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
-        std::fs::write(
-            home.path().join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accountId":"new-account","accessToken":"fixture-token"}}"#,
-        )
-        .unwrap();
-        let old = account_with_weekly_reset(UsageProvider::ClaudeCode, Some(now()));
-        let mut poller = Poller {
-            primary: AccountState {
-                cached_claude: Some(old),
-                last_claude_fetch: Some(now()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let config = UsageConfig {
-            codex_enabled: false,
-            claude_account_enabled: true,
-        };
-        let account = poller.claude_account(&config, now(), false).await;
-        assert!(
-            account.windows.is_empty(),
-            "a different account must never reuse old windows"
-        );
+        sign_in_as(home.path(), "account-a");
+        let mut state = AccountState::default();
+        let read = ask_row(&mut state, home.path(), &ON_A_PLAN, now());
+        assert_eq!(read.state, UsageState::Ok);
+        assert_eq!(read.plan.as_deref(), Some("max"));
+        assert_eq!(read.fetched_at, Some(now()));
+        assert!(read.account_id.is_some());
+        let limits: Vec<_> = read
+            .windows
+            .iter()
+            .map(|window| (window.kind, window.used_percent))
+            .collect();
         assert_eq!(
-            poller.primary.last_claude_fetch,
-            Some(now()),
-            "switch must respect the HTTP floor"
+            limits,
+            [(WindowKind::Weekly, 41.0), (WindowKind::FableWeekly, 62.0)]
         );
-        assert!(poller.primary.cached_claude.is_none());
 
-        let mut current = account_with_weekly_reset(UsageProvider::ClaudeCode, Some(now()));
-        current.account_id = account.account_id.clone();
-        poller.primary.cached_claude = Some(current.clone());
-        std::fs::write(
-            home.path().join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accountId":"new-account","accessToken":"refreshed-token"}}"#,
-        )
-        .unwrap();
-        assert_eq!(poller.claude_account(&config, now(), false).await, current);
+        let silent = AskClaude {
+            usage: |_| None,
+            ..ON_A_PLAN
+        };
+        // Not asked again within the floor.
+        let soon = now() + SignedDuration::seconds(60);
+        assert_eq!(ask_row(&mut state, home.path(), &silent, soon), read);
+        let later = now() + SignedDuration::seconds(180);
+        for ask in [
+            silent,
+            AskClaude {
+                usage: |_| one_line(r#"{"type":"assistant","usage_report":{"rate_limits":null}}"#),
+                ..ON_A_PLAN
+            },
+        ] {
+            state.last_claude_fetch = Some(now());
+            let kept = ask_row(&mut state, home.path(), &ask, later);
+            assert_eq!(kept.windows, read.windows);
+            assert_eq!(kept.fetched_at, Some(now()));
+            assert_eq!(kept.state, UsageState::Stale { age_secs: 180 });
+        }
+    }
 
-        std::fs::remove_file(home.path().join(".credentials.json")).unwrap();
-        let lost = poller.claude_account(&config, now(), false).await;
-        assert!(lost.windows.is_empty());
-        assert!(poller.primary.cached_claude.is_none());
-        assert!(lost.account_id.is_none());
+    // FR-039: neither a sign-in as someone else nor a sign-out shows the
+    // numbers of the account before.
+    #[test]
+    fn a_claude_row_never_shows_another_accounts_numbers() {
+        let home = tempfile::tempdir().unwrap();
+        sign_in_as(home.path(), "account-a");
+        let mut state = AccountState::default();
+        ask_row(&mut state, home.path(), &ON_A_PLAN, now());
+        sign_in_as(home.path(), "account-b");
+        let soon = now() + SignedDuration::seconds(1);
+        let other = ask_row(&mut state, home.path(), &ON_A_PLAN, soon);
+        assert!(other.windows.is_empty());
+        assert_eq!(state.last_claude_fetch, Some(now()), "the floor holds");
+        assert!(state.cached_claude.is_none() && state.claude_plan.is_none());
+
+        // Signed in as someone else while Claude Code was answering.
+        let later = now() + SignedDuration::seconds(180);
+        let switched = AskClaude {
+            usage: |home| {
+                sign_in_as(home.unwrap(), "account-c");
+                one_line(PLAN_ANSWER)
+            },
+            ..ON_A_PLAN
+        };
+        let row = ask_row(&mut state, home.path(), &switched, later);
+        assert!(row.windows.is_empty());
+        assert!(state.cached_claude.is_none());
+
+        // Paid for by use from now on, or signed out: no plan to speak of.
+        let later = later + SignedDuration::seconds(180);
+        ask_row(&mut state, home.path(), &ON_A_PLAN, later);
+        assert!(state.cached_claude.is_some());
+        let no_plan = AskClaude {
+            usage: |_| one_line(r#"{"type":"assistant"}"#),
+            ..ON_A_PLAN
+        };
+        let later = later + SignedDuration::seconds(180);
+        let row = ask_row(&mut state, home.path(), &no_plan, later);
+        assert!(row.windows.is_empty());
+        assert!(matches!(row.state, UsageState::Unavailable { .. }));
+        assert!(state.cached_claude.is_none());
+    }
+
+    #[test]
+    fn a_claude_code_that_tells_no_numbers_is_not_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let old = AskClaude {
+            version: || Ok(semver::Version::new(2, 1, 272)),
+            usage: |_| panic!("must not be asked"),
+            plan: |_| panic!("must not be asked"),
+        };
+        let mut tells = false;
+        let mut state = AccountState::default();
+        let (row, _) = claude_row(
+            &mut state,
+            &mut tells,
+            home.path(),
+            None,
+            &old,
+            now(),
+            false,
+        );
+        assert!(
+            matches!(&row.state, UsageState::Unavailable { reason }
+                if reason.contains("2.1.272") && reason.contains("2.1.273")),
+            "{row:?}"
+        );
+        assert!(!tells);
     }
 
     #[cfg(windows)]
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // env lock must span the awaited fixture read
-    async fn usage_poller_skips_http_for_real_bun_global_placeholder_fixture_without_safe_target() {
+    #[test]
+    fn usage_poller_does_not_start_a_real_bun_global_placeholder_fixture_without_safe_target() {
         let _env = gwt_core::test_support::env_lock()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2658,11 +2928,6 @@ mod tests {
             .expect("remove safe redirect targets");
         let claude_home = temp.path().join("claude-home");
         std::fs::create_dir_all(&claude_home).expect("create Claude home");
-        std::fs::write(
-            claude_home.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-sent"}}"#,
-        )
-        .expect("write credentials");
         let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &fixture.bun_bin);
         let _path_ext =
             gwt_core::test_support::ScopedEnvOverride::set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
@@ -2676,7 +2941,7 @@ mod tests {
         };
         let mut poller = Poller::default();
 
-        let account = poller.claude_account(&config, now(), false).await;
+        let account = poller.claude_account(&config, now(), false);
 
         assert!(matches!(
             account.state,
@@ -2685,7 +2950,7 @@ mod tests {
                     && reason.contains("native-binary placeholder")
         ));
         assert!(poller.primary.last_claude_fetch.is_some());
-        assert!(poller.cached_user_agent.is_none());
+        assert!(!poller.claude_tells_usage);
     }
 
     fn account_with_weekly_reset(

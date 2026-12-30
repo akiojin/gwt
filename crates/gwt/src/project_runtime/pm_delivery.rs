@@ -242,6 +242,15 @@ impl PmWakePermits {
         if operation.trim().is_empty() {
             return Err("PM wake delivery id is empty".into());
         }
+        // The pane it was for before has ended, on the way to another account
+        // for example, and it is offered to the one in its place.
+        if self.0.get(operation).is_some_and(|entry| {
+            !entry.started
+                && entry.mobile.is_none()
+                && (entry.id != id || entry.incarnation != incarnation)
+        }) {
+            self.0.remove(operation);
+        }
         let entry = self
             .0
             .entry(operation.into())
@@ -733,7 +742,7 @@ pub(crate) enum RetainedWakeRelease {
 
 /// Drop the PTY input reservation an unconfirmed wake still retains, so queued
 /// ordinary input reaches the provider. The durable receipt is left as is: a
-/// later attempt of the same operation becomes readback-only.
+/// later attempt only reads there whether the PM took it.
 pub(crate) fn release_retained_wake(
     entry: &super::agent_dispatch::PtyWriterEntry,
     session: Option<&str>,
@@ -924,20 +933,32 @@ pub(crate) fn deliver_pm_wake(
             } else {
                 None
             };
-            if existing.is_some() && replay.is_none() {
-                return Ok(
-                    if existing.as_ref().is_some_and(|receipt| {
-                        matches!(
-                            receipt.status,
-                            pm_registry::PmDeliveryReceiptStatus::Refused
-                                | pm_registry::PmDeliveryReceiptStatus::Lost
+            if let Some(receipt) = existing.as_ref().filter(|_| replay.is_none()) {
+                // Held on to, a wake that the PM never read kept every later
+                // one back. It is over in the pane that took the place of its
+                // own, and once a hook that came after it did not tell of it.
+                let over = receipt.target_session_id != target_session
+                    || receipt.target_window_id != id
+                    || matches!(
+                        receipt.status,
+                        pm_registry::PmDeliveryReceiptStatus::Refused
+                            | pm_registry::PmDeliveryReceiptStatus::Lost
+                    )
+                    || gwt_agent::SessionRuntimeState::load(&runtime_path)
+                        .ok()
+                        .and_then(|state| state.last_completed_hook_event_at)
+                        .zip(
+                            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+                                &receipt.recorded_at,
+                            )
+                            .ok(),
                         )
-                    }) {
-                        PmWakeWrite::Discarded
-                    } else {
-                        PmWakeWrite::Unconfirmed
-                    },
-                );
+                        .is_some_and(|(hook, wake)| hook > wake);
+                return Ok(if over {
+                    PmWakeWrite::Discarded
+                } else {
+                    PmWakeWrite::Unconfirmed
+                });
             }
             let ordinary_revision = replay
                 .as_ref()

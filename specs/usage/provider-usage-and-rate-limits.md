@@ -2,7 +2,7 @@
 id: provider-usage-and-rate-limits
 title: Provider Usage & Rate Limits — Codex/Claude Code 使用量・レートリミット表示
 area: usage
-version: 11
+version: 15
 revision: 1
 status: current
 depends_on:
@@ -34,7 +34,7 @@ Codex / Claude Code のサブスクリプション枠は「5 時間ローリン�
 
 現状 gwt は両エージェントを検出・起動するが、使用量・quota・rate-limit・telemetry の概念を一切持たず、`~/.claude` / `~/.codex` の状態も読んでいない。そのためユーザーは gwt 内で残量やセッション消費を確認できず、各 CLI のフッターや `/usage`・`/status`、外部モニタに頼るしかない。
 
-調査の結果、データ源は二軸・非対称である。(1) アカウント枠: Codex は `$CODEX_HOME/sessions/.../rollout-*.jsonl` の `token_count.rate_limits` からローカルで堅牢に取得でき、Claude はローカル quota を持たず未文書化 `GET /api/oauth/usage` に Keychain 由来 OAuth トークンを付けて問い合わせる必要がある。(2) per-session: Codex は同じ rollout の `total_token_usage` と `model`、Claude は `~/.claude/projects/<encoded>/<session>.jsonl` transcript の token 集計と model から、いずれも**ローカルファイル読取のみ**で取得できる。
+調査の結果、データ源は二軸・非対称である。(1) アカウント枠: Codex は `$CODEX_HOME/sessions/.../rollout-*.jsonl` の `token_count.rate_limits` からローカルで堅牢に取得でき、Claude はローカル quota を持たず未文書化 `GET /api/oauth/usage` に Keychain 由来 OAuth トークンを付けて問い合わせる必要がある（2026-12-29 から、Claude Code 自身に聞く。FR-056）。(2) per-session: Codex は同じ rollout の `total_token_usage` と `model`、Claude は `~/.claude/projects/<encoded>/<session>.jsonl` transcript の token 集計と model から、いずれも**ローカルファイル読取のみ**で取得できる。
 
 この非対称性が consent 設計を規定する。ネットワーク・資格情報を伴うのは Claude のアカウント枠取得のみであり、per-session（ローカル transcript / rollout）は両プロバイダとも自動取得してよい。本 SPEC は新規ドメインの新設であり、`feat` として TDD で実装する。表示は gwt-discussion で「アカウント枠＝ステータスバーの pill + 詳細パネル」「per-session＝各 agent ペインの session footer（CLI フッターの上位版）」に確定済み（その後の正規化で status summary + hover popover へ集約 — 差異注記 1 を参照）。
 
@@ -139,14 +139,14 @@ status summary が表示されているとき、hover / focus / click / touch �
 ### アカウント枠（プロバイダ単位）
 
 - **FR-001**: gwt は使用量を二軸で保持する: (a) プロバイダ単位のアカウント枠スナップショット、(b) agent session 単位の per-session 使用状況。
-- **FR-002**: Codex のアカウント枠は `$CODEX_HOME`（未設定時 `~/.codex`）配下の最新 `rollout-*.jsonl` の最終 `token_count.rate_limits` から読み取り、`primary` を 5h 窓、`secondary` を週次窓に対応付ける。
+- **FR-002**: Codex のアカウント枠は `$CODEX_HOME`（未設定時 `~/.codex`）配下の最新 `rollout-*.jsonl` の最終 `token_count.rate_limits` から読み取り、`primary` を 5h 窓、`secondary` を週次窓に対応付ける。（追記、2026-12-29：記録が古い時は、Codex 自身にも聞く。FR-057）
 - **FR-003**: Codex パーサは `resets_in_seconds` と `resets_at` の両スキーマ、`rate_limits` が `null`（exec モード）、ファイル不在の各ケースを破綻なく処理する。
-- **FR-004**: Claude Code のアカウント枠は `GET https://api.anthropic.com/api/oauth/usage` から取得し、`five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` を対応する窓に対応付ける。
-- **FR-005**: Claude のアカウント枠取得時は OAuth トークンを macOS では Keychain（service `Claude Code-credentials`）、他 OS では `~/.claude/.credentials.json` から解決し、`Authorization: Bearer <token>` / `anthropic-beta: oauth-2025-04-20` / `User-Agent: claude-code/<version>` / `Content-Type: application/json` を付与する。
-- **FR-006**: Claude アカウント枠のポーリング間隔は 180 秒以上を保証し、429・非 200・トークン欠如時は対応する劣化状態に写像し、間隔を縮めない。
+- **FR-004**: Claude Code のアカウント枠は `GET https://api.anthropic.com/api/oauth/usage` から取得し、`five_hour` / `seven_day` / `seven_day_opus` / `seven_day_sonnet` を対応する窓に対応付ける。（置き換え、2026-12-29：gwt は Claude Code のサインインの情報を読まず、自分では問い合わせず、Claude Code 自身に聞く。後継は FR-056。削除せず明記して残す）
+- **FR-005**: Claude のアカウント枠取得時は OAuth トークンを macOS では Keychain（service `Claude Code-credentials`）、他 OS では `~/.claude/.credentials.json` から解決し、`Authorization: Bearer <token>` / `anthropic-beta: oauth-2025-04-20` / `User-Agent: claude-code/<version>` / `Content-Type: application/json` を付与する。（置き換え、2026-12-29：gwt は Claude Code のサインインの情報を読まず、自分では問い合わせず、Claude Code 自身に聞く。後継は FR-056。削除せず明記して残す）
+- **FR-006**: Claude アカウント枠のポーリング間隔は 180 秒以上を保証し、429・非 200・トークン欠如時は対応する劣化状態に写像し、間隔を縮めない。（読み替え、2026-12-29：「429・非 200・トークン欠如時」は、Claude Code が答えない時、数字の無い答えの時と読む。180 秒以上の間隔は変わらない。FR-056）
 - **FR-007**: 使用量ポーリングは GUI（WebSocket クライアント）接続中のみ稼働し、GUI 切断時に停止してバックグラウンドのネットワークアクセスを発生させない。取りに行く主体は gwtd とし、取りに行くのは次の 2 つの時だけとする。(1) 画面がつながっている間の表示の更新。(2) 起動の前に、使える枠があるかを照合する直前。画面がつながっていない間は (2) でも新しく取りに行かず、最後に読めた値と、それを読んだ時刻で照合する。(2) でも FR-006 の間隔は縮めない。（2026-12-13 の推奨案の採用（裁定27、設計者議論の結論）と、その前提を決めた 2026-12-23 のオーナー裁定（裁定83「GUI 切断中の使用量取得は増やさない」）による。取得は、既定では今も gwt の本体が動かす。gwtd が動かす形は、既定オフのスイッチで入れた。移し方と、既定を替える条件は specs/core/terminal-gwtd.md の FR-006〜FR-009 が持つ）
 - **FR-008**: Codex のアカウント枠取得はローカルファイル読取のみであり、検出できたら既定で有効（自動 ON）とする。
-- **FR-009**: Claude Code の**アカウント枠取得**（Keychain 読取 + Anthropic 通信）は明示同意の **opt-in** とし、既定では無効とする。Settings の Usage & Limits で有効化でき、未 opt-in の間は Keychain 読取・外部通信を一切行わない（受け入れシナリオ 2・FR-012 の `Enable in Settings` と整合）。Claude の per-session 取得（ローカル transcript のみ）は opt-in 不要で常に自動取得する。（2026-12-26 追記：設定の Usage & Limits は無くした。有効にする切り替えは、Claude のアカウントの詳細にある。）
+- **FR-009**: Claude Code の**アカウント枠取得**（Keychain 読取 + Anthropic 通信）は明示同意の **opt-in** とし、既定では無効とする。Settings の Usage & Limits で有効化でき、未 opt-in の間は Keychain 読取・外部通信を一切行わない（受け入れシナリオ 2・FR-012 の `Enable in Settings` と整合）。Claude の per-session 取得（ローカル transcript のみ）は opt-in 不要で常に自動取得する。（2026-12-26 追記：設定の Usage & Limits は無くした。有効にする切り替えは、Claude のアカウントの詳細にある。）（読み替え、2026-12-29：有効にすると、gwt が Claude Code を短く動かして聞き、Claude Code が Anthropic に問い合わせる。gwt は Keychain もサインインのファイルも読まない。既定で無効なこと、無効の間は何も動かさないことは変わらない。FR-056）
 - **FR-010**: 取得したスナップショットは `BackendEvent::ProviderUsage` として、開いている全画面へ送られる。アカウントの行と稼働中のセッションの行は全画面に、過去のセッションの行はそのプロジェクトの画面にだけ含める（#8121）。フロントエンドはステータスバーに**安定サマリ**（`USAGE ⬡<週次%> ◇<週次%>`、回転なし）として常時表示する。フロント接続時（`FrontendReady`）に即時ポーリングを発火し、ページ読込直後の空表示を避ける。（一部置き換え、2026-12-25 に明記：画面の下の帯に、使用量の常設のまとめは置かない（ポップオーバーは #7007 項目151、帯の中身は裁定39 と、オーナーが 2026-12-25 に「この形で作る」とした全体のモック）。使った割合と戻る時刻は、実行環境の画面の行に出す。後継は specs/gui/agents-and-environments-screens.md FR-002。取得した使用量を開いている画面へ送ることは有効。削除せず明記して残す）
 - **FR-011**: ステータスバー USAGE への**ホバー**で、全情報を集約した単一ポップオーバーを表示する（クリックで開く別ウィンドウ/モーダルは設けない）。ポップオーバーは**プロバイダ別カード**で構成し、各カードに全窓（5h・週次・Opus/Sonnet 週次・code-review 週次）を使用率バー + % + リセット時刻で、加えて消費（FR-024）と 7 日スパークラインを表示する。カーソルをポップオーバーに移すと保持・スクロールできる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ステータスバーの使用量ポップオーバー…いずれも作らない」により、この行のうち「ステータスバーの使用量ポップオーバー／簡易表示」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-012**: データ欠損・劣化時は該当プロバイダ行を残したまま状態理由を明示する（Claude 未 opt-in=`Enable in Settings`、Codex 未 session=`No data yet`、取得失敗=`Unavailable`、鮮度切れ=`stale <age>`）。
@@ -173,7 +173,7 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **FR-024**: gwt はローカル session 履歴（Codex rollout の `token_count.last_token_usage`、Claude transcript の assistant `message.usage`）からイベント timestamp の **local 日付**で消費トークンを集計し、`input(uncached)` / `output` / `cached` の内訳で保持する（Codex: input=input−cached, cached=cached_input_tokens / Claude: input=input_tokens, cached=cache_read+cache_creation）。集計するのは、このパソコンに足した全アカウントの会話とする。Codex は全アカウントの会話が 1 か所にあり、Claude Code は足したアカウントごとに置き場が分かれるので、既定の置き場と、足した各アカウントの置き場を合わせて数える。会話の写しに同じ答えがある時は 1 回だけ数える。 Grok は、会話ごとの `updates.jsonl` が閉じた turn に書いた合計から、同じ形で集計する（usage/multi-account-pool-proxy AC-008）。記録が 1 つも無い時は、行を出さない。
 - **FR-025**: 消費はプロバイダ別に **Today** と **This week** を内訳付きで表示する。This week は対象プロバイダの週次 rate-limit 窓（`weekly.resets_at − 7d`）に同期し、窓が無い場合は直近 7 日 rolling にフォールバックする。
 - **FR-026**: 消費は**直近 7 日のミニ棒グラフ**（日別合計、当日ハイライト）で表示する。集計は直近 N 日のファイルに限定し、上限超過時は明示する（silent truncation 禁止）。重い走査のため poller 内で短期キャッシュし、強制更新時は即時再計算する。
-- **FR-027**: アカウント枠の一時的な取得失敗（429 / 認証 / ネットワーク）は直前の good 値を `stale` 表示で維持し、表示を消さない（first-good が無い場合のみ劣化理由を出す）。Claude home は `CLAUDE_CONFIG_DIR` を尊重し、token は macOS では Keychain 優先・ファイル fallback とする。
+- **FR-027**: アカウント枠の一時的な取得失敗（429 / 認証 / ネットワーク）は直前の good 値を `stale` 表示で維持し、表示を消さない（first-good が無い場合のみ劣化理由を出す）。Claude home は `CLAUDE_CONFIG_DIR` を尊重し、token は macOS では Keychain 優先・ファイル fallback とする。（一部置き換え、2026-12-29：token を読むことは無くした。`CLAUDE_CONFIG_DIR` を尊重することと、直前の値を保つことは変わらない。FR-056）
 
 ### アカウント識別子表示（2026-06-25 Follow-up）
 
@@ -181,14 +181,14 @@ status summary が表示されているとき、hover / focus / click / touch �
 
 ### Fable 5 limit & usage credits（2026-07-09 Follow-up）
 
-- **FR-029**: Claude アカウント枠 parse は Fable 週次制限を `WindowKind::FableWeekly`（wire: `fable_weekly`）として取り込み、Usage hover の Claude カードに「Fable weekly」バー（% + リセット時刻）として表示する。`/api/oauth/usage` 応答の (a) `seven_day_overage_included` キー、(b) `model_scoped[]` / server `limits[]` 由来 per-model weekly のどちらの形状で届いても写像できること。実装前に live レスポンス capture（T-080 ゲート）で実形状を確定し fixture 化する（mock 前提の投機実装禁止）。
-- **FR-030**: `extra_usage` を parse して `ProviderUsage` に保持し（`#[serde(default)]` で後方互換）、Claude カードに Usage credits 行を表示する。enabled 時は utilization バー + used/limit + currency、absent / null / disabled 時は非表示または理由の明示に留め、既存の graceful degradation（FR-012）を壊さない。
+- **FR-029**: Claude アカウント枠 parse は Fable 週次制限を `WindowKind::FableWeekly`（wire: `fable_weekly`）として取り込み、Usage hover の Claude カードに「Fable weekly」バー（% + リセット時刻）として表示する。`/api/oauth/usage` 応答の (a) `seven_day_overage_included` キー、(b) `model_scoped[]` / server `limits[]` 由来 per-model weekly のどちらの形状で届いても写像できること。実装前に live レスポンス capture（T-080 ゲート）で実形状を確定し fixture 化する（mock 前提の投機実装禁止）。（読み替え、2026-12-29：Fable の週の枠は、Claude Code の答えの `weekly_scoped` で、モデルの名前が Fable の物から読む。FR-056）
+- **FR-030**: `extra_usage` を parse して `ProviderUsage` に保持し（`#[serde(default)]` で後方互換）、Claude カードに Usage credits 行を表示する。enabled 時は utilization バー + used/limit + currency、absent / null / disabled 時は非表示または理由の明示に留め、既存の graceful degradation（FR-012）を壊さない。（明記、2026-12-29：Claude Code が渡す金額は、その通貨の小さい単位である（USD はセント、JPY は円。公式の `SDKUsageReport` の説明）。表示は通貨の桁に直す。通貨が分からない金額は `—` とする）
 - **FR-031**: `model_context::context_limit` は `claude-fable-5` / `claude-mythos-5` に 1,000,000 を返す。既存の `[1m]` override と Claude 系 200,000 fallback は維持する。
 
 ### Safe Claude User-Agent Probe（2026-07-15 更新、Issue #3290）
 
-- **FR-032**: `claude_user_agent` version probe は SPEC-1924 の process plan/executor を使用し、Usage domain に Windows resolver を実装しない。
-- **FR-033**: safe resolution、run、version parse のいずれかが失敗した場合、fabricated User-Agent または unsafe fallback で HTTP request を送らない。first-good 無しは Unavailable、last-good 有りは FR-027 の Stale に写像する。
+- **FR-032**: `claude_user_agent` version probe は SPEC-1924 の process plan/executor を使用し、Usage domain に Windows resolver を実装しない。（読み替え、2026-12-29：User-Agent は作らない。版は、使用量を答えられる Claude Code かを見るために調べる。FR-056）
+- **FR-033**: safe resolution、run、version parse のいずれかが失敗した場合、fabricated User-Agent または unsafe fallback で HTTP request を送らない。first-good 無しは Unavailable、last-good 有りは FR-027 の Stale に写像する。（読み替え、2026-12-29：gwt は HTTP の問い合わせをしない。版が分からない時は Claude Code を動かさない。FR-056）
 
 ### Status usage labels and severity（2026-08-30 Follow-up、Issue #3784）
 
@@ -250,6 +250,8 @@ status summary が表示されているとき、hover / focus / click / touch �
   1. 止まったと見るのは、フックがターンの終わりか返事待ちを伝えた時、Claude Code が `StopFailure` を伝えた時、プロセスが終わった時とする。合図の無い時は、画面に「esc to interrupt」が無く、断りの文が立ち続けた時とする（100 % と読めていれば 10 秒、ほかは 2 分）。断りの文の下に担当の答えやツールの実行が出たら、その文は終わった物とする。
   2. 止まった時に、ツールの断りの文と、担当が動いているアカウントの使用量を合わせて決める。100 %（モデル別の枠を含む）か、提供元が上限に達したと言う時は、上限とする。使用量が読めない、断りより 10 分を超えて前に読んだ値しか無い、断りより前に読んだ 95 % 以上の値しか無い、断りの文が gwt の読めない枠を名指ししている、のどれかなら、断りの文だけで上限とする。
   3. 100 % でないと分かっている時は、上限とは別の理由で止まった物として、理由を示して待つ。解除まで待つ扱いにも、別のアカウントへ移すこともしない。断りの文が無い時は、100 % でも上限で止まったとはしない。
+  4. Claude Code が `StopFailure` で、上限（`rate_limit`）のために止まったと伝えた時は、それを断りとする。文が gwt の知らない物でも、どのモデルにも共通の枠（5 時間、週の全体）が 100 % と読めていれば上限とする。モデル別の枠だけが 100 % の時と、戻る時刻を過ぎた値しか無い時は、知らない文から上限とは決めない。混雑の断り（HTTP のエラーの番号が付いた物、「temporarily limiting requests」「Request rejected (429)」）は、100 % でも上限としない。断りの文に戻る時刻が無い時は、100 % の共通の枠の戻る時刻を使う。上限の時に Claude Code が開く選択画面（待つ、追加のお金を払う）が閉じるのを待たずに決める。この画面が開いている間、gwt は何も打たない。断りを伝えられていない時の、お金の選択は、今までどおり人を待つ。
+  5. 上限の記録は、アカウントごとに新しい物で置き換える。新しい断りに戻る時刻が無い時は、前の記録の戻る時刻がまだ先なら、その時刻を残す。
   新しい作業をどこで始めるか、PM が早めに移るかは、この判定とは別に、使用量だけで決める（specs/monitor/launch-resolver.md FR-019〜FR-026）。
 - **FR-055**（上限が来そうな時期の見込み。オーナーの発言 2026-12-29「現状のペースだといつ頃にリミットが来そうかの予測も表示対象にしてほしい」）: 契約の枠ごとに、今のペースが続くと、戻る時刻より前に上限になりそうかを、その枠の使った割合と戻る時刻のすぐ下に出す。
   1. ペースは、枠の長さの 5 分の 1（長くても 24 時間）の間に、使った割合がどれだけ増えたかで測る。5 時間の枠では直近の 1 時間、週の枠では直近の 24 時間になる。それだけ前の記録が無い時は、枠の始まり（戻る時刻から枠の長さを引いた時刻、0 %）から測る。使用量を読んでいない間（gwt の画面が 1 つも開いていない間）があっても、測る長さは変えない。測り始めの時刻の割合は、その前と後の記録から割り出す。
@@ -259,6 +261,20 @@ status summary が表示されているとき、hover / focus / click / touch �
   5. 戻る時刻が変わった時と、サインインしている人が変わった時は、前の記録を使わない。戻る時刻より前に割合が減った時（提供元のリセット）は、そこから測り直す。
   6. 見込みは表示だけに使う。担当の人数、アカウントの選び方と切り替え、上限で止まったという判定（FR-054）は変えない。このために使用量を取りに行く回数を増やさない（FR-006・FR-007）。
   7. 測るための記録は、この端末に、アカウントの枠ごとに、時刻と割合だけを 14 件まで残す。書くのは、5 時間の枠で 5 分に 1 回、週の枠で 2 時間に 1 回までとする。戻る時刻を過ぎた枠の記録は消す。サインインの情報、メールアドレス、名前は書かない。
+- **FR-056**（Claude Code の枠は、Claude Code 自身に聞く。2026-12-29）: Claude のアカウント枠は、Claude Code が公式に渡す数字だけから読む。
+  1. アカウントごとの `CLAUDE_CONFIG_DIR` で、インストール済みの Claude Code に `/usage` を聞き、答えの `usage_report`（公式の Agent SDK の `SDKUsageReport`。形は experimental で、変わることがある）を読む。`session` を 5 時間の窓、`weekly_all` を週次窓、モデルだけに効く `weekly_scoped` を、Fable・Opus・Sonnet の週の枠に対応付ける。知らない枠は出さない。
+  2. サインインは Claude Code が行う。gwt は、使用量のためにサインインの情報（token、Keychain の中身）を読まず、Anthropic に自分では問い合わせない。
+  3. 聞く時は、モデルを動かさず、会話を残さず、人のフック・プラグイン・MCP サーバーを動かさない。場所は、プロジェクトの無い gwt の空のフォルダーとする。答えは、使用量の表示に使う数字のほかは記録しない。
+  4. 聞くのは、FR-007 の 2 つの時と、FR-006 の間隔に従う。15 秒で答えが無ければ待つのをやめ、動いているツールは、サインインの更新の途中で止めないように、自分で終わるまで（長くて 90 秒）置く。追加の利用の形だけが読めない時は、枠は読む。
+  5. 数字の無い答えは、新しい値としない。前に読めた値を、読めた時刻つきの `stale` で出し、無ければ理由を出す。分からない枠を 0 % や空きと見なさない。契約のサインインではないと分かった時、サインインしている人が替わった時は、前の値を出さない。
+  6. `/usage` の答えに数字の付く版（2.1.273）より前の Claude Code には聞かず、要る版を理由に出す。その間も、上限に当たったことは画面の知らせから読む（FR-052）。
+- **FR-057**（Codex の枠は、手元の記録が古い時、Codex 自身に聞く。オーナーの発言 2026-12-29「Codexの弱みはどうやって解消する？」）: Codex の枠は、FR-002 の記録に加えて、Codex の公式の app-server の `account/rateLimits/read` の答えからも読む。
+  1. 出すのは、記録と答えのうち、新しい方とする。どちらも、読めた時刻を持つ（FR-039）。
+  2. 聞くのは、手元の数字が 3 分より古い時、読めた時刻が分からない時、枠の戻る時刻を過ぎた時だけとし、同じアカウントには 3 分に 1 回までとする。人が読み直しを頼んだ時は、すぐ聞く。担当が動いている間は、その記録が新しいので聞かない。始める前の照合（FR-007 の (2)）も、この数字で行う。
+  3. FR-007 は変わらない。画面がつながっていない間は、聞かない。
+  4. アカウントごとの `CODEX_HOME` で、インストール済みの Codex を動かし、答えを受け取ると終わらせる。会話もモデルも始めず、プラグインを動かさない。gwt の環境変数のうち、鍵は渡さず、proxy と証明書の指定は渡す。サインインは Codex が行い、gwt は枠のためにサインインの情報を渡さない。
+  5. 答えが無い時は、手元の記録を、読めた時刻つきで出す。聞いている間にサインインが替わった時は、答えを捨てる。待つ時間は FR-056 の 4 と同じとする。前に聞いたツールがまだ動いている間は、同じアカウントには、人が頼んだ時も、もう1つ動かさない（Claude Code も同じ）。
+  6. サインインの情報がファイルに無い（OS の鍵束に置いた）Codex は、誰の枠か分からないので、これまでどおり `No data yet` とする。
 
 ## 受け入れ基準
 
@@ -337,6 +353,11 @@ status summary が表示されているとき、hover / focus / click / touch �
 - **AC-053**: 枠が始まってすぐの時は、まだ早いと出る。上限、使っていない、割合か戻る時刻を読めない、読み取りが古い、のどれでも、時期は出ない。戻る時刻をまたいだ時と、サインインが替わった時は、前の枠や前の人の記録から時期を出さない。（FR-055 の 2・4・5。検証方法：自動テスト）
 - **AC-054**: 見込みが変わっても、使用量を見る側（上限の扱いと `issue.monitor.status` の記録）に渡る値は変わらない。記録のファイルには、時刻と割合と枠の名前、アカウントの番号だけがあり、メールアドレスと名前、サインインの情報が無い。gwt を開き直しても、前の記録から続けて測る。（FR-055 の 6・7。検証方法：自動テスト）
 - **AC-055**: 見込みは、アカウントの一覧の行と詳細の両方で、枠ごとに、戻る時刻のすぐ下に出る。明るい色と暗い色、幅 1280px と 390px で、読めて、はみ出さない。（FR-055。検証方法：画面のテストと、画面の見た目の確認）
+- **AC-056**: Claude のアカウント枠を有効にすると、足したアカウントごとに、そのアカウントの Claude Code の答えから、5 時間、週の全体、モデル別の週の枠が、使った割合と戻る時刻つきで出る。別の人のサインインに替わった時と、聞いている間に替わった時は、前の人の数字が出ない。（検証方法：自動テスト、本物のアカウントでの確認）（FR-056）
+- **AC-057**: Claude Code が数字の無い答えを返す、または答えない時は、前に読めた値が、読めた時刻からの経過つきの `stale` で残る。数字を答えない古い版には聞かず、要る版が理由に出る。（検証方法：自動テスト）（FR-056）
+- **AC-058**: Claude Code 2.1.358 の上限の選択画面（「Stop and wait for limit to reset」「Add funds to continue with usage credits」）が開いたままでも、断りの知らせが届くとすぐ上限とし、ほかのアカウントへ移る。移る先が無ければ、上限で止まっている事を今までどおり人に知らせる。選択画面には、gwt は Enter も数字も文も打たない。選択画面の文が変わっても同じ。混雑の断りと、断りの無いお金の選択では、移らずに今までどおりにする。（FR-054 の 4。検証方法：自動テスト）
+- **AC-059**: Codex を動かしていない間も、画面を開いていれば、アカウントごとの枠が、読んでから 3 分あまりより古くならない。枠の戻る時刻を過ぎると、次の読み取りで、新しい枠の数字に替わる。聞いた後に、Codex のプロセスが残らない。（検証方法：自動テスト、本物のアカウントでの確認）（FR-057）
+- **AC-060**: 戻る時刻つきの上限を記録した後に、時刻の無い断りが来ても、戻る時刻は残り、そのアカウントでは新しい担当もレビューも始まらない。時刻を過ぎた後の、時刻の無い断りでは、前の時刻を使わない。（FR-054 の 5。検証方法：自動テスト）
 
 ## 非機能要件
 
@@ -386,3 +407,8 @@ status summary が表示されているとき、hover / focus / click / touch �
 - v9 r1（2026-12-27、#8149）：意味変更。FR-024 の集計に Grok を足した。
 - v10 r1（2026-12-27、オーナーの発言）：意味変更。上限で止まったと決めるのを、止まった時だけにし、使用量と合わせて決める（FR-054、AC-051）。Codex が 100 % を超えて続けている間に、画面に残った断りの文で止まったと取り違え、別のアカウントや担当へ移すことがあったため。
 - v11 r1（2026-12-29、オーナーの発言）：意味変更。今のペースだと上限がいつ頃来そうかの見込みを、枠ごとに戻る時刻のそばに出すこと（FR-055、AC-052〜AC-055）を足した。
+- v12 r1（2026-12-29、#2970）：意味変更。Claude のアカウント枠を、gwt がサインインの情報で問い合わせる形から、Claude Code が公式に渡す数字を読む形に変えた（FR-056、AC-056・AC-057）。FR-004・FR-005 を置き換え、FR-006・FR-009・FR-027・FR-029・FR-032・FR-033 に読み替えを明記した。元の文面は変えていない。
+- v12 r2（2026-12-29、#2970）：明記。Usage credits の金額は、通貨の小さい単位で届くので、通貨の桁に直して出す（FR-030）。
+- v13 r1（2026-12-29）：意味変更。Claude Code が上限と伝えた時は、選択画面が閉じるのを待たずに決めることを足した（FR-054 の 4、AC-058）。本物の上限の試しで、新しい選択画面を「お金の選択」と見て、画面が閉じるまでの約 1 分、ほかのアカウントへ移らなかったため。
+- v14 r1（2026-12-29、#2970）：意味変更。Codex の枠を、手元の記録が古い時に、Codex 自身にも聞く（FR-057、AC-059）。FR-056 の 4 に、待つのをやめた後のツールの扱いと、追加の利用が読めない時を足した。
+- v15 r1（2026-12-30）：意味変更。時刻の無い断りで、先にある戻る時刻を消さないことを足した（FR-054 の 5、AC-060）。前は消えて、上限のアカウントでレビューが始まっていた。
