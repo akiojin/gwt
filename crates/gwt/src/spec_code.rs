@@ -32,25 +32,17 @@ pub struct SpecFiles {
 impl SpecFiles {
     pub fn read(root: &Path) -> io::Result<Self> {
         let mut files = Self::default();
-        for area in folder(&root.join("specs"))? {
-            for path in folder(&area)? {
-                let Some(name) = relative(root, &path) else {
-                    continue;
-                };
-                if id_of_path(&name).is_none() {
-                    continue;
+        for name in paths(root)? {
+            let text = std::fs::read_to_string(root.join(&name))?;
+            match parse(&name, &text) {
+                Some(spec) => files.read.push((spec, words(&name, &text).into_owned())),
+                None if is_json(&name) => {
+                    let reason = read_json(&text)
+                        .err()
+                        .unwrap_or_else(|| "its \"id\" is not the file name".to_string());
+                    files.unreadable.push((name, reason));
                 }
-                let text = std::fs::read_to_string(&path)?;
-                match parse(&name, &text) {
-                    Some(spec) => files.read.push((spec, words(&name, &text).into_owned())),
-                    None if is_json(&name) => {
-                        let reason = read_json(&text)
-                            .err()
-                            .unwrap_or_else(|| "its \"id\" is not the file name".to_string());
-                        files.unreadable.push((name, reason));
-                    }
-                    None => {}
-                }
+                None => {}
             }
         }
         Ok(files)
@@ -81,6 +73,17 @@ impl SpecFiles {
     pub fn corpus(&self) -> Corpus {
         Corpus::new(self.read.iter().map(|(spec, text)| (spec, text.as_str())))
     }
+}
+
+/// The files of a working copy that are in the place of a specification.
+pub fn paths(root: &Path) -> io::Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for area in folder(&root.join("specs"))? {
+        let files = folder(&area)?;
+        let names = files.iter().filter_map(|path| relative(root, path));
+        paths.extend(names.filter(|name| id_of_path(name).is_some()));
+    }
+    Ok(paths)
 }
 
 /// What is in a folder; nothing when it is a file or not there.
@@ -134,7 +137,7 @@ pub fn read_links(root: &Path, specs: &Specs) -> io::Result<Links> {
     Ok(links)
 }
 
-fn git(root: &Path, arguments: &[&str]) -> Option<String> {
+pub(crate) fn git(root: &Path, arguments: &[&str]) -> Option<String> {
     let output = gwt_core::process::hidden_command("git")
         .args(arguments)
         .current_dir(root)
@@ -326,11 +329,16 @@ pub fn first_time_told(root: &Path, session: &str) -> bool {
     save_decision(root, &decision).is_ok()
 }
 
+/// The last commit that the branch and the shared one have in common.
+pub(crate) fn merge_base(root: &Path) -> Option<String> {
+    let shared = format!("origin/{}", gwt_git::known_integration_base_branch(root)?);
+    let base = git(root, &["merge-base", "HEAD", shared.trim()])?;
+    Some(base.trim().to_string())
+}
+
 /// Whether the branch changes a specification file, committed or not.
 pub fn branch_changes_a_spec(root: &Path) -> bool {
-    let base = gwt_git::known_integration_base_branch(root)
-        .and_then(|branch| git(root, &["merge-base", "HEAD", &format!("origin/{branch}")]))
-        .unwrap_or_else(|| "HEAD".to_string());
+    let base = merge_base(root).unwrap_or_else(|| "HEAD".to_string());
     let changed = git(
         root,
         &["diff", "--name-only", "-z", base.trim(), "--", "specs"],

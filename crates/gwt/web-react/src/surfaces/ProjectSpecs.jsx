@@ -28,7 +28,7 @@ const COPY = {
   counts: (requirements, acceptance) => `FR ${requirements} · AC ${acceptance}`,
   countsTitle: (requirements, acceptance) => `${requirements} requirements, ${acceptance} acceptance criteria`,
   emptyTitle: "No specs yet",
-  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.md. To start one, talk to this project's PM.",
+  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.",
   noneTitle: "No matching specs",
   noneSearch: query => `No spec contains “${query}”.`,
   noneSearchArea: (query, area) => `No spec in ${area} contains “${query}”.`,

@@ -45,7 +45,7 @@ GitHub merge queue は organization 所有のリポジトリに限定され、Us
 
 ### ファイル方式（現行の正本）
 
-- 仕様の正本は `specs/<領域>/<仕様ID>.md`。起草と登録は `gwt-register-issue` の `references/spec-file.md` の手順に従い、登録時チェック（形式・整合性）を通してから仕様 PR を出す。仕様 PR の着地条件は必須 CI の通過のみ（2026-12-10 オーナー裁定、`specs/core/spec-management.md` FR-006 の運用切り出し）。
+- 仕様の正本は `specs/<領域>/<仕様ID>.json`（移すまでは `.md`）。起草と登録は `gwt-register-issue` の `references/spec-file.md` の手順に従い、登録時チェック（形式・整合性）を通してから仕様 PR を出す。仕様 PR の着地条件は必須 CI の通過のみ（2026-12-10 オーナー裁定、`specs/core/spec-management.md` FR-006 の運用切り出し）。
 - 実装タスクは対象仕様をピン（仕様 ID・版・コミット SHA）で記録し、実装はピンの SHA 時点のファイルを読む（FR-008）。
 - 仕様の検索では、ファイル化された仕様（`specs/` の grep / 一覧）と、`gwt-search` の `scopes:["specs"]`（SPEC Issue の検索）を混同しない。移行済みの領域では前者が正本。
 
