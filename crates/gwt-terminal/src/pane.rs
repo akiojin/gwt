@@ -737,8 +737,12 @@ impl Pane {
                 crate::submit::points_at_a_choice(&below)
             });
         self.pty.set_points_at_a_choice(pointed);
-        // Only while gwt has text on its way, as the whole screen is read.
-        if self.pty.awaits_typed_text() {
+        // Only while gwt has text on its way, or a person brought words back, as
+        // the whole screen is read.
+        let recalled = self.pty.may_have_recalled()
+            && crate::submit::words_in_input_line(self.parser.screen());
+        self.pty.set_recalled_words(recalled);
+        if recalled || self.pty.awaits_typed_text() {
             let screen = self.parser.screen();
             self.pty
                 .look_for_typed_text(&screen.contents(), screen.size().1);
@@ -1726,6 +1730,57 @@ mod tests {
             until(&wanted);
             pane.process_bytes(menu.as_bytes());
             assert!(reservation.write_input(b"\r").is_err());
+        }
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085: Claude Code puts a text back into its
+    /// input line when a person stops its turn right away. It was stopped, so it
+    /// does not go out with what gwt types next.
+    #[test]
+    fn words_that_a_key_brings_back_do_not_go_out_again() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-words-brought-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let send = |text: &str| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation
+                .write_input(text.as_bytes())
+                .map_err(|refused| refused.to_string())
+        };
+        let rewind = draw("  Rewind\n\n  ❯ How is it going?\n\n  ↑/↓ to navigate");
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"How is it going?\r").unwrap();
+        for keys in [
+            &["\x1b"][..],
+            &["\x1b\x1b"],
+            &["\x1b[A"],
+            &["\x1b", "\x1b", "\r"],
+        ] {
+            for key in keys {
+                pane.process_bytes(rewind.as_bytes());
+                pty.write_input(key.as_bytes()).unwrap();
+            }
+            pane.process_bytes(line("How is it going?").as_bytes());
+            let refused = send("next").unwrap_err();
+            assert!(refused.contains(crate::submit::WORDS_WAIT), "{keys:?}");
+            // Whoever sends or clears it lets gwt go on.
+            pty.write_input(b"\x15").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            assert_eq!(send("next"), Ok(()), "{keys:?}");
+            pane.process_bytes(line("").as_bytes());
+        }
+        // It never came back, and what stands there is a hint of the tool.
+        for hint in [
+            line(""),
+            draw(&input_line("\x1b[7mT\x1b[27;2mry \"fix the tests\"\x1b[m")),
+            draw("\x1b[1m›\x1b[m \x1b[2mExplain this codebase\x1b[m\n\n  gpt-6 · 82% left"),
+        ] {
+            pty.write_input(b"\x1b").unwrap();
+            pane.process_bytes(hint.as_bytes());
+            assert_eq!(send("next"), Ok(()), "{hint}");
+            pty.write_input(b"\r").unwrap();
         }
         let _ = pane.kill();
     }

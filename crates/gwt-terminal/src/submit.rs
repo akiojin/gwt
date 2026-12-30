@@ -37,6 +37,8 @@ pub(crate) struct TypedText {
     menu: bool,
     /// The input line holds this text and nothing else.
     alone: bool,
+    /// The same, and all of it is drawn.
+    in_full: bool,
     /// The input line holds any words.
     has_words: bool,
 }
@@ -69,13 +71,14 @@ impl TypedText {
         }
     }
 
-    /// What this text means for `next`, if gwt did not press Enter for it and it
-    /// waits in the input line. `wrote` tells of words that a person typed and
-    /// did not send, which the screen may not show yet, and `recalled` of a key
-    /// that can bring earlier words back.
+    /// What the input line means for `next`. This text waits there if gwt did not
+    /// press Enter for it. `wrote` tells of words that a person typed and did not
+    /// send, which the screen may not show yet, and `recalled` of earlier words
+    /// that a key of theirs brought back, which can be this text.
     pub(crate) fn left_behind(&self, next: &[u8], wrote: bool, recalled: bool) -> LeftBehind {
-        let waits = self.at == Some(0) && self.closed && !self.menu;
-        if self.entered || !(waits || (self.has_words && (wrote || recalled))) {
+        let is_there = self.at == Some(0) && self.closed && !self.menu;
+        let waits = is_there && (!self.entered || (recalled && self.in_full));
+        if !(waits || recalled || (!self.entered && self.has_words && wrote)) {
             LeftBehind::Nothing
         } else if wrote || !waits || !self.alone {
             LeftBehind::Mixed
@@ -182,6 +185,7 @@ impl TypedText {
             is_open && !body(*at).trim().is_empty()
         });
         self.alone = is_there && !self.menu && self.fills(&rows, pointers[0]);
+        self.in_full = self.alone && self.is_drawn_in_full(&rows, pointers[0]);
         self.seen = true;
     }
 
@@ -191,9 +195,7 @@ impl TypedText {
         let Some(end) = end_of_input(rows, at) else {
             return false;
         };
-        let rows = &rows[at..end];
-        let input = rows[0].trim_start_matches(POINTERS).to_string() + &rows[1..].concat();
-        let input = drawn(&input);
+        let input = input_from(rows, at, end);
         // Such a mark tells the lines after the first, or the letters.
         let is_mine = |mark: &str| {
             let numbers = mark.split(|c: char| !c.is_ascii_digit());
@@ -208,8 +210,12 @@ impl TypedText {
             .strip_prefix("[Pasted")
             .and_then(|rest| rest.split_once(']'))
             .filter(|(mark, _)| is_mine(mark));
-        !rows[rows.len() - 1].is_empty()
+        !rows[end - 1].is_empty()
             && (input == drawn(&self.whole) || pasted.is_some_and(|(_, rest)| rest.is_empty()))
+    }
+
+    fn is_drawn_in_full(&self, rows: &[&str], at: usize) -> bool {
+        end_of_input(rows, at).is_some_and(|end| input_from(rows, at, end) == drawn(&self.whole))
     }
 
     /// The letters of `row`, or its signs where gwt typed nothing but signs.
@@ -269,6 +275,29 @@ impl TypedText {
     }
 }
 
+/// Whether the input line of a tool shows words that are not its own hint. A
+/// hint is dim, but for the letter under the cursor.
+pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> bool {
+    let Some(at) = screen.lowest_marked_row(&POINTERS) else {
+        return false;
+    };
+    let (height, width) = screen.size();
+    let rows: Vec<String> = (at..height)
+        .map(|row| screen.row_contents(row).unwrap_or_default())
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
+    let Some(end) = end_of_input(&rows, 0) else {
+        return false;
+    };
+    let is_word = |cell: &vt100::Cell| {
+        let drawn = cell.contents();
+        !cell.dim() && !cell.inverse() && !unboxed(drawn).is_empty() && !drawn.starts_with(POINTERS)
+    };
+    (at..height)
+        .take(end)
+        .any(|row| (0..width).any(|col| screen.cell(row, col).is_some_and(is_word)))
+}
+
 /// Whether the lowest pointer of the screen is on a numbered row.
 pub(crate) fn numbered_menu(screen: &str) -> bool {
     screen
@@ -312,6 +341,12 @@ fn end_of_input(rows: &[&str], at: usize) -> Option<usize> {
     let about = rows.iter().rposition(|row| !row.is_empty())?;
     let is_there = about > at + 1 && rows[about].contains(" · ") && rows[about - 1].is_empty();
     is_there.then(|| about - 1)
+}
+
+/// What the input line at `at` holds, without the breaks of the screen.
+fn input_from(rows: &[&str], at: usize, end: usize) -> String {
+    let first = rows[at].trim_start_matches(POINTERS);
+    drawn(&(first.to_string() + &rows[at + 1..end].concat()))
 }
 
 fn ends_the_input(row: &str) -> bool {
@@ -508,15 +543,29 @@ mod tests {
             LeftBehind::Other(6)
         );
         waits.enter();
-        assert_eq!(waits.left_behind(b"next", true, true), LeftBehind::Nothing);
-        // They can bring an earlier text back in its place.
-        for (screen, means) in [
-            ("❯ earlier words\n────", LeftBehind::Mixed),
-            ("› earlier words\n\n  gpt-6 · 82% left", LeftBehind::Mixed),
-            ("❯ \n────", LeftBehind::Nothing),
+        assert_eq!(
+            waits.left_behind(b"next", false, false),
+            LeftBehind::Nothing
+        );
+        // Esc brought the text back that was sent already.
+        assert_eq!(
+            waits.left_behind(b"next", false, true),
+            LeftBehind::Other(6)
+        );
+        assert_eq!(waits.left_behind(b"next", true, true), LeftBehind::Mixed);
+        for screen in ["❯ Go on. Or not\n────", "❯ [Pasted text #1]\n────"] {
+            let mut sent = typed("Go on.", &["❯ Go on.\n────"]);
+            sent.enter();
+            sent.look(screen, 80);
+            assert_eq!(sent.left_behind(b"next", false, true), LeftBehind::Mixed);
+        }
+        // A key can bring an earlier text back in its place.
+        for screen in [
+            "❯ earlier words\n────",
+            "› earlier words\n\n  gpt-6 · 82% left",
         ] {
             let typed = typed("Go on.", &[screen]);
-            assert_eq!(typed.left_behind(b"next", false, true), means, "{screen}");
+            assert_eq!(typed.left_behind(b"next", false, true), LeftBehind::Mixed);
         }
     }
 
