@@ -27498,12 +27498,11 @@ impl SchedulerState {
                 .and_then(|release| time(&release.released_at))
                 .zip(time(since))
                 .is_some_and(|(put_back, ended)| ended > put_back)
+            && self.conflicting_launch_window_owner(issue_number, window_id).is_none()
             // A scan forgets the window of a task that waits for a person, so none
             // may be known.
-            && self.launch_bindings.get(window_id).map_or_else(
-                || !self.launch_bindings.values().any(|owner| *owner == issue_number),
-                |owner| *owner == issue_number,
-            )
+            && (self.launch_bindings.contains_key(window_id)
+                || !self.launch_bindings.values().any(|owner| *owner == issue_number))
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
             && !self.launched_windows.contains_key(&issue_number)
@@ -42277,6 +42276,26 @@ mod tests {
             }
             let released = monitor.release_tasks_after_sign_in(now, crate::sign_in_losses::is_back);
             assert_eq!(released, if by_person { vec![43] } else { vec![] });
+        }
+    }
+
+    /// scheduler FR-103: an older record can name the window of another task in
+    /// short. A report from that window is not about this task.
+    #[test]
+    fn a_window_that_an_older_record_gives_to_another_task_ends_no_sign_in_of_this_one() {
+        let window = "project-a::agent-42";
+        let mut monitor = autonomous_launched_cohort(&[(42, window)]);
+        assert!(monitor.try_escalate_lost_sign_in(42, window, "codex", None, IDLE_NOW));
+        monitor.requeue_failed_issue(42, "back", IDLE_NOW);
+        let again = "2100-01-01T00:00:00Z";
+        monitor.launch_bindings.clear();
+        assert!(monitor.put_back_agent_lost_its_sign_in(42, window, again));
+        for other in [window, "agent-42"] {
+            monitor.launch_bindings = [(other.to_string(), 7)].into();
+            assert!(
+                !monitor.put_back_agent_lost_its_sign_in(42, window, again),
+                "{other}"
+            );
         }
     }
 
