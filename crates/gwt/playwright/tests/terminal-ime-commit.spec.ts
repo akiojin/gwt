@@ -75,6 +75,7 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
         this.dispatchEvent(new CloseEvent("close"));
       }
     }
+    (window as any).__gwtPlaywrightTestBridge = true;
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
     window.__imeFixture = { sent, echoes };
   });
@@ -83,6 +84,8 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
   await expect(tile).toBeVisible();
   const terminal = tile.locator(".xterm-helper-textarea");
   await expect(terminal).toBeAttached();
+  // What comes before the first fit is not from a person, and gwt drops it (#2924).
+  await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi?.metrics("agent-1")?.isReady)).toBe(true);
   await terminal.focus();
   await page.keyboard.type("a");
   const chunks = () => page.evaluate(() => window.__imeFixture.sent
