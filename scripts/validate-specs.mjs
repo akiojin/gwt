@@ -117,7 +117,11 @@ function changedSpecs(root, base) {
     return stdout;
   };
   const from = git("merge-base", base, "HEAD").trim();
-  const fields = git("diff", "--name-status", "--no-renames", "-z", from, "--", "specs").split("\0");
+  const fields = git("diff", "--name-status", "--no-renames", "-z", from, "--", "specs").split("\0").slice(0, -1);
+  // A spec that nobody has added to Git yet is a new one.
+  for (const path of git("ls-files", "--others", "--exclude-standard", "-z", "--", "specs").split("\0")) {
+    if (path) fields.push("A", path);
+  }
   const changed = new Map();
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const [status, path] = [fields[at], fields[at + 1]];
@@ -226,6 +230,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (flag >= 0) root = resolve(args.splice(flag, 2)[1] ?? "");
   const from = args.indexOf("--base");
   const base = from >= 0 ? args.splice(from, 2)[1] : null;
+  if (from >= 0 && !base) {
+    console.error("spec-validate: --base takes a commit");
+    process.exit(2);
+  }
   const { checked, problems } = validateSpecs(resolve(root), args, base);
   for (const problem of problems) console.error(problem);
   if (problems.length) {
