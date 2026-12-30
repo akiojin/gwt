@@ -12,18 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: server-1
+          - shard: sign-in
             specs: >-
-              chrome.spec.ts:29:135:148:158:184 gui-envelope-parity-live.spec.ts:9 index-status.spec.ts:15:1370 launch-wizard-agent-setup-live.spec.ts:62:88 launch-wizard-fast-mode-live.spec.ts:81:111 legacy-backend-upgrade-live.spec.ts:28 logs-scope-live.spec.ts:19 observation-metrics-live.spec.ts:11 pm-settings-live.spec.ts:21:72 profile-env-grid.spec.ts:398:462:561:591 project-page-metadata.spec.ts:118:142:257 project-supervisor-isolation.spec.ts:424:506 provider-auth-notice-live.spec.ts:12 retired-identity-reset-live.spec.ts:14 scheduler-agent-settings-sets-live.spec.ts:25:203 scheduler-capacity-live.spec.ts:52:186 scheduler-close-snapshot-live.spec.ts:17 scheduler-limit-auto-live.spec.ts:22 scheduler-responsiveness-live.spec.ts:37 settings-autostart-live.spec.ts:23:91:175:283:453:606 settings-threshold-removal-live.spec.ts:9 terminal-grid-responsiveness-live.spec.ts:16:131:307:409:468 tools-hook-repair-live.spec.ts:6 update-drain-cta-live.spec.ts:19:56:114:180:251:352 work-projection-memo-live.spec.ts:48
-          - shard: server-2
+              accounts-pool.spec.ts
+          - shard: own-again
             specs: >-
-              codex-model-catalog-live.spec.ts:11 hook-live-transport-live.spec.ts:18 knowledge-load-recovery.spec.ts:17 launch-wizard-controls-live.spec.ts:55:78:130 launch-wizard-picker-pending.spec.ts:5:96 logs-process-facet-live.spec.ts:78:94 manual-update-check-live.spec.ts:9:34 operator-strip-live.spec.ts:8:79 pm-task-wake-home-live.spec.ts:7 project-hub.spec.ts:13:52:114 project-per-browser-tab.spec.ts:84:207:272 project-tabs.spec.ts:16:81 release-notes-live.spec.ts:56:125:142:163:177 runtime-health-sort-live.spec.ts:44 scheduler-board-availability.spec.ts:8 scheduler-capacity-sampler-live.spec.ts:13 scheduler-closed-live.spec.ts:67 scheduler-max-active-live.spec.ts:20 session-start-responsiveness-live.spec.ts:12 settings-issues-live.spec.ts:23:171 socket-receive-backpressure-live.spec.ts:23 text-first-ui-live.spec.ts:16 unified-index-live.spec.ts:9 web-unused-live.spec.ts:36 workspace-state-notice-live.spec.ts:44:126:169
-          - shard: ime-before
-            specs: >-
-              terminal-input-continuity-live.spec.ts:12
-          - shard: ime-after
-            specs: >-
-              terminal-input-continuity-live.spec.ts:12
+              exact-relaunch-live.spec.ts:1374 closed-owner-convergence-live.spec.ts pm-chat-live.spec.ts:142 pm-startup-responsiveness-live.spec.ts:18:74 issue-queue-launch-live.spec.ts:140:195:2050:3554:3662
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
     timeout-minutes: 107
@@ -53,6 +47,9 @@ jobs:
       - name: Take the change under trial
         if: ${{ matrix.shard == 'ime-after' }}
         run: git apply --include='crates/gwt/web/terminal-input-commit.js' trial-ime.patch
+      - name: Take the sign-in change
+        if: ${{ matrix.shard == 'sign-in' }}
+        run: git apply --include='crates/gwt/web/*' --include='crates/gwt/web-react/*' trial-sign-in.patch
       - name: Take its browser test
         if: ${{ startsWith(matrix.shard, 'ime-') }}
         run: git apply --include='crates/gwt/playwright/*' trial-ime.patch
@@ -76,5 +73,5 @@ jobs:
         env:
           GWT_LIVE_SPEC_LIMIT_MS: '420000'
         run: |
-          dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs ${{ matrix.specs }} -- --project=chromium-dark --headed
+          dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs ${{ matrix.specs }} -- ${{ matrix.shard != 'sign-in' && '--project=chromium-dark' || '' }} --headed
         timeout-minutes: 75

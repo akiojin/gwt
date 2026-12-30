@@ -72,7 +72,7 @@ for (const named of specs) {
   for (const row of rows) {
     count[row.status] = (count[row.status] ?? 0) + 1;
     console.log(`${{ expected: "PASS", skipped: "SKIP", unexpected: "FAIL", flaky: "FLAKY" }[row.status]} ${row.line} ${row.theme.replace("chromium-", "")} ${(row.ms / 1000).toFixed(1)}s ${row.title.slice(0, 160)}${row.skip ? ` | ${row.skip}` : ""}`);
-    if (row.status === "unexpected") console.log(plain(row.error ?? "").split("\n").filter(line => line.trim()).slice(0, 14).map(line => `    ${line.slice(0, 220)}`).join("\n"));
+    if (row.status === "unexpected") console.log(plain(row.error ?? "").split("\n").filter(line => line.trim()).slice(0, 30).map(line => `    ${line.slice(0, 220)}`).join("\n"));
   }
   if (rig) { if (trouble && existsSync(rig.at("gwt.log"))) console.log(readFileSync(rig.at("gwt.log"), "utf8").slice(-1500)); await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
 }
