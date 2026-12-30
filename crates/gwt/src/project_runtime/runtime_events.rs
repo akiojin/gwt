@@ -922,6 +922,9 @@ const QUOTA_SETTLE_SECS: i64 = 120;
 /// The same for a tool that does not tell that it stopped, once its account
 /// reads as used up. The screen may not be redrawn yet.
 const QUIET_AT_LIMIT_SECS: i64 = 10;
+/// The same for a refusal of Claude Code without the time of its reset: the menu
+/// that says it is drawn right after the refusal is told.
+const RESET_IS_DRAWN_SECS: i64 = 1;
 /// How long before a refusal a reading may be to speak against it.
 const USAGE_READING_SECS: i64 = 600;
 /// From here an account can fill up between a reading and the refusal.
@@ -1479,6 +1482,13 @@ pub fn observe_screen_policy(
                     false => limit_usage(input.accounts, refusal, first_seen, input.now),
                 };
                 let settles = match (stands, usage) {
+                    (StandsStill::Refused, _)
+                        if notice.resets_at.is_none()
+                            && notice.provider
+                                == Some(gwt_core::usage::UsageProvider::ClaudeCode) =>
+                    {
+                        RESET_IS_DRAWN_SECS
+                    }
                     (StandsStill::Refused, _) | (StandsStill::Ended, LimitUsage::Full) => 0,
                     (StandsStill::Quiet, LimitUsage::Full) => QUIET_AT_LIMIT_SECS,
                     _ => QUOTA_SETTLE_SECS,
@@ -1830,9 +1840,9 @@ mod tests {
                     .map(|said| gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
                 ..Default::default()
             };
-            let outcome = observe_screen_policy(
-                &mut state,
-                ScreenPolicyInput {
+            let drawn = now + time::Duration::seconds(super::RESET_IS_DRAWN_SECS);
+            let mut observe = |screen: &str, now| {
+                let input = ScreenPolicyInput {
                     queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
@@ -1844,8 +1854,17 @@ mod tests {
                     accounts: &[account(used)],
                     now,
                     monotonic_now: std::time::Instant::now(),
-                },
-            );
+                };
+                let outcome = observe_screen_policy(&mut state, input);
+                (outcome, state.quota_candidate_due)
+            };
+            let (mut outcome, due) = observe(screen, now);
+            // The time of the reset can come a moment after the refusal.
+            if due == Some(drawn) {
+                assert_eq!(outcome.failure, None);
+                let (told, _) = observe(screen, drawn);
+                outcome = told;
+            }
             // The person is told of it where no other account takes the work.
             let held = state.quota_hold.is_some();
             assert_eq!(outcome.failure.is_some(), held);
@@ -1869,6 +1888,48 @@ mod tests {
             assert_eq!(look(reworded, Some(crowded), 100.0), (false, true));
         }
         assert_eq!(look(reworded, None, 100.0), (false, true));
+    }
+
+    /// agent-interruption-lifecycle FR-090: Claude Code tells of the refusal
+    /// before it draws the menu that says when the account has room again.
+    #[test]
+    fn a_refusal_waits_a_moment_for_the_time_of_its_reset() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let now = "2026-12-30T12:00:00Z".parse().unwrap();
+        let refusal = "You've hit your monthly spend limit · raise it at clau.de/usage-credits";
+        let menu = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at Dec 31 at 6am\n  3. Add funds to continue with usage credits";
+        let mut state = RuntimePolicyState {
+            quota_refusal_reported: true,
+            turn_failure: Some(gwt_core::usage::TurnFailure::new(
+                "rate_limit",
+                Some(refusal),
+            )),
+            ..Default::default()
+        };
+        let mut observe = |screen: &str| {
+            let input = ScreenPolicyInput {
+                queued: false,
+                window_id: "owner::agent",
+                preset: crate::WindowPreset::Agent,
+                agent_id: Some("claude"),
+                company: None,
+                hook_state: Some(crate::WindowState::Running),
+                cli: Default::default(),
+                screen: Some(screen),
+                accounts: &[],
+                now,
+                monotonic_now: std::time::Instant::now(),
+            };
+            observe_screen_policy(&mut state, input).failure
+        };
+        let above = format!("❯ How far is it?\n  ⎿  {refusal}\n");
+        assert_eq!(observe(&above), None);
+        let Some(crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. }) =
+            observe(&format!("{above}\n{menu}"))
+        else {
+            panic!("the limit is told as soon as the menu is there");
+        };
+        assert!(resets_at.is_some(), "with the time that it has");
     }
 
     /// The limit of another model, and a reading from before the reset, say

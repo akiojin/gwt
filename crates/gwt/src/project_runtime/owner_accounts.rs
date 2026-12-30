@@ -599,7 +599,7 @@ impl OwnerState {
             .as_deref()
             .and_then(UtcTimestamp::parse_rfc3339)
             .filter(|reset| *reset > now);
-        state.attempts.record_limit(&account_id, resets_at);
+        state.attempts.record_limit(&account_id, resets_at, now);
         // The limit replaces a request that waited because its account is gone.
         let account_deleted = state
             .request
@@ -1121,6 +1121,11 @@ impl OwnerState {
         if state.retired.is_some() && pool.task_is_over {
             self.end_stopped_wait(id);
             return;
+        }
+        if state.attempts.lacks_a_reset() {
+            use gwt_core::usage::account_limits::{account_limits_path, read_account_limits};
+            let limits = read_account_limits(&account_limits_path());
+            state.attempts.learn_resets(&limits);
         }
         let signed_in = pool.signed_in.iter().map(String::as_str);
         // An explicit request looks at the configured priority. A quota
@@ -1931,7 +1936,7 @@ mod tests {
         let now = "2026-12-25T00:00:00Z".parse().unwrap();
         let next = |accounts: &[super::Account], current: &str| {
             let mut attempt = super::PoolSwitchAttempt::default();
-            attempt.record_limit(current, None);
+            attempt.record_limit(current, None, now);
             let pool = candidates(accounts, current, RateLimit);
             attempt
                 .next_account(pool.iter().map(String::as_str), current, now)
@@ -2071,7 +2076,7 @@ mod tests {
         // goes on where it was once that account has room again.
         let reset = "2026-12-26T05:00:00Z".parse().unwrap();
         let mut attempt = super::PoolSwitchAttempt::default();
-        attempt.record_limit("pro", Some(reset));
+        attempt.record_limit("pro", Some(reset), now);
         let pool: Vec<_> = accounts[..2]
             .iter()
             .map(|account| account.id.as_str())
@@ -2212,7 +2217,9 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            switch.attempts.record_limit("used", Some(reset));
+            switch
+                .attempts
+                .record_limit("used", Some(reset), super::UtcTimestamp::now());
             state.account_switches.insert("pane".into(), switch);
             // The answer to a switch by hand that the limit overtook. It lists
             // an account that is billed by its API key, which no limit takes.
@@ -2720,8 +2727,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn words_sent_into_the_menu_of_a_limit_go_to_the_next_account() {
-        use super::super::super::events::{OwnerReply, QUESTION_ON_SCREEN};
+        use super::super::super::events::{OwnerCommand, OwnerReply, QUESTION_ON_SCREEN};
         use super::super::tests::unbound_fixture;
+        use super::super::OwnerMessage;
         use super::{InputCapture, Instant, UtcTimestamp, GO_ON};
         use gwt_terminal::pty::CREDITS_ARE_ASKED_FOR;
         let root = tempfile::tempdir().unwrap();
@@ -2747,11 +2755,12 @@ mod tests {
             credential_home: home,
             owner_identity: None,
         });
-        let (mut state, _receiver, _handle) = super::super::owner_fixture(root.path());
+        let (mut state, receiver, _handle) = super::super::owner_fixture(root.path());
         let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         state
             .install_pane("pane".into(), 1, pane, current.clone())
             .unwrap();
+        state.register_owner_writer("pane").unwrap();
         let mut agent = scheduled_agent(&state, root.path(), &snapshot, current);
         agent.active.agent_id = "codex".into();
         agent.feedback = None;
@@ -2777,6 +2786,54 @@ mod tests {
             answer
         };
 
+        // The menu opens between the words and their Enter. The agent did not
+        // get them, so they go on as if the menu had been there before.
+        const ASKED: &str = "What is left to do?";
+        let (reply, mut asked) = tokio::sync::oneshot::channel::<OwnerReply>();
+        let request = super::super::super::events::OwnerRequest {
+            command: OwnerCommand::SendInput {
+                id: "pane".into(),
+                incarnation: 1,
+                text: format!("{ASKED}\r"),
+            },
+            project_key: state.project_key.clone(),
+        };
+        state.request(request, reply);
+        let screen = state.runtimes["pane"].pane.clone();
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+        let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+        loop {
+            let mut pane = screen.lock().unwrap();
+            if pane.screen().contents().contains(ASKED) {
+                pane.process_bytes("\x1b[2J\x1b[HWhat do you want to do?\r\n\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Add funds to continue with usage credits\r\n\r\nEnter to confirm".as_bytes());
+                break;
+            }
+            drop(pane);
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
+            assert!(Instant::now() < deadline, "the terminal shows the words");
+            std::thread::yield_now();
+        }
+        loop {
+            let message = gwt_core::test_support::recv_event(&receiver, "the write ends");
+            if let OwnerMessage::InputWritten {
+                reply,
+                result,
+                input,
+            } = message
+            {
+                state.input_jobs -= 1;
+                assert!(result.is_err(), "Enter is not for the menu");
+                state.finish_input(reply, result, input);
+                break;
+            }
+        }
+        assert!(asked.try_recv().is_err(), "it waits for the limit");
+        assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
+        assert_eq!(asked.try_recv().unwrap().unwrap()["ok"], true);
+        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
+        assert_eq!(replay(&state).as_deref(), Some(ASKED));
+        state.account_switches.clear();
+
         // The words come first and the limit right after: nobody is told that
         // they were refused, and nothing holds the move back.
         let mut first = refuse(&mut state, "How far is it?\r", CREDITS_ARE_ASKED_FOR);
@@ -2790,7 +2847,6 @@ mod tests {
             .is_none_or(|switch| switch.input_writes == 0));
         assert!(state.request_quota_account_switch("pane", &limit, UtcTimestamp::now()));
         assert_eq!(first.try_recv().unwrap().unwrap()["ok"], true);
-        let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
         assert_eq!(replay(&state).as_deref(), Some("How far is it?"));
 
         // The limit is known by now, and any menu is the one of it.

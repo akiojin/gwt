@@ -139,7 +139,7 @@ pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
 pub use project_crew::{ProjectCrew, ProjectCrewMember};
-pub(crate) use quota::provider_quota_reset_label;
+pub(crate) use quota::{provider_quota_reset_label, unknown_reset_retry_after};
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
 const GITHUB_AUTH_SETUP_MESSAGE: &str = concat!(

@@ -7,7 +7,7 @@ use gwt_agent::{
     session::AccountChoice,
     AccountSwitch, AccountSwitchReason, AgentId, ExecutionAccount, LaunchConfig, Session,
 };
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{timestamp::UtcTimestamp, usage::account_limits::AccountLimit};
 
 use crate::{
     account_homes::{self, VerifiedCopilot, COPILOT_TOKEN_ENV},
@@ -92,12 +92,74 @@ struct Credentials {
 /// this pane never inherit these exclusions.
 #[derive(Default)]
 pub(crate) struct PoolSwitchAttempt {
-    held_accounts: HashMap<String, Option<UtcTimestamp>>,
+    held_accounts: HashMap<String, HeldAccount>,
+}
+
+/// An account that refused, until it has room again.
+#[derive(Clone, Copy)]
+struct HeldAccount {
+    refused_at: UtcTimestamp,
+    /// `None`: nothing told gwt when.
+    reset: Option<UtcTimestamp>,
+    /// How often it was tried again without knowing when, and refused.
+    retries: u32,
+}
+
+impl HeldAccount {
+    fn retry_at(&self) -> UtcTimestamp {
+        self.refused_at + crate::scheduler::unknown_reset_retry_after(self.retries)
+    }
+
+    fn is_free(&self, now: UtcTimestamp) -> bool {
+        self.reset.unwrap_or_else(|| self.retry_at()) <= now
+    }
 }
 
 impl PoolSwitchAttempt {
-    pub(crate) fn record_limit(&mut self, account: &str, reset: Option<UtcTimestamp>) {
-        self.held_accounts.insert(account.to_owned(), reset);
+    pub(crate) fn record_limit(
+        &mut self,
+        account: &str,
+        reset: Option<UtcTimestamp>,
+        now: UtcTimestamp,
+    ) {
+        // An account that worked for a while starts over.
+        let retries = self.held_accounts.get(account).map_or(0, |held| {
+            let was_a_retry = held.reset.is_none()
+                && now >= held.retry_at()
+                && now - held.retry_at() < crate::scheduler::unknown_reset_retry_after(0);
+            if was_a_retry {
+                held.retries.saturating_add(1)
+            } else if held.reset.is_none() && now < held.retry_at() {
+                held.retries
+            } else {
+                0
+            }
+        });
+        let held = HeldAccount {
+            refused_at: now,
+            reset,
+            retries,
+        };
+        self.held_accounts.insert(account.to_owned(), held);
+    }
+
+    /// Whether gwt still has to find out when an account has room again.
+    pub(crate) fn lacks_a_reset(&self) -> bool {
+        self.held_accounts.values().any(|held| held.reset.is_none())
+    }
+
+    /// Another agent on the same account may have been told when it has room
+    /// again, before this one was refused or later.
+    pub(crate) fn learn_resets(&mut self, limits: &[AccountLimit]) {
+        for (account, held) in &mut self.held_accounts {
+            if held.reset.is_none() {
+                held.reset = limits
+                    .iter()
+                    .filter(|limit| limit.account_id == *account)
+                    .filter_map(|limit| limit.observation.resets_at)
+                    .find(|reset| *reset > held.refused_at);
+            }
+        }
     }
 
     pub(crate) fn next_account<'a>(
@@ -113,7 +175,7 @@ impl PoolSwitchAttempt {
         pool.into_iter().find(|id| {
             self.held_accounts
                 .get(*id)
-                .is_none_or(|reset| reset.is_some_and(|at| at <= now))
+                .is_none_or(|held| held.is_free(now))
         })
     }
 
@@ -123,7 +185,7 @@ impl PoolSwitchAttempt {
         now: UtcTimestamp,
     ) -> Option<UtcTimestamp> {
         pool.into_iter()
-            .filter_map(|id| self.held_accounts.get(id).copied().flatten())
+            .filter_map(|id| self.held_accounts.get(id)?.reset)
             .filter(|at| *at > now)
             .min()
     }
@@ -1404,14 +1466,71 @@ mod tests {
         let reset_b = now + time::Duration::hours(1);
         let pool = ["a", "b", "c"];
 
-        attempt.record_limit("a", Some(reset_a));
+        attempt.record_limit("a", Some(reset_a), now);
         assert_eq!(attempt.next_account(pool, "a", now), Some("b"));
-        attempt.record_limit("b", Some(reset_b));
+        attempt.record_limit("b", Some(reset_b), now);
         assert_eq!(attempt.next_account(pool, "b", now), Some("c"));
-        attempt.record_limit("c", None);
+        attempt.record_limit("c", None, now);
         assert_eq!(attempt.next_account(pool, "c", now), None);
         assert_eq!(attempt.next_reset(pool, now), Some(reset_b));
         assert_eq!(attempt.next_account(pool, "c", reset_b), Some("b"));
+    }
+
+    /// agent-interruption-lifecycle FR-090: an account whose reset nobody told
+    /// is never given up. It has room when another agent on it was told, and
+    /// otherwise it is tried again after a growing time.
+    #[test]
+    fn an_account_without_a_known_reset_is_tried_again() {
+        let now: UtcTimestamp = "2026-12-30T16:10:06Z".parse().unwrap();
+        let minutes = |minutes| now + time::Duration::minutes(minutes);
+        let next = |attempt: &PoolSwitchAttempt, at| attempt.next_account(["a"], "a", at);
+        let mut attempt = PoolSwitchAttempt::default();
+        attempt.record_limit("a", None, now);
+        assert!(attempt.lacks_a_reset());
+        assert_eq!(attempt.next_reset(["a"], now), None, "it says no time");
+        assert_eq!(next(&attempt, minutes(29)), None);
+        assert_eq!(next(&attempt, minutes(30)), Some("a"));
+        // Refused again: twice the time from then on, at most four hours.
+        attempt.record_limit("a", None, minutes(31));
+        assert_eq!(next(&attempt, minutes(90)), None);
+        assert_eq!(next(&attempt, minutes(91)), Some("a"));
+        // The same refusal told twice is no other try.
+        attempt.record_limit("a", None, minutes(32));
+        assert_eq!(next(&attempt, minutes(92)), Some("a"));
+        let mut at = minutes(92);
+        for _ in 0..9 {
+            attempt.record_limit("a", None, at);
+            at = at + time::Duration::hours(4);
+            assert_eq!(next(&attempt, at), Some("a"));
+        }
+        // It worked for a day, so it starts over.
+        let later = at + time::Duration::days(1);
+        attempt.record_limit("a", None, later);
+        let first = later + time::Duration::minutes(30);
+        assert_eq!(next(&attempt, first), Some("a"));
+
+        let told = |account: &str, reset| AccountLimit {
+            provider: gwt_core::usage::UsageProvider::ClaudeCode,
+            account_id: account.into(),
+            observation: gwt_core::usage::LimitObservation {
+                detected_at: now,
+                resets_at: Some(reset),
+            },
+        };
+        let mut attempt = PoolSwitchAttempt::default();
+        attempt.record_limit("a", None, now);
+        // Neither of another account, nor of a limit that was over by then.
+        attempt.learn_resets(&[told("b", minutes(2)), told("a", now)]);
+        assert!(attempt.lacks_a_reset());
+        attempt.learn_resets(&[told("a", minutes(2))]);
+        assert!(!attempt.lacks_a_reset());
+        assert_eq!(attempt.next_reset(["a"], now), Some(minutes(2)));
+        assert_eq!(next(&attempt, minutes(1)), None);
+        assert_eq!(next(&attempt, minutes(2)), Some("a"));
+        // What the refusal itself says stands.
+        attempt.record_limit("a", Some(minutes(9)), minutes(3));
+        attempt.learn_resets(&[told("a", minutes(200))]);
+        assert_eq!(attempt.next_reset(["a"], now), Some(minutes(9)));
     }
 
     #[test]
