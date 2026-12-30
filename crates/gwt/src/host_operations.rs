@@ -664,7 +664,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",
-        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM. Put a rule about what AI may do before the user with `pm.rule.propose`.",
     ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),

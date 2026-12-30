@@ -137,7 +137,7 @@ test("a question in the conversation says what speaks against it and what is unk
   assert.doesNotMatch(older.textContent, /Speaks against it|Still unknown/);
 });
 
-// SPEC decision-queue FR-031 (AC-024).
+// SPEC decision-queue FR-031 (AC-025).
 test("a question without a recommendation says what the answer means before its options", () => {
   const { load, topics } = fixture();
   load([alpha], [project(alpha, [{ ...dNew, recommendation: null, reason: "That uses your plan." }])]);

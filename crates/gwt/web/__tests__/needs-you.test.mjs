@@ -164,6 +164,36 @@ test("an approval says what it allows with every value, and keeps the exact requ
   assert.match(rowsIn(shown).find(([label]) => label === "Exact request")[1], /- hours: "night"/);
 });
 
+// pm-agent FR-3431-R9.
+test("a rule waits for its yes with its words, what it takes the place of and which one wins", async () => {
+  const proposal = (id, rule, more = {}, rows = []) => question(id, { issue: null, kind: "pm_decision", target: "user-rule", recommendation: "",
+    question: `Add this rule? Ask first: ${rule.text}`, options: ["Add the rule — It holds from the next step on", "Not now — Nothing changes"],
+    rule: { scope: "every_project", rule, original: "Ask me before you close anything", ...more },
+    changed: { place: "", changes: [{ at: at(1), rows: [{ label: "Rule", after: rule.text }, ...rows, { label: "Holds for", after: "x" }, { label: "You said", after: "x" }] }] } });
+  const ask = { kind: "ask_first", text: "Closing Issues" };
+  const { card, press, last } = await page({ decisions: [
+    proposal("add", ask, {}, [{ label: "gwt stops AI before it can", after: "close an Issue" }, { label: "Where both fit", after: "This one wins over Go ahead: Everything else" }]),
+    proposal("change", { kind: "go_ahead", text: "Closing old Issues" }, { scope: "project", replaces: { id: "r", rule: ask } },
+      [{ label: "gwt no longer stops AI before it can", after: "close an Issue" }]),
+    proposal("end", ask, { rule: undefined, replaces: { id: "r", rule: ask } }),
+  ] });
+  const add = card("add");
+  assert.match(add.querySelector(".need-head").textContent, /Add this rule\?.*Rule/);
+  assert.match(add.textContent, /Ask firstClosing IssuesAI leaves the step undone until you answer\./);
+  assert.match(add.textContent, /gwt stops AI before it can: close an Issue/);
+  assert.match(add.textContent, /Where both fitThis one wins over Go ahead: Everything else/);
+  assert.match(add.textContent, /Holds forThe PMs and agents of every project.*You saidAsk me before you close anything/);
+  const change = card("change");
+  assert.equal(change.querySelector("s").textContent, "Closing Issues", "the old one is struck out");
+  assert.match(change.textContent, /Change this rule\?.*Go aheadClosing old Issues.*The PM and the agents of this project/s);
+  assert.match(change.textContent, /gwt no longer stops AI before it can: close an Issue/, "nothing is let go of unsaid");
+  assert.match(card("end").textContent, /Remove this rule\?/);
+  assert.equal(card("end").querySelector("s").textContent, "Closing Issues");
+  await press(add.querySelector("[data-home-option]"));
+  const { decision_id: id, answer } = last("home_answer_decision");
+  assert.deepEqual([id, answer], ["add", "1. Add the rule — It holds from the next step on"]);
+});
+
 test("a change that was taken back is told in words too", async () => {
   const { find, press } = await page({ decisions: [], withdrawn: [settingsCard({ withdrawal: { gone: "expired", subject: "today", reason: "Over.", withdrawn_at: at(3) },
     changed: { place: "gwt on this computer", changes: [change("run-1", 9, "Off", "On")] } })] });

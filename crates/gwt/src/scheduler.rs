@@ -92,7 +92,7 @@ pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueu
 
 pub(crate) mod recall;
 mod restore_wait;
-pub(crate) use restore_wait::admit_issue_restore;
+pub(crate) use restore_wait::{admit_issue_restore, take_back_seat_at_a_limit};
 pub use restore_wait::{
     refuse_issue_restores, RestoreHost, SchedulerRestoreCandidate, SchedulerRestoreWait,
 };
@@ -27056,7 +27056,8 @@ impl SchedulerState {
                     && self.window_observation_covers_launch(*issue_number, window_id, observed_at)
                     && !live_window_ids
                         .iter()
-                        .any(|live| scheduler_window_ids_match(window_id, live));
+                        .any(|live| scheduler_window_ids_match(window_id, live))
+                    && !self.limited_seat_may_be_restored(*issue_number, window_id, observed_at);
                 terminal || vanished_here
             })
             .map(|(window_id, _)| window_id)
