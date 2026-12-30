@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[path = "../../../tests/support/passkey.rs"]
+mod passkey;
+
 fn home_runtime(
     temp: &Path,
 ) -> (
@@ -647,6 +651,145 @@ fn a_phone_reads_and_answers_only_its_own_project() {
     assert_eq!(waiting(), 1);
     let pending = queue::pending_deliveries(temp.path()).unwrap();
     assert!(pending[0].message.contains("2. Rename"));
+}
+
+/// mobile-remote-access AC-057: from what the phone reads to the record of its
+/// answer, and nothing of a question that changed on the way.
+#[cfg(unix)]
+#[test]
+fn a_phones_person_answers_what_lets_gwt_act() {
+    use crate::app_runtime::mobile_project::{person_step, Asker};
+    use gwt::{
+        mobile_connection::MobileAuthorization,
+        mobile_host::person::PersonCheck,
+        mobile_project::{MobilePersonAsk, MobileTold},
+    };
+    use gwt_core::decision_queue as queue;
+    use std::{os::unix::fs::PermissionsExt as _, sync::RwLock, time::Instant};
+
+    const PAGE: &str = "https://phone.example";
+    let device = "00000000-0000-4000-8000-000000000001";
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let publish = |target: &str, materials: &str| {
+        let asked = queue::Registration {
+            issue: Some(6476),
+            kind: Some("product".into()),
+            target: Some(target.into()),
+            question: Some("Send it?".into()),
+            materials: Some(materials.into()),
+            options: vec!["Send".into(), "Keep".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Send".into()),
+            reason: None,
+            session_id: Some("waiting-agent".into()),
+            against: Some("It is public.".into()),
+            unknowns: Some("None".into()),
+            from_pm: false,
+        };
+        queue::register(temp.path(), &asked).unwrap().item.id
+    };
+    let question = publish("feedback:1", "All of the report");
+    let (runtime, recorded, _tasks, project) = home_runtime(temp.path());
+    let project = gwt_core::repo_hash::ProjectKey::parse(&project).unwrap();
+
+    let directory = temp.path().join("host");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut key = vec![1; 65];
+    key[0] = 4;
+    let phone = serde_json::from_value(serde_json::json!({
+        "id": device, "name": "My iPhone", "public_key": key, "project": project.as_str(),
+        "issued_at": 1, "expires_at": 1 + 90 * 24 * 60 * 60, "revoked": false,
+    }))
+    .unwrap();
+    let authority = MobileAuthorization::restore(vec![phone]).unwrap();
+    let person = PersonCheck::open(&directory, Arc::new(RwLock::new(authority)), PAGE).unwrap();
+    let keeper = passkey::Keeper::new();
+
+    let step = |id, ask, allowed: bool| {
+        let (told, mut hears) = tokio::sync::mpsc::channel(8);
+        let asker = Asker {
+            project: project.clone(),
+            device: device.into(),
+            client_id: "home".into(),
+            id,
+        };
+        let root = temp.path().to_path_buf();
+        person_step(&runtime.proxy, &person, root, asker, (ask, told), || {
+            allowed
+        });
+        hears.try_recv().ok().map(|(of, told)| {
+            assert_eq!(of, id);
+            told
+        })
+    };
+    let refusal = |told: Option<MobileTold>| match told {
+        Some(MobileTold::Refused { reason }) => reason,
+        other => panic!("not refused: {other:?}"),
+    };
+    let look = || MobilePersonAsk::Look {
+        question: question.clone(),
+    };
+    let read = || match step(1, look(), true) {
+        Some(MobileTold::Question { whole, passkey }) => (whole, passkey),
+        other => panic!("not shown: {other:?}"),
+    };
+    let choose = |shown: &str| MobilePersonAsk::Sign {
+        question: question.clone(),
+        shown: shown.into(),
+        option: 0,
+    };
+
+    assert_eq!(step(1, look(), false), None, "its access ended");
+    let (whole, has) = read();
+    assert!(!has);
+    assert!(whole
+        .parts
+        .iter()
+        .any(|part| part.text == "All of the report"));
+    assert!(refusal(step(2, choose(&whole.shown), true)).contains("on your computer"));
+
+    // The window on this computer was answered with yes.
+    let now = Instant::now();
+    let offer = person
+        .offer(project.as_str(), device, keeper.passkey.clone(), now)
+        .unwrap();
+    let said = keeper.unlocks(&offer.challenge, PAGE);
+    let offer = person
+        .offered(project.as_str(), device, &said, now)
+        .unwrap();
+    person.settle(offer, true, now).unwrap();
+
+    let (whole, has) = read();
+    assert!(has);
+    assert!(refusal(step(3, choose("what it said before"), true)).contains("Read it again"));
+    let sign = || match step(4, choose(&whole.shown), true) {
+        Some(MobileTold::Sign(sign)) => keeper.unlocks(&sign.challenge, PAGE),
+        other => panic!("nothing to sign: {other:?}"),
+    };
+    let answer = |option, said| MobilePersonAsk::Answer {
+        question: question.clone(),
+        shown: whole.shown.clone(),
+        option,
+        said,
+    };
+    // Signed for one option, sent for the other.
+    let error = refusal(step(5, answer(1, sign()), true));
+    assert!(error.contains("could not show that it is you"), "{error}");
+    // The access ended while the person unlocked the phone.
+    assert_eq!(step(6, answer(0, sign()), false), None);
+    assert_eq!(queue::snapshot(temp.path()).unwrap().waiting_count, 1);
+
+    assert_eq!(step(7, answer(0, sign()), true), None);
+    let results = decision_results(&recorded);
+    let result = results.iter().find(|result| result["request_id"] == 7);
+    assert_eq!(result.unwrap()["ok"], true);
+    let answered = queue::list(temp.path(), None, true).unwrap();
+    let answer = answered.iter().find(|item| item.id == question).unwrap();
+    let answer = answer.answer.as_ref().unwrap();
+    assert_eq!(answer.text, "1. Send");
+    assert_eq!(answer.on_phone.as_deref(), Some("My iPhone"));
 }
 
 /// tray-only-browser-front-door FR-017: the menu bar counts what Home counts,

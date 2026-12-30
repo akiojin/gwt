@@ -396,7 +396,11 @@ pub(super) fn decide(
         DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
     };
     let question = outcome.as_ref().ok().map(|item| item.question.clone());
-    let error = outcome.err().map(|error| error.to_string());
+    let error = outcome.err().map(|error| match (error, &request) {
+        // The phone's person reads these words themselves.
+        (gwt_core::GwtError::Config(words), DecisionRequest::AnswerOnPhone { .. }) => words,
+        (error, _) => error.to_string(),
+    });
     if error.is_none() && request != DecisionRequest::Defer {
         // Before the PM hears of it, so that what it starts can start.
         if action == "answer" {

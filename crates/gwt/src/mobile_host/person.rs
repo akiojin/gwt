@@ -93,8 +93,6 @@ pub struct PersonCheck {
     origin: String,
     /// By device ID, for as long as gwt runs.
     seats: Mutex<HashMap<String, Seat>>,
-    /// One window at a time asks about a passkey.
-    window: Mutex<()>,
 }
 
 impl PersonCheck {
@@ -108,8 +106,20 @@ impl PersonCheck {
             authorization,
             origin: origin.trim_end_matches('/').to_owned(),
             seats: Mutex::default(),
-            window: Mutex::default(),
         }
+    }
+
+    /// The same over a private directory that no link holds.
+    #[doc(hidden)]
+    pub fn open(
+        directory: &std::path::Path,
+        authorization: Arc<RwLock<MobileAuthorization>>,
+        origin: &str,
+    ) -> io::Result<Self> {
+        let opened = crate::mobile_coordinator::storage::open_directory(directory)
+            .and_then(|handle| LockedDirectory::lock_directory(directory, handle))
+            .map_err(io::Error::other)?;
+        Ok(Self::new(Arc::new(opened), authorization, origin))
     }
 
     fn seats(&self) -> MutexGuard<'_, HashMap<String, Seat>> {
@@ -250,16 +260,6 @@ impl PersonCheck {
         })
     }
 
-    /// The one window about a passkey, for as long as the result is kept. `None`
-    /// while another one is open.
-    pub fn window(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.window.try_lock() {
-            Ok(window) => Some(window),
-            Err(std::sync::TryLockError::Poisoned(window)) => Some(window.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        }
-    }
-
     /// A phone's name as this computer keeps it, while its access lasts.
     pub fn name_of(&self, device: &str) -> Option<String> {
         self.with_device(device, |_, device| device.name().to_owned())
@@ -339,9 +339,6 @@ mod tests {
     fn check(directory: &std::path::Path) -> PersonCheck {
         std::fs::create_dir(directory).unwrap();
         std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let store =
-            LockedDirectory::lock_directory(directory, std::fs::File::open(directory).unwrap())
-                .unwrap();
         let mut key = vec![1; 65];
         key[0] = 4;
         let device = serde_json::from_value(json!({
@@ -352,7 +349,7 @@ mod tests {
         let authority = MobileAuthorization::restore(vec![device]).unwrap();
         // As a person may have written it in the settings.
         let origin = format!("{ORIGIN}/");
-        PersonCheck::new(store.into(), Arc::new(RwLock::new(authority)), &origin)
+        PersonCheck::open(directory, Arc::new(RwLock::new(authority)), &origin).unwrap()
     }
 
     fn offered(check: &PersonCheck, phone: &Phone, now: Instant) -> Offer {

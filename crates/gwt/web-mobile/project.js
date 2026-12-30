@@ -452,7 +452,7 @@ export class ProjectScreen {
     return button;
   }
 
-  card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
+  card({ id, question, why, issue, at, options, later, on_computer: onComputer, in_person: inPerson }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
@@ -461,7 +461,7 @@ export class ProjectScreen {
     // Opened, it says all of this at its place.
     if (why && !(onComputer && this.inPerson.get(id)?.whole)) body.push(element("p", {}, ...this.written(why)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(...this.asPerson(id));
+    if (onComputer) body.push(...(inPerson ? this.asPerson(id) : [this.onlyThere()]));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -493,10 +493,14 @@ export class ProjectScreen {
     return card;
   }
 
+  onlyThere() {
+    return this.element("p", { className: "note" }, `Answer this one on ${THERE}.`);
+  }
+
   /// Below a question that lets gwt act.
   asPerson(id) {
     if (this.brief || !this.takesPerson || !this.askAsPerson || !hasPasskeys()) {
-      return [this.element("p", { className: "note" }, `Answer this one on ${THERE}.`)];
+      return [this.onlyThere()];
     }
     if (!this.inPerson.has(id)) {
       this.inPerson.set(id, new PersonAnswer(id, {

@@ -121,6 +121,28 @@ test("what makes gwt act is answered on the computer", () => {
   assert.match(screen.questions.textContent, /may be incomplete/);
 });
 
+test("the person answers it here only where the computer and the phone both can", context => {
+  const asked = () => question({ on_computer: true, in_person: true });
+  const shows = (takesPerson, change = {}) => {
+    const { screen } = open({ askAsPerson: async () => {}, view: view({ questions: [] }) });
+    screen.takesPerson = takesPerson;
+    screen.receive(view({ questions: [{ ...asked(), ...change }] }));
+    return screen.questions.textContent;
+  };
+  assert.match(shows(true), /Answer this one on/, "a browser without passkeys");
+  globalThis.PublicKeyCredential = class {};
+  const credentials = Object.getOwnPropertyDescriptor(navigator, "credentials");
+  Object.defineProperty(navigator, "credentials", { value: {}, configurable: true });
+  context.after(() => {
+    delete globalThis.PublicKeyCredential;
+    if (credentials) Object.defineProperty(navigator, "credentials", credentials);
+    else delete navigator.credentials;
+  });
+  assert.match(shows(true), /Answer here/);
+  assert.match(shows(false), /Answer this one on/, "an earlier gwt");
+  assert.match(shows(true, { in_person: undefined }), /Answer this one on/);
+});
+
 test("a task opens its terminal while it has one", () => {
   const opened = [];
   const { screen, press } = open({ openTerminal: window => opened.push(window) });

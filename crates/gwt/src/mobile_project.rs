@@ -81,6 +81,10 @@ pub struct MobileQuestion {
     /// It lets gwt carry something out or publish something, so it is
     /// answered on the computer, or by the person this phone belongs to.
     pub on_computer: bool,
+    /// The person may answer it here after all, once they showed that it is
+    /// them ([`look`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_person: bool,
 }
 
 /// All that a question says which lets gwt act or publish, as on the computer.
@@ -100,6 +104,9 @@ pub struct MobileWhole {
 pub struct MobilePart {
     pub name: &'static str,
     pub text: String,
+    /// A record to be read letter by letter: no mark in it is a decoration.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -354,6 +361,7 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         options: options(item),
         later: item.deferred_seq.is_some(),
         on_computer: on_computer(item),
+        in_person: whole(item).is_some(),
     }
 }
 
@@ -363,11 +371,16 @@ fn whole(item: &DecisionItem) -> Option<MobileWhole> {
     if !on_computer(item) || item.options.is_empty() || item.materials.contains(SHORTENED) {
         return None;
     }
+    // What AI may do is decided at the computer (FR-055).
+    if item.rule.is_some() {
+        return None;
+    }
     let changed = item.changed.as_ref();
     let mut parts = Vec::new();
     let mut part = |name, text: String| {
         if !text.is_empty() {
-            parts.push(MobilePart { name, text });
+            let exact = matches!(name, "Exact request" | "On record");
+            parts.push(MobilePart { name, text, exact });
         }
     };
     let ran = item.is_pm_change();
@@ -399,6 +412,13 @@ fn whole(item: &DecisionItem) -> Option<MobileWhole> {
             (false, false) => "What it is about",
         };
         part(name, item.materials.clone());
+    }
+    if let Some(end) = item.earlier.last() {
+        match (&end.answer, &end.withdrawal) {
+            (Some(answer), _) => part("Answer you took back", answer.text.clone()),
+            (None, Some(gone)) => part("The PM had taken it back", gone.reason.clone()),
+            (None, None) => {}
+        }
     }
     part("Recommended", own(&item.recommendation));
     part("Why", own(&item.reason));
@@ -817,6 +837,18 @@ mod tests {
             ]
         );
         assert_eq!(seen.options.len(), 2);
+        let exact: Vec<_> = seen.parts.iter().map(|part| part.exact).collect();
+        assert_eq!(exact, [false, true, false, false, false]);
+        let mut again = item("start", asked.clone());
+        again.earlier = serde_json::from_value(json!([{
+            "answer": {"text": "2. Rename", "by": "user", "answered_at": "2026-12-26T06:00:00Z"},
+            "reopened_at": "2026-12-26T06:01:00Z",
+        }]))
+        .unwrap();
+        let took_back = whole(&again).unwrap().parts;
+        assert!(took_back
+            .iter()
+            .any(|part| part.name == "Answer you took back" && part.text == "2. Rename"));
         // The others are answered as before.
         assert_eq!(look("name", &waiting), Err(MobileRefusal::OnComputer));
         assert_eq!(look("old", &waiting), Err(MobileRefusal::Gone));
@@ -835,6 +867,11 @@ mod tests {
             ),
             (json!({"materials": "a".repeat(WHOLE_BYTES)}), "too long"),
             (json!({"options": []}), "nothing to choose"),
+            (
+                json!({"rule": {"original": "Go on", "scope": "project",
+                    "rule": {"kind": "go_ahead", "text": "Go on"}}}),
+                "what AI may do is decided at the computer",
+            ),
         ] {
             assert_eq!(
                 look("start", &with(cut)),

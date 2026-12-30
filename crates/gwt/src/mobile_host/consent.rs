@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{Read as _, Write as _},
     process::Stdio,
+    sync::{Mutex, TryLockError},
     time::Duration,
 };
 
@@ -118,9 +119,19 @@ pub fn ask_about_passkey(offer: &Offer, waits: impl Fn() -> bool) -> Result<bool
     show(&request, waits)
 }
 
+/// The person answers one window at a time, so that none is taken for another.
+static OPEN: Mutex<()> = Mutex::new(());
+
 /// Show the window and wait for the person. The window closes when the phone
 /// is no longer waiting.
 fn show(request: &Request, waits: impl Fn() -> bool) -> Result<bool, String> {
+    let _only = match OPEN.try_lock() {
+        Ok(only) => only,
+        Err(TryLockError::Poisoned(only)) => only.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            return Err("Another window of gwt asks about a phone. Answer that one first.".into());
+        }
+    };
     let unavailable = |error: std::io::Error| format!("gwt could not open its window: {error}");
     let program = std::env::current_exe().map_err(unavailable)?;
     let mut window = gwt_core::process::hidden_command(program)

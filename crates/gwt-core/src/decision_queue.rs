@@ -1331,14 +1331,19 @@ pub fn start_answers(
     Ok(answers)
 }
 
+/// The newest part of a record that grew too long, which says that it is one.
 fn keep_tail(mut text: String) -> String {
-    while text.len() > MAX_TEXT_BYTES {
+    if text.len() <= MAX_TEXT_BYTES {
+        return text;
+    }
+    let most = MAX_TEXT_BYTES - SHORTENED.len() - 1;
+    while text.len() > most {
         match text.find('\n') {
             Some(end) => {
                 text.drain(..=end);
             }
             None => {
-                let mut start = text.len() - MAX_TEXT_BYTES;
+                let mut start = text.len() - most;
                 while !text.is_char_boundary(start) {
                     start += 1;
                 }
@@ -1346,7 +1351,7 @@ fn keep_tail(mut text: String) -> String {
             }
         }
     }
-    text
+    format!("{SHORTENED}\n{text}")
 }
 
 fn open_index(queue: &QueueFile, id: &str) -> Result<usize> {
@@ -1489,7 +1494,7 @@ fn answer_if(
         let index = open_index(queue, id)?;
         let item = &mut queue.items[index];
         if !holds(item) {
-            return invalid(format!("decision {id} changed since it was shown"));
+            return invalid("This question says something else by now. Read it again.");
         }
         if item.rule.is_some() && by != AnsweredBy::User {
             return invalid(format!(
@@ -2231,6 +2236,23 @@ mod tests {
         on_phone(&more).unwrap_err();
         let answer = on_phone(&again).unwrap().answer.unwrap();
         assert_eq!(answer.on_phone.as_deref(), Some("My iPhone"));
+    }
+
+    /// Nobody keeps what they were not told of, so a record that lost its start
+    /// says so.
+    #[test]
+    fn a_record_that_grew_too_long_says_so() {
+        assert_eq!(keep_tail("a\nb".into()), "a\nb");
+        for text in [
+            "run\n".repeat(MAX_TEXT_BYTES),
+            "\u{3042}".repeat(MAX_TEXT_BYTES),
+        ] {
+            let kept = keep_tail(text);
+            assert!(kept.starts_with(SHORTENED) && kept.len() <= MAX_TEXT_BYTES);
+            let more = keep_tail(format!("{kept}\nlast"));
+            assert_eq!(more.matches(SHORTENED).count(), 1);
+            assert!(more.ends_with("\nlast"));
+        }
     }
 
     /// FR-033: a card an older gwt wrote stays as it was until the PM changes

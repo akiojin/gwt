@@ -7,7 +7,7 @@ import { Asks } from "../project.js";
 
 const whole = {
   id: "q1#1", shown: "seal", question: "Publish it?",
-  parts: [{ name: "Exact request", text: "`publish` the page\n<b>all</b> of it" }],
+  parts: [{ name: "Exact request", text: "`publish` the page\n<b>all</b> of it", exact: true }],
   options: [{ label: "Publish", effect: "once", recommended: false }, { label: "Keep", effect: "", recommended: true }],
 };
 const bytes = (...values) => Uint8Array.from(values).buffer;
@@ -46,7 +46,7 @@ function open() {
   const answer = new PersonAnswer("q1#1", {
     element, scope,
     ask: (ask, asking) => new Promise((resolve, reject) => asked.push({ ask, asking, resolve, reject })),
-    draw: () => {}, written: text => [text], computer: () => "Studio",
+    draw: () => {}, written: text => [text.replaceAll("`", "")], computer: () => "Studio",
   });
   const card = () => element("div", {}, ...answer.nodes());
   const press = label => [...card().querySelectorAll("button")].find(({ textContent }) => textContent.startsWith(label)).onclick();
@@ -66,7 +66,7 @@ test("all of the question is read before it is answered, and each answer is unlo
   press("Answer here");
   assert.deepEqual(asked[0].ask, { ask: "look", question: "q1#1" });
   await reply({ whole, passkey: true });
-  assert.match(card().textContent, /Exact request.*<b>all<\/b> of it/s);
+  assert.match(card().textContent, /Exact request`publish`.*<b>all<\/b> of it/s);
   assert.equal(card().querySelector(".part b"), null, "it stays text");
 
   press("Publish");

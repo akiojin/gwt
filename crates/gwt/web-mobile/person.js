@@ -145,8 +145,8 @@ export class PersonAnswer {
       nodes.push(this.button("Answer here", this.look));
       return nodes;
     }
-    for (const { name, text } of whole.parts) {
-      nodes.push(element("section", { className: "part" }, element("h3", {}, name), element("p", {}, ...this.written(text))));
+    for (const { name, text, exact } of whole.parts) {
+      nodes.push(element("section", { className: "part" }, element("h3", {}, name), element("p", {}, ...(exact ? [text] : this.written(text)))));
     }
     const picked = whole.options[this.option];
     if (stage === "chosen") {

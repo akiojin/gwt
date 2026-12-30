@@ -22,6 +22,7 @@ use gwt::{
 };
 use gwt_core::repo_hash::ProjectKey;
 use std::time::Instant;
+use tokio::sync::mpsc::Sender;
 
 /// An answer to a question on one of this computer's screens on a phone. It is
 /// held to what the phone's own page may answer.
@@ -74,25 +75,32 @@ fn answer_from_screen(
 /// How long the window about a passkey waits for the person.
 const PASSKEY_WINDOW: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// Which phone asks for a step, and in which project.
+pub(super) struct Asker {
+    pub project: ProjectKey,
+    pub device: String,
+    pub client_id: String,
+    pub id: u64,
+}
+
 /// Do one step to an answer that only the phone's person may give there.
-fn person_step(
+pub(super) fn person_step(
     proxy: &super::AppEventProxy,
     person: &PersonCheck,
     root: std::path::PathBuf,
-    request: MobilePersonRequest,
+    asker: Asker,
+    (ask, told): (MobilePersonAsk, Sender<(u64, MobileTold)>),
     still_allowed: impl Fn() -> bool,
 ) {
-    let MobilePersonRequest {
-        access,
+    let Asker {
+        project,
+        device,
         client_id,
         id,
-        ask,
-        told,
-    } = request;
+    } = asker;
     if !still_allowed() {
         return;
     }
-    let (project, device) = (access.project(), access.device_id());
     let tell = |step: MobileTold| {
         let _ = told.try_send((id, step));
     };
@@ -118,7 +126,7 @@ fn person_step(
             option,
         } => answer(&question, &shown, option).and_then(|answer| {
             person
-                .ask(&answer.answering(project, &device), Instant::now())
+                .ask(&answer.answering(&project, &device), Instant::now())
                 .map(MobileTold::Sign)
                 .map_err(|refusal| refusal.to_string())
         }),
@@ -130,7 +138,7 @@ fn person_step(
         } => {
             let answer = answer(&question, &shown, option).and_then(|answer| {
                 person
-                    .confirm(&answer.answering(project, &device), &said, Instant::now())
+                    .confirm(&answer.answering(&project, &device), &said, Instant::now())
                     .map_err(|refusal| refusal.to_string())?;
                 let phone = person
                     .name_of(&device)
@@ -189,9 +197,6 @@ fn ask_about_passkey(
         tell(MobileTold::Refused {
             reason: reason.to_owned(),
         });
-    };
-    let Some(_window) = person.window() else {
-        return refuse("Your computer already asks about another phone.");
     };
     tell(MobileTold::Asking {
         code: offer.check_code.clone(),
@@ -383,8 +388,20 @@ impl AppRuntime {
         // of the workers.
         let waits = matches!(request.ask, MobilePersonAsk::Offered { .. });
         let work = move || {
-            let access = request.access.clone();
-            person_step(&proxy, &person, root, request, || {
+            let MobilePersonRequest {
+                access,
+                client_id,
+                id,
+                ask,
+                told,
+            } = request;
+            let asker = Asker {
+                project: access.project().clone(),
+                device: access.device_id(),
+                client_id,
+                id,
+            };
+            person_step(&proxy, &person, root, asker, (ask, told), || {
                 access.is_open(&authority, now())
             });
         };
