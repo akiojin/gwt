@@ -34,6 +34,7 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod hidden_text;
 mod incident;
 pub mod person_order;
 mod person_pause;

@@ -147,6 +147,9 @@ jobs:
       # CLAUDE.md reappears at the root and shadows it.
       - name: Check AGENTS.md size
         run: node scripts/check-agents-md.mjs
+      # specs/core/autonomous-execution-auto-merge.md FR-016.
+      - name: Check hidden characters
+        run: node --test scripts/check-hidden-characters.test.mjs && node scripts/check-hidden-characters.mjs
       - name: Check direct deny rules and shared policy IDs
         run: node --test scripts/check-deny-rules.test.mjs
       # Issue #5170 (specs/ci/pr-ci-throughput.md FR-021 / FR-022): this job
