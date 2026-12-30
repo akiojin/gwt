@@ -3968,7 +3968,7 @@ function Row({ row, several, saving, moved, handle, actions }) {
   const label = row.title;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-account", "data-account": row.id, "data-off": row.on ? void 0 : "", "data-moved": moved ? "" : void 0, "data-state": row.state.kind, children: [
     several ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-account__grip", "aria-hidden": "true", title: "Drag to move", ...handle }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-env__place", children: row.place }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-env__place", children: row.number }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-env__open", "aria-label": `Details for ${label}`, onClick: () => actions.onOpen(row.id), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-account__maker", children: [
         row.maker ? `${row.maker} ` : "",
@@ -4015,7 +4015,10 @@ function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse }) {
   const move = (row, to, button = null) => {
     setLately({ id: row.id });
     moved.current = { id: row.id, button };
-    say(`${row.title} is number ${to + 1} now.`);
+    const after = column.filter((item) => item.id !== row.id);
+    after.splice(to, 0, row);
+    const number = after.filter((item) => item.number).indexOf(row) + 1;
+    say(number ? `${row.title} is number ${number} now.` : `${row.title} moved.`);
     onMove(row.id, to);
   };
   const last = (0, import_react.useRef)(null);
@@ -4044,7 +4047,7 @@ function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse }) {
   });
   const several = column.length > 1;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "gwt-env__list", "aria-label": "Accounts in the order of use", "data-several": several ? "" : void 0, ref: list, children: column.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "gwt-env__list", "aria-label": "Accounts in the order the Project Manager uses them", "data-several": several ? "" : void 0, ref: list, children: column.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Row,
       {
         row,
@@ -6600,7 +6603,8 @@ function Accounts({ model, headingRef, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-env__top", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { ref: headingRef, tabIndex: -1, children: "Accounts" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", children: "The Project Manager uses them from the top. For tasks, gwt picks one that has enough left." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", children: "The numbers are the order in which the Project Manager uses them." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", "data-same-chance": "", children: SAME_CHANCE }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-env__moves", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "When the Project Manager moves to another account" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: PM_MOVES })
@@ -6773,8 +6777,9 @@ function Detail({ model, row, headingRef, actions }) {
     ] })
   ] });
 }
+const SAME_CHANCE = "For each new task, gwt picks one of the tools at random. At first all are equally likely, also one that is billed for each use. Later, good and fast work makes a tool more likely.";
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, it goes to the next tool in this order, in a new conversation that receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. A tool takes only tasks one of its models is strong enough for, so harder ones can wait. Of two keys of the same one, the second does not take over. The task stays where it went. Once the limit is over, new tasks can use the first account again.";
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt picks another tool at random that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
 const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
@@ -6960,8 +6965,34 @@ function FinishedTasks({ view: { days, error, loading, searching }, selected, on
     ] }) }, row.number)) })
   ] }, day.label));
 }
-function WorkResults({ view: { rows, error, loading, measured }, onReload }) {
+function ToolChances({ tools }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: "When work starts, gwt picks at random among the tools of its level. Good and fast work raises the chance of a tool at that level." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", { "aria-label": "Tools and their chances", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Tool" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Chance now" }),
+        tools[0].counts.map(([label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: label }, label)),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Working time" })
+      ] }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("tbody", { children: tools.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { "data-tool-chance": row.id, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.tool }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: `${row.level} · ${row.model}` })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("td", { "data-label": "Chance now", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.chance }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: row.why })
+        ] }),
+        row.counts.map(([label, count]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", { "data-label": label, children: count }, label)),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("td", { "data-label": "Working time", children: row.time })
+      ] }, row.id)) })
+    ] })
+  ] });
+}
+function WorkResults({ view: { rows, tools = [], error, loading, measured }, onReload }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "work-results", "aria-label": "Results", children: [
+    tools.length && !error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ToolChances, { tools }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: "The Project Manager uses these to choose the level the next work starts at. Work starts low and goes up one level when it is returned. Design starts at Level 3." }),
     measured.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", "data-measured": "", children: line }, line)),
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { text: error, onReload }) : !rows ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: loading ? "Reading the results…" : "" }) : rows.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty", "data-kind": "results", children: [
@@ -10222,7 +10253,7 @@ const IssueTool = ({ plan, send }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx
     "#",
     plan.issue_number
   ] }) }),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Tool", copy: "gwt picks the tool that has room, and the model for this work. Choose one yourself only when you need it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "start-method-list", role: "group", "aria-label": "Tool", children: (plan.tools || []).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Tool", copy: "gwt picks the tool and the model for this work. Choose one yourself only when you need it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "start-method-list", role: "group", "aria-label": "Tool", children: (plan.tools || []).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "button",
     {
       type: "button",
@@ -19018,7 +19049,7 @@ function Form({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Similar, { advisory: view.advisory, disabled: view.starting, onOpen: actions.openSimilar })
     ] }) : null,
     agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", "aria-label": "Tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks (the one with room)" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks" }),
       choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: !tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? tool.unavailable : `${tool.name} · ${tool.unavailable}` }, tool.tool))
     ] }) }) : null,
     view.reasons.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "start-reasons", "aria-label": "Why no tool can start this work", children: view.reasons.map((reason) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: reason }, reason)) }) : null,
