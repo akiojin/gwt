@@ -210,7 +210,7 @@ fn gui_front_door_launch_surface(server_url: &str) -> GuiFrontDoorLaunchSurface<
 /// tray itself fails to surface).
 #[cfg(any(not(target_os = "macos"), test))]
 fn load_tray_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    decode_tray_png(include_bytes!("../../../assets/icons/icon.png"))
+    decode_tray_png(include_bytes!("../../../assets/tray/tray.png"))
 }
 
 fn decode_tray_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {

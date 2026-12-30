@@ -1,0 +1,18 @@
+{
+  "sources": {
+    "assets/icons/source/icon.svg": "287d41bcc5af31bc113094010e59759b17dd6fa973ae01003c1df1d9342a26c3",
+    "assets/icons/source/icon-small.svg": "e4f8311a061e134719e424bfa92e10e2115b0527d36f128f535c4c3950bacae9",
+    "assets/icons/source/menubar.svg": "153e1e89919295042ac0b9115cadfb8ff33e812a62ad85845c0cac83ea0b960d",
+    "scripts/build-icons.py": "9a22baff50775fe3927f570fef0efc9b7f6a49802f785c28fe0b0592cf783558"
+  },
+  "files": {
+    "assets/icons/icon.png": "1bc74e9a64a49b2ce455512d959b63d01c99eea02b9afb72e71e621ba2a4f6a1",
+    "assets/icons/icon.ico": "87edecf9d80cf405f33b8b76732460f29bd363afd6dc40c380d27604d90c774f",
+    "assets/icons/icon.icns": "d8c16ee6f347257f6c03684d66d1bcc69b0511639847e0d2b5be05e1eb0513bb",
+    "assets/icons/apple-touch-icon.png": "dc48cabc6846af6b3d3253b11cb33607f0dd02cfcbd038541979ba5c662533f5",
+    "assets/icons/icon-maskable.png": "214cf012d283da7cd0c675f2e9e047c1ae2683f3d70ca3ff306f4b828a5cf55c",
+    "assets/tray/tray.png": "87d82ca4e4c5ce4a0d1ccdede90ed8743e5a3e45d67b4d3bba324387c575ebdc",
+    "assets/tray/menubar-template.png": "ffefbd1cc59dd394a41f98cb193b5155cbcf6adc4c49bbf505b154764e90b389",
+    "assets/tray/menubar-template-error.png": "2c028a4ec6df0df472939045ac7826fcf5e11b486fa32d847f1c3abd16343c0f"
+  }
+}

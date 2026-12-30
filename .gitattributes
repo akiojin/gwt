@@ -31,6 +31,8 @@ crates/gwt/web/react/islands.js linguist-generated=true
 *.jpeg binary
 *.gif binary
 *.ico binary
+*.icns binary
+*.svg text eol=lf
 *.pdf binary
 
 # W-33b (SPEC-2359): immutable bucketed shards and flat compatibility shards

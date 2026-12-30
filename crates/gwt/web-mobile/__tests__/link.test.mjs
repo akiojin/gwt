@@ -337,7 +337,7 @@ test("the page is plain files of one folder that may only talk to GitHub", async
     for (const reference of references) assert.ok(files.includes(path.normalize(reference)), reference);
     // A phone that kept the old files must meet a new name for each new page.
     const [, folder] = /src="([0-9a-f]{12})\/page\.js"/.exec(html);
-    assert.deepEqual((await readdir(target)).sort(), [folder, "icon.png", "index.html", "manifest.webmanifest"].sort());
+    assert.deepEqual((await readdir(target)).sort(), [folder, "apple-touch-icon.png", "icon-maskable.png", "icon.png", "index.html", "manifest.webmanifest"].sort());
     await writeFile(path.join(target, "other.html"), "");
     await assert.rejects(build(target), /not empty/);
   } finally {
