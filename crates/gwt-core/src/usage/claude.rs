@@ -86,9 +86,11 @@ fn plan_limits(limits: &Value) -> Option<ClaudeAccount> {
         }
     }
     // Credits in a shape gwt does not know take nothing from the limits.
+    // That covers one that does not say whether paid use is on: not off.
     let extra_usage = serde_json::from_value::<Option<ExtraUsage>>(limits["extra_usage"].clone())
         .ok()
         .flatten()
+        .filter(|_| limits["extra_usage"]["is_enabled"].is_boolean())
         .map(|extra| ExtraUsage {
             utilization: extra.utilization.map(super::types::clamp_percent),
             ..extra
@@ -665,6 +667,12 @@ mod tests {
         let account = plan(
             serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
             "extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
+        );
+        assert_eq!((account.windows.len(), account.extra_usage), (1, None));
+        // Not said is not off.
+        let account = plan(
+            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
+            "extra_usage": {"used_credits": 25, "currency": "USD"}}),
         );
         assert_eq!((account.windows.len(), account.extra_usage), (1, None));
     }
