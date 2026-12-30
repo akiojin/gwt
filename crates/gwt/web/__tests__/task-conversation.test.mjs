@@ -295,6 +295,22 @@ test("a terminal can be copied from, given files and sent the keys a phone lacks
   page.close();
 });
 
+test("on a phone a terminal that runs is opened on the phone's own page", () => {
+  const opened = [], done = () => assert.fail("a terminal that is not here has no buttons");
+  const page = screen(task([agent("a")]), { terminalActions: { openElsewhere: id => opened.push(id), copyOutput: done, attachFiles: done, sendKey: done } });
+  page.history("a", [words("m1", "assistant", "Done.", 1)]);
+  page.click('[data-view="terminal"]');
+  assert.equal(page.container.querySelector('.terminal-root, [aria-label="Terminal actions"], [aria-label="Keys"]'), null);
+  page.click("[data-action=open-terminal]");
+  assert.deepEqual(opened, ["w-a"]);
+
+  page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
+  page.history("a", [], { running: false });
+  page.history("a", [], { running: false, output: "b2s=" });
+  assert.ok(page.container.querySelector(".terminal-root"), "what an ended one left is read here");
+  page.close();
+});
+
 test("the terminal of an ended agent shows its last output, read only when it is looked at", () => {
   const page = screen(task([agent("a", { running: false, state: "stopped" })]));
   const ended = { running: false, continuation: { available: true, keeps_conversation: true } };

@@ -104,8 +104,8 @@ export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers.
-  constructor(element, { ask, openTerminal, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, leave, atDesk, kept, now });
+  constructor(element, { ask, openTerminal, openTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, openTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -156,12 +156,14 @@ export class ProjectScreen {
       setTimeout(() => this.missed && this.drawQuestions());
     });
     this.tasks = element("ul", { className: "tasks" });
+    // The computer's own Tasks screen, once it is there.
+    this.screens = element("div", { className: "screens" });
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
       pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.pm, this.problem, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
-      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks),
+      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
     };
     this.tabs = TABS.map(([key, label]) => {
@@ -200,6 +202,12 @@ export class ProjectScreen {
     }
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
+    if (key === "tasks") this.openTasks?.();
+  }
+
+  /// The computer's own screen takes the place of the short list.
+  showScreens() {
+    this.panes.tasks.classList.add("own");
   }
 
   receive(view) {

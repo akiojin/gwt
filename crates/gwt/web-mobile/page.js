@@ -9,6 +9,7 @@ import {
 import { readPicture, scan } from "./camera.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
+import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 
 const root = document.getElementById("page");
@@ -123,13 +124,14 @@ function settle() {
   scrollTo(0, 0);
 }
 visualViewport?.addEventListener("resize", () => {
-  const typing = document.activeElement?.matches("input, textarea");
+  // What is typed in a frame shows only as the frame itself.
+  const typing = document.activeElement?.matches("input, textarea, iframe");
   // The page ends where the keyboard begins, so that a phone has no reason to
   // move it. A page that is only drawn larger keeps its height.
   const keyboard = typing && visualViewport.scale < 1.05 && innerHeight - visualViewport.height > 80;
   root.classList.toggle("keyboard", Boolean(keyboard));
   root.style.height = keyboard ? `${visualViewport.height}px` : "";
-  if (keyboard || !document.activeElement?.matches("input, select, textarea")) scrollTo(0, 0);
+  if (keyboard || !document.activeElement?.matches("input, select, textarea, iframe")) scrollTo(0, 0);
   if (!shown) return;
   shown.view.uncovered = keyboard ? uncovered : null;
   shown.view.resize();
@@ -179,6 +181,7 @@ function end(link) {
   connection.onEnd = connection.onEvent = connection.onAway = () => {};
   connection.close();
   link.asks.end();
+  link.screens?.ended();
 }
 
 /// The last screens of a connection that is away: they can be read, and words
@@ -321,6 +324,7 @@ function showComputers() {
     session = shown = null;
     leave(link);
     link.connection.send({ type: "terminals", on: false });
+    link.screens?.rest();
     link.project.briefly(true);
     together.keep(link);
   }
@@ -506,6 +510,7 @@ function askToRemove(computer) {
           return signal.aborted ? undefined : explain(new LinkFailure("page"));
         }
         together.drop(placeOf(computer));
+        forgetFiles(placeOf(computer));
         computers = computers.filter(other => !samePlace(other, computer));
         kept.delete(placeOf(computer));
         troubles.delete(placeOf(computer));
@@ -920,6 +925,7 @@ function linkTo(computer) {
       link.view.use();
       link.view.focus();
     },
+    openTasks: () => showScreens(link),
     leave: showComputers,
     kept: words,
     atDesk,
@@ -928,6 +934,26 @@ function linkTo(computer) {
   link.project.node.append(link.notice);
   name(link);
   return link;
+}
+
+/// The computer's own Tasks screen. An earlier gwt has none for a phone, and
+/// the short list stays until it is there.
+function showScreens(link) {
+  if (!link.hasScreens || link !== shown) return;
+  link.screens ??= new ScreenFrame(element, link.project.screens, {
+    place: link.place,
+    project: link.computer.project,
+    openTerminal: window => {
+      link.project.show("terminal");
+      link.view?.pick(window);
+      link.view?.use();
+    },
+    openQuestions: () => link.project.show("questions"),
+    started: () => link.project.showScreens(),
+    dark: () => theme.matches,
+  });
+  if (link.screens.connection !== link.connection && link.connection) link.screens.follows(link.connection);
+  link.screens.show();
 }
 
 /// While a computer is away, only what stays on this phone can be pressed.
@@ -988,6 +1014,7 @@ function follow(link, connection, quiet = false) {
     judge();
   };
   connection.onEvent = event => {
+    if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
       project.receive(event);
       return arrived(event);
@@ -999,6 +1026,8 @@ function follow(link, connection, quiet = false) {
       const os = Object.hasOwn(SYSTEMS, event.os) ? event.os : undefined;
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
+      link.hasScreens = event.screen === true;
+      if (project.node.dataset.screen === "tasks") showScreens(link);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
       return;
     }
@@ -1018,6 +1047,7 @@ function follow(link, connection, quiet = false) {
     link.connection = null;
     away(true, link);
     link.asks.end();
+    link.screens?.ended();
     if (link !== shown) return together.lost(link);
     session = null;
     // A phone in a pocket reconnects when it is looked at again.

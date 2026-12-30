@@ -324,6 +324,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-files__remove { width: 44px; height: 44px; }
 }
 
+.task-talk__elsewhere { display: grid; flex: 1; place-items: center; }
 .task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
 /* In a window the terminal lies over the whole body; here it is one row. */
 .task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }

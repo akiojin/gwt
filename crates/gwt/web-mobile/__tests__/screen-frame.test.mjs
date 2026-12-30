@@ -1,0 +1,236 @@
+import { afterEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import vm from "node:vm";
+import { parseHTML } from "linkedom";
+import { screenPage } from "../build.mjs";
+import { phoneStorage } from "./phone-storage.mjs";
+import { ScreenFrame, forgetFiles } from "../screen-frame.js";
+
+const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
+const KEY = "0123456789abcdef";
+const FILES = { "/": "<html>", "/app.js": "start();" };
+const pack = files => {
+  const bytes = gzipSync(JSON.stringify(files));
+  return { bytes, hash: createHash("sha256").update(bytes).digest("hex") };
+};
+const parts = (id, bytes, gzip) => {
+  const count = Math.ceil(bytes.length / 12_000);
+  return Array.from({ length: count }, (_, index) => ({ type: "screen_chunk", id, index, count, gzip, data_base64: Buffer.from(bytes.subarray(index * 12_000, (index + 1) * 12_000)).toString("base64") }));
+};
+
+const open = [];
+afterEach(() => open.splice(0).forEach(screens => screens.dispose()));
+
+/// The frame's side of this page, with a computer that has `files` and a page
+/// in the frame that the test speaks for.
+function phone({ files = FILES, storage = phoneStorage([]), place = "studio" } = {}) {
+  const { document } = parseHTML("<!doctype html><body><div id=host></div></body>");
+  Object.assign(globalThis, { document, indexedDB: storage.indexedDB });
+  const sent = [], opened = [], heard = [], shown = [];
+  const element = (name, properties = {}, ...children) => {
+    const node = Object.assign(document.createElement(name), properties);
+    node.append(...children);
+    if (name === "iframe") {
+      Object.defineProperty(node, "contentWindow", { value: { postMessage(message, _to, [port]) {
+        Object.assign(node, { started: message, port });
+        port.onmessage = ({ data }) => heard.push(data);
+        port.unref?.();
+      } } });
+      shown.push(node);
+    }
+    return node;
+  };
+  const screens = new ScreenFrame(element, document.getElementById("host"), {
+    place, project: KEY, openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
+    open: address => opened.push(address),
+  });
+  const connection = {
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "screen_files") {
+        const { bytes, hash } = pack(files);
+        const same = frame.have === hash;
+        screens.receive({ type: "screen_files", hash, same });
+        if (!same) for (const part of parts("files", bytes, true)) screens.receive(part);
+      }
+      if (frame.type === "screen" && frame.on) screens.receive({ type: "screen_opened" });
+    },
+  };
+  const page = message => shown.at(-1).port.postMessage(message);
+  const start = async () => {
+    screens.follows(connection);
+    screens.show();
+    await settle();
+    shown.at(-1)?.onload();
+    await settle();
+  };
+  const note = () => (screens.note.hidden ? "" : screens.note.textContent);
+  open.push(screens);
+  return { screens, connection, sent, opened, heard, shown, page, start, note, storage };
+}
+
+test("the computer's screens run in a frame without this page's origin", async () => {
+  const { shown, page, heard, sent, screens, start } = phone();
+  await start();
+  const [frame] = shown;
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.match(frame.src, /\/screen\.html$/);
+  assert.deepEqual(frame.started, { files: FILES, place: `/p/${KEY}?view=issues`, dark: false });
+
+  page({ connect: true });
+  await settle();
+  assert.deepEqual(heard, [{ open: true }]);
+  // Long words take several frames, in order, none cut inside a character.
+  const words = "あ😀".repeat(6_000);
+  page({ ask: words });
+  await settle();
+  const asks = sent.filter(({ type }) => type === "screen_ask");
+  assert.ok(asks.length > 1 && asks.every(ask => new TextEncoder().encode(JSON.stringify(ask)).length <= 16 * 1024));
+  assert.equal(asks.map(({ part }) => part).join(""), words);
+  assert.deepEqual(asks.map(({ more }) => more), [...asks.slice(1).map(() => true), false]);
+
+  const long = JSON.stringify({ kind: "themes", text: "x".repeat(200_000) });
+  for (const part of [...parts("event-1", gzipSync(long), true), ...parts("event-2", Buffer.from("{}"), false)]) screens.receive(part);
+  await settle();
+  assert.deepEqual(heard.slice(1), [{ text: long }, { text: "{}" }]);
+});
+
+test("files that are not what the computer named are not used or kept", async () => {
+  const { screens, sent, shown, note, storage } = phone();
+  const wrong = { send(frame) {
+    sent.push(frame);
+    if (frame.type !== "screen_files") return;
+    screens.receive({ type: "screen_files", hash: pack({ "/": "another" }).hash, same: false });
+    for (const part of parts("files", pack(FILES).bytes, true)) screens.receive(part);
+  } };
+  screens.follows(wrong);
+  screens.show();
+  await settle();
+  assert.equal(shown.length, 0);
+  assert.match(note(), /did not arrive/);
+  assert.equal(storage.kept.get("studio"), undefined);
+});
+
+test("each computer's files are its own and come once", async () => {
+  const storage = phoneStorage([]);
+  await phone({ storage }).start();
+  const second = phone({ storage });
+  await second.start();
+  assert.equal(second.sent[0].have, pack(FILES).hash);
+  assert.equal(second.shown.length, 1);
+  // One that names the files of another gets nothing of it.
+  const other = phone({ storage, place: "laptop" });
+  await other.start();
+  assert.equal(other.sent[0].have, null);
+  await forgetFiles("studio");
+  const third = phone({ storage });
+  await third.start();
+  assert.equal(third.sent[0].have, null);
+});
+
+test("what a page in the frame wants is looked at first", async () => {
+  const { page, opened, note, start, shown } = phone();
+  await start();
+  for (const link of ["https://github.com/fixture/alpha/issues/2", "https://github.com.evil.example/", "http://github.com/a", "https://me@github.com/a", "javascript:alert(1)", "https://example.com/"]) page({ link });
+  page({ terminal: "claude-1" });
+  page({ go: "/p/fedcba9876543210?view=issues" });
+  page({ go: "https://example.com/" });
+  await settle();
+  assert.deepEqual(opened, ["https://github.com/fixture/alpha/issues/2", "terminal claude-1"]);
+  assert.match(note(), /not on the phone yet/);
+  assert.equal(shown.length, 1);
+
+  page({ go: `/p/${KEY}?issue=2` });
+  await settle();
+  shown.at(-1).onload();
+  assert.equal(shown.length, 2);
+  assert.equal(shown[1].started.place, `/p/${KEY}?issue=2`);
+  // One that does not stay is not started without end.
+  for (let times = 0; times < 6; times++) shown.at(-1).onload();
+  assert.ok(shown.length < 6, String(shown.length));
+});
+
+test("nothing meant for a page that is gone reaches the next one", async () => {
+  const { screens, connection, page, heard, start } = phone();
+  await start();
+  page({ connect: true });
+  await settle();
+  const [first] = parts("event-3", Buffer.from("x".repeat(20_000)), false);
+  screens.receive(first);
+  screens.ended();
+  screens.follows({ send() {} });
+  page({ connect: true });
+  await settle();
+  for (const part of parts("event-3", Buffer.from("x".repeat(20_000)), false)) screens.receive(part);
+  await settle();
+  assert.deepEqual(heard, [{ open: true }, { closed: true }]);
+  screens.receive({ type: "screen_opened" });
+  for (const part of parts("event-1", Buffer.from("new"), false)) screens.receive(part);
+  await settle();
+  assert.deepEqual(heard.slice(2), [{ open: true }, { text: "new" }]);
+  assert.ok(connection);
+});
+
+/// Every file that gwt puts into the download, as `embedded_web.rs` lists them.
+function gwtFiles() {
+  const source = new URL("../../src/embedded_web.rs", import.meta.url);
+  const rust = readFileSync(source, "utf8");
+  const files = {};
+  for (const [, name] of rust.matchAll(/^\s+"([\w./-]+\.js)" =>/gm)) files[`/${name}`] = readFileSync(new URL(`../web/${name}`, source), "utf8");
+  for (const [, route, name] of rust.matchAll(/route: "([^"]+)"(?:(?!route:)[\s\S])*?body: AssetBody::Text\(include_str!\("([^"]+)"\)/g)) files[route] = readFileSync(new URL(name, source), "utf8");
+  return files;
+}
+
+test("gwt's own pages start in the frame", async () => {
+  const files = gwtFiles();
+  assert.ok(Object.keys(files).length > 100 && files["/"] && files["/app.js"]);
+  const page = await screenPage();
+  const [, policy] = page.match(/Content-Security-Policy" content="([^"]*)"/);
+  assert.match(policy, /default-src 'none'/);
+  assert.match(policy, /connect-src 'none'/);
+  assert.doesNotMatch(policy, /'self'|unsafe-eval|\*|https?:|allow-same-origin/);
+  const [, script] = page.match(/<script>([\s\S]*)<\/script>/);
+
+  // Only up to the first module: its text and every name are what can break.
+  const texts = new Map();
+  let begin;
+  const said = [];
+  const { document } = parseHTML("<!doctype html><html><head></head><body></body></html>");
+  const history = { pushState() {}, replaceState() {} };
+  const parent = {};
+  const at = new URL("https://phone.example/0123456789ab/screen.html");
+  class HTMLScriptElement { get src() { return ""; } set src(_) {} }
+  const window = { document, history, parent, location: at, URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, HTMLScriptElement,
+    CloseEvent: Event, Blob: class { constructor([text]) { this.text = text; } }, addEventListener: (kind, act) => kind === "message" && (begin = act),
+    DOMParser: class { parseFromString(text) { return parseHTML(text).document; } } };
+  window.window = window;
+  window.URL = Object.assign(class extends URL {}, { createObjectURL: blob => { const name = `blob:${texts.size}`; texts.set(name, blob.text); return name; } });
+  document.importNode = node => node;
+  vm.runInNewContext(script, window);
+  const port = { postMessage: message => said.push(message) };
+  begin({ source: parent, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true } });
+  await settle();
+  const { imports } = JSON.parse(document.querySelector('script[type="importmap"]').textContent);
+  for (const path of Object.keys(files).filter(name => /\.m?js$/.test(name))) {
+    const text = texts.get(imports[`gwt:${path}`]);
+    assert.ok(text, path);
+    // A static import that still names a path would end the whole page.
+    for (const [, specifier] of text.matchAll(/^\s*(?:import|export)\b[^"';]*?["']([./][^"']+\.m?js)["']/gm)) assert.fail(`${path} still asks for ${specifier}`);
+    for (const [, specifier] of text.matchAll(/\b(?:from|import)\s*["']([^"']+\.m?js)["']/g)) assert.ok(specifier in imports, `${path}: ${specifier}`);
+    assert.doesNotMatch(text, /\bwindow\.location\b/, path);
+  }
+  const root = document.documentElement;
+  assert.equal(root.dataset.phone, "");
+  assert.equal(root.dataset.theme, "dark");
+  assert.equal(document.querySelectorAll("style").length, files["/"].match(/rel="stylesheet"/g).length);
+  assert.equal(window.gwtPlace.pathname, `/p/${KEY}`);
+  history.pushState({ gwtPlace: { surface: "task" } }, "", `/p/${KEY}?issue=2`);
+  assert.equal(window.gwtPlace.search, "?issue=2");
+  window.gwtPlace.assign("/p/fedcba9876543210");
+  assert.deepEqual({ ...said.at(-1) }, { go: "/p/fedcba9876543210" });
+  assert.equal(window.gwtPhone.mayShow("issues"), true);
+  assert.equal(window.gwtPhone.mayShow("settings"), false);
+});
