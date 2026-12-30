@@ -326,6 +326,20 @@ class SpecFileTests(unittest.TestCase):
         self.assertEqual([item["spec_id"] for item in shown], ["1", "2", "900", "901", "902"])
         self.assertEqual(len(runner._format_scope_results("specs", near, 9)), 9)
 
+    def test_a_json_specification_is_searched_like_a_markdown_one(self):
+        fixtures = Path(__file__).resolve().parents[4] / "scripts/fixtures/spec-file"
+        sample = (fixtures / "sample.json").read_text(encoding="utf-8")
+        fields, body = runner._parse_spec_json(sample)
+        self.assertEqual(body, (fixtures / "sample.body.txt").read_text(encoding="utf-8"))
+        self.assertEqual((fields["id"], fields["version"], fields["issues"]), ("sample", 3, [8153]))
+        (self.root / "specs/core").mkdir()
+        (self.root / "specs/core/sample.json").write_text(sample, encoding="utf-8")
+        (self.root / "specs/core/cut.json").write_text(sample[:600], encoding="utf-8")
+        (self.root / "specs/core/deep.json").write_text("[" * 200_000, encoding="utf-8")
+        (self.root / "specs/rules.json").write_text("{}", encoding="utf-8")
+        results, _ = self.search("番号の無い項目")
+        self.assertEqual([item["dir_name"] for item in results], ["specs/core/sample.json"])
+
     def test_a_repository_without_spec_files_keeps_its_issues(self):
         items = [self.issue(1, 0.1)]
         self.assertIs(runner._spec_file_items(str(self.root / "missing"), items, "old", "all_terms"), items)

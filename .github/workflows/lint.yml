@@ -244,12 +244,20 @@ jobs:
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
       # specs/core/spec-management.md AC-001 / AC-002: the format and
-      # consistency checks for specs/<area>/<id>.md. It runs in this required
+      # consistency checks for specs/<area>/<id>.json. It runs in this required
       # job so a spec pull request cannot merge with a malformed file.
       - name: Test spec validation
-        run: node --test scripts/validate-specs.test.mjs
+        run: node --test scripts/spec-file.test.mjs scripts/validate-specs.test.mjs
+      # FR-053: against the target branch, a pull request may not lose, repeat or
+      # misplace a numbered rule or forget the version. A release run compares nothing:
+      # two merges can meet on one version, which must not stop a candidate.
       - name: Validate specs (spec-validate)
-        run: node scripts/validate-specs.mjs
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == @(pull_request|merge_group) ]] && git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            node scripts/validate-specs.mjs --base HEAD^1
+          else
+            node scripts/validate-specs.mjs
+          fi
       # specs/core/spec-management.md FR-022..FR-030 (#8568): schema, IDs,
       # glob existence and the generated registry of specs/<area>/<id>.bind.yaml.
       # The base is the first parent: the target branch tip on a pull request

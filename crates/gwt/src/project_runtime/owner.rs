@@ -28,8 +28,39 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
+/// How long the words of a person wait for what gwt itself types into the pane.
+const SEND_WAITS: std::time::Duration = std::time::Duration::from_secs(5);
+const SEND_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 /// Budget for cleaning up and reporting a failed launch (Issue #7670).
 const FAILED_LAUNCH_SETTLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Write the words of a person right after what gwt itself types, and tell when
+/// the last try began. `asks` looks at the screen again before every new try.
+fn write_words(
+    write: impl Fn() -> Result<(), String>,
+    asks: impl Fn() -> bool,
+    began: impl Fn() -> bool,
+) -> (Result<(), String>, std::time::Instant) {
+    let first = std::time::Instant::now();
+    let mut started = first;
+    loop {
+        let result = write();
+        let taken = result
+            .as_ref()
+            .is_err_and(|error| error.contains(gwt_terminal::pty::INPUT_IS_TAKEN));
+        if !taken || began() || first.elapsed() >= SEND_WAITS {
+            return (result, started);
+        }
+        thread::sleep(SEND_AGAIN);
+        if asks() {
+            // Not `QUESTION_ON_SCREEN`: keys pressed meanwhile were not meant
+            // for a question that nobody had seen yet.
+            let refused = "The agent began to ask a question while this waited, so nothing was sent. Answer it in the terminal first.";
+            return (Err(refused.into()), started);
+        }
+        started = std::time::Instant::now();
+    }
+}
 
 /// Whether both Sessions continue one native conversation.
 fn same_conversation(left: &gwt_agent::Session, right: &gwt_agent::Session) -> bool {
@@ -4642,13 +4673,11 @@ impl OwnerState {
                 }
                 // Keys from the terminal itself answer the question.
                 Ok(_) if text.is_some() && self.choice_is_open(&id) => {
-                    let _ = reply.send(Err(
-                        "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first."
-                            .into(),
-                    ));
+                    let _ = reply.send(Err(super::events::QUESTION_ON_SCREEN.into()));
                 }
                 Ok(entry) => {
-                    let started = std::time::Instant::now();
+                    let mut started = std::time::Instant::now();
+                    let question = self.question_on_screen(&id);
                     self.account_input_started(&id, incarnation);
                     // The pointer passing over a pane or its focus changing is
                     // not a person answering, resuming or taking over.
@@ -4668,7 +4697,7 @@ impl OwnerState {
                     let sender = self.sender.clone();
                     spawn_owner_worker(move || {
                         // Issue #7701: human input outranks an unconfirmed wake.
-                        if !reported {
+                        let release = || {
                             if let Err(error) = super::pm_delivery::release_retained_wake(
                                 &entry,
                                 None,
@@ -4677,20 +4706,36 @@ impl OwnerState {
                             ) {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
+                        };
+                        if !reported {
+                            release();
                         }
                         let began = std::cell::Cell::new(false);
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input_noting(
-                                &writers,
-                                &id,
-                                &entry,
-                                text.as_deref().expect("typed input"),
-                                None,
-                                &began,
-                            ),
+                            None => {
+                                let (result, last) = write_words(
+                                    || {
+                                        super::agent_dispatch::write_current_pane_input_noting(
+                                            &writers,
+                                            &id,
+                                            &entry,
+                                            text.as_deref().expect("typed input"),
+                                            None,
+                                            &began,
+                                        )
+                                    },
+                                    || {
+                                        release();
+                                        question()
+                                    },
+                                    || began.get(),
+                                );
+                                started = last;
+                                result
+                            }
                         };
                         let result = result
                             .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
@@ -12365,18 +12410,24 @@ impl OwnerState {
     }
 
     fn choice_is_open(&self, id: &str) -> bool {
-        self.runtimes.get(id).is_some_and(|runtime| {
-            let provider = super::runtime_events::approval_provider(
-                runtime
-                    .agent
-                    .as_ref()
-                    .map(|agent| agent.active.agent_id.as_str()),
-            );
-            runtime.agent.is_some()
-                && runtime.pane.lock().is_ok_and(|pane| {
-                    crate::window_state::choice_is_open(provider, &pane.screen().contents())
+        self.question_on_screen(id)()
+    }
+
+    /// Looks at the screen of this agent, as it is at each call, for a question.
+    fn question_on_screen(&self, id: &str) -> impl Fn() -> bool + Send + 'static {
+        let seen = self.runtimes.get(id).and_then(|runtime| {
+            let agent = runtime.agent.as_ref()?;
+            let provider =
+                super::runtime_events::approval_provider(Some(agent.active.agent_id.as_str()));
+            Some((provider, runtime.pane.clone()))
+        });
+        move || {
+            seen.as_ref().is_some_and(|(provider, pane)| {
+                pane.lock().is_ok_and(|pane| {
+                    crate::window_state::choice_is_open(*provider, &pane.screen().contents())
                 })
-        })
+            })
+        }
     }
 
     pub(crate) fn begin_policy_input(&mut self, id: &str, bytes: &[u8]) {

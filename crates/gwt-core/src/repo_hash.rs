@@ -245,8 +245,14 @@ pub struct RepoIdentityMemo {
     resolutions: RefCell<HashMap<PathBuf, RepoIdentityResolution>>,
     stamps: RefCell<HashMap<PathBuf, io::Result<IdentityStamp>>>,
     canonical_paths: RefCell<HashMap<PathBuf, PathBuf>>,
+    origins: RefCell<HashMap<ConfigFile, Option<String>>>,
     environment: [Option<OsString>; 4],
 }
+
+/// One file, as it is now: linked worktrees reach their common configuration by
+/// a path each. Where the stamp does not tell one file from another, the path
+/// it leads to does.
+type ConfigFile = (IdentityStamp, Option<PathBuf>);
 
 /// Kind, time, size, and on Unix which file it is, wherever a link leads, and
 /// when anything about it last changed, which no program can set back.
@@ -274,6 +280,13 @@ pub fn with_repo_identity_memo<T>(operation: impl FnOnce(&RepoIdentityMemo) -> T
 }
 
 impl RepoIdentityMemo {
+    fn config_file(&self, path: &Path) -> Option<ConfigFile> {
+        observe_identity_path(path);
+        let stamp = *self.stamps.borrow().get(path)?.as_ref().ok()?;
+        let leads_to = (!cfg!(unix)).then(|| identity_canonical_path(path));
+        stamp.is_some().then_some((stamp, leads_to))
+    }
+
     /// Record the inputs of a candidate that was just judged to stand, so that
     /// this scope judges them again like its own.
     fn take_over(&self, shared: &SharedCandidate) {
@@ -621,6 +634,7 @@ fn standing_candidate(repo_root: &Path) -> Option<std::sync::Arc<SharedCandidate
 thread_local! {
     static CANDIDATE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAYOUT_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn repository_identity_candidate_uncached(repo_root: &Path) -> Option<RepoIdentityCandidate> {
@@ -866,21 +880,50 @@ fn count_origin_urls_in_git_config(config: &str) -> usize {
 
 fn origin_url_from_git_config(repo_root: &Path) -> Option<String> {
     let git_dir = resolve_git_dir(repo_root)?;
-    let common_dir = resolve_common_git_dir(&git_dir);
-    let local_configs = read_git_config_chain(
-        &common_dir.join("config"),
-        repo_root,
-        &git_dir,
-        &mut HashSet::new(),
-        0,
-    );
-    let url = parse_origin_url_from_git_configs(&local_configs)?;
-    let mut rewrite_configs = read_user_git_config_contents(repo_root, &git_dir);
-    rewrite_configs.extend(local_configs);
-    Some(apply_url_instead_of_rewrite(
-        &url,
-        &url_rewrite_rules_from_configs(&rewrite_configs),
-    ))
+    let config = resolve_common_git_dir(&git_dir).join("config");
+    let Some(memo) = IDENTITY_MEMO.with_borrow(Clone::clone) else {
+        return read_origin_url(&config, repo_root, &git_dir).0;
+    };
+    let file = memo.config_file(&config);
+    let known = file.as_ref().and_then(|file| {
+        let origins = memo.origins.borrow();
+        origins.get(file).cloned()
+    });
+    if let Some(origin) = known {
+        return origin;
+    }
+    let (origin, for_all) = read_origin_url(&config, repo_root, &git_dir);
+    if let Some(file) = file.filter(|_| for_all) {
+        memo.origins.borrow_mut().insert(file, origin.clone());
+    }
+    origin
+}
+
+/// The origin, and whether every worktree that shares `config` has the same.
+/// Issue #8631: gwt asks for hundreds of them at a time, and each branch that is
+/// made changes the file.
+fn read_origin_url(config: &Path, repo_root: &Path, git_dir: &Path) -> (Option<String>, bool) {
+    #[cfg(test)]
+    CONFIG_READS.with(|count| count.set(count.get() + 1));
+    let local_configs = read_git_config_chain(config, repo_root, git_dir, &mut HashSet::new(), 0);
+    // Git looks for what the shared file includes beside the path it came by.
+    let mut for_all = !has_section(&local_configs, "include");
+    let origin = parse_origin_url_from_git_configs(&local_configs).map(|url| {
+        let mut rewrite_configs = read_user_git_config_contents(repo_root, git_dir);
+        for_all &= !has_section(&rewrite_configs, "includeif");
+        rewrite_configs.extend(local_configs);
+        apply_url_instead_of_rewrite(&url, &url_rewrite_rules_from_configs(&rewrite_configs))
+    });
+    (origin, for_all)
+}
+
+fn has_section(configs: &[String], begins: &str) -> bool {
+    let lines = configs.iter().flat_map(|config| config.lines());
+    let mut sections = lines.filter_map(|line| git_config_section(line.trim()));
+    sections.any(|section| {
+        let name = section.trim_start().get(..begins.len());
+        name.is_some_and(|name| name.eq_ignore_ascii_case(begins))
+    })
 }
 
 /// Raw repository-local identity for consent decisions. Unlike normal project
@@ -1786,6 +1829,99 @@ mod tests {
             assert_eq!(resolutions(), before);
             assert!(memo.dependencies_unchanged());
             origin("git@github.com:example/fourth.git");
+            assert!(!memo.dependencies_unchanged());
+        });
+    }
+
+    /// Issue #8631: making a branch changes the configuration that hundreds of
+    /// worktrees share.
+    #[test]
+    fn one_scope_reads_the_configuration_of_many_worktrees_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedEnvOverride::set("HOME", dir.path());
+        let _xdg = crate::test_support::ScopedEnvOverride::unset("XDG_CONFIG_HOME");
+        let _global = crate::test_support::ScopedEnvOverride::unset("GIT_CONFIG_GLOBAL");
+        let common = dir.path().join("repo.git");
+        let worktrees = ["one", "two", "three"].map(|name| {
+            let git_dir = common.join("worktrees").join(name);
+            fs::create_dir_all(&git_dir).unwrap();
+            fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+            let worktree = dir.path().join(name);
+            fs::create_dir_all(&worktree).unwrap();
+            let link = format!("gitdir: {}\n", git_dir.display());
+            fs::write(worktree.join(".git"), link).unwrap();
+            worktree
+        });
+        let plain = "[branch \"includes\"]\n    merge = x\n[remote \"origin\"]\n    url = gh:example/a.git\n";
+        let github = "[url \"git@github.com:\"]\n    insteadOf = gh:\n";
+        let two_only = format!(
+            "[includeIf \"gitdir:{}/worktrees/two\"]\n    path = two.inc\n",
+            common.display()
+        );
+        fs::write(dir.path().join("two.inc"), github).unwrap();
+        fs::write(common.join("two.inc"), github).unwrap();
+        let hash = |url: &str| Some(compute_repo_hash(url));
+        let (here, there) = (
+            hash("git@github.com:example/a.git"),
+            hash("gh:example/a.git"),
+        );
+        let ask = |local: &str, user: &str| {
+            fs::write(common.join("config"), local).unwrap();
+            fs::write(dir.path().join(".gitconfig"), user).unwrap();
+            let before = CONFIG_READS.with(std::cell::Cell::get);
+            let found = with_repo_identity_memo(|memo| {
+                let found = worktrees.each_ref().map(|path| detect_repo_hash(path));
+                assert!(memo.dependencies_unchanged());
+                fs::write(common.join("config"), format!("{local}\n# more\n")).unwrap();
+                assert!(!memo.dependencies_unchanged());
+                found
+            });
+            (found, CONFIG_READS.with(std::cell::Cell::get) - before)
+        };
+
+        let all_here = [here.clone(), here.clone(), here.clone()];
+        assert_eq!(ask(plain, github), (all_here.clone(), 1));
+        assert_eq!(ask(&format!("{plain}{github}"), ""), (all_here, 1));
+        assert_eq!(
+            ask("[core]\n    bare = true\n", ""),
+            ([None, None, None], 1)
+        );
+
+        // What is included for one of them does not hold for the others.
+        let two_differs = [there.clone(), here, there];
+        assert_eq!(ask(plain, &two_only), (two_differs.clone(), 3));
+        assert_eq!(ask(&format!("{plain}{two_only}"), ""), (two_differs, 3));
+    }
+
+    /// A file that changes while the worktrees are asked is read again.
+    #[test]
+    fn a_shared_configuration_that_changed_in_between_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("repo.git");
+        let repo = |name: &str| {
+            let git_dir = common.join("worktrees").join(name);
+            fs::create_dir_all(&git_dir).unwrap();
+            fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+            let worktree = dir.path().join(name);
+            fs::create_dir_all(&worktree).unwrap();
+            let link = format!("gitdir: {}\n", git_dir.display());
+            fs::write(worktree.join(".git"), link).unwrap();
+            worktree
+        };
+        let (one, two) = (repo("one"), repo("two"));
+        let origin = |url: &str| {
+            let config = format!("[remote \"origin\"]\n    url = {url}\n");
+            fs::write(common.join("config"), config).unwrap();
+        };
+        let (first, longer) = (
+            "git@github.com:example/a.git",
+            "git@github.com:example/longer.git",
+        );
+        with_repo_identity_memo(|memo| {
+            origin(first);
+            assert_eq!(detect_repo_hash(&one), Some(compute_repo_hash(first)));
+            origin(longer);
+            assert_eq!(detect_repo_hash(&two), Some(compute_repo_hash(longer)));
             assert!(!memo.dependencies_unchanged());
         });
     }

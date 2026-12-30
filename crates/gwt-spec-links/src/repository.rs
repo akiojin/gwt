@@ -1,6 +1,7 @@
 //! Reads one commit of a Git repository, for the pull request check.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::{Read, Write},
     path::Path,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use gwt_spec_links::{
-    change::ChangedFile, id_of_path, is_read, parse, Corpus, Links, Spec, Specs, Statement,
+    change::ChangedFile, id_of_path, is_read, parse, words, Corpus, Links, Spec, Specs, Statement,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -121,11 +122,11 @@ impl Snapshot {
             .filter(|path| id_of_path(path).is_some() || is_read(path))
             .collect();
         let texts = read(root, &commit, &wanted)?;
-        let specs: Vec<(Spec, &str)> = texts
+        let specs: Vec<(Spec, Cow<str>)> = texts
             .iter()
-            .filter_map(|(path, text)| Some((parse(path, text)?, text.as_str())))
+            .filter_map(|(path, text)| Some((parse(path, text)?, words(path, text))))
             .collect();
-        let corpus = Corpus::new(specs.iter().map(|(spec, text)| (spec, *text)));
+        let corpus = Corpus::new(specs.iter().map(|(spec, text)| (spec, text.as_ref())));
         let specs = Specs::new(specs.into_iter().map(|(spec, _)| spec));
         let mut links = Links::default();
         for (path, text) in &texts {

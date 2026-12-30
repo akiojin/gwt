@@ -19,6 +19,7 @@ use std::{
 };
 
 use gwt_github::{Cache, IssueState, IssueSummary};
+use gwt_spec_links::spec_name;
 use regex::Regex;
 use serde::Serialize;
 
@@ -43,7 +44,7 @@ pub fn spec_claims(body: &str) -> SpecClaims {
     });
     static PART: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?P<path>specs/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+?\.md)",
+            r"(?P<path>specs/[A-Za-z0-9_-]+/[A-Za-z0-9._-]+?\.(?:json|md)\b)",
             r"|(?P<from>\b[A-Z]+(?:-[A-Za-z0-9]+)*-\d+[a-z]?)",
             r"(?:\s*(?:〜|～|~|–|\.\.\.?|to)\s*(?P<to>(?:[A-Z]+(?:-[A-Za-z0-9]+)*-)?\d+)\b)?",
         ))
@@ -73,6 +74,16 @@ pub fn spec_claims(body: &str) -> SpecClaims {
         }
     }
     claims
+}
+
+/// The criteria `claims` takes on in the spec at `path`, whichever form of the
+/// file the Issue names.
+pub fn claims_of(claims: &SpecClaims, path: &str) -> BTreeSet<String> {
+    claims
+        .iter()
+        .filter(|(claimed, _)| spec_name(claimed) == spec_name(path))
+        .flat_map(|(_, criteria)| criteria.iter().cloned())
+        .collect()
 }
 
 /// `FR-004` with `FR-006` or `006` → `FR-004`, `FR-005`, `FR-006`. An end that
@@ -184,9 +195,9 @@ fn claims_on(cache: &Cache, path: &str) -> BTreeMap<String, Vec<CriterionIssue>>
     let mut claimed: BTreeMap<String, Vec<CriterionIssue>> = BTreeMap::new();
     for summary in summaries
         .iter()
-        .filter(|summary| summary.body.contains(path))
+        .filter(|summary| summary.body.contains(spec_name(path)))
     {
-        for id in spec_claims(&summary.body).remove(path).unwrap_or_default() {
+        for id in claims_of(&spec_claims(&summary.body), path) {
             claimed.entry(id).or_default().push(issue_of(summary));
         }
     }
@@ -296,7 +307,7 @@ pub fn refuse_ambiguous_claims(project_root: &Path, body: &str) -> Result<(), St
     };
     let ambiguous: Vec<String> = claims
         .iter()
-        .filter_map(|(path, ids)| Some((path, ids, specs.get(path)?)))
+        .filter_map(|(path, ids)| Some((path, ids, specs.get(spec_name(path))?)))
         .flat_map(|(path, ids, criteria)| {
             ids.iter()
                 .filter(|id| criteria.get(*id).is_some_and(|texts| texts.len() > 1))

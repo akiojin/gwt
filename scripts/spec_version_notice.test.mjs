@@ -136,6 +136,6 @@ test("the workflow runs after a merge to develop and stops nothing else", () => 
   const path = fileURLToPath(new URL("../.github/workflows/spec-version-notice.yml", import.meta.url));
   assert.ok(existsSync(path));
   const workflow = readFileSync(path, "utf8");
-  assert.match(workflow, /push:\n    branches: \[develop\]\n    paths: \["specs\/\*\*\.md"\]/);
+  assert.match(workflow, /push:\n    branches: \[develop\]\n    paths: \["specs\/\*\*\.md", "specs\/\*\/\*\.json"\]/);
   assert.doesNotMatch(workflow, /pull_request|workflow_call|contents: write/);
 });
