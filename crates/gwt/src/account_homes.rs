@@ -1621,20 +1621,40 @@ fn skip_the_welcome_seen_before(usual: &Value, state: &mut serde_json::Map<Strin
     true
 }
 
+const TRUSTED: &str = "hasTrustDialogAccepted";
+
 /// Whether the repository the tool starts in is trusted. Only a yes the person
-/// gave in their usual home for this very place counts, and an answer the
-/// added account already has stays.
+/// gave in their usual home for this very place counts, or for the folder that
+/// held the repository before gwt changed its layout, and an answer the added
+/// account already has stays.
 fn trust_what_was_trusted_before(
     usual: &Value,
     state: &mut serde_json::Map<String, Value>,
     folder: &Path,
 ) -> bool {
-    const TRUSTED: &str = "hasTrustDialogAccepted";
     let Some(place) = place_claude_trusts(folder) else {
         return false;
     };
-    // The person trusts many places, and one may be on a disk that is away: only
-    // what can be this place is looked at.
+    let usual = usual["projects"].as_object();
+    if answer_for(state.get("projects").and_then(Value::as_object), &place).is_some() {
+        return false;
+    }
+    let path = match answer_for(usual, &place) {
+        Some((path, answer)) => answer.then(|| path.clone()),
+        None => folder_before_the_layout_changed(&place)
+            .and_then(|before| answer_for(usual, &before))
+            .and_then(|(_, answer)| answer.then(|| claude_key(&place)).flatten()),
+    };
+    path.is_some_and(|path| write_trust(state, path))
+}
+
+/// What was answered for `place`, under the name it has there. The person
+/// trusts many places, and one may be on a disk that is away: only what can be
+/// this place is looked at.
+fn answer_for<'a>(
+    projects: Option<&'a serde_json::Map<String, Value>>,
+    place: &Path,
+) -> Option<(&'a String, bool)> {
     let is_the_place = |path: &str| {
         let path = Path::new(path);
         path == place
@@ -1645,26 +1665,15 @@ fn trust_what_was_trusted_before(
                 })
                 && dunce::canonicalize(path).is_ok_and(|path| path == place)
     };
-    let answered = |projects: &serde_json::Map<String, Value>| {
-        projects
-            .iter()
-            .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
-    };
-    if state
-        .get("projects")
-        .and_then(Value::as_object)
-        .is_some_and(answered)
-    {
-        return false;
-    }
-    let Some(path) = usual["projects"].as_object().and_then(|projects| {
-        projects
-            .iter()
-            .find(|(path, answers)| answers[TRUSTED] == true && is_the_place(path))
-            .map(|(path, _)| path)
-    }) else {
-        return false;
-    };
+    let mut answers = projects?
+        .iter()
+        .filter_map(|(path, answers)| Some((path, answers.get(TRUSTED)? == true)))
+        .filter(|(path, _)| is_the_place(path));
+    let first = answers.next()?;
+    Some(answers.find(|(_, answer)| *answer).unwrap_or(first))
+}
+
+fn write_trust(state: &mut serde_json::Map<String, Value>, path: String) -> bool {
     let projects = state
         .entry("projects")
         .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -1679,6 +1688,107 @@ fn trust_what_was_trusted_before(
     };
     answers.insert(TRUSTED.to_string(), Value::Bool(true));
     true
+}
+
+/// The name Claude Code gives a folder in its own file.
+fn claude_key(place: &Path) -> Option<String> {
+    let name = place.to_str()?;
+    Some(match cfg!(windows) {
+        true => name.replace('\\', "/"),
+        false => name.to_string(),
+    })
+}
+
+/// The folder that held the repository before gwt moved its Git data into
+/// `<name>.git` below it. gwt's own note there says that it did.
+pub(crate) fn folder_before_the_layout_changed(common_dir: &Path) -> Option<PathBuf> {
+    let before = common_dir.parent()?;
+    let note = gwt_core::config::BareProjectConfig::load(before).ok()??;
+    (note.migrated_from.as_deref() == Some("normal")
+        && common_dir.file_name()? == note.bare_repo_name.as_str())
+    .then(|| before.to_path_buf())
+}
+
+/// agent-management FR-258, FR-259: tell Claude Code, in the file it reads, what
+/// need not be asked: the Project Manager's own folder (`made_by_gwt`), or the
+/// place of a repository that was trusted before gwt changed its layout. A file
+/// that is not there yet is left to Claude Code, and an answer that is there
+/// stays.
+pub(crate) fn tell_claude_what_is_trusted(
+    path: &Path,
+    folder: &Path,
+    made_by_gwt: bool,
+) -> io::Result<bool> {
+    let path = match dunce::canonicalize(path) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let changed = || -> io::Result<Option<Value>> {
+        let before: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let Value::Object(mut state) = before.clone() else {
+            return Ok(None);
+        };
+        let told = if made_by_gwt {
+            let folder = dunce::canonicalize(folder)?;
+            answer_for(before["projects"].as_object(), &folder).is_none()
+                && claude_key(&folder).is_some_and(|key| write_trust(&mut state, key))
+        } else {
+            trust_what_was_trusted_before(&before, &mut state, folder)
+        };
+        Ok(told.then_some(Value::Object(state)))
+    };
+    if changed()?.is_none() {
+        return Ok(false);
+    }
+    // Every running Claude Code writes this file too, so it is read again under
+    // the lock they share.
+    let _lock = ClaudeStateLock::take(&path)?;
+    let Some(state) = changed()? else {
+        return Ok(false);
+    };
+    let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic_private(&path, &body)?;
+    Ok(true)
+}
+
+/// The lock Claude Code 2.1 takes around each write: a folder beside the file,
+/// which nobody holds any more once it is 10 seconds old.
+struct ClaudeStateLock(PathBuf);
+
+impl ClaudeStateLock {
+    fn take(state: &Path) -> io::Result<Self> {
+        const NOBODY_HOLDS_IT_AFTER: Duration = Duration::from_secs(10);
+        let mut name = state.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = PathBuf::from(name);
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match fs::create_dir(&lock) {
+                Ok(()) => return Ok(Self(lock)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let left = lock.symlink_metadata().and_then(|lock| lock.modified());
+                    if left.is_ok_and(|at| {
+                        at.elapsed()
+                            .is_ok_and(|elapsed| elapsed > NOBODY_HOLDS_IT_AFTER)
+                    }) {
+                        let _ = fs::remove_dir(&lock);
+                    } else if Instant::now() > until {
+                        return Err(error);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for ClaudeStateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 
 /// Claude Code keeps one answer for a repository and all its worktrees: under
@@ -2082,6 +2192,156 @@ mod tests {
         let mut after = before;
         after["projects"][key("main")]["hasTrustDialogAccepted"] = true.into();
         assert_eq!(read_json(&own), Some(after));
+    }
+
+    /// agent-management FR-258: only the folder gwt made is added to the file
+    /// Claude Code reads, which every running one writes too.
+    #[test]
+    fn claude_is_told_about_the_folder_gwt_made_and_nothing_else_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let (file, lock) = (root.join(".claude.json"), root.join(".claude.json.lock"));
+        let room = root.join("pm/runtime");
+        fs::create_dir_all(&room).unwrap();
+        let key = claude_key(&room).unwrap();
+        let tell = || tell_claude_what_is_trusted(&file, &room, true);
+
+        assert!(!tell().unwrap(), "Claude Code makes its own file first");
+        assert!(!file.exists());
+
+        let mut said = serde_json::json!({
+            "oauthAccount": {"accountUuid": "one"}, "numStartups": 3,
+            "projects": {"/work": {"allowedTools": ["Bash"], "lastCost": 0.25}},
+        });
+        fs::write(&file, said.to_string()).unwrap();
+        assert!(!tell_claude_what_is_trusted(&file, &room, false).unwrap());
+        assert!(tell().unwrap());
+        said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": true});
+        assert_eq!(read_json(&file), Some(said.clone()));
+        assert!(!lock.exists());
+        assert!(!tell().unwrap(), "said once");
+
+        said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": false});
+        fs::write(&file, said.to_string()).unwrap();
+        assert!(!tell().unwrap(), "an answer that is there stays");
+        assert_eq!(read_json(&file), Some(said.clone()));
+
+        // Another Claude Code is writing: its change is kept, and so is ours.
+        said["projects"].as_object_mut().unwrap().remove(&key);
+        fs::write(&file, said.to_string()).unwrap();
+        fs::create_dir(&lock).unwrap();
+        std::thread::scope(|scope| {
+            let told = scope.spawn(tell);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(read_json(&file), Some(said.clone()));
+            said["numStartups"] = 4.into();
+            fs::write(&file, said.to_string()).unwrap();
+            fs::remove_dir(&lock).unwrap();
+            assert!(told.join().unwrap().unwrap());
+        });
+        said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": true});
+        assert_eq!(read_json(&file), Some(said));
+
+        // One that never lets go is left alone, and the file with it.
+        fs::write(&file, "{}").unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(tell().is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+        assert!(lock.exists());
+
+        fs::write(&file, "not json").unwrap();
+        assert!(tell().is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    /// agent-management FR-259: a yes for the folder that held the repository
+    /// goes on for the repository gwt made of it, and for no other.
+    #[test]
+    fn a_yes_goes_on_after_gwt_changed_the_layout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let done = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=x", "-c", "user.email=x@example.invalid"])
+                .args(args)
+                .current_dir(cwd)
+                .status();
+            assert!(done.unwrap().success(), "{args:?}");
+        };
+        let project = root.join("project");
+        fs::create_dir_all(root.join("seed")).unwrap();
+        fs::create_dir_all(root.join("user/added")).unwrap();
+        git(&["init", "-q"], &root.join("seed"));
+        git(
+            &["commit", "-q", "--allow-empty", "-m", "x"],
+            &root.join("seed"),
+        );
+        for name in ["project.git", "other.git"] {
+            let bare = project.join(name);
+            git(
+                &["clone", "-q", "--bare", "seed", bare.to_str().unwrap()],
+                &root,
+            );
+            let work = project.join(format!("{name}-work"));
+            git(
+                &["worktree", "add", "-q", "-b", "t", work.to_str().unwrap()],
+                &bare,
+            );
+        }
+        let note = |from: Option<&str>| {
+            gwt_core::config::BareProjectConfig {
+                bare_repo_name: "project.git".into(),
+                remote_url: None,
+                created_at: "2026-12-31T00:00:00Z".into(),
+                migrated_from: from.map(str::to_string),
+            }
+            .save(&project)
+            .unwrap();
+        };
+        let key = |path: &Path| claude_key(path).unwrap();
+        let place = key(&project.join("project.git"));
+        let (user, home) = (root.join("user"), root.join("user/added"));
+        let (usual, own) = (user.join(".claude.json"), home.join(".claude.json"));
+        let yes = serde_json::json!({"hasTrustDialogAccepted": true});
+        let no = serde_json::json!({"hasTrustDialogAccepted": false});
+        // What each home knows about the repository after a start in `folder`.
+        let start = |projects: &Value, folder: &str| {
+            let _ = fs::remove_file(&own);
+            let said = serde_json::json!({ "projects": projects }).to_string();
+            fs::write(&usual, said).unwrap();
+            let folder = project.join(folder);
+            take_over_given_answers(&user, &home, &folder).unwrap();
+            tell_claude_what_is_trusted(&usual, &folder, false).unwrap();
+            [&usual, &own].map(|home| {
+                let projects = read_json(home).unwrap_or_default()["projects"].clone();
+                (projects[&place] == yes, projects)
+            })
+        };
+
+        note(Some("normal"));
+        let before = serde_json::json!({ key(&project): yes });
+        let [in_usual, in_own] = start(&before, "project.git-work");
+        assert!(in_usual.0 && in_own.0);
+        assert_eq!(in_own.1, serde_json::json!({ &place: yes }));
+        assert_eq!(
+            in_usual.1,
+            serde_json::json!({ key(&project): yes, &place: yes })
+        );
+
+        let nothing_new = |projects: Value, folder: &str| {
+            let [in_usual, in_own] = start(&projects, folder);
+            assert_eq!(in_usual.1, projects);
+            assert_eq!(in_own.1, Value::Null);
+        };
+        nothing_new(before.clone(), "other.git-work");
+        nothing_new(serde_json::json!({ key(&project): no }), "project.git-work");
+        nothing_new(serde_json::json!({ key(&root): yes }), "project.git-work");
+        nothing_new(
+            serde_json::json!({ key(&project): yes, &place: no }),
+            "project.git-work",
+        );
+        note(None);
+        nothing_new(before, "project.git-work");
     }
 
     #[test]
