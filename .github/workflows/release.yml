@@ -494,7 +494,7 @@ jobs:
           cp dist/gwtd dist/GWT.app/Contents/MacOS/gwtd
           cp assets/icons/icon.icns dist/GWT.app/Contents/Resources/icon.icns
           # macOS 26 and later take the light, dark, clear and tinted icon from
-          # this catalog; an older one takes icon.icns.
+          # this catalog; icon.icns stays for a system that does not read it.
           xcrun actool assets/icons/gwt.icon --compile dist/GWT.app/Contents/Resources \
             --platform macosx --target-device mac --minimum-deployment-target 11.0 \
             --app-icon gwt --output-partial-info-plist "$RUNNER_TEMP/icon.plist" \
