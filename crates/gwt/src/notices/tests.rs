@@ -940,6 +940,7 @@ fn what_came_in_the_last_second_is_kept_when_gwt_closes() {
     let kept = kept.rows().iter().find(|row| row.id == first);
     assert!(!kept.unwrap().unread);
     assert!(
+        // test-hygiene: allow-wall-clock-deadline closing must not wait for the pause of the writing thread
         took < SAVE_INTERVAL / 2,
         "closing waited for the pause: {took:?}"
     );
