@@ -146,6 +146,13 @@ impl Screen {
         self.grid().has_numbered_row(mark)
     }
 
+    /// The lowest row whose first drawn cell, inside a box, is one of `marks`.
+    /// It builds no text. (gwt addition)
+    #[must_use]
+    pub fn lowest_marked_row(&self, marks: &[char]) -> Option<u16> {
+        self.grid().lowest_marked_row(marks)
+    }
+
     fn write_contents(&self, contents: &mut String) {
         self.grid().write_contents(contents);
     }

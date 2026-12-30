@@ -9,6 +9,7 @@ pub mod manager;
 pub mod pane;
 pub mod pty;
 pub mod seat_host;
+pub mod submit;
 
 #[cfg(test)]
 pub(crate) mod test_util;
