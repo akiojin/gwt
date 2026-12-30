@@ -57,6 +57,19 @@ pub fn merge(
     shared: &Value,
     choices: &BTreeMap<String, Choice>,
 ) -> Result<Merged, String> {
+    // The entries are brought together under their heading, so a second one of
+    // the same name would be lost.
+    for (side, spec) in [("base", base), ("ours", ours), ("shared", shared)] {
+        let mut seen = BTreeSet::new();
+        for section in sections(spec) {
+            let heading = section["heading"].as_str().unwrap_or_default();
+            if !seen.insert(heading) {
+                return Err(format!(
+                    "the heading \"{heading}\" is there twice in {side}; bring this specification together by hand, with one of each"
+                ));
+            }
+        }
+    }
     let (mut base, mut ours, mut shared) = (base.clone(), ours.clone(), shared.clone());
     let (renumbered, doubtful) = renumber(&base, &mut ours, &shared);
     let (version, revision) = raise(&mut base, &mut ours, &shared)?;
