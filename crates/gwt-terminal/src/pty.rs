@@ -1366,12 +1366,16 @@ impl PtyHandle {
         self.ensure_no_usage_credits_choice()
     }
 
+    /// Whether the menu on the screen could spend usage credits.
+    pub fn asks_for_usage_credits(&self) -> bool {
+        self.usage_credits_choice.load(Ordering::Acquire)
+    }
+
     /// Only a person may agree to spend usage credits (Issue #9052).
     fn ensure_no_usage_credits_choice(&self) -> Result<(), TerminalError> {
-        if self.usage_credits_choice.load(Ordering::Acquire) {
+        if self.asks_for_usage_credits() {
             return Err(TerminalError::PtyIoError {
-                details: "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt"
-                    .to_string(),
+                details: CREDITS_ARE_ASKED_FOR.to_string(),
             });
         }
         Ok(())
@@ -2584,6 +2588,9 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
         })?;
     Ok((command, components.collect()))
 }
+
+/// Why nothing is typed for a person who has to agree to spend usage credits.
+pub const CREDITS_ARE_ASKED_FOR: &str = "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt";
 
 /// Why a protected input sequence cannot begin while another one is under way.
 pub const INPUT_IS_TAKEN: &str = "another protected PTY input transaction is active";

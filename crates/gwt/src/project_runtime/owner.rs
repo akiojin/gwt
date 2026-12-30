@@ -53,10 +53,7 @@ fn write_words(
         }
         thread::sleep(SEND_AGAIN);
         if asks() {
-            // Not `QUESTION_ON_SCREEN`: keys pressed meanwhile were not meant
-            // for a question that nobody had seen yet.
-            let refused = "The agent began to ask a question while this waited, so nothing was sent. Answer it in the terminal first.";
-            return (Err(refused.into()), started);
+            return (Err(super::events::QUESTION_CAME_UP.into()), started);
         }
         started = std::time::Instant::now();
     }
@@ -1564,6 +1561,7 @@ pub(crate) struct OwnerState {
     policy_usage_accounts: Vec<gwt_core::usage::ProviderUsage>,
     policy_capacity_resumes: HashMap<String, super::runtime_events::ProviderCapacityResume>,
     account_switches: HashMap<String, accounts::AccountSwitchState>,
+    words_at_a_menu: Vec<accounts::WordsAtAMenu>,
     #[cfg(any(test, feature = "test-gh-guard"))]
     next_capacity_checkpoint: Option<(
         String,
@@ -1673,6 +1671,7 @@ impl OwnerState {
             policy_usage_accounts: Vec::new(),
             policy_capacity_resumes: HashMap::new(),
             account_switches: HashMap::new(),
+            words_at_a_menu: Vec::new(),
             agent_registry,
             shared_registry_initialization: None,
             registry_projection,
@@ -2843,14 +2842,7 @@ impl OwnerState {
                     input,
                 } => {
                     self.input_jobs -= 1;
-                    if let Some(input) = input {
-                        self.account_input_written(input, result.is_ok());
-                    }
-                    let _ = reply.send(
-                        result.map(|observation| json!({"ok":true,
-                            "has_unsent_user_input":observation.map(|value| value.has_unsent_user_input),
-                            "input_observation":observation})),
-                    );
+                    self.finish_input(reply, result, input);
                 }
                 OwnerMessage::AccountPoolProbed {
                     id,
@@ -4685,7 +4677,18 @@ impl OwnerState {
                 }
                 // Keys from the terminal itself answer the question.
                 Ok(_) if text.is_some() && self.choice_is_open(&id) => {
-                    let _ = reply.send(Err(super::events::QUESTION_ON_SCREEN.into()));
+                    let input = accounts::InputCapture {
+                        id,
+                        incarnation,
+                        bytes: text.expect("typed input").into_bytes(),
+                        typed: true,
+                        started: std::time::Instant::now(),
+                        began: false,
+                    };
+                    let refused = super::events::QUESTION_ON_SCREEN;
+                    if let Some((reply, _)) = self.keep_words_at_a_menu(reply, refused, input) {
+                        let _ = reply.send(Err(refused.into()));
+                    }
                 }
                 Ok(entry) => {
                     let mut started = std::time::Instant::now();
@@ -12307,6 +12310,36 @@ impl OwnerState {
         }
     }
 
+    /// The write of an input ended: tell whoever sent it.
+    fn finish_input(
+        &mut self,
+        reply: oneshot::Sender<super::events::OwnerReply>,
+        result: Result<Option<super::events::OwnerInputObservation>, String>,
+        input: Option<accounts::InputCapture>,
+    ) {
+        let (reply, input) = match (&result, input) {
+            (Err(refused), Some(input)) => {
+                let id = input.id.clone();
+                let Some((reply, input)) = self.keep_words_at_a_menu(reply, refused, input) else {
+                    // It is not on its way to the terminal any more, so the
+                    // move to another account may begin.
+                    self.account_input_finished(&id);
+                    return;
+                };
+                (reply, Some(input))
+            }
+            (_, input) => (reply, input),
+        };
+        if let Some(input) = input {
+            self.account_input_written(input, result.is_ok());
+        }
+        let _ = reply.send(result.map(|observation| {
+            json!({"ok":true,
+                "has_unsent_user_input":observation.map(|value| value.has_unsent_user_input),
+                "input_observation":observation})
+        }));
+    }
+
     fn choice_is_open(&self, id: &str) -> bool {
         self.question_on_screen(id)()
     }
@@ -15442,6 +15475,7 @@ fn owner_fixture(
         policy_usage_accounts: Vec::new(),
         policy_capacity_resumes: HashMap::new(),
         account_switches: HashMap::new(),
+        words_at_a_menu: Vec::new(),
         agent_registry: super::agent_dispatch::load_owner_registry(root),
         shared_registry_initialization: None,
         registry_projection: crate::persistence::empty_workspace_state(),
@@ -19174,6 +19208,7 @@ mod tests {
             policy_usage_accounts: Vec::new(),
             policy_capacity_resumes: HashMap::new(),
             account_switches: HashMap::new(),
+            words_at_a_menu: Vec::new(),
             agent_registry: super::super::agent_dispatch::load_owner_registry(root.path()),
             shared_registry_initialization: None,
             registry_projection: crate::persistence::empty_workspace_state(),
