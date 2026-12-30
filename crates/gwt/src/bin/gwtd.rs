@@ -720,7 +720,7 @@ fn format_hook_help() -> String {
         "",
         "Hook names:",
         "  event <Event>                      Claude Code and Codex",
-        "  provider-event <provider> <Event>  OpenCode, OpenClaw and Hermes",
+        "  provider-event <provider> <Event>  Antigravity, OpenCode, OpenClaw and Hermes",
         "",
         "Hook events:",
         "  PreToolUse, UserPromptSubmit, Stop, SessionStart, and provider-specific names",

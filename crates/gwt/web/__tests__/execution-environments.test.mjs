@@ -322,14 +322,32 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
-// tools-and-accounts FR-034
-test("a key of another company is a row of that company, used only when it is chosen", () => {
+// tools-and-accounts FR-043
+test("two sign-ins that look the same are told apart", () => {
+  const { whole } = inOrder();
+  const details = extra => {
+    const accounts = whole.accounts.map(account => account.key_end ? account : { ...account, email: "dev@example.com", ...extra[account.id] });
+    return inOrder({ accounts }).column.slice(0, 3).map(row => [row.title, row.detail]);
+  };
+  assert.deepEqual(details({}), [["Claude dev@example.com", "Claude Code 1"], ["ChatGPT dev@example.com", ""], ["Claude dev@example.com", "Claude Code 2"]]);
+  assert.deepEqual(details({ claude: { given_name: "Night" } })[0], ["Claude Night", "dev@example.com"]);
+  assert.deepEqual(details({ claude: { email: "team@example.com" } }).map(([, detail]) => detail), ["", "", ""]);
+});
+
+// tools-and-accounts FR-034, FR-042 to FR-044
+test("a key of another company is a row of that company, used like the other accounts", () => {
   const { whole } = inOrder();
   const company = { id: "zai", name: "Z.ai", product: "GLM", tools: [] };
   const key = { id: "model-server-2", name: "Z.ai …77aa", address: "", company, key_end: "77aa", model: "glm-5.4", tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
   const rowOf = server => inOrder({ model_servers: [...whole.model_servers, server], account_order: [...whole.account_order, server.id] }).column.at(-1);
   const row = rowOf(key);
-  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"]);
+  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"], "gwt knows the strength of none of its models");
+  const usage = [{ poolAccountId: key.id, status: { kind: "ok" }, limitReached: true }];
+  const automatic = { ...key, starts_with: ["glm-5.3"] };
+  const read = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id] }, [], usage)[0];
+  assert.deepEqual([read.detail, read.state.label, read.usage], ["glm-5.3", "Limit reached", usage[0]]);
+  const waiting = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id], accounts_off: [key.id] }, [])[0];
+  assert.equal(waiting.on, false, "a key from an earlier gwt waits for the switch");
   const named = rowOf({ ...key, given_name: "Night", company: { ...company, name: "DeepSeek", product: "DeepSeek" }, not_ready: "Choose a model." });
   assert.deepEqual([named.maker, named.title, named.detail, named.state.label], ["", "DeepSeek Night", "API key ••••77aa · glm-5.4", "Choose a model."]);
   const choices = addChoices({ pool_providers: [], other_companies: [{ ...company, tools: key.tools }] });
@@ -434,11 +452,21 @@ test("the last account that can start work by itself stays on", () => {
 });
 
 // tools-and-accounts FR-008
-test("a sign-in that is billed for each use says so, and is off until it is turned on", () => {
-  const detail = extra => inOrder({ accounts_paid_by_use: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
-  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Billed for each use, so gwt uses it only after you turn it on"]);
-  assert.deepEqual(detail(), [true, "Billed for each use"]);
-  assert.deepEqual(inOrder({ accounts_paid_by_use: ["codex"], accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+test("a key gwt found is off until it is turned on, and says which key it is", () => {
+  const row = extra => inOrder({ accounts_found_on_a_key: { codex: "9f3e" }, ...extra }).column.find(item => item.id === "codex");
+  const read = extra => [row(extra).on, row(extra).title, row(extra).detail, row(extra).note];
+  assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
+  assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
+  assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Only new work uses it\./);
+  assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+});
+
+// tools-and-accounts FR-051
+test("a sign-in that gwt only found says so until it is turned on", () => {
+  const detail = extra => inOrder({ accounts_found: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
+  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Signed in outside gwt, so gwt uses it only after you turn it on"]);
+  assert.deepEqual(detail(), [true, ""]);
 });
 
 test("a move sends the whole order", () => {

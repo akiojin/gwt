@@ -119,11 +119,20 @@ impl Place {
 /// The place to start work on, out of `places` in the machine's order. The
 /// tool the Project Manager asked for wins while it is open. Then, of those
 /// that give the agent's speed where any does, the one with the most to spare;
-/// one that does not say comes after those that do.
-pub(crate) fn choose<'a>(places: &'a [Place], wanted: Option<&str>) -> Option<&'a Place> {
+/// one that does not say comes after those that do. Work that `left_a_limit`
+/// goes on in the machine's order instead, so that a person can tell where it
+/// goes (launch-resolver FR-024).
+pub(crate) fn choose<'a>(
+    places: &'a [Place],
+    wanted: Option<&str>,
+    left_a_limit: bool,
+) -> Option<&'a Place> {
     let open = || places.iter().filter(|place| place.open());
     if let Some(place) = open().find(|place| Some(place.tool.as_str()) == wanted) {
         return Some(place);
+    }
+    if left_a_limit {
+        return open().next();
     }
     let fast = open().any(|place| place.gives_the_speed);
     let spare = |place: &Place| {
@@ -325,7 +334,7 @@ mod tests {
     }
 
     fn chosen(places: &[Place], wanted: Option<&str>) -> Option<String> {
-        choose(places, wanted).map(|place| place.tool.clone())
+        choose(places, wanted, false).map(|place| place.tool.clone())
     }
 
     /// AC-019: Fable's own week limits Fable alone.
@@ -371,6 +380,23 @@ mod tests {
         assert_eq!(chosen(&places, Some("agy")).as_deref(), Some("codex"));
         let silent = [place("grok", None), place("hermes", None)];
         assert_eq!(chosen(&silent, None).as_deref(), Some("grok"));
+    }
+
+    /// launch-resolver AC-025: work that a limit stopped goes on with the first
+    /// tool of the list that has room, not with the one with the most of it.
+    #[test]
+    fn work_that_left_a_limit_goes_on_in_the_order_of_the_list() {
+        let mut places = [
+            place("company-zai", Some((50.0, 1.0))),
+            place("codex", Some((90.0, 40.0))),
+        ];
+        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
+        let next =
+            |places: &[Place], wanted| choose(places, wanted, true).map(|place| place.tool.clone());
+        assert_eq!(next(&places, None).as_deref(), Some("company-zai"));
+        assert_eq!(next(&places, Some("codex")).as_deref(), Some("codex"));
+        places[0].room.as_mut().unwrap().left = 0.0;
+        assert_eq!(next(&places, None).as_deref(), Some("codex"));
     }
 
     /// AC-020: a fifth of the limits the Project Manager shares is left to it.

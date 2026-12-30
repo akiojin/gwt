@@ -1946,6 +1946,14 @@ fn regenerate_managed_hook_configs_for_targets(
         });
         settle_hook_config(worktree, ManagedAssetTarget::Hermes, optional, result)?;
     }
+    if targets.contains(&ManagedAssetTarget::Antigravity) {
+        let result = gwt_skills::generate_antigravity_plugin(worktree).map_err(|error| {
+            io::Error::other(format!(
+                "failed to regenerate the plugin for Antigravity CLI: {error}"
+            ))
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::Antigravity, optional, result)?;
+    }
     Ok(Some(hook_bin))
 }
 
@@ -1994,10 +2002,10 @@ fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
         AgentId::OpenClaw => Some(ManagedAssetTarget::OpenClaw),
         AgentId::Hermes => Some(ManagedAssetTarget::Hermes),
         AgentId::GrokBuild => Some(ManagedAssetTarget::ClaudeCode),
+        AgentId::Antigravity => Some(ManagedAssetTarget::Antigravity),
         // Issues #9054, #9072: Muse Code, Qwen Code and ZCode hooks are
         // not verified yet.
-        AgentId::Antigravity
-        | AgentId::Copilot
+        AgentId::Copilot
         | AgentId::MuseCode
         | AgentId::QwenCode
         | AgentId::ZCode
@@ -2054,6 +2062,11 @@ fn detect_existing_managed_asset_targets(worktree: &Path) -> Vec<ManagedAssetTar
         &mut targets,
         worktree.join(".gwt/hermes").exists(),
         ManagedAssetTarget::Hermes,
+    );
+    push_existing_target(
+        &mut targets,
+        worktree.join(".agents/plugins/gwt").exists(),
+        ManagedAssetTarget::Antigravity,
     );
     targets
 }
