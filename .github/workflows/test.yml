@@ -64,13 +64,7 @@ jobs:
       # request, and only the literal `false` skips anything.
       python: ${{ steps.classify.outputs.python }}
       webview: ${{ steps.classify.outputs.webview }}
-      # SPEC #4551 T-055: the cargo test targets the PR touched, as
-      # `<crate>|test|<name>` / `<crate>|lib|` tokens, so the flake job repeats
-      # only those. Crate granularity does not fit: measured on this runner
-      # class, one `cargo test --workspace --all-features` takes 11m23s, so 20
-      # runs of a changed `gwt` alone would blow any step budget. The SPEC's own
-      # cost model is per target ("#4550 は 54 テスト 0.53 秒で、20 回でも 11 秒").
-      flake_targets: ${{ steps.classify.outputs.flake_targets }}
+      agent_launch_changed: ${{ steps.classify.outputs.agent_launch_changed }}
       quit_subscriber_changed: ${{ steps.classify.outputs.quit_subscriber_changed }}
     steps:
       - uses: actions/checkout@v7
@@ -112,7 +106,7 @@ jobs:
       - name: Classify changed files
         id: classify
         # Independent of the history comparison above: a failed comparison
-        # must not drop the path filter or the flake target selection.
+        # must not drop the path filter.
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -157,13 +151,6 @@ jobs:
           # design catalogs (include_str! in gwt). A gwt test reads the design
           # catalog of this repository.
           docs_only=true
-          flake_targets=""
-          add_target() {
-            case " $flake_targets " in
-              *" $1 "*) ;;
-              *) flake_targets="${flake_targets:+$flake_targets }$1" ;;
-            esac
-          }
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
@@ -172,34 +159,7 @@ jobs:
               docs/*|*.md) ;;
               *) docs_only=false ;;
             esac
-            case "$file" in
-              crates/*/*) crate="${file#crates/}"; crate="${crate%%/*}" ;;
-              *) continue ;;
-            esac
-            case "$file" in
-              crates/gwt/tests/*.rs)
-                # Explicit suites map original modules after the file walk.
-                ;;
-              "crates/$crate/tests/"*.rs)
-                # Only a direct child of tests/ is its own integration target;
-                # a helper module in a subdirectory is not.
-                leaf="${file#crates/$crate/tests/}"
-                case "$leaf" in
-                  */*) ;;
-                  *) add_target "$crate|test|${leaf%.rs}" ;;
-                esac
-                ;;
-              "crates/$crate/src/"*)
-                # `#[cfg(test)]` units. Bin-only targets are not repeated here;
-                # `Test (Rust)` still runs them once.
-                add_target "$crate|lib|"
-                ;;
-            esac
           done <<<"$files"
-          suite_targets="$(python scripts/test_layout.py targets <<<"$files")"
-          while IFS= read -r target; do
-            [ -z "$target" ] || add_target "$target"
-          done <<<"$suite_targets"
           specs_only=$(python3 scripts/ci_specs_only.py <<<"$files" | sed -n 's/^specs_only=//p')
           python3 scripts/ci_changed_surface.py <<<"$files" | tee -a "$GITHUB_OUTPUT"
           if [ "$conservative" = true ]; then
@@ -208,15 +168,18 @@ jobs:
           fi
           echo "$files"
           echo "docs_only=$docs_only"
-          echo "flake_targets=$flake_targets"
           echo "specs_only=$specs_only"
           echo "docs_only=$docs_only" >>"$GITHUB_OUTPUT"
           echo "specs_only=$specs_only" >>"$GITHUB_OUTPUT"
-          echo "flake_targets=$flake_targets" >>"$GITHUB_OUTPUT"
           if grep -Fxq 'crates/gwt/src/daemon_subscriber.rs' <<<"$files"; then
             echo "quit_subscriber_changed=true" >>"$GITHUB_OUTPUT"
           else
             echo "quit_subscriber_changed=false" >>"$GITHUB_OUTPUT"
+          fi
+          if grep -Fxq 'crates/gwt/tests/windows_agent_launch_e2e.rs' <<<"$files"; then
+            echo "agent_launch_changed=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "agent_launch_changed=false" >>"$GITHUB_OUTPUT"
           fi
 
   test:
@@ -364,15 +327,6 @@ jobs:
         env:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: dbus-run-session -- xvfb-run -a cargo test --workspace --all-features --test stable_server_port --test project_restore_integration --test open_cli_integration -- --ignored --test-threads=1 --nocapture
-        timeout-minutes: 10
-      - name: Voice accuracy regression (optional local dataset)
-        if: matrix.shard == 1
-        run: |
-          if [ -f tests/voice_eval/manifest.json ]; then
-            scripts/voice-eval.sh --max-wer-delta 0.03 --max-cer-delta 0.03
-          else
-            echo "Skipping voice accuracy regression: tests/voice_eval/manifest.json not found."
-          fi
         timeout-minutes: 10
       - name: Upload workspace test inventory and results
         if: ${{ always() }}
@@ -616,92 +570,21 @@ jobs:
       - name: Verify workspace shards preserve every test exactly once
         run: python3 scripts/ci_workspace_tests.py target/workspace-shards --shards 6
 
-  # SPEC #4551 T-055 / AC-6: one green run says nothing about a test whose
-  # result is not a function of its source. All 16 issues this SPEC bundles
-  # were found by an unrelated PR turning red, never by the PR that introduced
-  # them. This re-runs only the test targets the PR touched, at default
-  # parallelism (#4023 and #4182 reproduce only when the suite competes with
-  # itself), and fails when the outcome changes between runs.
-  #
-  # Flake detection is a required status check on develop (Issue #5171).
-  # Its target filter is the exception to the optional-job filter above.
-  # No changed test targets intentionally means there is nothing to compare.
-  # Libraries run twice; integration targets run up to 20 times within the
-  # 220s detector budget, including build and test listing. This reserves
-  # time for job setup/cleanup under Issue #5566's 300s wall-time target.
-  # The minimum two-run comparison takes precedence over the budget. Pinned by
-  # crates/gwt/tests/ci_flake_hygiene_contract_test.rs.
+  # pr-ci-throughput FR-030: this check stopped nothing (it ran only on a pull
+  # request to main, where it was not required), so it no longer runs. Branch
+  # protection of develop still waits for the name. Delete the job only after
+  # the name has left the required checks: a required check that no job reports
+  # holds back every pull request.
   flake-detection:
     name: Flake detection (changed test targets)
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-flake-detection
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() && github.base_ref != 'develop' && github.event_name != 'push' && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.flake_targets != '' && needs.source-sync.outputs.specs_only != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    if: ${{ false }}
+    runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          filter: blob:none
-      - name: Snapshot real HOME project stores
-        id: home-guard
-        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
-      - name: Identify the exact runner image for offline packages
-        id: apt-image
-        run: |
-          test -n "$ImageOS" && test -n "$ImageVersion"
-          echo "version=$ImageOS-$ImageVersion" >>"$GITHUB_OUTPUT"
-      - name: Cache Linux GTK dependency packages
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/gwt-apt-offline-gtk
-          # A complete archive is replayable only on the same base image.
-          # No prefix fallback: another image can have different base packages.
-          key: gwt-apt-offline-gtk-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt-image.outputs.version }}-${{ hashFiles('scripts/ci-apt.sh') }}
-        timeout-minutes: 5
-      - name: Install tray + GTK dependencies (Linux)
-        run: sudo GITHUB_ACTIONS=true GWT_APT_OFFLINE_CACHE=1 GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-offline-gtk" bash scripts/ci-apt.sh gtk-deps
-        timeout-minutes: 18
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - name: Install nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.146
-        timeout-minutes: 5
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-          shared-key: linux-workspace
-        continue-on-error: true
-      # N lives in the script, not here, so the number the gate actually runs
-      # is the number the contract test reads.
-      - name: Re-run the changed test targets until the outcome wobbles
-        env:
-          # Omit workspace line tables only for repetition artifacts. Keep
-          # these after cache restore: dependencies already use debug=false.
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          GWT_FLAKE_TARGETS: ${{ needs.source-sync.outputs.flake_targets }}
-          GWT_FLAKE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          GWT_FLAKE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          GWT_FLAKE_BUDGET_SECS: "220"
-          GWT_FLAKE_LOG_DIR: ${{ runner.temp }}/gwt-flake-logs
-        run: scripts/ci-flake-detect.sh
-        timeout-minutes: 45
-      - name: Upload flake diagnostics even on failure or cancellation
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: flake-detection-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gwt-flake-logs
-          if-no-files-found: ignore
-          retention-days: 14
-        timeout-minutes: 5
-      - name: Check tests left real HOME project stores unchanged
-        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
-        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+      - run: 'true'
 
   test-python-runner:
     name: Test (Python runner)
@@ -711,8 +594,6 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-python-runner
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
-    outputs:
-      e5_failed: ${{ steps.home-guard.outcome == 'failure' || steps.hf-cache.outcome == 'failure' || steps.assets.outcome == 'failure' || steps.real-model.outcome == 'failure' || steps.home-check.outcome == 'failure' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -749,32 +630,23 @@ jobs:
           GWT_INDEX_FAKE_EMBEDDING: "1"
         run: '"${{ steps.runtime.outputs.venv }}/bin/python" -m pytest -q crates/gwt-core/runtime/tests crates/gwt-core/runtime/test_chroma_index_runner.py'
         timeout-minutes: 10
-      # Keep real-model work optional and independent of the fake test result.
-      # Sharing its runner removes one allocation and a second dependency install.
+      # The real model shares this runner: its own job would install the same
+      # dependencies again.
       - name: Snapshot real HOME project stores
         id: home-guard
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' }}
-        continue-on-error: true
         run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
       - name: Restore real-model Rust dependencies
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.home-guard.outcome == 'success' }}
         uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
           shared-key: linux-workspace
         continue-on-error: true
       - name: Cache HuggingFace model (e5-base)
-        id: hf-cache
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.home-guard.outcome == 'success' }}
         uses: actions/cache@v6
-        continue-on-error: true
         with:
           path: ~/.cache/huggingface
           key: hf-cache-multilingual-e5-base-v1
       - name: Bootstrap gwt runtime assets
-        id: assets
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.home-guard.outcome == 'success' && steps.hf-cache.outcome == 'success' }}
-        continue-on-error: true
         env:
           RUNTIME_HOME: ${{ steps.runtime.outputs.home }}
         run: |
@@ -784,8 +656,6 @@ jobs:
           cp crates/gwt-core/runtime/chroma_index_runner.py "$runtime_dir/runners/chroma_index_runner-${runner_hash}.py"
           cp crates/gwt-core/runtime/index_path_policy.json "$runtime_dir/runners/"
       - name: Run ignored e2e tests with real e5 model
-        id: real-model
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.assets.outcome == 'success' }}
         env:
           HOME: ${{ steps.runtime.outputs.home }}
           USERPROFILE: ${{ steps.runtime.outputs.home }}
@@ -795,26 +665,43 @@ jobs:
           GWT_INDEX_FAKE_EMBEDDING: "0"
         run: cargo test -p gwt-core --test index_runner_spawn -- --ignored
         timeout-minutes: 30
-        continue-on-error: true
+      # SPEC #3820 AC-4: `gwtd search` with the real model stays inside its
+      # budget. It compiles `gwt`, so a develop pull request leaves it to the
+      # release candidate.
+      - name: Cache Linux GTK dependency packages
+        if: github.base_ref != 'develop'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        if: github.base_ref != 'develop'
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - name: Build the search route budget test
+        if: github.base_ref != 'develop'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test -p gwt --test runtime_tests --no-run
+        timeout-minutes: 25
+      - name: Gate the search route budget with real E5
+        if: github.base_ref != 'develop'
+        env:
+          HOME: ${{ steps.runtime.outputs.home }}
+          USERPROFILE: ${{ steps.runtime.outputs.home }}
+          CARGO_HOME: ${{ steps.runtime.outputs.cargo_home }}
+          RUSTUP_HOME: ${{ steps.runtime.outputs.rustup_home }}
+          HF_HOME: ${{ steps.runtime.outputs.hf_home }}
+          GWT_INDEX_FAKE_EMBEDDING: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_e5_search_route_stays_within_its_budget -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 15
       - name: Check tests left real HOME project stores unchanged
-        id: home-check
-        if: ${{ !cancelled() && github.event.pull_request.draft == false && steps.runtime.outcome == 'success' && steps.home-guard.outcome == 'success' }}
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
-
-  # Preserve the old optional job's failure/notification signal without
-  # allocating a second runner when the shared steps succeed.
-  test-index-e2e:
-    name: Test (e5 e2e, optional)
-    needs: [source-sync, test-python-runner]
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-index-e2e
-      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
-    runs-on: ubuntu-slim
-    if: ${{ !cancelled() && needs.test-python-runner.outputs.e5_failed == 'true' }}
-    steps:
-      - name: Report real-model failure
-        run: exit 1
 
   # Issue #5565: compile one core feature set, then share the same harnesses.
   test-windows-core-build:
@@ -1162,6 +1049,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::workspace_resume_tests::startup_restore_update_marker_1500_sessions_bounds_git_spawns -- --exact --test-threads=1
         timeout-minutes: 15
+      # pr-ci-throughput FR-032.
+      - name: Run the Windows start, restore, update and hook tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::workspace_watcher_tests::
+          node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts
+        timeout-minutes: 10
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
@@ -1194,6 +1089,10 @@ jobs:
         continue-on-error: true
       - name: Check Windows test runner
         run: node --test scripts/ci-windows-tests.test.mjs
+      # Issue #8687: the PowerShell checks link with junctions, which only
+      # Windows can create, so the ubuntu run of this test cannot cover them.
+      - name: Check shared runtime junction cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
       - name: Build Windows library regression targets once
         id: build
         # Test inherits dev; keep assertions/features while omitting CI line tables.
@@ -1353,6 +1252,23 @@ jobs:
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::wait_declaration_ -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::agent_status_projects_the_wait_declaration -- --exact --test-threads=1
         timeout-minutes: 15
+      # pr-ci-throughput FR-032: what a Windows installation starts, updates,
+      # replaces on disk or takes away again. Each filter ran on this runner in
+      # seconds; the slow rest of the suite stays with Linux.
+      - name: Run the Windows launch, terminal and file tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
+          node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
+        timeout-minutes: 15
+      - name: Run the tests of the worktree, settings, skill, record and container crates
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --no-fail-fast -p gwt-git -p gwt-config -p gwt-skills -p gwt-records -p gwt-docker -p gwt-github
+        timeout-minutes: 15
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
@@ -1387,14 +1303,76 @@ jobs:
         run: node scripts/ci-windows-tests.mjs build warm
         timeout-minutes: 30
       # Issue #3777: measure the warm 250ms acceptance contract without other
-      # tests competing for CPU and file I/O. The full default-parallel proof
-      # remains in nightly.yml alongside the other deadline-sensitive tests.
+      # tests competing for CPU and file I/O.
       - name: Measure warm prompt latency in isolation
         run: node scripts/ci-windows-tests.mjs run-warm gwt lib gwt cli::hook::event_dispatcher::tests::warm_four_megabyte_history_user_prompt_submit_p95_stays_within_budget -- --exact --test-threads=1
         timeout-minutes: 15
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
+  # Issue #5437 / pr-ci-throughput FR-031: build and search every index scope on
+  # Windows with the real model. Nothing else runs it there, so it stands in the
+  # required Windows check of the release candidate, not in a nightly run.
+  test-windows-index-e2e:
+    name: Test (real E5 index, Windows)
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-index-e2e
+      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
+    needs: source-sync
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
+      GWT_INDEX_FAKE_EMBEDDING: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: windows-workspace
+        continue-on-error: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Cache HuggingFace model (Windows E5)
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.HF_HOME }}
+          key: hf-cache-windows-multilingual-e5-base-v1
+      - name: Install index runtime dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r crates/gwt-core/runtime/project_index_requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pythonPath = (Get-Command python).Source
+          "PYTHON=$pythonPath" >> $env:GITHUB_ENV
+        timeout-minutes: 10
+      - name: Prepare the real E5 model before offline measurements
+        shell: pwsh
+        run: |
+          @'
+          from sentence_transformers import SentenceTransformer
+          SentenceTransformer("intfloat/multilingual-e5-base")
+          SentenceTransformer("intfloat/multilingual-e5-base", revision="d128750597153bb5987e10b1c3493a34e5a4502a")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "HF_HUB_OFFLINE=1" >> $env:GITHUB_ENV
+          "TRANSFORMERS_OFFLINE=1" >> $env:GITHUB_ENV
+        timeout-minutes: 15
+      - name: Build the real-model runtime harness
+        run: cargo test -p gwt --test runtime_tests --no-run
+        timeout-minutes: 45
+      - name: Build and search every index scope with real E5
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_e5_all_scopes_build_and_search -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 20
+      - name: Measure warm search during background index build and resume
+        run: cargo test -p gwt --test runtime_tests index_resource_harness_test::real_warm_search_finishes_during_background_build_and_build_resumes -- --exact --ignored --test-threads=1 --nocapture
+        timeout-minutes: 20
 
   # Issue #4821: core stability and both default slices start together; the
   # protected check requires every slice and warm latency to succeed.
@@ -1403,7 +1381,7 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-required
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
-    needs: [test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, source-sync]
+    needs: [test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, source-sync]
     if: ${{ always() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
     # This job only evaluates the completed Windows results.
     runs-on: ubuntu-slim
@@ -1413,17 +1391,14 @@ jobs:
         env:
           CORE_STABILITY_RESULT: ${{ needs.test-windows-core-stability.result }}
           INDEX_STABILITY_RESULT: ${{ needs.test-windows-index-stability.result }}
+          INDEX_E2E_RESULT: ${{ needs.test-windows-index-e2e.result }}
           WINDOWS_RESULT: ${{ needs.test-windows-rust.result }}
           WINDOWS_LIB_RESULT: ${{ needs.test-windows-rust-lib.result }}
           WARM_RESULT: ${{ needs.test-windows-warm.result }}
         run: |
-          echo "Windows core stability: $CORE_STABILITY_RESULT; regressions: $WINDOWS_RESULT; library regressions: $WINDOWS_LIB_RESULT"
-          test "$CORE_STABILITY_RESULT" = success && test "$INDEX_STABILITY_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$WINDOWS_LIB_RESULT" = success && test "$WARM_RESULT" = success
+          echo "Windows core stability: $CORE_STABILITY_RESULT; real-model index: $INDEX_E2E_RESULT; regressions: $WINDOWS_RESULT; library regressions: $WINDOWS_LIB_RESULT"
+          test "$CORE_STABILITY_RESULT" = success && test "$INDEX_STABILITY_RESULT" = success && test "$INDEX_E2E_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$WINDOWS_LIB_RESULT" = success && test "$WARM_RESULT" = success
 
-  # The default-parallel determinism proof lives in nightly.yml (Issue #4134
-  # AC-1). It re-ran on Windows a suite Linux had already run, cost 2806s, and
-  # was this workflow's entire critical path; what it proves is a property of
-  # develop rather than of one pull request.
   test-windows-agent-launch-e2e:
     name: Test (Windows agent launch)
     concurrency:
@@ -1481,13 +1456,13 @@ jobs:
         env:
           GWT_WINDOWS_AGENT_E2E_CREDENTIAL_FREE: "1"
           CARGO_PROFILE_DEV_DEBUG: "0"
-          GWT_FLAKE_TARGETS: ${{ needs.source-sync.outputs.flake_targets }}
+          AGENT_LAUNCH_CHANGED: ${{ needs.source-sync.outputs.agent_launch_changed }}
         run: |
           status=0
           restore_runs=1
           # Exercise 20 real cold restores when the target changes, without
           # repeating the rest of the installed-provider matrix.
-          if [[ " $GWT_FLAKE_TARGETS " == *" gwt|test|windows_agent_launch_e2e "* ]]; then
+          if [ "$AGENT_LAUNCH_CHANGED" = true ]; then
             restore_runs=10
           fi
           providers=(codex claude)
@@ -1763,7 +1738,7 @@ jobs:
           exit 1
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-index-e2e, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure

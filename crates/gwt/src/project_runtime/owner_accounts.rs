@@ -2809,8 +2809,15 @@ mod tests {
             assert_eq!(state.input.submitted.as_deref(), Some("a question"));
             assert!(!state.input.by_gwt);
             // Once it is answered, the next wake counts as before.
-            state.mark_turn_completed(Instant::now());
-            state.record_input(1, wake.0, wake.1, Instant::now());
+            // Two readings of the Windows clock in a row may be the same.
+            let answered = Instant::now();
+            state.mark_turn_completed(answered);
+            state.record_input(
+                1,
+                wake.0,
+                wake.1,
+                answered + std::time::Duration::from_secs(1),
+            );
             assert_eq!(state.input.submitted.as_deref(), Some("wake"));
         }
         let typed = after(&[(b"by hand\r", InputBy::Keys), wake]);

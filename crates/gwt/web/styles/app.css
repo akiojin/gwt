@@ -2388,6 +2388,102 @@ body {
   resize: vertical;
 }
 
+/* Settings > PM: how each Project Manager did (pm-evaluation-and-audit FR-032). */
+.pm-review__shown {
+  padding: 0 14px 14px;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
+.pm-review__shown h4 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--type-sm);
+}
+
+.pm-review__shown h5 {
+  margin: var(--space-3) 0 var(--space-1);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.pm-review__shown p {
+  margin: var(--space-1) 0 0;
+}
+
+.pm-review__shown details {
+  margin-top: var(--space-2);
+}
+
+.pm-review__shown details > summary {
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.pm-review__shown ul {
+  margin: var(--space-1) 0 0;
+  padding-left: 1.2rem;
+}
+
+.pm-review__numbers {
+  margin: 0;
+}
+
+.pm-review__numbers > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-4);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.pm-review__numbers dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.pm-review__numbers .pm-review__more {
+  grid-column: 1 / -1;
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+.pm-review__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.pm-review__check {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.pm-review__shown .pm-review__findings {
+  padding-left: 0;
+  list-style: none;
+}
+
+.pm-review__finding {
+  margin-top: var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-border);
+}
+
+.pm-review__finding[data-important] {
+  border-left-color: var(--color-state-blocked);
+}
+
+.pm-review__label,
+.pm-review__state {
+  color: var(--color-text-muted);
+}
+
+.pm-review__finding details p {
+  white-space: pre-line;
+}
+
 /* The PM tab has a card for each part, like the other tabs. */
 :root[data-theme] [data-settings-panel="pm"] .settings-section {
   max-width: none;
@@ -3369,11 +3465,11 @@ summary.profile-group-title:focus-visible {
   }
 }
 
-/* The cards rest above the footer, and above the composer of a screen that has
-   one: they never cover what sends a message. */
+/* The cards rest above the footer, and above the composer or the bar of buttons
+   that stays at the foot of a screen: they never cover what is pressed there. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
-  .gwt-home__composer, .task-talk__composer { anchor-name: --notice-composer; }
+  .gwt-home__composer, .task-talk__composer, .repo-screen__picked { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
@@ -4647,6 +4743,7 @@ summary.profile-group-title:focus-visible {
 .start-similar ul:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .start-form > .start-read { min-height: 1.5em; margin-top: calc(-1 * var(--space-2)); font-size: var(--type-xs); line-height: 1.5; }
 .start-form > .start-read:not(.start-problem) { color: var(--color-text-faint); }
+.start-reasons { margin: calc(-1 * var(--space-2)) 0 0; padding-left: var(--space-5); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.5; overflow-wrap: anywhere; }
 .start-similar ul { display: flex; flex-direction: column; min-height: 0; margin: 0; overflow: auto; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
 .start-similar li { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); }
 .start-similar li + li { border-top: 1px solid var(--color-border); }
@@ -6393,7 +6490,7 @@ a.gwt-hub__project:hover,
 .issue-detail-failure dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--type-base); }
 .issue-detail-failure dt { color: var(--color-text-muted); }
 .issue-detail-failure dd { margin: 0; max-height: 9em; overflow: auto; overflow-wrap: anywhere; }
-.issue-detail-home, .issue-detail-theme { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.issue-detail-home { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .issue-detail-agent-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .issue-detail-agent { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
 .issue-detail-agent-copy { display: grid; min-width: 0; }
@@ -6410,11 +6507,6 @@ a.gwt-hub__project:hover,
 .issue-together > .wizard-button { justify-self: start; align-self: flex-start; }
 .issue-together p { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--type-base); }
 .issue-closed-note { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text-muted); font-size: var(--type-base); }
-/* SPEC specs-screen: the specs an Issue is the source of, in its detail. */
-.issue-detail-specs { display: grid; gap: var(--space-1); }
-.issue-detail-spec { display: grid; gap: var(--space-0-5); width: 100%; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: transparent; color: var(--color-text-strong); font: inherit; font-size: var(--type-base); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.issue-detail-spec:hover { border-color: var(--color-border-strong); background: var(--color-surface-elevated); }
-.issue-detail-spec-meta { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 /* SPEC specs-screen: the Specs screen. The list and the spec stand side by
    side; in a narrow pane one replaces the other. */
 .project-specs { width: 100%; height: 100%; min-width: 0; min-height: 0; container-type: inline-size; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-base); }
@@ -6423,7 +6515,6 @@ a.gwt-hub__project:hover,
 .project-specs h2:focus { outline: none; }
 .project-specs__layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: 100%; min-height: 0; }
 .project-specs__list { min-width: 0; padding: var(--space-3) var(--space-2); overflow: auto; border-right: 1px solid var(--color-border); overflow-wrap: anywhere; }
-.project-specs__origin { margin: 0 var(--space-2) var(--space-2); }
 .project-specs__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-2); padding: 0 var(--space-2); }
 .project-specs__head h1 { font: var(--font-section-heading); }
 .project-specs__source { grid-column: 1 / -1; color: var(--color-text-faint); font-size: var(--type-xs); }
@@ -6504,7 +6595,6 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 @media (max-width: 600px) {
   .project-specs :is(.wizard-button, .project-specs__search, .project-specs__area, .project-specs__back, .project-specs__row, .project-specs__dependency) { min-height: 44px; }
   .project-specs__link { min-width: 44px; min-height: 44px; }
-  .issue-detail-spec { min-height: 44px; }
 }
 /* FR-051 / FR-052: the title, the comments and closing one Issue. */
 .issue-detail-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }

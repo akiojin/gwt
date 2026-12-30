@@ -55,6 +55,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
 | `StandingInstructions` | 人だけ | — | ずっと続ける指示を人が設定で足す・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録する |
+| `PmReview` | 人だけ | — | PM の評価と監査は、見張られる側の PM が切ったり流したりできないようにする。読むのは `pm.evaluation.read` と `pm.audit.read`、指摘への返事は `pm.audit.reply` |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
 | `StartupTerminalReady` | GUI 内部 | — | ブラウザ上の端末が入力可能になったことを報告する。 |

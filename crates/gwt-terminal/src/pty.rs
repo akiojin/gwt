@@ -4569,17 +4569,18 @@ mod tests {
         handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
         assert_eq!(handle.ordinary_input_revision(), seen);
         assert!(handle.has_unsent_user_input(), "the draft is still there");
-        // The terminal echoes what reached the program. `read_until_contains`
+        // A Unix terminal echoes what reached the program; the Windows console
+        // leaves that to the program, which sleeps. `read_until_contains`
         // leaves control sequences out, and these are nothing else.
         let mut echoed = Vec::new();
-        while !echoed.ends_with(b"[O") {
+        while cfg!(unix) && !echoed.ends_with(b"[O") {
             let mut byte = [0];
             reader
                 .read_exact(&mut byte)
                 .expect("the report was written");
             echoed.push(byte[0]);
         }
-        assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+        assert!(cfg!(windows) || String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
 
         handle.write_input(b"\x1b[<0;10;4M").unwrap();
         assert!(handle.ordinary_input_revision() > seen, "a click counts");

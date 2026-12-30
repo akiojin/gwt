@@ -2,15 +2,11 @@ name: Coverage Report
 
 on:
   workflow_call:
-  schedule:
-    - cron: '0 0 * * *'
-  workflow_dispatch:
 
-# Issue #4119: a manual dispatch supersedes a still-running scheduled report.
 concurrency:
   # Called workflows inherit github.workflow from the caller. A distinct
   # prefix prevents coverage from cancelling its own caller workflow.
-  group: coverage-${{ github.workflow }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'report' || github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  group: coverage-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,66 +24,35 @@ jobs:
   # resolves as skipped at once and the jobs below start without queueing
   # behind it (one queue hop cost a median of 59 minutes on 2026-12-09). The
   # title only admits the check; the files decide.
-  # A develop push gates no merge, so it always pays the hop: 16 of 34 Lint,
-  # 9 of 27 Build and 10 of 28 Coverage push runs that completed between
-  # 2026-12-09T20:34Z and 2026-12-10T12:13Z covered spec files only and still
-  # ran the jobs skipped here (medians of 12.8, 23.8 and 48.1 runner minutes
-  # a run; 875 in total, 262 of them on macOS). Pending push runs are
-  # replaced, so the range starts at the last pushed tree this workflow ran
-  # to completion (scripts/ci_push_range.py); without such a tree nothing is
-  # listed. merge_group carries no title and skips this job.
+  # merge_group carries no title and skips this job.
   # A failed or skipped decision, or an empty list, runs everything. Pinned
   # by crates/gwt/tests/ci_concurrency_contract_test.rs.
   specs-only:
     name: Classify specs-only change
-    if: ${{ github.event_name == 'push' || startsWith(github.event.pull_request.title, 'docs(specs)') }}
+    if: ${{ startsWith(github.event.pull_request.title, 'docs(specs)') }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
-      # The push classification reads this workflow's own run history.
-      actions: read
     outputs:
       specs_only: ${{ steps.classify.outputs.specs_only }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # A pull request needs the merge commit under test and its parents.
-          # A push needs the commits back to the last pushed tree that ran.
-          # The sparse checkout already fetches without blobs, and the diff
-          # reads trees only. The strings keep `0` from reading as false.
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          # The merge commit under test and its parents.
+          fetch-depth: 2
           sparse-checkout: |
             scripts/ci_specs_only.py
-            scripts/ci_push_range.py
           sparse-checkout-cone-mode: false
-      - name: Read the push run history of this workflow
-        if: github.event_name == 'push'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PUSH_BRANCH: ${{ github.ref_name }}
-        run: gh api --method GET "repos/$REPO/actions/workflows/coverage-ci.yml/runs" -f branch="$PUSH_BRANCH" -f event=push -f status=completed -f per_page=100 > "$RUNNER_TEMP/ci-push-runs.json"
       - name: Classify changed files
         id: classify
         shell: bash
-        env:
-          PUSH_BASE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.event.after }}
         run: |
-          # Pull request: the first parent of the tested merge commit is the
-          # current base tip. Push: everything since the last pushed tree this
-          # workflow ran to completion. Any other shape, an unreadable history
-          # or a failed diff lists nothing, which is not specs-only.
-          # --no-renames lists both paths of a renamed file.
+          # The first parent of the tested merge commit is the current base
+          # tip. Any other shape or a failed diff lists nothing, which is not
+          # specs-only. --no-renames lists both paths of a renamed file.
           files=""
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            range=$(python3 scripts/ci_push_range.py --runs-file "$RUNNER_TEMP/ci-push-runs.json" --head "$PUSH_HEAD" --event-base "$PUSH_BASE") || range=""
-            if grep -qx 'conservative=false' <<<"$range"; then
-              files=$(git diff --name-only --no-renames "$(sed -n 's/^base=//p' <<<"$range")" "$PUSH_HEAD") || files=""
-            fi
-          elif [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
+          if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 ]; then
             files=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || files=""
           fi
           echo "$files"
@@ -107,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || (github.event_name == 'schedule' && 'develop') || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       # A PR uses the merge-ref workflow but measures its exact head source.
       - name: Snapshot real HOME project stores
         if: ${{ hashFiles('scripts/ci_home_guard.py') != '' }}
@@ -155,21 +120,8 @@ jobs:
           else
             echo "rolling=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ steps.cache-mode.outputs.rolling != 'true' }}
-        with:
-          # llvm-cov builds into its own instrumented target, not target/debug.
-          # Develop writes the base-branch cache every PR can restore; reports
-          # retain their existing save path. A miss still builds from source.
-          # Separate this from earlier default-target/dependency-only caches.
-          key: coverage-instrumented-workspace-v2
-          workspaces: . -> target/llvm-cov-target
-          cache-workspace-crates: true
-          save-if: ${{ github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-        continue-on-error: true
-      # Cache writes are immutable. Keep the environment prefix stable for
-      # restoration, but publish each successful develop revision separately.
-      # Older PR heads keep their supported cache and never run a missing helper.
+      # coverage-cache.yml publishes each develop revision under this prefix.
+      # A pull request head older than the helper builds from source.
       - name: Restore instrumented workspace
         id: instrumented-cache
         if: ${{ steps.cache-mode.outputs.rolling == 'true' }}
@@ -197,8 +149,7 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.146
-      # Coverage is measured workspace-wide so every crate is visible in
-      # Codecov, but the 90% release threshold applies to gwt-core + gwt
+      # Coverage is measured workspace-wide, but the 90% release threshold applies to gwt-core + gwt
       # only (historical mandate surface; outer shells are excluded inside
       # check-coverage-threshold.mjs). The remaining domain crates are
       # gated by an 80% floor as a ratchet (measured ~83% on 2026-06-10);
@@ -219,41 +170,6 @@ jobs:
         run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"
       - name: Enforce coverage floor (domain crates @ 80%)
         run: node scripts/check-coverage-threshold.mjs target/coverage-summary.json 80 --scope-exclude "crates/(gwt-core|gwt)/"
-      - name: Generate lcov
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: |
-          failure_mode=()
-          if [ -f target/coverage-summary.json.profiles.json ]; then
-            failure_mode=(--failure-mode all)
-          fi
-          cargo llvm-cov report "${failure_mode[@]}" --lcov --output-path lcov.info
-        timeout-minutes: 15
-      - name: Upload to Codecov
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: codecov/codecov-action@v7
-        with:
-          files: lcov.info
-          flags: rust
-          fail_ci_if_error: true
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-      - name: Capture verified coverage inputs
-        id: cache-source
-        if: ${{ steps.cache-mode.outputs.rolling == 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        run: python3 scripts/ci_coverage_cache.py capture
-      - name: Save instrumented workspace
-        if: ${{ steps.cache-mode.outputs.rolling == 'true' && steps.cache-source.outputs.cacheable == 'true' && steps.instrumented-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/develop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/registry/src/
-            ~/.cargo/git/db/
-            target/llvm-cov-target
-            target/coverage-cache-source.json
-          key: ${{ steps.instrumented-cache.outputs.cache-primary-key }}
-        continue-on-error: true
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"

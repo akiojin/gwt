@@ -49,6 +49,12 @@ fn stop_request(root: &Path) -> crate::scheduler::SchedulerRuntimeStopRequest {
     }
 }
 
+/// A place as gwt's files hold it: JSON doubles the `\` of a Windows path.
+fn in_json(place: &Path) -> String {
+    let quoted = serde_json::to_string(place).unwrap();
+    quoted.trim_matches('"').to_string()
+}
+
 struct Fixture {
     _home: ScopedGwtHome,
     dir: tempfile::TempDir,
@@ -61,7 +67,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = ScopedGwtHome::set(dir.path().join("home"));
-        let old = dir.path().join("old/project");
+        let old = dir.path().join("old").join("project");
         repository(&old);
         ensure_active_for_project(&old).unwrap();
         let path = crate::scheduler_prefs_path_for_repo_path(&old);
@@ -82,7 +88,8 @@ impl Fixture {
     }
 
     fn place(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name).join("project")
+        let named: PathBuf = name.split('/').collect();
+        self.dir.path().join(named).join("project")
     }
 
     /// What a person does by hand: move the folder, and replace its path in
@@ -96,8 +103,8 @@ impl Fixture {
     fn rename_in_copy(&self) {
         self.edit_copy(|copy| {
             copy.replace(
-                self.place("old").to_str().unwrap(),
-                self.place("new/place").to_str().unwrap(),
+                &in_json(&self.place("old")),
+                &in_json(&self.place("new/place")),
             )
         });
     }
