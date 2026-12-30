@@ -1,4 +1,5 @@
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer } from "./react/islands.js";
+import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 // "Start by hand" (launch-wizard FR-192): one sheet for every start a person
@@ -35,6 +36,17 @@ const fromQueue = ({ form, queued }) => (queued !== null && form.target === "tas
 const placeUnknown = state => fromQueue(state) && !state.placed
   && (state.choices.loading || Boolean(state.choices.error) && !state.choices.tools.length);
 
+// gwt keeps a time as a machine writes it. The year 9999 is one it does not know.
+const inWords = reason => reason.replace(/ until (\d{4})-\d\d-\d\dT\S*?(?:Z|[+-]\d\d:\d\d)/g,
+  (until, year) => (year === "9999" ? "" : ` until ${formatClockTime(until.slice(7)).text}`));
+
+// Why each tool cannot start it, while gwt finds none that can.
+const UNDER_TOOL = " The reasons are under Tool.";
+function reasonsWhyNone({ form, choices }) {
+  const none = form.target !== "terminal" && !form.tool && choices.tools.find(item => !item.tool)?.unavailable;
+  return none ? choices.tools.filter(item => item.tool && item.unavailable && item.unavailable !== none).map(item => item.unavailable) : [];
+}
+
 // What the sheet says it cannot start yet, or "" when it can.
 function startByHandHold(state) {
   const { form, tasks, room, choices } = state;
@@ -45,19 +57,19 @@ function startByHandHold(state) {
   if (form.target === "one_off" && !form.request.trim()) return "Write what the agent should do.";
   if (placeUnknown(state) && !choices.loading) return "gwt does not know yet where this task runs. Try again.";
   const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
-  return tool?.unavailable || "";
+  return reasonsWhyNone(state).length ? `${tool.unavailable}${UNDER_TOOL}` : tool?.unavailable || "";
 }
 
 function startByHandView(state) {
   if (!state.open) return null;
-  const { form, choices, holder } = state;
+  const { form, choices, holder } = state, hold = startByHandHold(state);
   const tool = choices.tools.find(item => (item.tool ?? "") === form.tool);
   const known = !form.branch || [...choices.local, ...choices.remote].includes(form.branch);
   return {
     form, tasks: state.tasks, advisory: state.advisory, error: state.error, holder, asked: state.asked,
     choices: known ? choices : { ...choices, local: [form.branch, ...choices.local] },
     toolNote: tool?.note || "", placeNote: fromQueue(state) && !form.docker && choices.dockerFirst ? ONCE_HERE : "",
-    hold: startByHandHold(state),
+    hold, reasons: hold.endsWith(UNDER_TOOL) ? reasonsWhyNone(state) : [],
     starting: Boolean(state.start), locked: isLocked(state), message: state.start ? state.message || "Preparing the work…" : "",
   };
 }
@@ -182,7 +194,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
     applyChoices(event) {
       const current = state.read();
       if (!current.open || event.request_id !== request) return;
-      const choices = { loading: false, error: event.error || "", tools: event.tools || [], local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
+      const choices = { loading: false, error: event.error || "", tools: (event.tools || []).map(tool => (tool.unavailable ? { ...tool, unavailable: inWords(tool.unavailable) } : tool)), local: event.local_branches || [], remote: event.remote_branches || [], docker: event.docker === true, dockerFirst: event.docker_first === true };
       const place = !current.placed && fromQueue(current) ? event.docker_first === true : current.form.docker;
       const form = { ...current.form, docker: place && choices.docker, tool: choices.tools.some(tool => (tool.tool ?? "") === current.form.tool) ? current.form.tool : "" };
       const waited = current.start === "waits";
@@ -223,7 +235,7 @@ export function createStartByHand({ document, send, sendAction, waitingTasks, ro
       if (title !== "Start by hand") return false;
       // A sheet that closed already leaves the reason to the general one.
       if (!state.read().open) return false;
-      patch({ start: "", session: false, holder: null, error: message || "It could not be started." });
+      patch({ start: "", session: false, holder: null, error: inWords(message || "It could not be started.") });
       return true;
     },
     applyAdvisory(event) {
