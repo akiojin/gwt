@@ -8,7 +8,7 @@ use crate::{
     BackendEvent, ProjectTabView,
 };
 use base64::Engine as _;
-use gwt_terminal::{Pane, PtyHandle, TerminalError};
+use gwt_terminal::{submit::ENTER_IS_NOT_FOR_THE_TEXT, Pane, PtyHandle, TerminalError};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -99,6 +99,24 @@ pub enum VerifiedPaneSubmitOutcome {
     Unverified { submit_attempts: usize },
 }
 
+/// How often gwt looks again for the text it typed before it gives up on Enter.
+const LOOKS_FOR_THE_TEXT: usize = 5;
+
+/// Press Enter once the text stands in the input line. A busy agent draws it
+/// late, and one that opened a menu never does.
+fn press_enter(
+    mut write: impl FnMut() -> Result<(), String>,
+    mut settle: impl FnMut(Duration),
+) -> Result<(), String> {
+    for _ in 0..LOOKS_FOR_THE_TEXT {
+        match write() {
+            Err(error) if error.contains(ENTER_IS_NOT_FOR_THE_TEXT) => settle(PANE_SUBMIT_SETTLE),
+            written => return written,
+        }
+    }
+    write()
+}
+
 /// Write the prompt body once, then retry only its submit terminator until the
 /// injected semantic acknowledgement says the exact target turn started.
 pub fn drive_verified_pane_submit(
@@ -128,7 +146,15 @@ pub fn drive_verified_pane_submit(
                 submit_attempts: submit_attempts - 1,
             });
         }
-        write(submit.as_bytes())?;
+        if submit_attempts == 1 {
+            press_enter(|| write(submit.as_bytes()), &mut settle)?;
+        } else {
+            match write(submit.as_bytes()) {
+                // The agent took the text, and only its hook is late.
+                Err(error) if error.contains(ENTER_IS_NOT_FOR_THE_TEXT) => {}
+                written => written?,
+            }
+        }
         // Every submit, including the final attempt, receives a full semantic
         // ACK grace period before the operation can become Ambiguous.
         settle(PANE_SUBMIT_SETTLE);
@@ -175,7 +201,12 @@ pub fn write_pane_input_then_submit(pane: &Arc<Mutex<Pane>>, text: &str) -> Resu
     let submit = submit.to_string();
     gwt_core::named_thread::spawn("gwt-pane-submit", move || {
         thread::sleep(PANE_SUBMIT_SETTLE);
-        if let Err(error) = reservation.write_input(submit.as_bytes()) {
+        let write = || {
+            reservation
+                .write_input(submit.as_bytes())
+                .map_err(|error| error.to_string())
+        };
+        if let Err(error) = press_enter(write, thread::sleep) {
             tracing::warn!(%error, "pane submit byte could not be written");
         }
     });
@@ -216,9 +247,12 @@ pub fn write_pane_input_and_submit_blocking(
             .map_err(|error| error.to_string())?;
     }
     thread::sleep(PANE_SUBMIT_SETTLE);
-    reservation
-        .write_input(submit.to_string().as_bytes())
-        .map_err(|error| error.to_string())
+    let write = || {
+        reservation
+            .write_input(submit.as_bytes())
+            .map_err(|error| error.to_string())
+    };
+    press_enter(write, thread::sleep)
 }
 
 pub fn workspace_state_reply(
@@ -2864,6 +2898,11 @@ pub(crate) fn write_current_pane_input_noting(
         return if body.is_empty() {
             Ok(())
         } else {
+            // Not the keys of a person, so they choose from no menu.
+            entry
+                .handle
+                .ensure_not_for_a_menu(body.as_bytes())
+                .map_err(|error| error.to_string())?;
             began.set(true);
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
@@ -2887,15 +2926,18 @@ pub(crate) fn write_current_pane_input_noting(
         })?;
     }
     thread::sleep(PANE_SUBMIT_SETTLE);
-    with_current_writer(writers, id, entry, |_| {
-        reservation
-            .write_input_authorized(submit.as_bytes(), |commit| {
-                with_current_monitor_prompt_input(entry, held_session, || {
-                    commit(&mut || began.set(true))
+    let write = || {
+        with_current_writer(writers, id, entry, |_| {
+            reservation
+                .write_input_authorized(submit.as_bytes(), |commit| {
+                    with_current_monitor_prompt_input(entry, held_session, || {
+                        commit(&mut || began.set(true))
+                    })
                 })
-            })
-            .map_err(|error| error.to_string())
-    })
+                .map_err(|error| error.to_string())
+        })
+    };
+    press_enter(write, thread::sleep)
 }
 
 /// Called by a close worker, never by the mailbox while another write holds
