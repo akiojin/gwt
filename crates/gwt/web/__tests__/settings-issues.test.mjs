@@ -211,9 +211,11 @@ test("the wait for a merge and the corrections are read and changed for one proj
   assert.equal(limit("fix-rounds").value, "5");
   sent.length = 0;
   choose(limit("merge-wait"), "1440");
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { merge_wait_minutes: 1440 } });
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", merge_wait_minutes: 1440 });
+  const reads = readFileSync(new URL("../../tests/scheduler_protocol_test.rs", import.meta.url), "utf8");
+  assert.ok(reads.includes(JSON.stringify(sent.at(-1))), "gwt reads it as it is sent");
   enterNumber(limit("fix-rounds"), "0");
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { fix_rounds: 0 } });
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", fix_rounds: 0 });
   enterNumber(limit("fix-rounds"), "-1");
   enterNumber(limit("fix-rounds"), "");
   assert.equal(sent.length, 2, "what is no count is not sent");
