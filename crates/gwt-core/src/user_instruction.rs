@@ -243,9 +243,32 @@ pub fn start_anew(path: &Path) -> Result<PathBuf> {
             "The record can be read again, so it stays as it is.".into(),
         ));
     }
-    let kept = path.with_extension(format!("unreadable-{}.json", uuid::Uuid::new_v4().simple()));
+    // The time leads the name, so the newest is the last.
+    let kept = path.with_extension(format!(
+        "{UNREADABLE}{:020}-{}.json",
+        UtcTimestamp::now().timestamp_millis(),
+        uuid::Uuid::new_v4().simple()
+    ));
     fs::rename(path, &kept)?;
     Ok(kept)
+}
+
+const UNREADABLE: &str = "unreadable-";
+
+/// The record that [`start_anew`] put aside last, while its file is there.
+/// Nothing in it is in use.
+pub fn put_aside(path: &Path) -> Option<PathBuf> {
+    let stem = format!("{}.{UNREADABLE}", path.file_stem()?.to_str()?);
+    fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|file| {
+            file.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&stem) && name.ends_with(".json"))
+        })
+        .max()
 }
 
 fn locked(path: &Path) -> Result<fs::File> {

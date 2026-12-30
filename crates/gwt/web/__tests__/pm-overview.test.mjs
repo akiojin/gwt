@@ -249,8 +249,14 @@ test("rules that cannot be read say what is stopped, where the file is and the w
   assert.equal(named("New rule").disabled, false);
   button("Start a new record").click();
   assert.equal(sent.at(-1).scope, "every_project");
-  await answer(lists());
+  // The empty list says why it is empty and where the old record is.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { scope: "project", items: [], put_aside: "~/.gwt/x/user-instructions.unreadable-1.json" }] });
   assert.equal(host.querySelector(".rule-unread"), null);
+  const aside = () => host.querySelector("[data-rules-aside]");
+  assert.match(aside().textContent, /not in use until you add them again.*~\/\.gwt\/x\/user-instructions\.unreadable-1\.json/s);
+  section.refresh();
+  await answer(lists());
+  assert.equal(aside(), null);
 });
 
 test("a request that waits for the connection is not asked twice", async () => {

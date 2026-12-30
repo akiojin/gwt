@@ -536,11 +536,11 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
 ];
 
 /// What the user decided: their rules and instructions, and their answers on
-/// Decide cards (pm-agent FR-3431-R9).
+/// Decide cards (pm-agent FR-3431-R9). A record put aside counts too.
 const USERS_WORD_FILES: &[&str] = &[
-    "/project-state/user-instructions.json",
-    "/machine-state/user-instructions.json",
-    "/project-state/decision-queue.json",
+    "/project-state/user-instructions.",
+    "/machine-state/user-instructions.",
+    "/project-state/decision-queue.",
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
@@ -552,7 +552,7 @@ fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, H
         let normalized = path.replace('\\', "/").to_lowercase();
         USERS_WORD_FILES
             .iter()
-            .any(|file| normalized.ends_with(file))
+            .any(|file| normalized.contains(file))
     });
     if is_the_users_word {
         return Ok(HookOutput::pre_tool_use_permission(
@@ -1962,6 +1962,7 @@ mod tests {
             "/Users/u/.gwt/projects/abc123/project-state/user-instructions.json",
             "C:\\Users\\u\\.gwt\\machine-state\\User-Instructions.json",
             "/Users/u/.gwt/projects/abc123/project-state/decision-queue.json",
+            "/Users/u/.gwt/machine-state/user-instructions.unreadable-1.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Write".to_string()),

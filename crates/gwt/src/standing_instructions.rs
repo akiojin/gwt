@@ -106,6 +106,10 @@ pub struct StandingList {
     /// Where that record is, as the person writes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// The earlier record that could not be read and that the person started
+    /// anew from. Its rules are not in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub put_aside: Option<String>,
 }
 
 fn path_of(scope: StandingScope, project: Option<&Path>) -> Option<PathBuf> {
@@ -149,6 +153,7 @@ fn list(scope: StandingScope, path: &Path) -> StandingList {
         items,
         unreadable,
         file: unreadable.then(|| crate::home_path::shown(path)),
+        put_aside: store::put_aside(path).map(|file| crate::home_path::shown(&file)),
     }
 }
 
@@ -410,7 +415,20 @@ mod tests {
         assert!(ask(StandingRequest::StartAnew { scope })
             .unwrap()
             .is_empty());
-        assert!(!lists(Some(&project))[1].unreadable);
+        let anew = lists(Some(&project)).remove(1);
+        assert!(!anew.unreadable && anew.file.is_none());
+        // What is not in use any more stays named, until its file is gone.
+        assert!(anew
+            .put_aside
+            .unwrap()
+            .contains("user-instructions.unreadable-"));
+        std::fs::remove_file(store::put_aside(&path).unwrap()).unwrap();
+        assert!(lists(Some(&project))[1].put_aside.is_none());
+        // No agent and no PM gets at any of this.
+        assert!(crate::host_operations::OWNER_ONLY
+            .iter()
+            .any(|(event, _)| *event == "StandingInstructions"));
+        std::fs::write(&path, b"[]").unwrap();
         assert!(ask(StandingRequest::StartAnew { scope }).is_err());
     }
 

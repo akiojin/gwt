@@ -16560,15 +16560,20 @@ function Add({ scope, state, disabled, actions }) {
 function Unread({ list, busy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask rule-unread", role: "alert", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt cannot read the record of your rules and standing instructions." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record and add your rules again; the old file stays next to it." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the rules and instructions in the old one is in use then, so add them again. The old file stays next to it." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: list.file }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-link-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: busy, onClick: () => actions.startAnew(list.scope), children: "Start a new record" }) })
   ] });
 }
+const PutAside = ({ list }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "rule-aside", "data-rules-aside": list.scope, children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `You started a new record${list.scope === "every_project" ? " for every project" : ""}. The rules and instructions from before are not in use until you add them again. The old record is in this file, and this note goes when the file does.` }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: list.put_aside }) })
+] });
 function Rules({ state, scope, items, error, actions, openOther }) {
   const project = scope === "project";
   const unread = (state.view?.lists ?? []).filter((list) => list.unreadable && list.scope !== "overall_pm");
   const lost = unread.some((list) => list.scope === scope);
+  const aside = (state.view?.lists ?? []).filter((list) => list.put_aside && !list.unreadable && list.scope === scope);
   const others = project ? (state.view?.lists ?? []).filter((list) => list.scope !== "project").flatMap((list) => list.items).filter((item) => item.rule).length : 0;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-rules": scope, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Rules" }),
@@ -16584,6 +16589,7 @@ function Rules({ state, scope, items, error, actions, openOther }) {
         ] }) : null
       ] }),
       unread.map((list) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unread, { list, busy: Boolean(state.pending), actions }, list.scope)),
+      aside.map((list) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PutAside, { list }, list.scope)),
       import_RuleMark.RULE_KINDS.map((kind) => {
         const rows = items.filter(({ item }) => item.rule === kind);
         return rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "rule-group", "data-rule-group": kind, "aria-label": import_RuleMark.RULE_WORDS[kind].title, children: [

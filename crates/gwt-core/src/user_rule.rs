@@ -632,7 +632,10 @@ mod tests {
         assert!(context(&repo).is_err());
 
         // The user starts anew, and the old record stays beside it.
+        assert_eq!(store::put_aside(&all), None);
         let kept = store::start_anew(&all).unwrap();
+        assert_eq!(store::put_aside(&all).as_ref(), Some(&kept));
+        assert_eq!(store::put_aside(&here), None);
         assert_eq!(std::fs::read(&kept).unwrap(), b"broken");
         assert_eq!(kept.parent(), all.parent());
         assert_eq!(held(&repo, "pr.create").unwrap().unwrap().text, "Open PRs");

@@ -2369,6 +2369,7 @@ body {
 .settings-card > .settings-status,
 .settings-standing-add,
 .rule-unread,
+.rule-aside,
 .rule-add,
 .rule-edit {
   padding: 11px 14px;
@@ -2390,7 +2391,13 @@ body {
   margin-bottom: var(--space-5);
 }
 
-.rule-unread code {
+.rule-aside {
+  display: grid;
+  gap: var(--space-1);
+  background: var(--color-warning-soft);
+}
+
+:is(.rule-unread, .rule-aside) code {
   overflow-wrap: anywhere;
 }
 

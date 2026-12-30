@@ -84,7 +84,7 @@ function Add({ scope, state, disabled, actions }) {
 function Unread({ list, busy, actions }) {
   return <div className="settings-ask rule-unread" role="alert">
     <b>gwt cannot read the record of your rules and standing instructions.</b>
-    <Help>Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record and add your rules again; the old file stays next to it.</Help>
+    <Help>Until it can, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the rules and instructions in the old one is in use then, so add them again. The old file stays next to it.</Help>
     <Help><code>{list.file}</code></Help>
     <div className="settings-link-row">
       <SettingsButton disabled={busy} onClick={() => actions.startAnew(list.scope)}>Start a new record</SettingsButton>
@@ -92,11 +92,18 @@ function Unread({ list, busy, actions }) {
   </div>;
 }
 
+// What the person left behind stays named, so an empty list is no surprise.
+const PutAside = ({ list }) => <div className="rule-aside" data-rules-aside={list.scope}>
+  <Help>{`You started a new record${list.scope === "every_project" ? " for every project" : ""}. The rules and instructions from before are not in use until you add them again. The old record is in this file, and this note goes when the file does.`}</Help>
+  <Help><code>{list.put_aside}</code></Help>
+</div>;
+
 export function Rules({ state, scope, items, error, actions, openOther }) {
   const project = scope === "project";
   // One for every project holds this project back as well.
   const unread = (state.view?.lists ?? []).filter(list => list.unreadable && list.scope !== "overall_pm");
   const lost = unread.some(list => list.scope === scope);
+  const aside = (state.view?.lists ?? []).filter(list => list.put_aside && !list.unreadable && list.scope === scope);
   const others = project ? (state.view?.lists ?? []).filter(list => list.scope !== "project").flatMap(list => list.items).filter(item => item.rule).length : 0;
   return <div data-rules={scope}>
     <h3 className="settings-card-title">Rules</h3>
@@ -105,6 +112,7 @@ export function Rules({ state, scope, items, error, actions, openOther }) {
         {project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
       {unread.map(list => <Unread key={list.scope} list={list} busy={Boolean(state.pending)} actions={actions} />)}
+      {aside.map(list => <PutAside key={list.scope} list={list} />)}
       {RULE_KINDS.map(kind => {
         const rows = items.filter(({ item }) => item.rule === kind);
         return rows.length ? <section key={kind} className="rule-group" data-rule-group={kind} aria-label={RULE_WORDS[kind].title}>
