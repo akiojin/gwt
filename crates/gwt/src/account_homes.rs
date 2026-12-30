@@ -848,7 +848,6 @@ fn claude_usage(home: Option<&Path>) -> Option<String> {
     let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
     fs::create_dir_all(&nowhere).ok()?;
     account_cli_in(
-        &[],
         &nowhere,
         USAGE_TIMEOUT,
         &AgentId::ClaudeCode,
@@ -915,7 +914,6 @@ fn account_cli(
     credential_overrides: &[&str],
 ) -> Option<process_console::SpawnOutput> {
     account_cli_in(
-        &[],
         user_home,
         PROBE_TIMEOUT,
         agent,
@@ -929,7 +927,6 @@ fn account_cli(
 
 #[allow(clippy::too_many_arguments)]
 fn account_cli_in(
-    env: &[(&str, &Path)],
     folder: &Path,
     timeout: Duration,
     agent: &AgentId,
@@ -956,9 +953,6 @@ fn account_cli_in(
     };
     for key in credential_overrides {
         options = options.env_remove(key);
-    }
-    for (key, value) in env {
-        options = options.env(*key, value);
     }
     spawn_logged_blocking_with_deadline(
         &process_console::global(),
