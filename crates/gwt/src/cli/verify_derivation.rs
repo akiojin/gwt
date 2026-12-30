@@ -50,8 +50,7 @@
 //! and Windows ConPTY does not signal EOF on the output pipe until the
 //! pseudoconsole is closed, so that join could never return. It ran under
 //! `env_test_lock`, which is why one hung teardown looked like four wedged
-//! tests — the other three were only queued behind the lock. `--bin gwt` is
-//! back in the nightly Windows gate as a result.
+//! tests — the other three were only queued behind the lock.
 //!
 //! Integration tests cause Cargo to build the regular binaries, including
 //! the live `target/debug/gwtd.exe`, which Windows cannot replace (#3808,
@@ -85,10 +84,8 @@ const CI_RUST_TEST_GATE: &str = "cargo test --workspace --all-features";
 const CI_CLIPPY_GATE: &str = "cargo clippy --workspace --all-targets --all-features -- -D warnings";
 /// The Rust unit-test gate derivation uses on Windows. Explicit library and
 /// binary targets avoid integration tests rebuilding the live `gwtd.exe`.
-/// The nightly `test-windows-default-parallel` job selects `--bin gwt`
-/// instead of all binary unit-test harnesses. The test
-/// `windows_derived_rust_matrix_tracks_the_ci_windows_gate` pins that exact
-/// relationship so neither side can drift alone.
+/// CI has no Windows job of this shape: the release candidate runs selected
+/// suites there (`scripts/ci-windows-tests.mjs`).
 const CI_WINDOWS_RUST_TEST_GATE: &str = "cargo test --workspace --lib --bins --all-features";
 
 /// The package whose integration tests rebuild the running controller.
@@ -2390,33 +2387,10 @@ mod tests {
         }
     }
 
-    // #4182 AC-6: the Windows matrix is CI's own Windows gate narrowed by
-    // package, exactly as the default matrix is CI's Linux gate narrowed by
-    // package. This fails the moment CI's Windows job changes shape and the
-    // derivation is not updated with it.
+    // #4182 AC-6: the Windows matrix is one gate narrowed by package.
     #[test]
-    fn windows_derived_rust_matrix_tracks_the_ci_windows_gate() {
-        // CI narrows its own Windows gate to `-p gwt`, and builds it on a
-        // separate budget before the timed loop, so the job runs the gate
-        // twice: once with `--no-run`, once for real. The job left PR CI for
-        // the nightly schedule (#4134 AC-1) without changing its gate.
+    fn windows_derived_rust_matrix_narrows_one_gate_by_package() {
         let gwt_gate = CI_WINDOWS_RUST_TEST_GATE.replace("--workspace", "-p gwt");
-        // Local verification includes gwtd's unit harness as well as gwt's.
-        let nightly_gate = gwt_gate.replace("--bins", "--bin gwt");
-        // The same job also proves gwt-core's library suite at the default
-        // parallelism, built and run the same way after the gwt gate.
-        let nightly_core = "cargo test -p gwt-core --lib --all-features".to_string();
-        assert_eq!(
-            workflow_cargo_tests("nightly.yml", "test-windows-default-parallel"),
-            vec![
-                format!("{nightly_gate} --no-run"),
-                // One failure must not hide the others of a night.
-                format!("{nightly_gate} --no-fail-fast"),
-                format!("{nightly_core} --no-run"),
-                nightly_core,
-            ],
-            "CI's Windows Rust gate changed — update verify.plan derivation with it (#4182)"
-        );
         assert_eq!(
             package_test_command_for("gwt", VerificationHost::Windows),
             format!("{gwt_gate} -- --test-threads=1")

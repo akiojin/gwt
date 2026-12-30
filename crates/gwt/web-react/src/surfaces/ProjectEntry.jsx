@@ -20,22 +20,26 @@ const SETUP = {
     copy: root => `${root} is not a Git workspace yet. Open another project or initialize this folder in your shell first.` },
 };
 
-// What a project's page shows while it has no project to show, and while its
-// folder is not one gwt can work in. Folders and clones are chosen on the one
+// What a project's page shows while gwt opens its project, while it has none to
+// show, and while its folder is not one gwt can work in. Folders and clones are chosen on the one
 // screen that opens a project.
 export function ProjectEntry({ store, onAdd, onOpen }) {
-  const { shown, error, recent, setup } = useStoreSelector(store, selectState);
+  const { shown, opening, error, recent, setup } = useStoreSelector(store, selectState);
   const { title, copy } = SETUP[setup?.kind] ?? SETUP.other;
   return (
     <>
       <div className={`project-picker${shown ? " visible" : ""}`} id="project-picker">
         <div className="project-picker-card">
-          <h2 className="project-picker-title">This project is not open</h2>
-          <p className="project-picker-copy">Open it from the list, or open another one.</p>
+          <h2 className="project-picker-title">{opening ? "Opening this project…" : "This project is not open"}</h2>
+          <p className="project-picker-copy" role="status">{opening
+            ? "Right after gwt starts, this can take a minute."
+            : "Open it from the list, or open another one."}</p>
           <div className="project-picker-error" id="project-picker-error" role="alert" hidden={!error}>{error}</div>
-          <div className="picker-section-label">Recent</div>
-          <div className="project-recent-list" id="recent-project-list"><Recent projects={recent} onOpen={onOpen} /></div>
-          <button type="button" className="wizard-button primary" id="picker-open-project" onClick={onAdd}>Open a project…</button>
+          {!opening && <>
+            <div className="picker-section-label">Recent</div>
+            <div className="project-recent-list" id="recent-project-list"><Recent projects={recent} onOpen={onOpen} /></div>
+            <button type="button" className="wizard-button primary" id="picker-open-project" onClick={onAdd}>Open a project…</button>
+          </>}
         </div>
       </div>
       <div className={`project-onboarding${setup ? " visible" : ""}`} id="project-onboarding">

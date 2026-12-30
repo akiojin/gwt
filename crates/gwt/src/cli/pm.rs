@@ -168,6 +168,22 @@ pub enum PmCommand {
         number: u64,
         why: Option<String>,
     },
+    /// How this project's Project Manager did in the last days, counted from
+    /// the records.
+    EvaluationRead {
+        project_root: Option<String>,
+    },
+    /// What the last audits found, and where each finding stands.
+    AuditRead {
+        project_root: Option<String>,
+    },
+    /// The Project Manager says what it did about a finding, or why it does
+    /// not accept it.
+    AuditReply {
+        finding: String,
+        outcome: gwt_core::pm_audit::ReplyOutcome,
+        text: String,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -1115,17 +1131,15 @@ pub(super) fn run<E: CliEnv>(
             if !caller_is_registered_pm(&repo_path) {
                 return Err(refusal("pm.theme.record requires the registered PM".into()));
             }
-            let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
-                .map_err(SpecOpsError::LocalIo)?
-                .ok_or_else(|| {
-                    refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
-                })?;
-            let (session_id, message_id) = super::hook::pm_reporting::instruction_prompt_identity(
-                &repo_path, &turn, &original,
-            )
-            .map_err(|_| {
-                refusal("pm.theme.record: original must exactly match the latest human message of this PM turn".into())
-            })?;
+            let (turn, session_id, message_id) =
+                super::hook::pm_reporting::theme_message(&repo_path, &original)
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => refusal("pm.theme.record: original must exactly match a message of the user in this PM turn that has no theme decision yet".into()),
+                        _ => SpecOpsError::LocalIo(error),
+                    })?
+                    .ok_or_else(|| {
+                        refusal("pm.theme.record needs a message of the user; automatic prompts are not recorded as themes".into())
+                    })?;
             let source = crate::themes::ThemeSource {
                 session_id,
                 message_id,
@@ -1143,6 +1157,7 @@ pub(super) fn run<E: CliEnv>(
                 if let Err(error) = crate::overall_pm::conversation::note_theme(
                     &crate::overall_pm::project_key(&repo_path),
                     number,
+                    &original,
                 ) {
                     tracing::warn!(%error, "the theme was not noted on the Home message");
                 }
@@ -1252,6 +1267,43 @@ pub(super) fn run<E: CliEnv>(
                 Ok(serde_json::json!({"open": true, "queued": queued}))
             },
         ),
+        PmCommand::EvaluationRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let evaluation = crate::pm_evaluation::evaluate(
+                &repo_path,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            out.push_str(&serde_json::to_string(&evaluation).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let view = crate::pm_audit::view(&repo_path, crate::pm_audit::READ_AT_ONCE)
+                .map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditReply {
+            finding,
+            outcome,
+            text,
+        } => {
+            if !caller_is_registered_pm(env.repo_path()) {
+                return Err(SpecOpsError::from(ApiError::PermissionDenied {
+                    message: "pm.audit.reply is for the registered PM of this project".into(),
+                }));
+            }
+            let state = gwt_core::pm_audit::reply(env.repo_path(), &finding, outcome, &text)
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
+            out.push_str(
+                &serde_json::to_string(&serde_json::json!({"finding": finding, "state": state}))
+                    .map_err(super::serde_as_api_error)?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
             let (reports, journal) =

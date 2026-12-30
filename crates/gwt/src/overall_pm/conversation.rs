@@ -463,14 +463,36 @@ fn opening(text: &str) -> String {
     }
 }
 
-/// A project's PM put the current request under a theme.
-pub fn note_theme(key: &str, theme: u64) -> io::Result<()> {
+/// A project's PM put what the owner asked in `original` under a theme. It
+/// shows beside the message that says so, which need not be the current one:
+/// a turn can hold several requests, and one can wait for its theme.
+pub fn note_theme(key: &str, theme: u64, original: &str) -> io::Result<()> {
+    let conversation = record::conversation()?;
+    let original = normalized(original);
+    let newest = conversation.messages.iter().rev().find(|message| {
+        message.sent_to.iter().any(|sent| sent.project == key)
+            && normalized(&message.delivered()) == original
+    });
     with_lock(|| {
-        let turn = read_turn(key)?;
-        let ids = if turn.messages.is_empty() {
-            turn.answered
-        } else {
-            turn.messages
+        let ids = match newest {
+            Some(message) => vec![message.id.clone()],
+            // A provider can join several messages into one.
+            None => {
+                let turn = read_turn(key)?;
+                let ids = if turn.messages.is_empty() {
+                    turn.answered
+                } else {
+                    turn.messages
+                };
+                let original = unwrapped(&original);
+                let holds = |id: &String| {
+                    conversation.message(id).is_some_and(|message| {
+                        let words = normalized(&message.delivered());
+                        delivery::without_lines(&original, &words).is_some()
+                    })
+                };
+                ids.into_iter().filter(holds).collect()
+            }
         };
         for id in ids {
             record::append(&Line::Theme {

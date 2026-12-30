@@ -107,7 +107,10 @@ fn claude_settings_file_suffix(fast_mode: bool, ultracode: bool) -> &'static str
 /// PowerShell wrappers mangle embedded quotes for `.cmd` targets, breaking
 /// `--settings {"fastMode":true}` into invalid JSON. The filename is keyed
 /// by the toggle combination so concurrent launches with the same toggles
-/// write identical bytes and the directory never accumulates stale files.
+/// write identical bytes and the directory never accumulates stale files. It
+/// is replaced in one go, so another launch never reads it half written, and
+/// only when it says something else: Windows can refuse to replace a file that
+/// another tool has open.
 fn materialize_claude_settings_file(
     dir: &Path,
     fast_mode: bool,
@@ -119,7 +122,12 @@ fn materialize_claude_settings_file(
         "claude-settings-{}.json",
         claude_settings_file_suffix(fast_mode, ultracode)
     ));
-    std::fs::write(&path, json)?;
+    if std::fs::read(&path).is_ok_and(|saved| saved == json.as_bytes()) {
+        return Ok(path);
+    }
+    gwt_core::atomic_file::retry_on_sharing_violation(|| {
+        gwt_core::atomic_file::write_atomic(&path, json.as_bytes())
+    })?;
     Ok(path)
 }
 
@@ -2276,6 +2284,26 @@ mod tests {
         let again = materialize_claude_settings_file(temp.path(), true, true, json)
             .expect("settings file rewrites");
         assert_eq!(again, path);
+
+        // What is right already stays as it is, whoever has it open.
+        let same_file = temp.path().join("same-file");
+        std::fs::hard_link(&path, &same_file).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let saved = std::fs::File::options().write(true).open(&path).unwrap();
+        saved.set_modified(long_ago).unwrap();
+        drop(saved);
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        let written_at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(written_at, long_ago);
+
+        // What an outage or a person left there is replaced in one go: who has
+        // the old file open never sees it empty.
+        std::fs::write(&path, "{\"fastM").unwrap();
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        assert_eq!(std::fs::read_to_string(&same_file).unwrap(), "{\"fastM");
+        let files = std::fs::read_dir(temp.path()).unwrap().count();
+        assert_eq!(files, 2, "nothing else stays behind");
     }
 
     #[test]

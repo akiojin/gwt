@@ -17,6 +17,8 @@ use crate::{
 };
 
 pub(crate) mod endings;
+pub(crate) mod history;
+pub mod levels;
 pub mod merges;
 pub mod timing;
 
@@ -390,16 +392,21 @@ pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    let gave_up = issues_given_up(project_root)?;
+    Ok(rows(&lines, &gave_up))
+}
+
+/// The Issues whose work used every attempt.
+fn issues_given_up(project_root: &Path) -> io::Result<Vec<u64>> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
     let limit = prefs.autonomous_tuning.max_attempts;
-    let gave_up: Vec<u64> = prefs
+    Ok(prefs
         .autonomous_records
         .iter()
         .filter(|record| record.attempts >= limit)
         .map(|record| record.issue_number)
-        .collect();
-    Ok(rows(&lines, &gave_up))
+        .collect())
 }
 
 #[derive(Default)]

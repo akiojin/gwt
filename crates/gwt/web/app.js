@@ -94,7 +94,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
-      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createPmOverview, createPmReview, createStandingInstructions } from "/pm-overview.js";
       import { createProjectCleanup } from "/project-cleanup.js";
       import { setPlaceNames } from "/home-path.js";
       import { createProjectContainers } from "/project-containers.js";
@@ -1254,6 +1254,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return typeof key === "string" && /^[0-9a-f]{16}$/.test(key) ? key : null;
       }
 
+      // The page asked for its project and has no answer yet: gwt opens it, or
+      // says that it cannot. Until then it is neither open nor closed.
+      let projectAwaited = Boolean(routeProjectKey);
+
       function websocketUrl(projectKey = activeProjectKey()) {
         return routeWebSocketUrl(window.location.href, projectKey);
       }
@@ -1637,6 +1641,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (socketProjectKey !== projectKey || isProjectConnectionStable()) projectRetryDelay = 0;
         projectReadyAt = null;
         socketProjectKey = projectKey;
+        projectAwaited = Boolean(projectKey);
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
         else socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;
@@ -1982,6 +1987,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
+            if (tab) projectAwaited = false;
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
@@ -2947,7 +2953,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         // Search and Logs are screens of their own, not the surface that hosts them.
-        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
+        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface === "specs" && projectSpecs?.fromTask() ? "task-spec" : surface);
       }
 
       // The screen in view, as the browser's Back finds it again.
@@ -3827,8 +3833,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs?.loadOnce();
           return projectSpecs?.specsForIssue(number) || [];
         },
-        openSpec: (id, number) => {
-          projectSpecs.openSpec(id, { fromIssue: number });
+        readSpecRules: number => projectSpecs?.loadRules(number),
+        openSpec: (id, number, title) => {
+          projectSpecs.openSpec(id, { fromIssue: number, fromTitle: title });
           openSurface("specs");
         },
         formatTime: formatObservedTime,
@@ -4283,6 +4290,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
+        isProjectAwaited: () => projectAwaited,
         activeProjectTab,
         migrationModal,
         migrationDialog,
@@ -4450,6 +4458,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
           fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
         } });
+      const pmReviewReplyModel = createUiStateStore(null);
+      const pmReview = createPmReview({ send, replies: pmReviewReplyModel });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
@@ -4517,6 +4527,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         developerMode,
         teamSettings,
         pmOverview,
+        pmReview,
         standingInstructions,
         projectContainers,
         ownComputers,
@@ -4841,7 +4852,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const projectOpenErrorModel = createUiStateStore(null);
       projectOpenErrorModel.subscribe(error => error, error => {
-        if (!error) return;
+        // Every page hears it. This one asks without an id, so an answer that
+        // has one is about what the open screen of another page asked for.
+        if (!error || error.request_id) return;
         projectError = error.message;
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
@@ -5099,6 +5112,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pm_overview":
             pmOverviewReplyModel.update(() => event);
             break;
+          case "pm_review":
+            pmReviewReplyModel.update(() => event);
+            break;
           case "containers":
             containersReplyModel.update(() => event);
             break;
@@ -5154,6 +5170,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "specs":
           case "spec_detail":
+          case "task_specs":
           case "specs_error":
             specRepliesModel.update(() => ({ reply: event }));
             break;

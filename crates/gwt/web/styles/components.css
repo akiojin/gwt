@@ -6431,3 +6431,34 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] [data-settings-environments] .settings-section { max-width: none; margin-block: var(--space-3); margin-inline: 0; font-family: var(--font-body); font-size: var(--type-base); }
 :root[data-theme] .project-environments button:disabled { color: var(--color-text-muted); border-color: var(--color-border); background: transparent; cursor: not-allowed; }
 .exec-env .settings-toggle { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+
+/* A theme says so wherever it is named. */
+.theme-kind { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--color-text-muted); font: 600 var(--type-xs) / 1.5 var(--font-body); }
+.theme-kind svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+.task-section[data-theme-section] > .task-section__head { background: var(--color-surface-elevated); }
+.task-section__name { display: grid; min-width: 0; padding-block: var(--space-2); }
+.task-section__name > span { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
+.task-section__name small { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.task-section[data-theme-section] > .task-rows { padding-left: var(--space-5); }
+.task-theme { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); max-width: 100%; width: fit-content; min-height: 26px; padding: 0; border: 0; background: none; color: var(--color-text-strong); font: 500 var(--type-xs) / 1.5 var(--font-body); text-align: left; cursor: pointer; }
+.task-theme:hover { text-decoration: underline; }
+.task-spec { display: grid; flex: none; gap: var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--color-border); font-size: var(--type-base); }
+.task-spec p { margin: 0; }
+.task-spec > div > p { color: var(--color-text-muted); font-size: var(--type-xs); }
+.task-spec__rules { display: grid; gap: var(--space-2); margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.task-spec__rules > li { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-2); }
+.task-spec__rules .knowledge-markdown-body { display: -webkit-box; max-width: none; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; line-height: 1.6; }
+.task-spec summary { margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); cursor: pointer; }
+.task-spec__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.project-themes__made { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--type-xs); }
+.project-themes .project-themes__made button { min-height: 0; padding: 0; border: 0; background: none; color: var(--color-link); font-weight: 400; }
+.project-themes__tasks, .project-themes__tasks > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.project-themes__tasks .project-themes__bar { width: 80px; margin: 0; }
+.project-themes__tasks .project-themes__meta { margin: 0; }
+.project-specs[data-specs-view="task"] .project-specs__list { display: none; }
+.project-specs[data-specs-view="task"] .project-specs__layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.project-specs[data-specs-view="task"] .project-specs__detail { box-sizing: border-box; width: 100%; max-width: 980px; margin-inline: auto; }
+.project-specs .project-specs__task { justify-self: start; min-height: 42px; padding: var(--space-2) var(--space-4); text-align: left; }
+.project-specs__own { display: inline-block; padding: 0 6px; border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-link); font-size: var(--type-xs); }
+.project-specs [data-own] { background: color-mix(in oklab, var(--color-accent-soft) 40%, transparent); }
+@media (max-width: 600px) { .task-theme, .project-specs .project-specs__task { min-height: 44px; } }

@@ -282,7 +282,7 @@ impl Drop for HarnessWorker {
 }
 
 /// Issues #5437 / #5429: exercise every scope and Reports publication with real E5.
-/// Invoked explicitly by nightly CI; missing Python/model assets must fail, never skip.
+/// Invoked explicitly by CI on Windows; missing Python/model assets must fail, never skip.
 #[test]
 #[ignore]
 fn real_e5_all_scopes_build_and_search() {
