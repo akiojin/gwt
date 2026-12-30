@@ -5,45 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  both:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  drops:
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: bridge/intake-by-folder
-          fetch-depth: 0
           persist-credentials: false
-      - name: Both changes together
-        shell: bash
+          fetch-depth: 1
+      - name: Which watch loses changes
         run: |
-          git config user.name trial && git config user.email trial@example.invalid
-          git merge --no-edit origin/bridge/intake-reads-less
-          git log --oneline -3
-      - name: Reset broken pre-installed Rust on macOS runners
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -e
-          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain none --no-modify-path
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: 'false'
-          shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
-        continue-on-error: true
-      - name: The intake, three times
-        shell: bash
-        run: |
-          for i in 1 2 3; do cargo test --locked -p gwt --lib -- project_work_events; done
-      - name: The history and the Console
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: cargo test --locked -p gwt-core --lib -- work_history process
+          sw_vers; sysctl -n hw.ncpu; mount | head -3
+          clang -O2 -Wall -framework CoreServices -o "$RUNNER_TEMP/drops" .github/trial/drops.c
+          for stores in 668 3000; do
+            mkdir -p "$RUNNER_TEMP/t$stores"
+            "$RUNNER_TEMP/drops" "$stores" "$RUNNER_TEMP/t$stores"
+          done
