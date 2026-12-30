@@ -23,7 +23,7 @@ const LOGS_ID = "machine-logs";
 
 export function createHubMachineScreens({
   // `events` holds what gwt said last, whatever it is about.
-  document, window, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates, showLogs,
+  document, window, signal, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates, showLogs,
   onVersion = () => {}, sideChanges = () => () => {},
 }) {
   const version = { current: null, latest: null };
@@ -39,7 +39,7 @@ export function createHubMachineScreens({
   const notifications = createNotificationSettings({ window, send });
   const { handleUpdateState, handleUpdateAutoApply, handleUpdateProgress, handleUpdateApplyError, handleUpdateReady, handleUpdateDownloadStatus,
     handleUpdateApplyPendingPersisted, handleUpdateSettings, handleUpdateCheckResult, handleUpdateRestartImpact, ...updateController } = createUpdateCtaController({
-    document, send, setVersionState,
+    document, signal, send, setVersionState,
     // Home says it on the navigation; the screen itself has the buttons.
     showNotice: false,
     showLog: () => openLogs(),
@@ -56,7 +56,7 @@ export function createHubMachineScreens({
   const pmOverview = createPmOverview({ send, replies: pmReplies, starts: pmStarts, projectKey: null, changes: sideChanges, open: { home: openHome } });
   const settingsBody = createDetachedIslandContainer(document);
   const settings = createSettingsSurface({
-    document, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
+    document, signal, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
     focusOrSpawnPreset: () => showSettings(),
     onOpenTools: () => openEnvironments("tools"),
     onOpenAccounts: () => openEnvironments("environments"),

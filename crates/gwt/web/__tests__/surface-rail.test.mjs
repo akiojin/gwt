@@ -87,5 +87,5 @@ test("the selected surface is marked by a 2px accent edge, not only by color", (
     componentsCss,
     /\.workspace-tools \.app-head__item\[aria-current="page"\],\s*\.side-row\[aria-current="page"\] \{[^}]*box-shadow: inset 2px 0 0 var\(--color-accent\);/,
   );
-  assert.match(componentsCss, /\.project-screens__tab\[aria-current="page"\] \{[^}]*border-bottom-color: var\(--color-accent\);/);
+  assert.match(componentsCss, /\.project-screens__tab\[aria-current="page"\]::after \{[^}]*border-bottom: 2px solid var\(--color-accent\);/);
 });

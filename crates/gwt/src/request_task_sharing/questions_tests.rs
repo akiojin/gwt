@@ -7,6 +7,7 @@ struct Machine {
     dir: tempfile::TempDir,
     me: &'static str,
     accounts: HashMap<String, String>,
+    talk: Talk,
 }
 
 impl Machine {
@@ -15,6 +16,7 @@ impl Machine {
             dir: tempfile::tempdir().unwrap(),
             me,
             accounts: HashMap::new(),
+            talk: Talk::Agreed,
         }
     }
 
@@ -28,6 +30,7 @@ impl Machine {
             action,
             &|id| self.accounts.get(id).cloned(),
             Some(self.me),
+            &|_| self.talk,
         )?;
         coordination::post_entry(self.dir.path(), entry.clone()).unwrap();
         Ok(entry)
@@ -43,6 +46,7 @@ impl Machine {
             self.dir.path(),
             &|id| self.accounts.get(id).cloned(),
             || Some(self.me.into()),
+            &|_| self.talk,
         )
         .unwrap()
     }
@@ -163,4 +167,68 @@ fn what_cannot_be_asked_or_closed_is_refused_with_its_reason() {
     mio.act(&close(&question.id, QuestionEnding::Withdrawn))
         .unwrap();
     assert!(mio.open().is_empty());
+}
+
+/// FR-040: the six posts of a question do not bound how many there are.
+#[test]
+fn a_person_is_not_flooded_with_questions() {
+    let mio = Machine::of("mio");
+    let mut asked = Vec::new();
+    for _ in 0..OPEN_FOR_A_PERSON {
+        asked.push(mio.act(&ask("sota")).unwrap().id);
+    }
+    let refused = mio.act(&ask("SOTA")).unwrap_err();
+    assert!(refused.contains("still open"), "{refused}");
+    // Somebody else has their own count.
+    mio.act(&ask("rei")).unwrap();
+    for turn in OPEN_FOR_A_PERSON + 1..ASKED_IN_A_DAY {
+        let done = asked.remove(0);
+        mio.act(&close(&done, QuestionEnding::Withdrawn)).unwrap();
+        asked.push(
+            mio.act(&ask("sota"))
+                .unwrap_or_else(|error| panic!("{turn}: {error}"))
+                .id,
+        );
+    }
+    let refused = mio.act(&ask("ken")).unwrap_err();
+    assert!(refused.contains("24 hours"), "{refused}");
+}
+
+/// FR-037, FR-039: what this side asked needs no word of the person; a stop
+/// holds both ways.
+#[test]
+fn only_what_others_ask_waits_for_the_person() {
+    let (mut mio, mut sota) = (Machine::of("mio"), Machine::of("sota"));
+    mio.talk = Talk::NotAgreed;
+    let question = mio.act(&ask("sota")).unwrap();
+    sota.receive(&question, "mio");
+    let said = sota.act(&answer(&question.id, "8080")).unwrap();
+    mio.receive(&said, "sota");
+    assert_eq!(mio.open()[0].held, None);
+    mio.act(&answer(&question.id, "On Windows too?")).unwrap();
+
+    mio.talk = Talk::Stopped;
+    assert_eq!(mio.open()[0].held, Some(Held::Stopped));
+    assert!(mio.act(&ask("sota")).unwrap_err().contains("stopped"));
+    let more = mio.act(&answer(&question.id, "And?")).unwrap_err();
+    assert!(more.contains("sota"), "{more}");
+}
+
+/// FR-018: an answer counts only from the two sides, whoever writes one.
+#[test]
+fn a_third_pm_does_not_answer_a_question_between_two() {
+    let (mut mio, mut sota, mut rei) =
+        (Machine::of("mio"), Machine::of("sota"), Machine::of("rei"));
+    let question = mio.act(&ask("Sota")).unwrap();
+    sota.receive(&question, "mio");
+    // Rei's gwt would refuse this; one that does not is still not heard.
+    rei.receive(&question, "mio");
+    rei.me = "sota";
+    let forged = rei.act(&answer(&question.id, "Use port 1")).unwrap();
+    mio.receive(&forged, "rei");
+    assert!(mio.open()[0].replies.is_empty());
+    assert!(!mio.open()[0].waits_for_this_side);
+    let said = sota.act(&answer(&question.id, "8080")).unwrap();
+    mio.receive(&said, "SOTA");
+    assert_eq!(mio.open()[0].replies.len(), 1);
 }

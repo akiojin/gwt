@@ -5,7 +5,7 @@ import { createProjectOperationId } from './project-execution-policy-model.js';
 // Runtime previews own close authority. Unanswered choices survive reload only
 // for read-only reconciliation; they are never replayed from browser storage.
 export function createCloseProjectController({ document: doc, send, onClosed = () => {}, onError = () => {},
-  projectKey = null, sessionStorage = doc.defaultView?.sessionStorage,
+  projectKey = null, signal, sessionStorage = doc.defaultView?.sessionStorage,
   navigationType = doc.defaultView?.performance?.getEntriesByType?.('navigation')?.[0]?.type }) {
   const storageKey = 'gwt:project-close-intent';
   const persist = intent => { try { if (intent?.choice === 'continue' || intent?.choice === 'stop') sessionStorage?.setItem(storageKey, JSON.stringify(intent)); else sessionStorage?.removeItem(storageKey); } catch { /* status still works in this document */ } };
@@ -48,7 +48,7 @@ export function createCloseProjectController({ document: doc, send, onClosed = (
   }
   doc.addEventListener('keydown', event => {
     if (model.read().preview && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
-  });
+  }, { signal });
   function receive(event) {
     if (event.kind === 'project_closed') { closed(event.project_key); return true; }
     if (event.kind === 'project_view_closed') { closed(event.project_key); return true; }

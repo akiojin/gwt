@@ -1,4 +1,6 @@
 import { dateAndClock } from "../../../web/time-format.js";
+import { RollingNumber } from "../components/RollingNumber.jsx";
+import { useShownChange } from "../hosts/useShownChange.js";
 import { forecastText } from "./usage-forecast.js";
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
@@ -86,16 +88,17 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
   const ahead = forecastText(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
+  const moves = useShownChange(Math.round(width));
   return (
     <div className="op-usage-win" data-usage-credits={credits}>
       <span className="op-usage-win__lbl" data-window-minutes={minutes}
         title={minutes == null ? undefined : `Window length: ${usageWindowLengthLong(minutes)}`}>{label}</span>
       {percent == null ? <span className="op-usage-win__bar" /> : (
         <div className="op-usage-bar op-usage-win__bar">
-          <div className="op-usage-bar__fill" style={{ width: `${Math.round(width)}%` }} data-severity={severity} />
+          <div className="op-usage-bar__fill" style={{ width: `${Math.round(width)}%` }} data-severity={severity} data-at-once={!moves || undefined} />
         </div>
       )}
-      <span className="op-usage-win__pct">{percent == null ? "—" : `${Math.round(percent)}%`}</span>
+      <span className="op-usage-win__pct">{percent == null ? "—" : <><RollingNumber value={Math.round(percent)} />%</>}</span>
       <span className="op-usage-win__reset">{detail}</span>
       {ahead ? <span className="op-usage-win__forecast" data-forecast={forecast.kind}>{ahead}</span> : null}
     </div>

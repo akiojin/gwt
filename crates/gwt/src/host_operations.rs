@@ -532,6 +532,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("AddExecutionEnvironment", ACCOUNT_LIST),
     ("AddPoolAccount", SIGN_IN),
     (
+        "AnswerAgentQuestion",
+        "Choose the answer in the agent's conversation or in its terminal. The agent takes it as the user's own.",
+    ),
+    (
         "ApplyUpdateRestartNow",
         "Restarting now stops running agents. Press Restart now in the update dialog, or let the PM request update.apply_when_idle.",
     ),
@@ -566,7 +570,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
-        "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
+        "Connect the user's own computers, or turn that off, in gwt's Settings, under Phone & system.",
     ),
     (
         "PmReview",
@@ -660,7 +664,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",
-        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM. Put a rule about what AI may do before the user with `pm.rule.propose`.",
     ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),

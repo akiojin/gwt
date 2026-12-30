@@ -308,6 +308,11 @@ pub fn shows_in_full(value: &str) -> bool {
     crate::user_instruction::redact(value) == value
 }
 
+/// Whether `value` stands on a card as one line that hides nothing.
+pub fn reads_as_written(value: &str) -> bool {
+    escaped(value) == value
+}
+
 /// One run of an operation, or the one run that is asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
@@ -348,6 +353,64 @@ impl ChangeCard {
             effect: None,
             older,
             changes: Vec::new(),
+        }
+    }
+
+    /// A rule the user is asked to approve, for a surface that has no drawing of
+    /// its own for one.
+    pub fn of_a_rule(proposal: &crate::user_rule::RuleProposal) -> Self {
+        let old = proposal.replaces.as_ref().map(|old| &old.rule);
+        let mut rows = vec![ChangeRow {
+            label: "Rule".into(),
+            before: old.map(|rule| rule.title()),
+            after: proposal
+                .rule
+                .as_ref()
+                .map_or_else(|| "Removed".into(), |rule| rule.title()),
+        }];
+        let words = |rule: Option<&crate::user_rule::Rule>| {
+            rule.map(crate::user_rule::Rule::stops_words)
+                .unwrap_or_default()
+        };
+        let stops = words(proposal.rule.as_ref());
+        // What the user would no longer be kept from must not go unsaid.
+        let mut freed = words(old);
+        freed.retain(|word| !stops.contains(word));
+        for (label, words) in [
+            ("gwt stops AI before it can", stops),
+            ("gwt no longer stops AI before it can", freed),
+        ] {
+            if !words.is_empty() {
+                rows.push(ChangeRow {
+                    label: label.into(),
+                    before: None,
+                    after: words.join(", "),
+                });
+            }
+        }
+        if let Some(beside) = &proposal.beside {
+            rows.push(ChangeRow {
+                label: "Where both fit".into(),
+                before: None,
+                after: beside.clone(),
+            });
+        }
+        rows.push(ChangeRow {
+            label: "Holds for".into(),
+            before: None,
+            after: proposal.scope.words().into(),
+        });
+        rows.push(ChangeRow::about("You said", &proposal.original));
+        Self {
+            place: String::new(),
+            effect: None,
+            older: 0,
+            changes: vec![Change {
+                at: UtcTimestamp::now(),
+                attempt_id: None,
+                reason: None,
+                rows,
+            }],
         }
     }
 
