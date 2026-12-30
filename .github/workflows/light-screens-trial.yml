@@ -1,0 +1,31 @@
+name: Light screens of a branch (never merged)
+on:
+  push:
+    branches: ["ci/live-checks/**"]
+permissions:
+  contents: read
+concurrency:
+  group: light-screens-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  light:
+    name: Light ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "half 1", args: "--project=chromium-light --shard=1/2" }
+          - { name: "half 2", args: "--project=chromium-light --shard=2/2" }
+          - { name: "one way in, 10 times, both themes", args: "issue-queue-kanban.spec.ts --grep=one.way.in --project=chromium-light --project=chromium-dark --repeat-each=10" }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the screens
+        run: |
+          version="$(tr -d '[:space:]' < scripts/playwright-version.txt)"
+          image="mcr.microsoft.com/playwright:v${version}-noble"
+          docker pull --quiet "$image"
+          docker run --rm --init --ipc=host --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            --workdir /workspace --env CI=true "$image" \
+            xvfb-run -a bash scripts/run-visual-tests.sh ${{ matrix.args }} --workers=1 --retries=0 --headed --reporter=line
