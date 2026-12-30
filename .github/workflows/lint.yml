@@ -372,19 +372,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
         timeout-minutes: 45
 
-  # pr-ci-throughput FR-030: its one check was `continue-on-error`, so it never
-  # stopped a change, and the commit-msg hook checks the same. Branch protection
-  # of develop and main still waits for the name. Delete the job only after the
-  # name has left the required checks of both.
-  commitlint:
-    name: Commit Message Lint
-    if: ${{ false }}
-    runs-on: ubuntu-slim
-    steps:
-      - run: 'true'
-
   report-post-merge-failure:
-    needs: [specs-only, audit, lint, lint-macos, commitlint]
+    needs: [specs-only, audit, lint, lint-macos]
     if: ${{ github.event_name == 'push' && failure() }}
     permissions:
       issues: write
