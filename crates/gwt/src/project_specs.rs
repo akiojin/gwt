@@ -167,7 +167,10 @@ pub fn load_specs_view(project_root: &Path) -> Result<SpecsView, SpecsRefusal> {
     let point = read_point(project_root)?;
     let files = spec_files(&point)?;
     let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
-    let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
+    let contents = as_markdown(
+        &files,
+        read_blobs_batch(&point.root, &oids).map_err(unreadable)?,
+    );
     let mut specs = Vec::with_capacity(files.len());
     let mut unreadable = Vec::new();
     let mut seen = BTreeSet::new();
@@ -211,6 +214,7 @@ pub fn load_spec_detail(
             ))
         })?;
     let content = read_blob(&point.root, &file.entry.oid).map_err(unreadable)?;
+    let content = json_as_markdown(&file, content).map_err(SpecsRefusal::Unreadable)?;
     let (spec, body) = parse_spec(&file, &content).map_err(SpecsRefusal::Unreadable)?;
     let url = point
         .source
@@ -262,7 +266,10 @@ pub fn load_criteria(
         .filter(|file| paths.contains(&file.entry.path))
         .collect();
     let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
-    let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
+    let contents = as_markdown(
+        &files,
+        read_blobs_batch(&point.root, &oids).map_err(unreadable)?,
+    );
     Ok(files
         .iter()
         .zip(&contents)
@@ -288,7 +295,10 @@ pub fn load_claimed_specs(
         .filter(|file| claims.contains_key(&file.entry.path))
         .collect();
     let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
-    let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
+    let contents = as_markdown(
+        &files,
+        read_blobs_batch(&point.root, &oids).map_err(unreadable)?,
+    );
     Ok(files
         .iter()
         .zip(&contents)
@@ -375,10 +385,87 @@ fn spec_files(point: &ReadPoint) -> Result<Vec<SpecFile>, SpecsRefusal> {
                 .strip_prefix(SPECS_DIRECTORY)?
                 .split_once('/')
                 .filter(|(_, name)| !name.contains('/'))?;
-            let (area, stem) = (area.to_string(), name.strip_suffix(".md")?.to_string());
+            let stem = name
+                .strip_suffix(".md")
+                .or_else(|| name.strip_suffix(".json"))?;
+            let (area, stem) = (area.to_string(), stem.to_string());
             Some(SpecFile { entry, area, stem })
         })
         .collect())
+}
+
+/// Trial (12/30): the text of the files, a JSON spec written out as the
+/// Markdown the rest of this file reads. A broken one keeps its own text, so
+/// that it is listed as unreadable with its reason.
+fn as_markdown(files: &[SpecFile], contents: Vec<String>) -> Vec<String> {
+    files
+        .iter()
+        .zip(contents)
+        .map(|(file, content)| {
+            json_as_markdown(file, content).unwrap_or_else(|reason| format!("\0{reason}"))
+        })
+        .collect()
+}
+
+fn json_as_markdown(file: &SpecFile, content: String) -> Result<String, String> {
+    use serde_json::{Map, Value};
+    if !file.entry.path.ends_with(".json") {
+        return Ok(content);
+    }
+    let broken = |reason: String| format!("The spec file could not be read: {reason}.");
+    let mut spec: Map<String, Value> =
+        serde_json::from_str(&content).map_err(|error| broken(error.to_string()))?;
+    let lines = |value: &Value| -> Vec<String> {
+        match value {
+            Value::Array(lines) => lines
+                .iter()
+                .map(|line| line.as_str().unwrap_or_default().to_string())
+                .collect(),
+            value => vec![value.as_str().unwrap_or_default().to_string()],
+        }
+    };
+    let entries = |out: &mut String, entries: Option<&Value>| {
+        let mut after_item = false;
+        for entry in entries.and_then(Value::as_array).into_iter().flatten() {
+            let name = |key: &str| entry[key].as_str().map(|text| format!("（{text}）"));
+            let (is_item, first, text) = if let Some(id) = entry["id"].as_str() {
+                let title = name("title").unwrap_or_default();
+                let source = name("source").unwrap_or_default();
+                let mark = format!("- **{id}{title}**{source}: ");
+                (true, mark, &entry["text"])
+            } else if entry.get("item").is_some() {
+                (true, "- ".to_string(), &entry["item"])
+            } else if entry.get("group").is_some() {
+                (false, "### ".to_string(), &entry["group"])
+            } else {
+                (false, String::new(), &entry["text"])
+            };
+            if !(is_item && after_item) {
+                out.push('\n');
+            }
+            after_item = is_item;
+            for (index, line) in lines(text).iter().enumerate() {
+                let start = match index {
+                    0 => first.as_str(),
+                    _ if is_item => "  ",
+                    _ => "",
+                };
+                out.push_str(&format!("{start}{line}\n"));
+            }
+        }
+    };
+    let intro = spec.remove("intro");
+    let sections = spec.remove("sections");
+    // JSON is YAML, so the header is read by the same code as before.
+    let header = serde_json::to_string(&spec).map_err(|error| broken(error.to_string()))?;
+    let mut out = format!("---\n{header}\n---\n");
+    entries(&mut out, intro.as_ref());
+    for section in sections.iter().filter_map(Value::as_array).flatten() {
+        let heading = section["heading"].as_str().unwrap_or_default();
+        out.push_str(&format!("\n## {heading}\n"));
+        entries(&mut out, section.get("entries"));
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -400,6 +487,9 @@ struct SpecHeader {
 
 /// The header of a spec file and the text under it.
 fn parse_spec<'a>(file: &SpecFile, content: &'a str) -> Result<(SpecSummary, &'a str), String> {
+    if let Some(reason) = content.strip_prefix('\0') {
+        return Err(reason.to_string());
+    }
     let (header, body) =
         split_header(content).ok_or("The file does not start with a spec header.")?;
     let header: SpecHeader = serde_yaml::from_str(header)
