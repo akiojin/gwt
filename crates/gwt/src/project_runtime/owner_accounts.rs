@@ -2902,6 +2902,29 @@ mod tests {
         }
     }
 
+    /// They came while gwt typed, and were written once the turn before them had
+    /// ended. A limit right after that gives them to the next account.
+    #[test]
+    fn words_that_waited_for_a_turn_to_end_are_not_of_that_turn() {
+        let ended = std::cell::Cell::new(None);
+        let (written, at) = super::super::write_words(
+            || match ended.get() {
+                None => Err(gwt_terminal::pty::INPUT_IS_TAKEN.into()),
+                Some(_) => Ok(()),
+            },
+            || {
+                ended.set(Some(Instant::now()));
+                false
+            },
+            || false,
+        );
+        assert_eq!(written, Ok(()));
+        let mut state = AccountSwitchState::default();
+        state.mark_turn_completed(ended.get().unwrap());
+        state.record_input(1, b"a question\r", InputBy::Text, at);
+        assert_eq!(state.input.submitted.as_deref(), Some("a question"));
+    }
+
     /// It was answered in that turn, so it is not asked again.
     #[test]
     fn a_question_read_in_the_turn_of_a_wake_ends_with_that_turn() {

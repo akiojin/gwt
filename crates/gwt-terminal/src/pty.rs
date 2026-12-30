@@ -1707,7 +1707,7 @@ impl PtyHandle {
         }
         if state.protected {
             return Err(TerminalError::PtyIoError {
-                details: "another protected PTY input transaction is active".to_string(),
+                details: INPUT_IS_TAKEN.to_string(),
             });
         }
         let previous_transaction_revision = state.protected_transaction_revision;
@@ -2584,6 +2584,9 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
         })?;
     Ok((command, components.collect()))
 }
+
+/// Why a protected input sequence cannot begin while another one is under way.
+pub const INPUT_IS_TAKEN: &str = "another protected PTY input transaction is active";
 
 /// Owned guard for a protected input sequence that may cross a worker delay.
 pub struct PtyInputReservation {
