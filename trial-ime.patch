@@ -34,10 +34,76 @@ index 63745174c9..7dc6e5837c 100644
    const screenshot = info.outputPath("ime-commit-once.png");
    await page.screenshot({ path: screenshot });
 diff --git a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
-index 23eed337c9..d570ea0e92 100644
+index 23eed337c9..37a46382d6 100644
 --- a/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
 +++ b/crates/gwt/web/__tests__/terminal-input-commit.test.mjs
-@@ -278,3 +278,126 @@ test("app.js takes text typed into an ended agent to its conversation before it
+@@ -27,11 +27,13 @@ function createTarget() {
+       );
+       if (index >= 0) listeners.splice(index, 1);
+     },
+-    dispatch(type, phase) {
++    // As in a page, an event is over once its last listener has run.
++    dispatch(type, phase, event = { eventPhase: 1 }) {
+       const capture = phase === "capture";
+       for (const entry of [...listeners]) {
+-        if (entry.type === type && entry.capture === capture) entry.handler();
++        if (entry.type === type && entry.capture === capture) entry.handler(event);
+       }
++      return event;
+     },
+   };
+ }
+@@ -61,9 +63,9 @@ function beginComposition(harness) {
+ }
+ 
+ function keydownCommit(harness, text) {
+-  harness.target.dispatch("keydown", "capture");
++  const event = harness.target.dispatch("keydown", "capture");
+   const settled = harness.gate.accept(text);
+-  harness.target.dispatch("keydown", "bubble");
++  event.eventPhase = 0;
+   return settled;
+ }
+ 
+@@ -73,10 +75,10 @@ function endComposition(harness) {
+ 
+ test("ascii keydown is forwarded on every press", () => {
+   const harness = createHarness();
+-  harness.target.dispatch("keydown", "capture");
++  const event = harness.target.dispatch("keydown", "capture");
+   const first = harness.gate.accept("a");
+   const second = harness.gate.accept("a");
+-  harness.target.dispatch("keydown", "bubble");
++  event.eventPhase = 0;
+   assert.deepEqual(first, { forward: true, data: "a" });
+   assert.deepEqual(second, { forward: true, data: "a" });
+ });
+@@ -172,9 +174,9 @@ test("a paste of the pending echo is forwarded whole", () => {
+   beginComposition(harness);
+   keydownCommit(harness, phrase);
+   endComposition(harness);
+-  harness.target.dispatch("paste", "capture");
++  const event = harness.target.dispatch("paste", "capture");
+   const pasted = harness.gate.accept(phrase);
+-  harness.target.dispatch("paste", "bubble");
++  event.eventPhase = 0;
+   assert.deepEqual(pasted, { forward: true, data: phrase });
+ });
+ 
+@@ -237,9 +239,9 @@ test("an earlier textarea capture keydown still arms the commit through the pare
+   gate.attach(textarea);
+ 
+   textarea.dispatch("compositionstart", "capture");
+-  parent.dispatch("keydown", "capture");
+-  textarea.dispatch("keydown", "capture");
+-  textarea.dispatch("keydown", "bubble");
++  const event = parent.dispatch("keydown", "capture");
++  textarea.dispatch("keydown", "capture", event);
++  event.eventPhase = 0;
+   textarea.dispatch("compositionend", "capture");
+   const scheduleOuter = queue.shift();
+   assert.equal(typeof scheduleOuter, "function");
+@@ -278,3 +280,128 @@ test("app.js takes text typed into an ended agent to its conversation before it
    assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
    assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
  });
@@ -68,10 +134,12 @@ index 23eed337c9..d570ea0e92 100644
 +    start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
 +    write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
 +    end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
++    // xterm stops a key that it has sent: no listener after its own hears it.
 +    key(data, keyCode = 13) {
-+      parent.dispatch("keydown", "capture");
++      const event = parent.dispatch("keydown", "capture");
 +      if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
-+      field.dispatch("keydown", "bubble");
++      else field.dispatch("keydown", "bubble", event);
++      event.eventPhase = 0;
 +    },
 +  };
 +}
@@ -165,7 +233,7 @@ index 23eed337c9..d570ea0e92 100644
 +  } finally { globalThis.setTimeout = later; }
 +});
 diff --git a/crates/gwt/web/terminal-input-commit.js b/crates/gwt/web/terminal-input-commit.js
-index 8adc36f590..5b71626e6f 100644
+index 8adc36f590..718e1406a0 100644
 --- a/crates/gwt/web/terminal-input-commit.js
 +++ b/crates/gwt/web/terminal-input-commit.js
 @@ -4,6 +4,10 @@
@@ -179,7 +247,18 @@ index 8adc36f590..5b71626e6f 100644
  
  export function createTerminalInputCommitGate({ schedule } = {}) {
    const enqueue = typeof schedule === "function"
-@@ -17,6 +21,15 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -11,12 +15,24 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+     : (fn) => {
+         setTimeout(fn, 0);
+       };
+-  let inKeydown = false;
+-  let inPaste = false;
++  // xterm stops a key that it has sent, so nothing after it hears that key end.
++  // The event itself knows: it has a phase only while its listeners run.
++  let keydown = null;
++  let paste = null;
++  const under = (event) => event?.eventPhase > 0;
+   let composing = false;
    let nextId = 1;
    /** @type {{ id: number, text: string, closed: boolean }[]} */
    let pending = [];
@@ -195,7 +274,7 @@ index 8adc36f590..5b71626e6f 100644
  
    function retireLater(ids) {
      if (ids.length === 0) return;
-@@ -40,9 +53,48 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+@@ -40,56 +56,90 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
        }
      }
      retireLater(ids);
@@ -212,7 +291,7 @@ index 8adc36f590..5b71626e6f 100644
 +  }
 +
 +  function unsentPart(text) {
-+    if (!sentByKey || !text || inKeydown || inPaste) return text;
++    if (!sentByKey || !text || under(keydown) || under(paste)) return text;
 +    const written = String(field?.value ?? "");
 +    const end = composing && unsent ? unsent.last : written.length;
 +    const from = end - text.length;
@@ -222,7 +301,7 @@ index 8adc36f590..5b71626e6f 100644
 +  function wholeCommit(text) {
 +    if (!unsent) return text;
 +    const written = String(field?.value ?? "");
-+    if (!inKeydown) {
++    if (!under(keydown)) {
 +      // What the timer sends ends where a conversion begun since then starts.
 +      if (text && !composing && text === written.slice(unsent.from)) unsent = null;
 +      else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
@@ -244,30 +323,67 @@ index 8adc36f590..5b71626e6f 100644
      // xterm 6 registers keydown on the textarea during capture, and it does
      // that inside terminal.open(), before this gate can attach. A second
      // capture listener on the same node therefore runs after the synchronous
-@@ -53,6 +105,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
-     };
-     const onKeydownBubble = () => {
-       inKeydown = false;
-+      // Enter empties the field.
+     // commit. Capture on the ancestor runs first and arms the commit in time.
+     const keydownRoot = target.parentElement || target.parentNode || target;
+-    const onKeydownCapture = () => {
+-      inKeydown = true;
+-    };
+-    const onKeydownBubble = () => {
+-      inKeydown = false;
+-    };
+-    const onPasteCapture = () => {
+-      inPaste = true;
++    const onKeydown = (event) => {
++      keydown = event;
++      // Enter has emptied the field.
 +      sentByKey = Math.min(sentByKey, (target.value ?? "").length);
      };
-     const onPasteCapture = () => {
-       inPaste = true;
-@@ -62,6 +116,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+-    const onPasteBubble = () => {
+-      inPaste = false;
++    const onPaste = (event) => {
++      paste = event;
      };
      const onCompositionStart = () => {
        composing = true;
 +      const last = (target.value ?? "").length;
++      sentByKey = Math.min(sentByKey, last);
 +      unsent = { from: unsent?.from ?? last, last };
      };
-     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
-     target.addEventListener("keydown", onKeydownBubble, false);
-@@ -80,7 +136,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
+-    keydownRoot.addEventListener("keydown", onKeydownCapture, true);
+-    target.addEventListener("keydown", onKeydownBubble, false);
+-    target.addEventListener("paste", onPasteCapture, true);
+-    target.addEventListener("paste", onPasteBubble, false);
++    keydownRoot.addEventListener("keydown", onKeydown, true);
++    target.addEventListener("paste", onPaste, true);
+     target.addEventListener("compositionstart", onCompositionStart, true);
+     target.addEventListener("compositionend", onCompositionEnd, true);
+     return () => {
+-      keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
+-      target.removeEventListener("keydown", onKeydownBubble, false);
+-      target.removeEventListener("paste", onPasteCapture, true);
+-      target.removeEventListener("paste", onPasteBubble, false);
++      keydownRoot.removeEventListener("keydown", onKeydown, true);
++      target.removeEventListener("paste", onPaste, true);
+       target.removeEventListener("compositionstart", onCompositionStart, true);
+       target.removeEventListener("compositionend", onCompositionEnd, true);
+     };
    }
  
    function accept(data) {
 -    const text = typeof data === "string" ? data : "";
+-    if (inKeydown && composing && text.length > 0) {
 +    const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
-     if (inKeydown && composing && text.length > 0) {
++    if (under(keydown) && composing && text.length > 0) {
        pending.push({ id: nextId, text, closed: false });
        nextId += 1;
+       return { forward: true, data: text };
+     }
+     const head = pending[0];
+     if (
+-      !inKeydown
+-      && !inPaste
++      !under(keydown)
++      && !under(paste)
+       && head?.closed
+       && head.text.length > 0
+       && text.startsWith(head.text)
