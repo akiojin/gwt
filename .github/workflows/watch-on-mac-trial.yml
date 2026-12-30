@@ -13,11 +13,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Which watch loses changes
+      - name: How slow may the reader be
         run: |
-          sw_vers; sysctl -n hw.ncpu; mount | head -3
-          clang -O2 -Wall -framework CoreServices -o "$RUNNER_TEMP/drops" .github/trial/drops.c
-          for stores in 668 3000; do
-            mkdir -p "$RUNNER_TEMP/t$stores"
-            "$RUNNER_TEMP/drops" "$stores" "$RUNNER_TEMP/t$stores"
-          done
+          sw_vers; sysctl -n hw.ncpu machdep.cpu.brand_string
+          cd .github/trial/drops; cargo build --release --locked; D=target/release/drops
+          n=0
+          for busy in 0 6; do for at in 1 3; do
+            for way in "direct 0" "direct 10" "direct 25" "direct 50" "direct 100" "handoff 25" "handoff 100"; do
+              n=$((n+1)); mkdir -p "$RUNNER_TEMP/d$n"; $D run "$RUNNER_TEMP/d$n" $way $busy $at
+            done
+          done; done
