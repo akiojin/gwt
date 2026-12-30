@@ -78,6 +78,11 @@ pub enum PanelAction {
     Revoke {
         device_id: Uuid,
     },
+    /// Take back that a phone may answer with its person's passkey. Its other
+    /// access stays.
+    WithdrawPasskey {
+        device_id: Uuid,
+    },
     /// End every phone's access here, and take the keys of all the person's
     /// phones back at GitHub, whichever computer they are for.
     RemoveKeys {},
@@ -182,6 +187,15 @@ impl MobileHost {
                 .ok_or("Turn on phone connections first.")?
                 .use_fixed_port(on)
                 .map_err(words)?,
+            PanelAction::WithdrawPasskey { device_id } => {
+                let off = self.while_off(context);
+                self.link()
+                    .or(off.as_ref())
+                    .ok_or("Turn on phone connections first.")?
+                    .person()
+                    .withdraw(&device_id.to_string())
+                    .map_err(|error| error.to_string())?;
+            }
             PanelAction::Revoke { device_id } => {
                 self.end_access(&device_id.to_string(), context)?;
             }

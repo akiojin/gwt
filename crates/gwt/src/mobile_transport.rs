@@ -40,7 +40,8 @@ use crate::{
         MobileHost, MobileHostConfig,
     },
     mobile_project::{
-        MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectView,
+        MobileAccess, MobileAsk, MobileAskRequest, MobilePersonAsk, MobilePersonRequest,
+        MobileProjectRequest, MobileProjectView, MobileTold,
     },
     mobile_screen::{PhoneScreen, ScreenLane, SCREENS},
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
@@ -190,6 +191,8 @@ struct Computer<'a> {
     quiet: bool,
     /// Which of its own screens it shows on a phone.
     screens: &'static [PhoneScreen],
+    /// It takes answers that only the phone's person may give (`person_ask`).
+    person: bool,
 }
 
 #[derive(Serialize)]
@@ -771,6 +774,7 @@ impl MobileReadPump {
             os: std::env::consts::OS,
             quiet: true,
             screens: &SCREENS,
+            person: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
@@ -778,6 +782,27 @@ impl MobileReadPump {
                 pane_ids: Vec::new(),
                 frames: vec![frame],
             });
+        }
+    }
+
+    /// The next step to an answer by the phone's person.
+    fn push_told(&mut self, id: u64, told: &MobileTold) {
+        self.asks.remove(&id);
+        let snapshot_id = format!("told-{}", self.next_snapshot);
+        self.next_snapshot += 1;
+        let told = Told {
+            kind: "mobile_person",
+            id,
+            told,
+        };
+        if let Ok(frames) = encode_snapshot_chunks(&told, &snapshot_id) {
+            // The last one is sent first, and these are steps in their order.
+            let next = MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames,
+            };
+            self.grids.insert(0, next);
         }
     }
 
@@ -896,6 +921,14 @@ struct AskResult<'a> {
     error: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+struct Told<'a> {
+    kind: &'static str,
+    id: u64,
+    #[serde(flatten)]
+    told: &'a MobileTold,
+}
+
 /// Decoded payload. The caller supplies the authenticated session and Project
 /// and authorizes the command before processing it.
 pub enum MobileCommand {
@@ -909,6 +942,10 @@ pub enum MobileCommand {
     ProjectAsk {
         id: u64,
         ask: MobileAsk,
+    },
+    PersonAsk {
+        id: u64,
+        ask: MobilePersonAsk,
     },
     TerminalInput {
         window: String,
@@ -969,6 +1006,10 @@ enum WireCommand {
         id: u64,
         ask: MobileAsk,
     },
+    PersonAsk {
+        id: u64,
+        ask: MobilePersonAsk,
+    },
     TerminalInput {
         window: String,
         data: String,
@@ -1027,6 +1068,7 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
         WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
         WireCommand::ProjectAsk { id, ask } => Ok(MobileCommand::ProjectAsk { id, ask }),
+        WireCommand::PersonAsk { id, ask } => Ok(MobileCommand::PersonAsk { id, ask }),
         WireCommand::TerminalInput {
             window,
             data,
@@ -1089,6 +1131,12 @@ pub enum MobileInbound {
     },
     /// Hand to the runtime, which repeats the authorization check.
     ProjectAsk(Box<MobileAskRequest>),
+    /// The same, for what only the phone's person may answer.
+    PersonAsk {
+        id: u64,
+        ask: MobilePersonAsk,
+        access: MobileAccess,
+    },
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
     TerminalInput(MobileInputRequest),
@@ -1178,6 +1226,11 @@ pub fn admit_command(
                         ask,
                     })))
                 }
+                MobileCommand::PersonAsk { id, ask } => Some(MobileInbound::PersonAsk {
+                    id,
+                    ask,
+                    access: access(),
+                }),
                 MobileCommand::Screen { on } => Some(MobileInbound::Screen { on }),
                 MobileCommand::ScreenFiles { have } => Some(MobileInbound::ScreenFiles { have }),
                 MobileCommand::ScreenAsk { part, more } => Some(MobileInbound::ScreenAsk {
@@ -1915,6 +1968,7 @@ async fn run_session(
     let mut project_open = false;
     let mut viewed_at = None;
     let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
+    let (told, mut hears) = mpsc::channel(MAX_WAITING_ASKS);
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -2047,6 +2101,19 @@ async fn run_session(
                                 request_project(MobileProjectRequest::Ask(request));
                             }
                         }
+                        Ok(MobileInbound::PersonAsk { id, ask, access }) => {
+                            if pump.start_ask(id) {
+                                request_project(MobileProjectRequest::Person(Box::new(
+                                    MobilePersonRequest {
+                                        access,
+                                        client_id: client_id.to_owned(),
+                                        id,
+                                        ask,
+                                        told: told.clone(),
+                                    },
+                                )));
+                            }
+                        }
                         Ok(MobileInbound::Screen { on: true }) => {
                             pump.screen.open(hub, client_id, project);
                         }
@@ -2148,6 +2215,7 @@ async fn run_session(
             }
             _ = queue.wait_ready() => {}
             _ = pump.screen.wait() => {}
+            Some((id, told)) = hears.recv() => pump.push_told(id, &told),
             Some(tab) = projected.recv() => {
                 if !pump.quiet {
                     resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
@@ -2183,6 +2251,49 @@ mod tests {
             RecentProjectView, RunningAgentSummary, WorkspaceHistoryView, WorkspaceView,
         },
     };
+
+    /// The steps to an answer by the phone's person, FR-056.
+    #[test]
+    fn a_phone_takes_the_steps_to_its_persons_answer_in_order() {
+        use super::{MobilePersonAsk, MobileReadPump, MobileTold};
+        let said = serde_json::json!({
+            "id": "a", "client_data": "b", "authenticator_data": "c", "signature": "d",
+        });
+        let sent = serde_json::json!({"type": "person_ask", "id": 3, "ask": {
+            "ask": "answer", "question": "q", "shown": "s", "option": 0, "said": said,
+        }});
+        let asked = decode_command(sent.to_string().as_bytes(), false).unwrap();
+        assert!(matches!(
+            asked,
+            MobileCommand::PersonAsk {
+                id: 3,
+                ask: MobilePersonAsk::Answer { option: 0, .. }
+            }
+        ));
+
+        let mut pump = MobileReadPump::new(ProjectKey::parse("0123456789abcdef").unwrap());
+        assert!(pump.start_ask(3));
+        let code = "012345".to_owned();
+        pump.push_told(3, &MobileTold::Asking { code });
+        pump.push_told(3, &MobileTold::Allowed);
+        let mut heard = Vec::new();
+        while let Some(delivery) = pump.grids.pop() {
+            for frame in delivery.frames {
+                let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                let bytes = STANDARD
+                    .decode(frame["data_base64"].as_str().unwrap())
+                    .unwrap();
+                heard.push(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap());
+            }
+        }
+        assert_eq!(
+            heard,
+            [
+                serde_json::json!({"kind": "mobile_person", "id": 3, "told": "asking", "code": "012345"}),
+                serde_json::json!({"kind": "mobile_person", "id": 3, "told": "allowed"}),
+            ]
+        );
+    }
 
     fn project_tab(project: &ProjectKey) -> ProjectTabView {
         ProjectTabView {

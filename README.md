@@ -500,7 +500,9 @@ and gwt runs none for you:
   screen: you add, start and stop tasks there and write to their agents, also with
   photos and files. **More** shows the specs, the branches with their files, the
   agent history and the project's settings, where you also add rules that hold AI
-  back. Questions that let gwt act or publish something are answered on the PC.
+  back. Questions that let gwt act or publish something are answered on the PC, or
+  on the phone each time after it checks that it is you, with your face, finger or
+  passcode. You allow that once on the PC, which can take it back for each phone.
   Sign-ins, updates, gwt's own settings and what lets AI do more stay there too.
 
 It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone

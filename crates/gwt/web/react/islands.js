@@ -12801,18 +12801,30 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
       allowed.length,
       ")"
     ] }),
-    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      Guarded,
-      {
-        title: device.name,
-        help: `${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`,
-        question: "End this phone’s access? It is cut off at once and needs a new code to connect again.",
-        label: "End access",
-        keep: "Keep",
-        onConfirm: () => actions.endAccess(device.device_id)
-      },
-      device.device_id
-    )),
+    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        Guarded,
+        {
+          title: device.name,
+          help: `${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`,
+          question: "End this phone’s access? It is cut off at once and needs a new code to connect again.",
+          label: "End access",
+          keep: "Keep",
+          onConfirm: () => actions.endAccess(device.device_id)
+        }
+      ),
+      device.answers_in_person && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        Guarded,
+        {
+          title: `Answers from ${device.name}`,
+          help: "This phone answers questions that let the PM act or publish, each time after it checks that it is you.",
+          question: "Take this back? Such questions are then answered on this computer again. The phone keeps its other access.",
+          label: "Take back",
+          keep: "Keep",
+          onConfirm: () => actions.withdrawPasskey(device.device_id)
+        }
+      )
+    ] }, device.device_id)),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keys, { allowed: allowed.length, link, actions }),

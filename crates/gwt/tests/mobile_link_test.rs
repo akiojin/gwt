@@ -2,6 +2,8 @@
 //! talking directly over real sockets (Issue #6476, AC-022 to AC-026).
 #![cfg(any(unix, windows))]
 
+#[path = "support/passkey.rs"]
+mod passkey;
 #[path = "support/mobile_link.rs"]
 mod support;
 
@@ -2060,6 +2062,67 @@ async fn mailboxes_are_put_away_one_by_one() {
     assert_eq!(view["link"]["keys_resting"], 2);
     assert!(view["link"]["github_problem"].is_string());
     assert!(stage.dial(&third).await.is_ok());
+}
+
+/// FR-056: the person allows it here, and takes it back here without ending the
+/// phone's other access.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_answers_in_person_until_it_is_taken_back_here() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let device = phone.device_id.clone().unwrap();
+    let person = || stage.pc.person();
+    let answers = |action: Value| {
+        let view = stage.pc.panel(action).unwrap();
+        view["devices"][0]["answers_in_person"] == true
+    };
+    let status = || json!({"action": "status"});
+    assert!(!answers(status()));
+
+    let keeper = passkey::Keeper::new();
+    let now = Instant::now();
+    let allow = || {
+        let person = person();
+        let sign = person
+            .offer(PROJECT, &device, keeper.passkey.clone(), now)
+            .unwrap();
+        let said = keeper.unlocks(&sign.challenge, PAGE_ORIGIN);
+        let offer = person.offered(PROJECT, &device, &said, now).unwrap();
+        assert_eq!(offer.name, "Test phone");
+        person.settle(offer, true, now).unwrap();
+    };
+    allow();
+    assert!(answers(status()));
+
+    let question = gwt::mobile_presence::Answering {
+        project: PROJECT,
+        device: &device,
+        question: "decision",
+        content: b"Publish it?",
+        answer: "1. Publish",
+    };
+    let sign = person().ask(&question, now).unwrap();
+    let said = keeper.unlocks(&sign.challenge, PAGE_ORIGIN);
+    person().confirm(&question, &said, now).unwrap();
+
+    let withdraw = json!({"action": "withdraw_passkey", "device_id": device});
+    assert!(!answers(withdraw));
+    person().ask(&question, now).unwrap_err();
+    // The phone still sees its project.
+    line.send(&json!({"type": "snapshot_resync"}));
+    line.shows("ready$ ").await;
+
+    // It goes with the phone's access, also after this computer starts again.
+    allow();
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": device}))
+        .unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
+    assert_ne!(view["devices"][0]["answers_in_person"], true);
+    stage.pc.turn_off_and_on().await;
+    assert!(!answers(status()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

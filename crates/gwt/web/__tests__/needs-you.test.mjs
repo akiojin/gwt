@@ -205,11 +205,11 @@ test("a change that was taken back is told in words too", async () => {
 });
 
 test("what was answered and what the PM took back stay readable", async () => {
-  const answered = [{ id: "old", issue: 7, question: "Which storage?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(30) } }];
+  const answered = [{ id: "old", issue: 7, question: "Which storage?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(30), on_phone: "My iPhone" } }];
   const withdrawn = [question("gone", { withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(60) } })];
   const { find, press } = await page({ decisions: [], answered, withdrawn });
   assert.match(find("[data-needs-empty]").textContent, /Nothing needs you/);
-  assert.match(find('[data-needs="answered"]').textContent, /Which storage\?.*Answer: Keep JSON · #7/);
+  assert.match(find('[data-needs="answered"]').textContent, /Which storage\?.*Answer on My iPhone: Keep JSON · #7/);
   const back = find('[data-need-taken-back="gone"]');
   assert.match(back.textContent, /It went in as it was\./);
   assert.ok(!back.querySelector(".need-facts"));

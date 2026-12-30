@@ -111,7 +111,7 @@ function recordOf({ record, waits_for_record: waits }) {
 
 function answeredRow(entry) {
   return { id: entry.id, issue: entry.issue ?? null, question: entry.question, at: entry.answer.answered_at,
-    answer: `${entry.answer.by === "pm" ? "The PM answered" : "Answer"}: ${said(entry.answer)}`,
+    answer: `${entry.answer.by === "pm" ? "The PM answered" : entry.answer.on_phone ? `Answer on ${entry.answer.on_phone}` : "Answer"}: ${said(entry.answer)}`,
     record: recordOf(entry), canReopen: Boolean(entry.can_take_back) };
 }
 

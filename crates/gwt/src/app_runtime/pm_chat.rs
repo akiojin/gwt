@@ -336,6 +336,13 @@ const DECISION_ANSWER_ACK_WINDOW: std::time::Duration = std::time::Duration::fro
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DecisionRequest {
     Answer(String),
+    /// From a phone whose person showed that it is them, to the card as it was
+    /// shown there.
+    AnswerOnPhone {
+        text: String,
+        shown: String,
+        phone: String,
+    },
     Defer,
     Reopen,
 }
@@ -343,7 +350,7 @@ pub(super) enum DecisionRequest {
 impl DecisionRequest {
     pub(super) fn action(&self) -> &'static str {
         match self {
-            Self::Answer(_) => "answer",
+            Self::Answer(_) | Self::AnswerOnPhone { .. } => "answer",
             Self::Defer => "defer",
             Self::Reopen => "reopen",
         }
@@ -382,14 +389,21 @@ pub(super) fn decide(
         DecisionRequest::Answer(text) => {
             queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
         }
+        DecisionRequest::AnswerOnPhone { text, shown, phone } => {
+            queue::answer_on_phone(&root, &task_decision, text, shown, phone)
+        }
         DecisionRequest::Defer => queue::defer(&root, &task_decision),
         DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
     };
     let question = outcome.as_ref().ok().map(|item| item.question.clone());
-    let error = outcome.err().map(|error| error.to_string());
+    let error = outcome.err().map(|error| match (error, &request) {
+        // The phone's person reads these words themselves.
+        (gwt_core::GwtError::Config(words), DecisionRequest::AnswerOnPhone { .. }) => words,
+        (error, _) => error.to_string(),
+    });
     if error.is_none() && request != DecisionRequest::Defer {
         // Before the PM hears of it, so that what it starts can start.
-        if matches!(request, DecisionRequest::Answer(_)) {
+        if action == "answer" {
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
             }
@@ -419,7 +433,9 @@ pub(super) fn decide(
     )]));
     // After the answer is on its way: a busy record must not hold it.
     let said = match &request {
-        DecisionRequest::Answer(text) => Some(text.as_str()),
+        DecisionRequest::Answer(text) | DecisionRequest::AnswerOnPhone { text, .. } => {
+            Some(text.as_str())
+        }
         DecisionRequest::Reopen => Some("The user took this up again. It waits for a new answer."),
         DecisionRequest::Defer => None,
     };

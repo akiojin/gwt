@@ -6466,6 +6466,7 @@ mod tests {
                     project: "project".into(),
                     expires_at: 100,
                     revoked: true,
+                    answers_in_person: false,
                 },
             ]))
             .unwrap();

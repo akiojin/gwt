@@ -4,6 +4,7 @@
 // it and never decides what may be asked.
 
 import { THERE } from "./device.js";
+import { PersonAnswer, hasPasskeys } from "./person.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -41,6 +42,8 @@ export function pmNote(pm, now) {
 
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
+/// How long the computer's own window waits for the person, and a little more.
+const WINDOW_MS = 5.5 * 60_000;
 /// The marks a PM writes for a name or a weight, as the PC's screens show them.
 const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 const refusal = message => Object.assign(new Error(message), { refused: true });
@@ -53,13 +56,23 @@ export class Asks {
   }
 
   ask(ask) {
-    const frame = { type: "project_ask", id: ++this.last, ask };
+    return this.put("project_ask", ask);
+  }
+
+  /// One step to an answer that only the person of this phone may give. It
+  /// settles with the computer's next word; `asking` hears that the person is
+  /// asked there first.
+  step(ask, asking) {
+    return this.put("person_ask", ask, asking);
+  }
+
+  put(type, ask, asking) {
+    const frame = { type, id: ++this.last, ask };
     if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
       return Promise.reject(refusal("This is too long to send from here."));
     }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
-      this.waiting.set(frame.id, { resolve, reject, timer });
+      this.waiting.set(frame.id, { resolve, reject, asking, timer: this.limit(frame.id, this.waitMs) });
       this.send(frame);
     });
   }
@@ -68,13 +81,27 @@ export class Asks {
     this.settle(id, error == null ? null : refusal(error));
   }
 
-  settle(id, error) {
+  limit(id, ms) {
+    return setTimeout(() => this.settle(id, new Error("no answer")), ms);
+  }
+
+  hear({ id, told, ...rest }) {
+    const waiting = this.waiting.get(id);
+    if (!waiting) return;
+    if (told === "refused") return this.settle(id, refusal(rest.reason));
+    if (told !== "asking") return this.settle(id, null, rest);
+    clearTimeout(waiting.timer);
+    waiting.timer = this.limit(id, WINDOW_MS);
+    waiting.asking?.(rest);
+  }
+
+  settle(id, error, value) {
     const waiting = this.waiting.get(id);
     if (!waiting) return;
     this.waiting.delete(id);
     clearTimeout(waiting.timer);
     if (error) waiting.reject(error);
-    else waiting.resolve();
+    else waiting.resolve(value);
     if (!this.waiting.size) this.onIdle?.();
   }
 
@@ -106,10 +133,14 @@ export class ProjectScreen {
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list.
-  constructor(element, { ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
+  constructor(element, { ask, askAsPerson, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, askAsPerson, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
+    /// By question, how far the person is with one that lets gwt act. Only a
+    /// computer that says so takes such an answer from a phone.
+    this.inPerson = new Map();
+    this.takesPerson = false;
     this.composing = false;
     this.missed = false;
     this.seen = [];
@@ -375,6 +406,7 @@ export class ProjectScreen {
     for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
+    for (const id of view.problem ? [] : this.inPerson.keys()) if (!open.has(id)) this.inPerson.delete(id);
     const all = this.inTurn(view.questions.filter(({ later }) => !this.brief || !later));
     const shown = this.brief && !this.unfolded ? all.slice(0, 1) : all;
     const order = JSON.stringify(shown.map(({ id }) => id));
@@ -420,15 +452,16 @@ export class ProjectScreen {
     return button;
   }
 
-  card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
+  card({ id, question, why, issue, at, options, later, on_computer: onComputer, in_person: inPerson }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
     const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
-    if (why) body.push(element("p", {}, ...this.written(why)));
+    // Opened, it says all of this at its place.
+    if (why && !(onComputer && this.inPerson.get(id)?.whole)) body.push(element("p", {}, ...this.written(why)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer) body.push(...(inPerson ? this.asPerson(id) : [this.onlyThere()]));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -458,6 +491,27 @@ export class ProjectScreen {
     const card = element("article", { className: "card" }, ...body);
     card.setAttribute("aria-busy", String(busy));
     return card;
+  }
+
+  onlyThere() {
+    return this.element("p", { className: "note" }, `Answer this one on ${THERE}.`);
+  }
+
+  /// Below a question that lets gwt act.
+  asPerson(id) {
+    if (this.brief || !this.takesPerson || !this.askAsPerson || !hasPasskeys()) {
+      return [this.onlyThere()];
+    }
+    if (!this.inPerson.has(id)) {
+      this.inPerson.set(id, new PersonAnswer(id, {
+        element: this.element,
+        ask: this.askAsPerson,
+        draw: () => this.view && this.drawQuestions(),
+        written: text => this.written(text),
+        computer: () => this.title.firstChild?.textContent || "your computer",
+      }));
+    }
+    return this.inPerson.get(id).nodes();
   }
 
   write(id) {

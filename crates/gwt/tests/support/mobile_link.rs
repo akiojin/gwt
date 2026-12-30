@@ -570,13 +570,18 @@ impl Pc {
         }
     }
 
-    /// Turn phone connections off and on again.
     /// Whether the PC would still carry out what a phone's screen asked.
     pub fn still_allows(&self, request: &MobileScreenRequest) -> bool {
         let authority = self.host.lock().unwrap().authorization().clone();
         request.access.is_open(&authority, (self.now)())
     }
 
+    /// What tells whether the person at a phone gave an answer themselves.
+    pub fn person(&self) -> Arc<gwt::mobile_host::person::PersonCheck> {
+        self.host.lock().unwrap().person().unwrap().clone()
+    }
+
+    /// Turn phone connections off and on again.
     pub async fn turn_off_and_on(&self) {
         self.panel(json!({"action": "disable"})).unwrap();
         self.turn_on().await;

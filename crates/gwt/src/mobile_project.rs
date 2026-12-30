@@ -10,7 +10,8 @@
 use std::sync::{Arc, RwLock};
 
 use gwt_core::{
-    decision_queue::{DecisionItem, FEEDBACK_TARGET_PREFIX},
+    decision_queue::{DecisionItem, FEEDBACK_TARGET_PREFIX, SHORTENED},
+    pm_change::ChangeRow,
     repo_hash::ProjectKey,
     timestamp::UtcTimestamp,
 };
@@ -19,6 +20,8 @@ use tokio::sync::mpsc;
 
 use crate::{
     mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
+    mobile_host::person::ToSign,
+    mobile_presence::{Answering, Assertion},
     mobile_screen::{MobileScreenRequest, ScreenFiles, ScreenUpload},
     pm_conversation::{PmConversationMessage, PmConversationRole},
     HomeProjectConversationView, SideTaskState, SideTaskView,
@@ -27,6 +30,8 @@ use crate::{
 /// The newest messages a phone gets, and the longest part of each.
 const MESSAGES: usize = 50;
 const TEXT_CHARS: usize = 8_000;
+/// The longest question that a phone shows in full.
+const WHOLE_BYTES: usize = 64 * 1024;
 /// The longest message or answer a phone may send.
 const SENT_CHARS: usize = 8_000;
 
@@ -74,8 +79,34 @@ pub struct MobileQuestion {
     pub options: Vec<MobileOption>,
     pub later: bool,
     /// It lets gwt carry something out or publish something, so it is
-    /// answered on the computer.
+    /// answered on the computer, or by the person this phone belongs to.
     pub on_computer: bool,
+    /// The person may answer it here after all, once they showed that it is
+    /// them ([`look`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_person: bool,
+}
+
+/// All that a question says which lets gwt act or publish, as on the computer.
+/// The person reads it before they answer with their passkey.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileWhole {
+    /// The question and how often it was opened.
+    pub id: String,
+    /// Names all of this. An answer is for what this names and nothing else.
+    pub shown: String,
+    pub question: String,
+    pub parts: Vec<MobilePart>,
+    pub options: Vec<MobileOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobilePart {
+    pub name: &'static str,
+    pub text: String,
+    /// A record to be read letter by letter: no mark in it is a decoration.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -105,6 +136,52 @@ pub enum MobileAsk {
     Later { question: String },
 }
 
+/// What a phone asks to answer a question that only its person may answer
+/// there. The project and the phone are the session's.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MobilePersonAsk {
+    /// All that the question says now.
+    Look { question: String },
+    /// The person chose. What shall they unlock?
+    Sign {
+        question: String,
+        shown: String,
+        option: usize,
+    },
+    Answer {
+        question: String,
+        shown: String,
+        option: usize,
+        said: Assertion,
+    },
+    /// The phone made a passkey to answer with from now on.
+    Passkey { id: String, key: String },
+    /// That passkey works.
+    Offered { said: Assertion },
+}
+
+/// What the phone hears on the way to an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "told", rename_all = "snake_case")]
+pub enum MobileTold {
+    Question {
+        whole: MobileWhole,
+        /// This phone has a passkey that counts here.
+        passkey: bool,
+    },
+    Sign(ToSign),
+    /// The computer's own window asks now, and shows this number.
+    Asking {
+        code: String,
+    },
+    /// The passkey counts from now on.
+    Allowed,
+    Refused {
+        reason: String,
+    },
+}
+
 /// What gwt does for an admitted ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MobileDeed {
@@ -119,6 +196,8 @@ pub enum MobileRefusal {
     Gone,
     #[error("Answer this one on your computer.")]
     OnComputer,
+    #[error("This question says something else by now. Read it again.")]
+    Changed,
     #[error("Write something first.")]
     Empty,
     #[error("This is too long to send from a phone.")]
@@ -134,6 +213,8 @@ pub enum MobileProjectRequest {
         reply: mpsc::Sender<MobileProjectView>,
     },
     Ask(Box<MobileAskRequest>),
+    /// On the way to an answer that only the phone's person may give there.
+    Person(Box<MobilePersonRequest>),
     /// What a page of the computer's own screens asks from the phone.
     Screen(Box<MobileScreenRequest>),
     /// A file for one of those pages.
@@ -169,6 +250,17 @@ pub struct MobileAskRequest {
     pub client_id: String,
     pub id: u64,
     pub ask: MobileAsk,
+}
+
+/// One step to an answer by the phone's person. An answer itself has its outcome
+/// as every other ask has; all else goes to `told`.
+#[derive(Clone)]
+pub struct MobilePersonRequest {
+    pub access: MobileAccess,
+    pub client_id: String,
+    pub id: u64,
+    pub ask: MobilePersonAsk,
+    pub told: mpsc::Sender<(u64, MobileTold)>,
 }
 
 /// The session behind an ask and the one project it may touch.
@@ -269,7 +361,146 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         options: options(item),
         later: item.deferred_seq.is_some(),
         on_computer: on_computer(item),
+        in_person: whole(item).is_some(),
     }
+}
+
+/// What a question that lets gwt act says in full. `None` when a phone cannot
+/// show all of it, or when it can be answered without this.
+fn whole(item: &DecisionItem) -> Option<MobileWhole> {
+    if !on_computer(item) || item.options.is_empty() || item.materials.contains(SHORTENED) {
+        return None;
+    }
+    // What AI may do is decided at the computer (FR-055).
+    if item.rule.is_some() {
+        return None;
+    }
+    let changed = item.changed.as_ref();
+    let mut parts = Vec::new();
+    let mut part = |name, text: String| {
+        if !text.is_empty() {
+            let exact = matches!(name, "Exact request" | "On record" | "What it is about");
+            parts.push(MobilePart { name, text, exact });
+        }
+    };
+    let ran = item.is_pm_change();
+    if let Some(card) = changed {
+        for change in &card.changes {
+            let lines = [&card.place]
+                .into_iter()
+                .filter(|place| !place.is_empty())
+                .cloned()
+                .chain(card.effect.clone())
+                .chain(change.rows.iter().map(ChangeRow::line))
+                .chain(change.reason.iter().map(|why| format!("Why: {why}")));
+            let name = if ran { "Changed" } else { "What it does" };
+            part(name, lines.collect::<Vec<_>>().join("\n"));
+        }
+        if card.older > 0 {
+            part(
+                "Older changes",
+                format!("{}, in the record below", card.older),
+            );
+        }
+    }
+    let own = |text: &Option<String>| text.clone().unwrap_or_default();
+    part("More about it", own(&item.detail_text));
+    if item.materials != item.question {
+        let name = match (item.confirms.is_some(), changed.is_some()) {
+            (true, _) => "Exact request",
+            (false, true) => "On record",
+            (false, false) => "What it is about",
+        };
+        part(name, item.materials.clone());
+    }
+    if let Some(end) = item.earlier.last() {
+        match (&end.answer, &end.withdrawal) {
+            (Some(answer), _) => part("Answer you took back", answer.text.clone()),
+            (None, Some(gone)) => part("The PM had taken it back", gone.reason.clone()),
+            (None, None) => {}
+        }
+    }
+    part("Recommended", own(&item.recommendation));
+    part("Why", own(&item.reason));
+    part("Speaks against it", own(&item.against));
+    part("Still unknown", own(&item.unknowns));
+    part("Impact", own(&item.impact));
+    part("Waiting", own(&item.owner));
+    let whole = MobileWhole {
+        id: opening(item),
+        shown: item.shown(),
+        question: item.question.clone(),
+        parts,
+        options: options(item),
+    };
+    // Never cut: the person must see every part of what they allow.
+    serde_json::to_vec(&whole)
+        .is_ok_and(|bytes| bytes.len() <= WHOLE_BYTES)
+        .then_some(whole)
+}
+
+/// What a phone shows of the question it names, for its person to answer.
+pub fn look(question: &str, waiting: &[DecisionItem]) -> Result<MobileWhole, MobileRefusal> {
+    let item = waiting
+        .iter()
+        .find(|item| opening(item) == question)
+        .ok_or(MobileRefusal::Gone)?;
+    whole(item).ok_or(MobileRefusal::OnComputer)
+}
+
+/// An answer to a question that lets gwt act. It counts only with the person's
+/// own passkey, which signs all of this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonAnswer {
+    /// The question's record.
+    pub decision: String,
+    /// The question as the phone names it.
+    pub question: String,
+    pub shown: String,
+    /// As the computer's screens send a pressed option.
+    pub text: String,
+}
+
+impl PersonAnswer {
+    /// Check a choice against what waits. Only an option can be chosen, and
+    /// only of the question as the phone showed it.
+    pub fn new(
+        question: &str,
+        shown: &str,
+        option: usize,
+        waiting: &[DecisionItem],
+    ) -> Result<Self, MobileRefusal> {
+        let whole = look(question, waiting)?;
+        if whole.shown != shown {
+            return Err(MobileRefusal::Changed);
+        }
+        let item = waiting
+            .iter()
+            .find(|item| opening(item) == question)
+            .ok_or(MobileRefusal::Gone)?;
+        let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;
+        Ok(Self {
+            decision: item.id.clone(),
+            question: whole.id,
+            shown: whole.shown,
+            text: pressed(option, picked),
+        })
+    }
+
+    pub fn answering<'a>(&'a self, project: &'a ProjectKey, device: &'a str) -> Answering<'a> {
+        Answering {
+            project: project.as_str(),
+            device,
+            question: &self.question,
+            content: self.shown.as_bytes(),
+            answer: &self.text,
+        }
+    }
+}
+
+/// As the PC's screens send a pressed option.
+fn pressed(option: usize, picked: &str) -> String {
+    format!("{}. {picked}", option + 1)
 }
 
 impl MobileProjectView {
@@ -385,8 +616,7 @@ impl MobileAsk {
             Self::Choose { question, option } => {
                 let item = find(&question)?;
                 let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;
-                // As the PC's screens send a pressed option.
-                let text = format!("{}. {picked}", option + 1);
+                let text = pressed(option, picked);
                 let question = item.id.clone();
                 MobileDeed::Answer { question, text }
             }
@@ -571,6 +801,109 @@ mod tests {
                     if question == "name"
             ));
         }
+    }
+
+    /// FR-056: what a phone allows is shown there in full, or not answered
+    /// there at all.
+    #[test]
+    fn a_question_that_lets_gwt_act_is_shown_whole_to_its_person() {
+        let scope =
+            json!({"operation": "issue.monitor.first_order", "params_sha256": "0".repeat(64)});
+        let asked = json!({
+            "confirms": scope, "materials": "issue 19, exactly", "reason": "It is next.",
+            "against": "It takes a day.",
+            "changed": {"place": "this project", "effect": "Work starts", "changes": [{
+                "at": "2026-12-26T06:00:00Z", "reason": "You asked",
+                "rows": [{"label": "Start", "before": "No", "after": "Yes"}]}]},
+        });
+        let waiting = [item("start", asked.clone()), item("name", json!({}))];
+        let seen = look("start", &waiting).unwrap();
+        let text: Vec<_> = seen
+            .parts
+            .iter()
+            .map(|part| (part.name, part.text.as_str()))
+            .collect();
+        assert_eq!(
+            text,
+            [
+                (
+                    "What it does",
+                    "this project\nWork starts\nStart: No → Yes\nWhy: You asked"
+                ),
+                ("Exact request", "issue 19, exactly"),
+                ("Recommended", "Rename"),
+                ("Why", "It is next."),
+                ("Speaks against it", "It takes a day."),
+            ]
+        );
+        assert_eq!(seen.options.len(), 2);
+        let exact: Vec<_> = seen.parts.iter().map(|part| part.exact).collect();
+        assert_eq!(exact, [false, true, false, false, false]);
+        let mut again = item("start", asked.clone());
+        again.earlier = serde_json::from_value(json!([{
+            "answer": {"text": "2. Rename", "by": "user", "answered_at": "2026-12-26T06:00:00Z"},
+            "reopened_at": "2026-12-26T06:01:00Z",
+        }]))
+        .unwrap();
+        let took_back = whole(&again).unwrap().parts;
+        assert!(took_back
+            .iter()
+            .any(|part| part.name == "Answer you took back" && part.text == "2. Rename"));
+        // A report that a yes publishes, word for word.
+        let report = whole(&item(
+            "send",
+            json!({"target": "feedback:1", "materials": "It is **slow**"}),
+        ));
+        let report = report.unwrap().parts;
+        assert!(report
+            .iter()
+            .any(|part| part.exact && part.text == "It is **slow**"));
+        // The others are answered as before.
+        assert_eq!(look("name", &waiting), Err(MobileRefusal::OnComputer));
+        assert_eq!(look("old", &waiting), Err(MobileRefusal::Gone));
+
+        let with = |change: serde_json::Value| {
+            let mut all = asked.clone();
+            all.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            [item("start", all)]
+        };
+        for (cut, why) in [
+            (
+                json!({"materials": "a\n… [shortened]"}),
+                "a part is missing",
+            ),
+            (json!({"materials": "a".repeat(WHOLE_BYTES)}), "too long"),
+            (json!({"options": []}), "nothing to choose"),
+            (
+                json!({"rule": {"original": "Go on", "scope": "project",
+                    "rule": {"kind": "go_ahead", "text": "Go on"}}}),
+                "what AI may do is decided at the computer",
+            ),
+        ] {
+            assert_eq!(
+                look("start", &with(cut)),
+                Err(MobileRefusal::OnComputer),
+                "{why}"
+            );
+        }
+
+        let choose = |shown: &str, option, now: &[DecisionItem]| {
+            PersonAnswer::new("start", shown, option, now)
+        };
+        let answer = choose(&seen.shown, 1, &waiting).unwrap();
+        assert_eq!(answer.text, "2. Rename");
+        assert_eq!(choose(&seen.shown, 2, &waiting), Err(MobileRefusal::Gone));
+        // The phone shows what it said before.
+        assert_eq!(
+            choose(
+                &seen.shown,
+                1,
+                &with(json!({"materials": "issue 19 and 20"}))
+            ),
+            Err(MobileRefusal::Changed)
+        );
     }
 
     #[test]
