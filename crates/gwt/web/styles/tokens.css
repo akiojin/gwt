@@ -270,7 +270,7 @@
     --motion-medium: 0ms;
     --motion-roll: 0ms;
     --motion-slow: 0ms;
-    --motion-pulse: 0ms;
+    /* --motion-pulse stays: the phone's page fades with it where nothing moves. */
   }
 }
 

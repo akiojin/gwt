@@ -245,5 +245,8 @@ test("less motion reaches both themes, and a row on its way takes no press", () 
   const read = name => readFileSync(new URL(`../styles/${name}.css`, import.meta.url), "utf8");
   // The themes name the durations on :root[data-theme], so a plain :root would lose to them.
   assert.match(read("tokens"), /prefers-reduced-motion: reduce\) \{\s*:root\[data-theme\] \{\s*--motion-fast: 0ms;/);
+  // What the phone's page shows instead of movement is a slow fade.
+  const still = read("tokens").split("prefers-reduced-motion: reduce")[1].split("}")[0];
+  assert.doesNotMatch(still, /--motion-pulse:/);
   assert.match(read("components"), /\[data-moving\] \{ pointer-events: none; \}/);
 });
