@@ -10,6 +10,12 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"
+      # No background repack of the made repository while it is cloned.
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: gc.auto
+      GIT_CONFIG_VALUE_0: "0"
+      GIT_CONFIG_KEY_1: maintenance.auto
+      GIT_CONFIG_VALUE_1: "false"
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
       CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
@@ -26,6 +32,12 @@ jobs:
           ref: develop
           persist-credentials: false
           path: gwt
+      - name: Rehearse the folders of the trial
+        working-directory: gwt
+        run: |
+          cp -R .gwt/work/events /tmp/events
+          mkdir /tmp/rehearsal; cd /tmp/rehearsal; time sh -ex "$GITHUB_WORKSPACE/trial/.github/trial/folders.sh"
+          cd /; rm -rf /tmp/rehearsal
       - name: Reset broken pre-installed Rust on macOS runners
         run: |
           set -e
@@ -38,7 +50,7 @@ jobs:
         working-directory: gwt
         run: |
           python3 ../trial/.github/trial/spared.py
-          cp -R .gwt/work/events /tmp/events; export EVENTS=/tmp/events
+          export EVENTS=/tmp/events
           cargo test --release --locked -p gwt --bin gwt --no-run
-          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_what_a_pass_looks_at --nocapture 2>&1 | grep -a "REAL\|test result\|panicked\|error"; }
+          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_what_a_pass_looks_at --nocapture 2>&1 | grep -av "^ *Compiling\|^warning" | tail -n 400; }
           t; echo; AT_DEVELOP=1 t
