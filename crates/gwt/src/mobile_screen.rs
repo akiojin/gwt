@@ -68,7 +68,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         // Opening the tasks makes their window, which holds no process.
         F::CreateWindow { preset, .. } if preset.canonical_surface_preset() == WindowPreset::Issue => Reach::Read,
         F::CreateWindow { .. } => Reach::Later,
-        F::FrontendReady | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
+        F::FrontendReady | F::LoadTerminalSnapshots { .. } | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
         | F::LoadThemes { .. } | F::LoadFinishedWork { .. } | F::RequestRemoteStartWorkBranches { .. }
         | F::CheckKnowledgeRevision { .. } | F::LoadKnowledgeBridge { .. } | F::SearchKnowledgeBridge { .. }
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }

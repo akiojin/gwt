@@ -243,6 +243,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UseTerminalHere { id } => {
             FrontendUserActionLog::new("use_terminal_here", "terminal").window(id)
         }
+        FrontendEvent::LoadTerminalSnapshots { ids } => {
+            FrontendUserActionLog::new("load_terminal_snapshots", "terminal").count(ids.len())
+        }
         FrontendEvent::ListWindows => FrontendUserActionLog::new("list_windows", "window"),
         FrontendEvent::ListFleetPanes => FrontendUserActionLog::new("list_fleet_panes", "window"),
         FrontendEvent::CloseWindow { id, .. } => {
