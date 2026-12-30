@@ -81,6 +81,9 @@ test("mount builds the screen with its history log region", () => {
   const screen = document.getElementById("notification-center");
   assert.ok(screen, "the screen is mounted");
   assert.equal(screen.getAttribute("aria-labelledby"), "notification-center-title");
+  // A double press on Dismiss never takes the next notice while it slides up
+  // (operator-design-system FR-094): a notice that is gone does not come back.
+  assert.ok(screen.hasAttribute("data-settle"));
   assert.equal(center.element().hidden, true, "not shown until the page places it");
   assert.equal(document.querySelector(".op-drawer, .op-drawer-backdrop, [aria-modal]"), null, "nothing covers the other screens");
   const log = screen.querySelector(".notification-center__list");
