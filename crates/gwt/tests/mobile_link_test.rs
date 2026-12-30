@@ -933,7 +933,7 @@ async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
     // It is a client of that project, and nobody who looks at the PC.
     let client = asked[0].client_id.clone();
     assert_eq!(hub.scope(&client), Some(ClientScope::Project(own.clone())));
-    assert_eq!(hub.browser_session_state().1, true, "the PC's own page");
+    assert!(hub.browser_session_state().1, "the PC's own page");
     hub.dispatch(vec![
         OutboundEvent::reply("browser", toast("for the PC's page")),
         OutboundEvent::reply(&client, toast("the answer")),
