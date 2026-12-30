@@ -423,3 +423,15 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
+  pty:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - run: cargo test -p gwt-terminal --lib --no-run
+      - run: timeout 400 cargo test -p gwt-terminal --lib -- --skip a_passing_pointer_reaches
+        shell: bash
+      - if: always()
+        run: timeout 200 cargo test -p gwt-terminal --lib -- a_passing_pointer_reaches --nocapture
+        shell: bash
