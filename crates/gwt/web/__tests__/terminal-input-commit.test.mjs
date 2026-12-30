@@ -27,13 +27,11 @@ function createTarget() {
       );
       if (index >= 0) listeners.splice(index, 1);
     },
-    // As in a page, an event is over once its last listener has run.
-    dispatch(type, phase, event = { eventPhase: 1 }) {
+    dispatch(type, phase, event) {
       const capture = phase === "capture";
       for (const entry of [...listeners]) {
         if (entry.type === type && entry.capture === capture) entry.handler(event);
       }
-      return event;
     },
   };
 }
@@ -63,9 +61,9 @@ function beginComposition(harness) {
 }
 
 function keydownCommit(harness, text) {
-  const event = harness.target.dispatch("keydown", "capture");
+  harness.target.dispatch("keydown", "capture");
   const settled = harness.gate.accept(text);
-  event.eventPhase = 0;
+  harness.target.dispatch("keydown", "bubble");
   return settled;
 }
 
@@ -75,10 +73,10 @@ function endComposition(harness) {
 
 test("ascii keydown is forwarded on every press", () => {
   const harness = createHarness();
-  const event = harness.target.dispatch("keydown", "capture");
+  harness.target.dispatch("keydown", "capture");
   const first = harness.gate.accept("a");
   const second = harness.gate.accept("a");
-  event.eventPhase = 0;
+  harness.target.dispatch("keydown", "bubble");
   assert.deepEqual(first, { forward: true, data: "a" });
   assert.deepEqual(second, { forward: true, data: "a" });
 });
@@ -174,9 +172,9 @@ test("a paste of the pending echo is forwarded whole", () => {
   beginComposition(harness);
   keydownCommit(harness, phrase);
   endComposition(harness);
-  const event = harness.target.dispatch("paste", "capture");
+  harness.target.dispatch("paste", "capture");
   const pasted = harness.gate.accept(phrase);
-  event.eventPhase = 0;
+  harness.target.dispatch("paste", "bubble");
   assert.deepEqual(pasted, { forward: true, data: phrase });
 });
 
@@ -239,9 +237,9 @@ test("an earlier textarea capture keydown still arms the commit through the pare
   gate.attach(textarea);
 
   textarea.dispatch("compositionstart", "capture");
-  const event = parent.dispatch("keydown", "capture");
-  textarea.dispatch("keydown", "capture", event);
-  event.eventPhase = 0;
+  parent.dispatch("keydown", "capture");
+  textarea.dispatch("keydown", "capture");
+  textarea.dispatch("keydown", "bubble");
   textarea.dispatch("compositionend", "capture");
   const scheduleOuter = queue.shift();
   assert.equal(typeof scheduleOuter, "function");
@@ -307,9 +305,10 @@ function createField() {
     start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
     write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
     end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
-    // xterm stops a key that it has sent: no listener after its own hears it.
     key(data, keyCode = 13) {
-      const event = parent.dispatch("keydown", "capture");
+      const event = { eventPhase: 1 };
+      parent.dispatch("keydown", "capture", event);
+      // xterm stops the event of a key it takes: nobody hears of it after that.
       if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
       else field.dispatch("keydown", "bubble", event);
       event.eventPhase = 0;
@@ -404,4 +403,17 @@ test("a conversion begun again after one taken back is whole, whichever timers r
       assert.equal(field.sent.join(""), "日本語\r", `${before} ${after}`);
     }
   } finally { globalThis.setTimeout = later; }
+});
+
+test("the next line is whole after a key that xterm took, whatever the timers do", async () => {
+  const field = createField();
+  for (const line of ["日本語", "日本語", "はは"]) {
+    field.key("", 229);
+    field.start(); field.write(line); field.end();
+    field.key("\r");
+  }
+  field.key("", 229);
+  field.start(); field.write("はは"); field.end();
+  await field.idle();
+  assert.equal(field.sent.join(""), "日本語\r日本語\rはは\rはは");
 });
