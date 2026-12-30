@@ -1029,7 +1029,7 @@ test("the Hub opens the execution environments screen and asks for its definitio
   assert.ok(kinds.includes("get_execution_environments"), kinds.join(","));
   assert.ok(kinds.includes("list_supported_agents"), kinds.join(","));
   // Its answers and the broadcasts it is drawn from are taken by the screen.
-  sockets[0].deliver({ kind: "execution_environments", view: { accounts: [], environments: [], via_options: [] } });
+  sockets[0].deliver({ kind: "execution_environments", view: { accounts: [], environments: [] } });
   sockets[0].deliver({ kind: "provider_usage", accounts: [], sessions: [], consumption: [] });
   app.showView("home");
   assert.equal(screen.hidden, true);

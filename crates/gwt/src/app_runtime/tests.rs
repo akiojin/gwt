@@ -12734,33 +12734,6 @@ fn pending_claim_issue_numbers(prefs: &gwt::SchedulerPrefs) -> Vec<u64> {
         .collect()
 }
 
-// Issue #3863 AC-6: every wizard-open path must inject the Hermes launch
-// choices enumerated from the user's global Hermes home. Missing one path
-// would leave that entry point with empty candidates only.
-fn seed_hermes_home_with_profile(root: &Path) -> PathBuf {
-    let hermes_home = root.join("hermes-home");
-    fs::create_dir_all(&hermes_home).expect("hermes home");
-    fs::write(
-        hermes_home.join("config.yaml"),
-        "model:\n  provider: zai\n  default: glm-5.2\nagent:\n  personalities:\n    concise: Be brief.\n",
-    )
-    .expect("hermes config");
-    hermes_home
-}
-
-fn assert_hermes_choices_injected(view: &gwt::LaunchWizardView, path: &str) {
-    assert_eq!(
-        view.hermes_profile_options,
-        vec!["concise".to_string()],
-        "{path}: Hermes profile choices must come from HERMES_HOME config"
-    );
-    assert_eq!(
-        view.hermes_model_options,
-        vec!["glm-5.2".to_string()],
-        "{path}: Hermes model choices must follow the config default provider"
-    );
-}
-
 fn codex_usage_account(
     weekly_used_percent: f32,
     limit_reached: bool,

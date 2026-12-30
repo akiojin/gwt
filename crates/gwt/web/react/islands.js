@@ -638,9 +638,7 @@ define("src/components/LaunchControls.jsx", (module, require) => {
 var LaunchControls_exports = {};
 __export(LaunchControls_exports, {
   LaunchAnswers: () => LaunchAnswers,
-  LaunchChecks: () => LaunchChecks,
   LaunchChoice: () => LaunchChoice,
-  LaunchChoiceOrText: () => LaunchChoiceOrText,
   LaunchField: () => LaunchField,
   LaunchReasoning: () => LaunchReasoning,
   LaunchSelect: () => LaunchSelect,
@@ -775,92 +773,8 @@ function SettledInput({ value, onSettle, ...input }) {
     }
   );
 }
-function LaunchText({ label, value, placeholder, onChange, wide, type = "text" }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LaunchField, { label, wide, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SettledInput, { type, "aria-label": label, placeholder: placeholder || void 0, value, onSettle: onChange }) });
-}
-const OTHER = "__other__";
-function LaunchChoiceOrText({ label, value, choices, onChange, placeholder, customLabel }) {
-  const [shown, choose] = useChosen(value || "");
-  const [writing, setWriting] = (0, import_react.useState)(false);
-  const input = (0, import_react.useRef)(null);
-  const known = choices || [];
-  const other = writing || Boolean(shown) && !known.includes(shown);
-  (0, import_react.useLayoutEffect)(() => {
-    if (writing) (0, import_focus.focusElement)(input.current?.querySelector("input"));
-  }, [writing]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LaunchField, { label, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-      "select",
-      {
-        className: "launch-select",
-        "aria-label": label,
-        value: other ? OTHER : shown,
-        onChange: (event) => {
-          const next = event.target.value;
-          setWriting(next === OTHER);
-          if (next !== OTHER) {
-            choose(next);
-            onChange(next);
-          }
-        },
-        children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "(use config default)" }),
-          known.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: choice, children: choice }, choice)),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: OTHER, children: "Other…" })
-        ]
-      }
-    ),
-    other ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: input, className: "launch-other", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      SettledInput,
-      {
-        type: "text",
-        "aria-label": customLabel,
-        placeholder,
-        value: known.includes(shown) ? "" : shown,
-        onSettle: (text) => {
-          setWriting(false);
-          choose(text);
-          onChange(text);
-        }
-      }
-    ) }) : null
-  ] });
-}
-const listOf = (text) => [...new Set(String(text || "").split(",").map((item) => item.trim()).filter(Boolean))];
-function LaunchChecks({ label, value, choices, onChange, placeholder }) {
-  const [shown, choose] = useChosen(value || "");
-  const known = choices || [], picked = listOf(shown);
-  const settle = (items) => {
-    const text = listOf(items.join(",")).join(",");
-    choose(text);
-    onChange(text);
-  };
-  const extra = picked.filter((item) => !known.includes(item));
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(LaunchField, { label, wide: true, children: [
-    known.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-multi-choice", role: "group", "aria-label": label, children: known.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "launch-inline-check", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "input",
-        {
-          type: "checkbox",
-          value: choice,
-          "aria-label": `${label}: ${choice}`,
-          checked: picked.includes(choice),
-          onChange: (event) => settle([...known.filter((item) => item === choice ? event.target.checked : picked.includes(item)), ...extra])
-        }
-      ),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: choice })
-    ] }, choice)) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-other", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      SettledInput,
-      {
-        type: "text",
-        "aria-label": `Other ${label.toLowerCase()}`,
-        placeholder,
-        value: extra.join(","),
-        onSettle: (text) => settle([...known.filter((item) => picked.includes(item)), text])
-      }
-    ) })
-  ] });
+function LaunchText({ label, value, placeholder, onChange, wide }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LaunchField, { label, wide, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SettledInput, { type: "text", "aria-label": label, placeholder: placeholder || void 0, value, onSettle: onChange }) });
 }
 function LaunchReasoning({ label, options, value, onChange }) {
   const [shown, choose] = useChosen(value);
@@ -6517,7 +6431,6 @@ __export(ExecutionEnvironmentForms_exports, {
   EnvironmentName: () => EnvironmentName,
   EnvironmentRuntime: () => EnvironmentRuntime,
   LaterProjects: () => LaterProjects,
-  SharedTools: () => SharedTools,
   ToolSettings: () => ToolSettings,
   WhereItRuns: () => WhereItRuns
 });
@@ -6530,25 +6443,6 @@ function LaterProjects({ projects }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: projects.length === 1 ? "1 project will use it as soon as you add it:" : `${projects.length} projects will use it as soon as you add it:` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: project.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: project.url, target: "_blank", rel: "noopener", children: project.title }) : project.title }, project.id)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What a project uses is set in its settings." })
-  ] });
-}
-function SharedTools({ account, choices = [], sharing, saving, onOpen, onAdd }) {
-  if (!account || !choices.length && !sharing.length) return null;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Other tools on this plan", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Other tools on this plan" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "gwt-env__choices gwt-account__tools", children: [
-      sharing.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.toolName }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "aria-label": `Details for ${item.toolName}`, onClick: () => onOpen(item.id), children: "Details" })
-      ] }, item.id)),
-      choices.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-blocked": item.blockedReason ? "" : void 0, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: item.toolName }),
-          item.blockedReason || item.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.blockedReason || item.note }) : null
-        ] }),
-        item.blockedReason ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "aria-label": `Use this plan in ${item.toolName}`, disabled: saving, onClick: () => onAdd({ account_id: account.id, via_tool: item.tool, name: item.name }), children: "Use here" })
-      ] }, item.tool))
-    ] })
   ] });
 }
 function EnvironmentName({ name, automatic = null, onSave }) {
@@ -6764,7 +6658,7 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
   ] });
 }
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" });
   if (!row) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
@@ -6776,8 +6670,6 @@ function Detail({ model, row, headingRef, actions }) {
   const { environment, account, usage } = row;
   const place = (model.column || []).find((item) => item.id === row.id);
   const onlyForPm = row.listed && new Set((model.rows || []).filter((item) => item.listed).map((item) => item.environment.id)).size === 1;
-  const planOf = (item) => item.account?.id || item.environment.accountId;
-  const sharing = (model.rows || []).filter((item) => item.id !== row.id && planOf(item) === planOf(row));
   const save = (change) => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -6819,7 +6711,6 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-used-by": true, children: environment.projects.map((project) => project.title).join(", ") })
         ] }) : null
       ] }),
-      sharing.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${sharing.map((item) => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.` }) : null,
       account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
         account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in" }) : null,
         place?.planPage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: place.planPage, target: "_blank", rel: "noopener noreferrer", "data-plan-page": true, children: place.kind === "api_key" ? "See its cost" : "Open the plan's page" }) : null
@@ -6845,7 +6736,6 @@ function Detail({ model, row, headingRef, actions }) {
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UsageAndLimits, { usage, toolName: row.toolName, getAccountUsage, onSetUsageCollection }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
-    account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.SharedTools, { account: place, choices: row.shares, sharing, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onAdd }) : null,
     environment.readOnlyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.ToolSettings, { environment }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__detail", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Advanced" }),
@@ -6903,7 +6793,6 @@ function ExecutionEnvironments({
   onVersions = nothing,
   onKeep = nothing,
   onUseOfficial = nothing,
-  onAdd = nothing,
   onCheckAgain = nothing,
   onUpdate = nothing,
   onDelete = nothing,
@@ -6966,7 +6855,6 @@ function ExecutionEnvironments({
       onRename,
       onUpdate,
       onUse,
-      onAdd,
       onUseForPm,
       getAccountUsage,
       onSetUsageCollection,
@@ -10554,39 +10442,6 @@ const Launch = ({ wizard: w, speed, send }) => /* @__PURE__ */ (0, import_jsx_ru
     w.execution_environment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Environment, { environment: w.execution_environment }) : null
   ] }) : null
 ] });
-function Hermes({ wizard: w, send }) {
-  const set = (field) => (value) => send({ kind: "set_hermes_option", field, value });
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Hermes options", copy: "Provider, model, profile, toolsets and skills for the Hermes agent, listed from your ~/.hermes config. Blank fields use your hermes setup (config.yaml); pick Other… for values not in config.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Grid, { children: [
-    w.model_is_chosen ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoiceOrText, { label: "Provider", value: w.hermes_provider, choices: w.hermes_provider_options, onChange: set("provider"), placeholder: "custom provider id", customLabel: "Custom provider" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        import_LaunchControls.LaunchChoiceOrText,
-        {
-          label: "Model",
-          value: w.selected_model,
-          choices: w.hermes_model_options,
-          onChange: (model) => send({ kind: "set_model", model }),
-          placeholder: "e.g. anthropic/claude-sonnet-4",
-          customLabel: "Custom model"
-        }
-      )
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChoiceOrText, { label: "Profile", value: w.hermes_profile, choices: w.hermes_profile_options, onChange: set("profile"), placeholder: "custom profile name", customLabel: "Custom profile" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChecks, { label: "Toolsets", value: w.hermes_toolsets, choices: w.hermes_toolset_options, onChange: set("toolsets"), placeholder: "other toolsets, comma-separated (optional)" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchChecks, { label: "Skills", value: w.hermes_skills, choices: w.hermes_skill_options, onChange: set("skills"), placeholder: "other skills, comma-separated (optional)" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchText, { label: "Max turns", type: "number", value: w.hermes_max_turns, placeholder: "e.g. 40 (optional)", onChange: set("max_turns") }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      import_LaunchControls.LaunchToggle,
-      {
-        label: "Safe mode",
-        copy: "Disable user config/plugins (also disables gwt hooks)",
-        checked: w.hermes_safe_mode,
-        onChange: (enabled) => send({ kind: "set_hermes_safe_mode", enabled })
-      }
-    )
-  ] }) });
-}
-const OpenCode = ({ wizard: w, send }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "OpenCode options", copy: "Model and provider sign-in for the OpenCode agent. Blank model uses your OpenCode config.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Grid, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchText, { label: "Model", value: w.selected_model, placeholder: "e.g. anthropic/claude-sonnet-4 (blank = config)", onChange: (model) => send({ kind: "set_model", model }) }) }) });
 const PoolOrder = ({ summary }) => summary ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-note launch-agent-sets__order", role: "note", children: `The first entry fixes the tool. Only entries with that tool are tried, in order. If none is available, new launches wait; tools never switch automatically. After saving: ${summary}` }) : null;
 function Sets({ pool, send, children }) {
   const last = pool.sets.length - 1;
@@ -10619,11 +10474,7 @@ function Sets({ pool, send, children }) {
 }
 function Settings({ view, send }) {
   const w = view.wizard;
-  const forms = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { wizard: w, speed: view.speed, send }),
-    w.show_hermes_options ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Hermes, { wizard: w, send }) : null,
-    w.show_opencode_options ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OpenCode, { wizard: w, send }) : null
-  ] });
+  const forms = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { wizard: w, speed: view.speed, send });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     w.issue_monitor_pool?.sets?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sets, { pool: w.issue_monitor_pool, send, children: forms }) : forms,
     w.show_linked_issue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Linked issue", copy: "Read-only: this agent will be linked to the originating issue.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Grid, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_LaunchControls.LaunchField, { label: "Issue number", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-static-value", children: `#${w.linked_issue_number}` }) }) }) }) : null

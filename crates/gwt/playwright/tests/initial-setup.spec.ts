@@ -77,7 +77,6 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", ...(withGoogle
           ? { one_account_here: true, blocked_reason: "Antigravity CLI keeps one account at a time. Open Google in the list to sign in with another." }
           : { blocked_reason: "This tool is not installed. Install it first." }) }],
-      via_options: [{ account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "A Claude plan works only in Claude Code." }],
       project_accounts: [
         { project_key: "0123456789abcdef", title: "library-desk", same: true, takes_later: true, accounts: ["claude", "codex", "claude-2", "claude-3"] },
         { project_key: "123456789abcdef0", title: "client-work", same: false, takes_later: false, accounts: ["codex"] },

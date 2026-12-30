@@ -78,12 +78,6 @@ const definitionsOf = (...environments) => ({
     { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
     { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." },
   ],
-  via_options: [
-    { account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "openclaw", via_tool_name: "OpenClaw", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "opencode", via_tool_name: "OpenCode", blocked_reason: "OpenCode is not installed. Install it in Tool management." },
-    { account_id: "codex", via_tool: "openclaw", via_tool_name: "OpenClaw" },
-  ],
 });
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
@@ -105,7 +99,7 @@ async function mount(reported, {
     error: null, saving: false, saved: false, ...extra,
   });
   const model = createUiStateStore({ ...state(), view }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], server: [] };
+  const calls = { tools: [], collection: [], rendered: [], updated: [], deleted: [], pool: [], server: [] };
   const navigate = (name, key = null) => model.update(current => ({ ...current, view: { name, key } }));
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
@@ -123,7 +117,6 @@ async function mount(reported, {
     onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
-    onAdd: input => calls.added.push(input),
     onUpdate: (id, change) => calls.updated.push([id, change]),
     onDelete: id => calls.deleted.push(id),
     onAddPoolAccount: tool => calls.pool.push(["add", tool]),
@@ -336,10 +329,9 @@ test("Claude usage collection is switched from the detail", async () => {
   assert.deepEqual(calls.collection, [["claude_code", true]]);
 });
 
-test("an environment that shares a plan says so, and one the Project Manager leaves out can be added", async () => {
+test("the Project Manager's last tool stays, and one it leaves out can be added", async () => {
   const definitions = definitionsOf(definition("claude"), hermes());
   const own = await mount({ accounts: [claude()] }, { definitions, view: detail("claude") });
-  assert.match(own.document.body.textContent, /Hermes Agent uses the same plan/);
   const only = own.document.querySelector('[aria-label="Tool and connection"] input[type=checkbox]');
   assert.deepEqual([only.checked, only.disabled], [true, true], "the last one stays");
   const via = await mount({ accounts: [claude()] }, { definitions, view: detail("claude:hermes") });
@@ -464,19 +456,6 @@ test("a local model's key, model and name change on its own page", async () => {
   await click(button("Delete"));
   assert.deepEqual(calls.server, ["choose_model", "refresh", "set_key", "delete"].map(kind =>
     ["change", { kind, id: "model-server-1", ...(kind === "choose_model" && { model: "two" }) }]));
-});
-
-test("another tool takes the plan of an account from its details", async () => {
-  const own = await mount({ accounts: [claude()] }, { view: detail("claude") });
-  const section = own.document.querySelector('[aria-label="Other tools on this plan"]');
-  assert.match(section.textContent, /Hermes Agent.*only in its own apps/);
-  assert.equal(section.querySelector("button"), null);
-  const { click, button, calls } = await mount({ accounts: [codex()] }, { view: detail("codex") });
-  await click(button("Use this plan in OpenClaw"));
-  assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
-  const shared = await mount({ accounts: [claude()] }, { definitions: definitionsOf(definition("claude"), hermes()), view: detail("claude") });
-  assert.deepEqual([...shared.document.querySelectorAll('[aria-label="Other tools on this plan"] button')].map(item => item.getAttribute("aria-label")),
-    ["Details for Hermes Agent"], "the account's own tool is not among the others");
 });
 
 // launch-profile-candidate-pool FR-4153

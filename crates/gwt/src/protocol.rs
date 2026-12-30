@@ -4074,17 +4074,6 @@ pub struct ExecutionEnvironmentView {
     pub delete_impact: Option<PoolAccountDeletionImpact>,
 }
 
-/// One account and tool pair the Add screen offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ExecutionEnvironmentViaOptionView {
-    pub account_id: String,
-    pub via_tool: String,
-    pub via_tool_name: String,
-    /// Why this pair cannot be registered, when it cannot.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_reason: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectExecutionEnvironmentView {
     pub environment_id: String,
@@ -4178,7 +4167,6 @@ pub struct ExecutionEnvironmentsView {
     pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
-    pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
     pub pm: PmExecutionEnvironmentsView,
     pub agent_priorities:
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,

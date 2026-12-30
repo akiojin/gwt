@@ -4533,7 +4533,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } = createSettingsSurface({
         onOpenTools: view => openExecutionEnvironments(view),
         signal,
-        confirm: confirmSheet.ask,
         onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,

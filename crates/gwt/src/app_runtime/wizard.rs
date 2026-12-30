@@ -49,16 +49,19 @@ fn run_wizard_agent_update(
         gwt_agent::LaunchRuntimeTarget::Host,
     )?
     .into_parts();
+    // Windows does not tell the case of a name apart.
+    let taken_away =
+        |key: &str| (config.remove_env.iter()).any(|name| name.eq_ignore_ascii_case(key));
     let program = config
         .command_override
         .as_deref()
         .ok_or("Update command is unavailable")?;
     let mut options = gwt_core::process_console::SpawnOptions::new(format!("{agent_id} update"))
         .forward_output(false);
-    for (key, value) in &env {
+    for (key, value) in env.iter().filter(|(key, _)| !taken_away(key)) {
         options = options.env(key, value);
     }
-    for key in &remove_env {
+    for key in remove_env.iter().chain(&config.remove_env) {
         options = options.env_remove(key);
     }
     if let Some(cwd) = &config.working_dir {
@@ -339,7 +342,7 @@ fn build_knowledge_launch_wizard_session_from_inputs(
         quick_start_entries,
         previous_profiles,
     );
-    AppRuntime::apply_agent_configuration_state(&mut wizard);
+    AppRuntime::offer_launch_accounts(&mut wizard);
     wizard.mark_runtime_context_unresolved();
     LaunchWizardSession {
         project_context: context.clone(),
@@ -1691,12 +1694,9 @@ fn open_agent_settings_profile(
 }
 
 impl AppRuntime {
-    /// SPEC-3864 FR-006: feed the host-global "is this agent configured?"
-    /// probes into the wizard. The probes are per-agent (they read that
-    /// agent's own config home); everything downstream — the setup
-    /// affordance and its in-pane launcher — is descriptor-driven.
-    fn apply_agent_configuration_state(wizard: &mut gwt::LaunchWizardState) {
-        wizard.set_hermes_launch_choices(gwt_skills::hermes_launch_choices_global());
+    /// Offer the accounts that are used only when the person chooses them
+    /// (tools-and-accounts FR-035).
+    fn offer_launch_accounts(wizard: &mut gwt::LaunchWizardState) {
         // Accounts that cannot be read leave the choice out: gwt picks then.
         let accounts = gwt::execution_environments::model_servers::launch_accounts(
             &wizard.context.quick_start_root,
@@ -1705,11 +1705,6 @@ impl AppRuntime {
             tracing::warn!(%error, "the accounts to choose at a launch could not be read");
             Vec::new()
         }));
-        wizard.set_agent_needs_configuration("hermes", !gwt_skills::hermes_is_configured_global());
-        wizard.set_agent_needs_configuration(
-            "opencode",
-            !gwt_skills::opencode_is_configured_global(),
-        );
     }
 
     fn launch_wizard_view_for_session(&self, session: &LaunchWizardSession) -> LaunchWizardView {
@@ -2295,7 +2290,7 @@ impl AppRuntime {
             quick_start_entries,
             previous_profiles,
         );
-        Self::apply_agent_configuration_state(&mut wizard);
+        Self::offer_launch_accounts(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         if let Some(number) = linked_issue_number.filter(|_| workspace_resume_context.is_none()) {
             let (place, tools) =
@@ -3416,7 +3411,7 @@ impl AppRuntime {
             quick_start_entries,
             previous_profiles,
         );
-        Self::apply_agent_configuration_state(&mut wizard);
+        Self::offer_launch_accounts(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         self.store_launch_wizard(LaunchWizardSession {
             project_context: context.clone(),
@@ -3808,7 +3803,7 @@ impl AppRuntime {
         );
         wizard.initial_prompt = opened.wizard.initial_prompt.clone();
         wizard.use_profile_launch_preferences();
-        Self::apply_agent_configuration_state(&mut wizard);
+        Self::offer_launch_accounts(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         wizard.apply(gwt::LaunchWizardAction::UseStartMethod {
             method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
@@ -4094,7 +4089,7 @@ impl AppRuntime {
             previous_profiles,
         );
         wizard.use_profile_launch_preferences();
-        Self::apply_agent_configuration_state(&mut wizard);
+        Self::offer_launch_accounts(&mut wizard);
         wizard.mark_runtime_context_unresolved();
         wizard.apply(gwt::LaunchWizardAction::UseStartMethod {
             method: gwt::LaunchWizardStartMethodKind::ConfigureAndStart,
@@ -10399,7 +10394,6 @@ mod codex_preflight_memo_tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 
@@ -10450,8 +10444,8 @@ mod codex_preflight_memo_tests {
 mod wizard_agent_update_tests {
     use super::*;
 
-    #[test]
-    fn a_stalled_updater_ends_with_a_reason() {
+    /// Runs `script` as the updater and returns why it failed.
+    fn failed_update(script: &str, remove_env: Vec<String>, seconds: u64) -> String {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let config = gwt::ShellLaunchConfig {
@@ -10464,19 +10458,33 @@ mod wizard_agent_update_tests {
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::default(),
             windows_shell: None,
             env_vars: HashMap::new(),
-            remove_env: Vec::new(),
+            remove_env,
             command_override: Some("sh".to_string()),
-            command_args_override: Some(vec!["-c".to_string(), "exec sleep 600".to_string()]),
+            command_args_override: Some(vec!["-c".to_string(), script.to_string()]),
         };
-
-        let error = run_wizard_agent_update(
+        run_wizard_agent_update(
             "codex",
             &config,
             Some(&temp.path().join("config.toml")),
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(seconds),
         )
-        .unwrap_err();
+        .unwrap_err()
+    }
 
+    #[test]
+    fn a_stalled_updater_ends_with_a_reason() {
+        let error = failed_update("exec sleep 600", Vec::new(), 1);
         assert!(error.contains("did not finish"), "{error}");
+    }
+
+    /// The update names what must not reach it, such as the module path that
+    /// stops Windows PowerShell (#9682).
+    #[test]
+    fn an_updater_does_not_get_what_the_update_takes_away() {
+        let script = "echo \"home: ${HOME-taken away}\" >&2; exit 3";
+        let kept = failed_update(script, Vec::new(), 30);
+        assert!(!kept.contains("taken away"), "{kept}");
+        let error = failed_update(script, vec!["HOME".to_string()], 30);
+        assert!(error.contains("home: taken away"), "{error}");
     }
 }
