@@ -508,6 +508,9 @@ where
         lookup_gwt_bin,
     } = deps;
 
+    if let Some(notice) = config.agent_id.retired_notice() {
+        return Err(notice);
+    }
     resolve_launch_worktree(repo_path, &mut config)?;
     normalize_launch_config_working_dir(&mut config);
     let container_runtime = apply_docker_runtime_to_launch_config(repo_path, &mut config)?;
@@ -874,8 +877,8 @@ where
     if !outcome.success {
         let setup = config
             .agent_id
-            .distribution()
-            .install_shell_command()
+            .builtin_descriptor()
+            .and_then(|descriptor| descriptor.official_install_command())
             .map_or_else(
                 || "Install the agent manually and relaunch.".to_string(),
                 |command| format!("Install it with `{command}` and relaunch."),

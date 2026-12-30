@@ -9,13 +9,10 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { SettingsGeneral } from "./SettingsGeneral.jsx";
 import { SettingsBoard, SettingsMeasurement, SettingsSystem, SettingsWork } from "./SettingsMachine.jsx";
 import { SettingsProject } from "./SettingsProject.jsx";
-import { AgentBackends, CustomAgents } from "./SettingsTools.jsx";
 
 const selectState = state => state;
 
-// SPEC settings-and-profiles FR-024: the tabs of the two screens, in this
-// order. The agents' tools stay with this computer until their own screens
-// replace them.
+// SPEC settings-and-profiles FR-024: the tabs of the two screens, in this order.
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
     ["general", "General", SettingsGeneral],
@@ -34,11 +31,6 @@ const GROUPS = [
     ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
     ["system", "Phone & system", SettingsSystem],
-  ] },
-  { scope: "tools", screen: "machine", label: "Agents and tools", sections: [
-    // Built-in backend profiles stay apart from External CLI agents (FR-099).
-    ["custom-agents", "Custom Agents", CustomAgents],
-    ["agent-backends", "Agent Backends", AgentBackends],
   ] },
   { scope: "project", screen: "project", sections: [
     ["issues", "This project", SettingsProject],
@@ -83,9 +75,8 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
       <Heading screen={screen} project={project} phone={phone} actions={actions} />
       <div className="settings-layout">
         {phone ? null : <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs}>
-          {groups.map(({ scope, screen: place, label, sections: entries }) => (
+          {groups.map(({ scope, screen: place, sections: entries }) => (
             <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
-              {label ? <span className="settings-label">{label}</span> : null}
               {entries.map(([id, text]) => (
                 <button key={id} ref={id === target ? tab : undefined} type="button" role="tab" id={tabId(id)} className={`settings-tab${id === target ? " active" : ""}`}
                   aria-selected={id === target} aria-controls={panelId(id)} data-settings-tab={id} onClick={() => actions.openSection(id)}>

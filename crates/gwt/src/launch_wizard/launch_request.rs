@@ -48,7 +48,7 @@ impl LaunchWizardState {
                 && custom_agent.env.contains_key("ANTHROPIC_BASE_URL")
             {
                 return Err(
-                    "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+                    "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
                         .to_string(),
                 );
             }
@@ -1381,32 +1381,23 @@ mod tests {
         }
     }
 
-    /// Issue #9072: a bare prompt ends a Qwen Code session after one answer,
-    /// and ZCode's prompt argument runs it headless without approvals.
+    /// Issue #9072: ZCode's prompt argument runs it headless without approvals.
     #[test]
-    fn initial_prompt_keeps_qwen_code_interactive_and_is_refused_for_zcode() {
+    fn initial_prompt_is_refused_for_zcode() {
         let mut options = sample_agent_options();
-        for (id, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
-            options.push(AgentOption {
-                id: id.to_string(),
-                name: name.to_string(),
-                available: true,
-                installed_version: None,
-                custom_agent: None,
-            });
-        }
+        options.push(AgentOption {
+            id: "zcode".to_string(),
+            name: "ZCode".to_string(),
+            available: true,
+            installed_version: None,
+            custom_agent: None,
+        });
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/gui"), "feature/gui"),
             options,
             Vec::new(),
         );
         state.initial_prompt = "explain this".to_string();
-        state.set_agent_id("qwen");
-        let config = state.build_launch_config().unwrap();
-        assert!(config
-            .args
-            .ends_with(&["--prompt-interactive".into(), "explain this".into()]));
-
         state.set_agent_id("zcode");
         let error = state.build_launch_config().unwrap_err();
         assert!(error.contains("ZCode cannot start with a task"), "{error}");
@@ -2017,7 +2008,12 @@ mod tests {
                 };
                 let args = config.command_args_override.unwrap();
                 if agent == "codex" {
-                    assert_eq!(args.last().unwrap(), "npm install -g @openai/codex");
+                    let command = args.last().unwrap();
+                    if available {
+                        assert_eq!(command, "codex update");
+                    } else {
+                        assert!(command.contains("https://chatgpt.com/codex/install."));
+                    }
                 } else if available {
                     assert_eq!(args.last().unwrap(), "claude update");
                 } else {
@@ -2142,7 +2138,7 @@ mod tests {
             state
                 .build_launch_config()
                 .expect_err("manual registration required"),
-            "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+            "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), fixture);
     }

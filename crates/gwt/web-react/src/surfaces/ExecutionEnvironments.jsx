@@ -8,6 +8,7 @@ import { AddAccount } from "./AddAccount.jsx";
 import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
+import { AGENT_TOOLS, AgentTool, MoreTools } from "./AgentTools.jsx";
 import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
 
@@ -305,8 +306,8 @@ function AccountProjects({ id, on, projects }) {
 const nothing = () => {};
 
 export function ExecutionEnvironments({
-  store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
-  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing,
+  store, toolActions, agentTools = null, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
+  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing, onVersions = nothing, onKeep = nothing, onUseOfficial = nothing,
   onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
@@ -317,7 +318,8 @@ export function ExecutionEnvironments({
   const [dialog, setDialog] = useState(null);
   const headingRef = useRef(null);
   const shownRef = useRef(null);
-  const inTools = view.name === "tools" || view.name === "tool";
+  const agentTool = agentTools && AGENT_TOOLS.find(([id]) => id === view.name);
+  const inTools = view.name === "tools" || view.name === "tool" || Boolean(agentTool);
   const viewKey = `${view.name}:${view.key || ""}`;
   // Moving between views replaces the whole body, so keyboard focus follows
   // to the new heading. The first render leaves focus where the user had it.
@@ -344,9 +346,13 @@ export function ExecutionEnvironments({
       {view.name === "add" ? (
         <AddAccount key={view.key || ""} tool={view.key} model={model} headingRef={headingRef} actions={{ onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer }} />
       ) : view.name === "tools" ? (
-        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }} />
+        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }}>
+          {agentTools ? <MoreTools onNavigate={onNavigate} /> : null}
+        </Tools>
+      ) : agentTool ? (
+        <AgentTool tool={agentTool} parts={agentTools} headingRef={headingRef} onNavigate={onNavigate} />
       ) : view.name === "tool" ? (
-        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate }} />
+        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial }} />
       ) : server ? (
         <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer}>
           {server.kind === "company" ? (

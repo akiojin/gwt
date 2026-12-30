@@ -3798,14 +3798,14 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
     fs::create_dir_all(&repo).expect("create repo");
     fs::create_dir_all(&bin).expect("create bin");
     init_repo(&repo);
-    let direct = bin.join("openclaw");
+    let direct = bin.join("muse");
     fs::write(&direct, "#!/bin/sh\necho 'runner broken' >&2\nexit 1\n")
         .expect("write broken direct runner");
     fs::set_permissions(&direct, fs::Permissions::from_mode(0o755))
         .expect("chmod broken direct runner");
     let sessions_dir = temp.path().join("sessions");
     fs::create_dir_all(&sessions_dir).expect("create sessions dir");
-    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::OpenClaw)
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::MuseCode)
         .working_dir(&repo)
         .branch("work/issue-2359")
         .session_mode(gwt_agent::SessionMode::Continue)
@@ -3842,7 +3842,7 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
             _ => None,
         })
         .expect("failed LaunchComplete event");
-    assert!(error.detail.contains("OpenClaw"), "{error}");
+    assert!(error.detail.contains("Muse Code"), "{error}");
     assert!(error.detail.contains("exit status 1"), "{error}");
     assert!(recorded
         .iter()
@@ -3856,6 +3856,80 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
         persisted_sessions.is_empty(),
         "runner-health failure must precede Session persistence: {persisted_sessions:?}"
     );
+}
+
+/// tools-and-accounts FR-055 (AC-061): gwt no longer works with these. Work
+/// done with one opens as it was, and starting it again says why it cannot and what to do.
+#[cfg(unix)]
+#[test]
+fn work_of_a_tool_gwt_no_longer_works_with_opens_and_stays_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _env_guard = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo-earlier-tool");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&repo).expect("create repo");
+    fs::create_dir_all(&bin).expect("create bin");
+    init_repo(&repo);
+    let runtime = sample_runtime(temp.path(), Vec::new(), None);
+    for (agent, name) in [
+        (gwt_agent::AgentId::Hermes, "Hermes Agent"),
+        (gwt_agent::AgentId::OpenClaw, "OpenClaw"),
+        (gwt_agent::AgentId::OpenCode, "OpenCode"),
+        (gwt_agent::AgentId::QwenCode, "Qwen Code"),
+        (gwt_agent::AgentId::ZCode, "ZCode"),
+    ] {
+        // It is still installed, and nothing of it runs.
+        let program = bin.join(agent.command());
+        fs::write(&program, "#!/bin/sh\necho ran >> \"${0%/*}/ran\"\n").expect("program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut session = gwt_agent::Session::new(&repo, "work/earlier", agent.clone());
+        session.id = format!("session-{}", agent.command());
+        session.agent_session_id = Some("conversation".into());
+        session.save(&runtime.sessions_dir).expect("save session");
+        let saved = runtime.sessions_dir.join(format!("{}.toml", session.id));
+        let before = fs::read(&saved).expect("saved session");
+        let loaded = gwt_agent::Session::load(&saved).expect("opens");
+        assert_eq!(
+            (loaded.agent_id, loaded.display_name.as_str()),
+            (agent.clone(), name)
+        );
+
+        let mut config = runtime
+            .board_origin_agent_resume_config(&session.id)
+            .expect("resume config");
+        config
+            .env_vars
+            .insert("PATH".to_string(), bin.display().to_string());
+        let (proxy, events) = AppEventProxy::stub();
+        AppRuntime::spawn_agent_window_async(
+            proxy,
+            runtime.sessions_dir.clone(),
+            repo.display().to_string(),
+            "tab-1::earlier-tool".to_string(),
+            config,
+            temp.path().join("missing-profile-config.toml"),
+            None,
+        );
+        let recorded = events.lock().expect("event log");
+        let error = recorded
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::LaunchComplete { result, .. } => result.as_ref().as_ref().err(),
+                _ => None,
+            })
+            .expect("failed LaunchComplete event");
+        assert_eq!(
+            AppRuntime::user_facing_launch_error_detail(&error.detail),
+            agent.retired_notice().unwrap()
+        );
+        assert_eq!(fs::read(&saved).expect("saved session"), before);
+    }
+    assert!(!bin.join("ran").exists());
 }
 
 #[cfg(unix)]

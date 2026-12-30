@@ -1,6 +1,9 @@
 //! Agent-related configuration.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +24,15 @@ pub struct AgentConfig {
     pub auto_install_deps: bool,
     /// Update already installed supported agents at the next application startup.
     pub auto_update: bool,
+    /// The tools whose automatic update was chosen on its own, by the command
+    /// of the tool. A tool that is not here follows `auto_update`
+    /// (tools-and-accounts FR-039).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub auto_update_tools: BTreeMap<String, bool>,
+    /// The version gwt keeps of a tool for the agents it starts, by the command
+    /// of the tool (tools-and-accounts FR-040).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept_versions: BTreeMap<String, String>,
     /// Optional override for pre-registering trust of gwt-generated Codex hooks.
     /// `None` and `Some(true)` enable trust; `Some(false)` is the opt-out.
     pub codex_trust_managed_hooks: Option<bool>,
@@ -42,9 +54,36 @@ impl Default for AgentConfig {
             agent_paths: HashMap::new(),
             auto_install_deps: false,
             auto_update: false,
+            auto_update_tools: BTreeMap::new(),
+            kept_versions: BTreeMap::new(),
             codex_trust_managed_hooks: None,
             resource: AgentResourceConfig::default(),
             terminal_close_grace_secs: DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
+        }
+    }
+}
+
+impl AgentConfig {
+    /// Whether gwt updates `tool` by itself: what was chosen for it, or else
+    /// what holds for all tools.
+    pub fn updates_by_itself(&self, tool: &str) -> bool {
+        self.auto_update_tools
+            .get(tool)
+            .copied()
+            .unwrap_or(self.auto_update)
+    }
+
+    /// Chooses for one tool, or for all that have no choice of their own.
+    /// `None` takes the tool's own choice away.
+    pub fn choose_auto_update(&mut self, tool: Option<&str>, enabled: Option<bool>) {
+        match (tool, enabled) {
+            (Some(tool), Some(enabled)) => {
+                self.auto_update_tools.insert(tool.to_owned(), enabled);
+            }
+            (Some(tool), None) => {
+                self.auto_update_tools.remove(tool);
+            }
+            (None, enabled) => self.auto_update = enabled.unwrap_or_default(),
         }
     }
 }
@@ -220,6 +259,36 @@ mod tests {
         assert!(!loaded.auto_install_deps);
     }
 
+    /// tools-and-accounts AC-043: a file from before the choice per tool keeps
+    /// its meaning, and says nothing new until a tool is chosen.
+    #[test]
+    fn a_tool_without_its_own_choice_follows_the_one_for_all_tools() {
+        for all in [true, false] {
+            let mut config: AgentConfig = toml::from_str(&format!("auto_update = {all}")).unwrap();
+            assert_eq!(config.updates_by_itself("codex"), all);
+            assert!(!toml::to_string(&config)
+                .unwrap()
+                .contains("auto_update_tools"));
+
+            config.choose_auto_update(Some("codex"), Some(!all));
+            let mut saved: AgentConfig =
+                toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+            assert_eq!(saved.auto_update, all);
+            assert_eq!(saved.updates_by_itself("codex"), !all);
+            assert_eq!(saved.updates_by_itself("grok"), all);
+
+            // The one for all tools moves only those that follow it.
+            saved.choose_auto_update(None, Some(!all));
+            assert_eq!(saved.updates_by_itself("grok"), !all);
+            saved.choose_auto_update(None, Some(all));
+            assert_eq!(saved.updates_by_itself("codex"), !all);
+
+            saved.choose_auto_update(Some("codex"), None);
+            assert_eq!(saved.updates_by_itself("codex"), all);
+            assert!(saved.auto_update_tools.is_empty());
+        }
+    }
+
     #[test]
     fn default_has_no_agent() {
         let c = AgentConfig::default();
@@ -240,6 +309,8 @@ mod tests {
             agent_paths: paths,
             auto_install_deps: true,
             auto_update: false,
+            auto_update_tools: BTreeMap::from([("codex".to_string(), true)]),
+            kept_versions: BTreeMap::from([("claude".to_string(), "2.1.300".to_string())]),
             codex_trust_managed_hooks: Some(true),
             resource: AgentResourceConfig::default(),
             terminal_close_grace_secs: DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
@@ -248,6 +319,8 @@ mod tests {
         let loaded: AgentConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(loaded.default_agent, c.default_agent);
         assert_eq!(loaded.agent_paths.len(), 2);
+        assert_eq!(loaded.auto_update_tools, c.auto_update_tools);
+        assert_eq!(loaded.kept_versions, c.kept_versions);
         assert!(loaded.auto_install_deps);
         assert_eq!(loaded.codex_trust_managed_hooks, Some(true));
     }

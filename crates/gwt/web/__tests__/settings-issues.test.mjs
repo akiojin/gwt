@@ -75,7 +75,7 @@ test("this computer and this project have a screen each, and a link leads to the
   document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
   body.querySelector("[data-settings-switch]").click();
   assert.deepEqual(at(), ["machine", "general"]);
-  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system"]);
   assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
   openTab(body, "metrics");
   open({ section: "team" });
