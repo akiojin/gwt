@@ -179,6 +179,26 @@ fn a_stop_and_the_limits_hold_for_what_waits_too() {
     send_agreed(mio.root()).unwrap();
     assert!(mio.sent().is_empty());
     assert!(unsent(mio.root()).unwrap().is_empty());
+    let told =
+        std::fs::read_to_string(project_store(mio.root()).join("project-state/team-record.jsonl"));
+    let told = told.unwrap().matches("not_sent").count();
+    assert_eq!(told, 3, "the person finds out");
+}
+
+/// gwt ended after it kept the post and before its card was there.
+#[test]
+fn a_post_without_its_card_is_dropped_and_can_be_written_again() {
+    let mio = Mio::new("PRIVATE");
+    mio.asks("Which port?").unwrap();
+    let kept = std::fs::read(path(mio.root())).unwrap();
+    mio.presses(DO_NOT_SEND, AnsweredBy::User);
+    let mut kept: Vec<Waiting> = serde_json::from_slice(&kept).unwrap();
+    kept[0].entry.id = uuid::Uuid::new_v4().to_string();
+    save(mio.root(), &kept).unwrap();
+    send_agreed(mio.root()).unwrap();
+    assert!(unsent(mio.root()).unwrap().is_empty());
+    assert!(mio.sent().is_empty());
+    assert!(matches!(mio.asks("Which port?"), Ok(Said::Shown(_))));
 }
 
 #[test]
