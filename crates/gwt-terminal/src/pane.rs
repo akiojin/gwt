@@ -3626,8 +3626,7 @@ mod tests {
                         pane.process_bytes(menu.as_bytes());
                         let _ = read.send(());
                     });
-                    let in_time = was_read.recv_timeout(std::time::Duration::from_secs(10));
-                    assert!(in_time.is_ok(), "the reader waits for the writer");
+                    gwt_core::test_support::recv_event(&was_read, "the reader of the screen");
                     Ok(())
                 })
                 .unwrap();
