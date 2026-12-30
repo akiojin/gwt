@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { mountIsland } from "../react/islands.js";
 import { createTaskConversation } from "../task-conversation.js";
+import { capturePresses } from "./fixtures/pointer.mjs";
 
 const { window, document } = parseHTML("<html><body></body></html>");
 globalThis.window ??= window;
@@ -528,6 +529,26 @@ test("what an agent asks in its terminal is answered with one press below the co
   page.model.show(task([agent("a")]));
   assert.equal(page.container.querySelector("[data-agent-question]"), null, "an agent that works again asks nothing");
   assert.equal(page.text("[data-item]").length, 2);
+  page.close();
+});
+
+test("a double press on an answer never answers what the agent asks next (operator-design-system FR-094)", async t => {
+  const pointer = capturePresses(window, t);
+  const page = screen(task([waits()]));
+  page.history("a", asked, asks([database]));
+  const answers = () => page.sent.filter(message => message.kind === "answer_agent_question").map(message => message.asking);
+  const press = detail => pointer(page.container.querySelector('[data-home-option="0"]'), { detail });
+  press(1);
+  page.model.receive({ kind: "pane_send_result", request_id: page.last("answer_agent_question").request_id, ok: true });
+  page.model.show(task([agent("a")]));
+  page.model.show(task([waits()]));
+  page.history("a", asked, asks([{ ...database, question: "Which port?" }], "q2"));
+  await new Promise(resolve => setTimeout(resolve));
+  assert.match(page.text("[data-agent-question]")[0], /Which port\?/);
+  press(2);
+  assert.deepEqual(answers(), ["q1"]);
+  press(0);
+  assert.deepEqual(answers(), ["q1", "q2"]);
   page.close();
 });
 

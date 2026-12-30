@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { CopyMark } from "../components/CopyMark.jsx";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"], ["commands", "Commands"]];
@@ -85,7 +86,8 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
 });
 
 function Choice({ name, label, options, value, counts, onChange }) {
-  return <div className={`logs-choice logs-${name}`} role="group" aria-label={label}>
+  const choices = useSlidingMark('[aria-pressed="true"]');
+  return <div className={`logs-choice logs-${name}`} role="group" aria-label={label} ref={choices}>
     {options.map(([id, text]) => <button type="button" key={id} {...{ [`data-log-${name}`]: id }}
       aria-pressed={value === id} onClick={() => onChange(id)}>
       {text}{counts && <> <span className="logs-count">{counts[id]}</span></>}

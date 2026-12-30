@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { focusElement, focusWithoutScroll, revealBlock } from "../hosts/focus.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MemberPlans } from "./MemberPlans.jsx";
 import { knownToolName, reasoningName } from "../../../web/agent-avatar.js";
@@ -437,7 +438,7 @@ function SelectedMember({ plans, activityUnavailable, member, number, current, c
 const TABS = [["team", "Team"], ["past", "Past"]];
 
 function HistoryTabs({ tab, onTab }) {
-  const buttons = useRef({});
+  const buttons = useRef({}), row = useSlidingMark('[aria-selected="true"]');
   const pick = event => {
     const next = { ArrowLeft: tab === "team" ? "past" : "team", ArrowRight: tab === "team" ? "past" : "team", Home: "team", End: "past" }[event.key];
     if (!next) return;
@@ -446,7 +447,7 @@ function HistoryTabs({ tab, onTab }) {
     focusElement(buttons.current[next]);
   };
   return (
-    <div className="roster-tabs" role="tablist" aria-label="Agent history views">
+    <div className="settings-segment roster-tabs" role="tablist" aria-label="Agent history views" ref={row}>
       {TABS.map(([id, label]) => (
         <button key={id} ref={node => { buttons.current[id] = node; }} type="button" id={`roster-tab-${id}`} data-tab={id} role="tab"
           aria-controls={`roster-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}

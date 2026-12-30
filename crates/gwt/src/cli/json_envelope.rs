@@ -1638,7 +1638,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             position: optional_usize(params, "position")?,
             force: optional_bool(params, "force")?.unwrap_or(false),
             agent_member_id: optional_string(params, "agent_member_id")?,
-            settings: work_settings_change(params)?,
+            settings: crate::scheduler::IssueWorkSettingsChange {
+                corrects: optional_u64(params, "corrects")?,
+                ..work_settings_change(params)?
+            },
         }),
         "scheduler.queue.remove" => CliCommand::Issue(IssueCommand::MonitorQueueRemove {
             project_root: optional_path(params, "project_root")?,
@@ -1804,6 +1807,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "scheduler.merges" => CliCommand::Issue(IssueCommand::MonitorMergeRecords {
             project_root: optional_path(params, "project_root")?,
             issue_number: optional_u64(params, "number")?,
+        }),
+        "scheduler.tools" => CliCommand::Issue(IssueCommand::MonitorTools {
+            project_root: optional_path(params, "project_root")?,
         }),
         "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
             project_root: optional_path(params, "project_root")?,
@@ -4381,16 +4387,19 @@ fn optional_u64(
     }
 }
 
-/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment.
+/// The optional `kind`, `level`, `reasoning` and `tool` of an assignment, and
+/// why it names that tool.
 fn work_settings_change(
     params: &Map<String, Value>,
 ) -> Result<crate::scheduler::IssueWorkSettingsChange, CliParseError> {
-    let change = ["kind", "level", "reasoning", "tool"]
+    let change = ["kind", "level", "reasoning", "tool", "tool_reason"]
         .into_iter()
         .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
         .collect::<Map<_, _>>();
     serde_json::from_value(Value::Object(change)).map_err(|error| {
-        CliParseError::InvalidJson(format!("kind, level, reasoning or tool: {error}"))
+        CliParseError::InvalidJson(format!(
+            "kind, level, reasoning, tool or tool_reason: {error}"
+        ))
     })
 }
 
@@ -8657,6 +8666,10 @@ mod tests {
         assert_eq!(
             ok("scheduler.timing", json!({})),
             CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.tools", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTools { project_root: None })
         );
         assert_eq!(
             ok(
