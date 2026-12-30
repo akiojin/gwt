@@ -19,6 +19,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   // no listener after its own hears of it: the event itself tells when it ends.
   let key = null;
   const inKeydown = () => Boolean(key) && key.eventPhase !== 0;
+  // A Space and a capital come in the keypress, before they are in the field.
+  let press = null;
   let inPaste = false;
   let composing = false;
   let nextId = 1;
@@ -94,7 +96,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     const end = composing && unsent ? unsent.last : written.length;
     const from = end - text.length;
     // A letter that is typed may be the same as the one converted before it.
-    if (from < 0 || text !== written.slice(from, end) || (inKeydown() && text === key.key)) return text;
+    const typed = inKeydown() ? key : press?.eventPhase ? press : null;
+    if (from < 0 || text !== written.slice(from, end) || (typed && text === typed.key)) return text;
     const part = from < sentLength ? written.slice(sentLength, end) : text;
     noteSent(end);
     return part;
@@ -111,9 +114,10 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     }
     // The first data of a key is xterm's cut of the field, wherever its two
     // ends stood, and only then the key itself.
-    const { from } = unsent;
+    // Where nothing waits, xterm made no cut, and this is the key.
+    const waits = written.slice(unsent.from);
     unsent = null;
-    return written.includes(text) ? written.slice(from) : text;
+    return waits && written.includes(text) ? waits : text;
   }
 
   function attach(target) {
@@ -129,6 +133,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     const onKeydownBubble = () => {
       key = null;
     };
+    const onKeypressCapture = (event) => {
+      press = event;
+    };
     const onPasteCapture = () => {
       inPaste = true;
     };
@@ -140,10 +147,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
       composing = true;
       const last = (target.value ?? "").length;
       sentLength = Math.min(sentLength, last);
-      unsent = { from: unsent?.from ?? last, last };
+      unsent = { from: Math.min(unsent?.from ?? last, last), last };
     };
     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
     target.addEventListener("keydown", onKeydownBubble, false);
+    keydownRoot.addEventListener("keypress", onKeypressCapture, true);
     target.addEventListener("paste", onPasteCapture, true);
     target.addEventListener("paste", onPasteBubble, false);
     target.addEventListener("compositionstart", onCompositionStart, true);
@@ -151,6 +159,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return () => {
       keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
       target.removeEventListener("keydown", onKeydownBubble, false);
+      keydownRoot.removeEventListener("keypress", onKeypressCapture, true);
       target.removeEventListener("paste", onPasteCapture, true);
       target.removeEventListener("paste", onPasteBubble, false);
       target.removeEventListener("compositionstart", onCompositionStart, true);
