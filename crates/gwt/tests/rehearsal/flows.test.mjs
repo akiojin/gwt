@@ -148,13 +148,9 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
-    // gwt keeps words for a PM between two accounts. It says no only while it
-    // types something of its own.
-    takes: words => rig.until("gwt takes the words", async () => {
-      const sent = await rig.tell(words);
-      assert.ok(sent.ok || /another protected PTY input transaction is active/.test(sent.error), JSON.stringify(sent));
-      return sent.ok;
-    }, 60_000, 1000),
+    // gwt keeps words for a PM between two accounts, and those that come while
+    // it types something of its own.
+    async takes(words) { const sent = await rig.tell(words); assert.ok(sent.ok, JSON.stringify(sent)); },
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
