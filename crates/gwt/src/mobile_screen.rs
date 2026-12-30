@@ -586,9 +586,7 @@ impl ScreenLane {
         size: u64,
     ) -> Option<ScreenUpload> {
         self.client.as_ref()?;
-        let all = self
-            .uploaded
-            .saturating_add(size.max(LEAST_UPLOAD_BYTES));
+        let all = self.uploaded.saturating_add(size.max(LEAST_UPLOAD_BYTES));
         if self.upload.is_some() || size > MAX_UPLOAD_BYTES || all > MAX_UPLOADS_BYTES {
             self.uploaded(id, None);
             return None;
