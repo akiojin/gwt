@@ -1,0 +1,124 @@
+name: Live checks of a branch (never merged)
+on:
+  push:
+    branches: ["ci/live-checks/**"]
+permissions:
+  contents: read
+concurrency:
+  group: live-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test-linux-live:
+    name: Test (Linux live browser checks)
+    runs-on: ubuntu-latest
+    # The step budgets below are the operative limits; this cap covers their sum.
+    timeout-minutes: 107
+    steps:
+      - uses: actions/checkout@v7
+      - name: Snapshot real HOME project stores
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
+      - name: Cache Linux GTK dependency packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: linux-workspace
+        continue-on-error: true
+      # Issue #7610: keep the live suite opt-in and select the hold regression
+      # explicitly to bound PR latency. cargo test leaves binaries armed with
+      # test-gh-guard; this job never runs it, so the build below produces the
+      # ordinary checkout binaries the browser uses.
+      # The spec's other tests stay out of required CI: Issue #7451 runs in the
+      # Windows agent launch job, 25 switch proofs need an isolated Linux root
+      # process namespace (GWT_PLAYWRIGHT_SWITCH_POSITIVE), and the remaining
+      # 14 are unmeasured on this runner, so a flake there would stop every PR.
+      - name: Build checkout binaries for the live Issues regression
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build -p gwt --bin gwt --bin gwtd
+        timeout-minutes: 15
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+        timeout-minutes: 5
+      - name: Install Chromium for the live Issues regression
+        run: bash scripts/install-playwright-browsers.sh all
+        timeout-minutes: 18
+      - name: Verify Issues operator hold in both themes
+        env:
+          GWT_PLAYWRIGHT_QUEUE_LAUNCH: "1"
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/linux-operator-hold-headed.json
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
+            --grep 'T94418 operator hold survives ordinary exit until explicit requeue$' \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
+        timeout-minutes: 10
+      # SPEC #3820 AC-4: the inventory routes already inside their #3700
+      # budget (project open, Shell create, pane close, prompt send,
+      # board.post) are driven on a fresh isolated instance and judged by
+      # perf.summary, so a regression or a lost route sample fails here.
+      - name: Gate in-budget perf routes in both themes
+        if: ${{ !cancelled() }}
+        env:
+          GWT_PLAYWRIGHT_ROUTE_BUDGET_GATE: "1"
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/linux-route-budget-headed.json
+        run: |
+          dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh route-inventory-live.spec.ts \
+            --grep 'in-budget inventory routes stay inside their #3700 budgets$' \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
+        timeout-minutes: 10
+      # A whole task with stand-ins for the PM, the agents and GitHub: what
+      # stops between two parts shows in no test of one part.
+      - name: Walk a task from the request to the report
+        if: ${{ !cancelled() }}
+        run: node --test crates/gwt/tests/rehearsal/flows.test.mjs
+        timeout-minutes: 12
+      # A walk that stopped keeps its home, and only that shows which part
+      # waited for which. It holds stand-ins and made-up accounts only.
+      - name: Retain a stopped walk
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stopped-walk
+          path: |
+            /tmp/gwt-rehearsal-*/*.jsonl
+            /tmp/gwt-rehearsal-*/*.log
+            /tmp/gwt-rehearsal-*/records/
+            /tmp/gwt-rehearsal-*/.gwt/logs/
+            /tmp/gwt-rehearsal-*/.gwt/machine-state/overall-pm/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+      # Issue #7662: the trace and the fixture's attached backend logs
+      # (owner gwt.log, daemon stderr) are the only evidence of where a
+      # Linux-only launch stalled.
+      - name: Retain Issues operator hold evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-operator-hold
+          path: |
+            crates/gwt/playwright/test-results/
+            ${{ runner.temp }}/linux-operator-hold-headed.json*
+            ${{ runner.temp }}/linux-route-budget-headed.json*
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
