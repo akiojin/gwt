@@ -57,9 +57,11 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
   const cardId = row => `notice-${row.id}`;
   const open = row => row.unread && !row.resolved;
   const failed = row => row.level === "error";
+  // Two projects can each have a window of the same number.
+  const agents = rows => new Set(rows.map(row => `${row.project_key} ${row.window_id}`)).size;
   let before = null, together = [];
   const showTogether = rows => {
-    const lasts = rows.some(failed), count = new Set(rows.map(row => row.window_id)).size;
+    const lasts = rows.some(failed), count = agents(rows);
     together = rows.map(row => row.id);
     show({
       id: TOGETHER, level: lasts ? "error" : "warn", title: `${count} agents ${lasts ? "need a look" : "need you"}`,
@@ -81,7 +83,7 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
     // A page that opens tells only of the agents that need the person now.
     const fresh = [...rows].reverse().filter(row => includes(row) && open(row) && (row.category !== "info" || failed(row) && row.window_id)
       && (known ? known.get(row.id)?.latest_at !== row.latest_at : row.window_id));
-    if (!known && new Set(fresh.map(row => row.window_id)).size > 1) return showTogether(fresh);
+    if (!known && agents(fresh) > 1) return showTogether(fresh);
     for (const row of fresh) {
       const message = row.window_id && row.details ? `${row.message.replace(/\.$/, "")}: ${row.details}` : row.message;
       show({
@@ -90,4 +92,6 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
       }, [row]);
     }
   });
+  // The list is on the screen: the card that leads to it has done its work.
+  return { listOpened() { if (together.length) dismiss(TOGETHER); together = []; } };
 }

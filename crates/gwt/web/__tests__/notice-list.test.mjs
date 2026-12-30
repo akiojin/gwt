@@ -28,13 +28,14 @@ function page() {
   const sent = [], opened = [], cards = [], gone = [], unread = [];
   let project = "";
   const list = createNoticeList({ send: message => sent.push(message) });
-  createNoticeCards({ list, includes, show: (card, rows) => cards.push({ ...card, rows }), dismiss: id => gone.push(id) });
+  const corner = createNoticeCards({ list, includes, show: (card, rows) => cards.push({ ...card, rows }), dismiss: id => gone.push(id) });
   const center = createNotificationCenter({
     now: () => new Date("2026-12-26T05:00:00Z"), projectName: () => project,
     kept: { list, includes, open: row => opened.push(row.id) },
   });
   center.mount(document.body);
   center.onUnreadChange(count => unread.push(count));
+  center.onOpenChange(open => { if (open) corner.listOpened(); });
   center.open();
   return {
     center, cards, gone, opened, sent, unread, document,
@@ -123,6 +124,17 @@ test("what waited before the page opened is one card, and it leaves with the las
   const other = page();
   other.whole(asks("a"), notice("failed", { level: "error", title: "Agent error", window_id: "agent-2" }));
   assert.deepEqual(other.cards.map(card => [card.title, card.timeoutMs]), [["2 agents need a look", 0]], "a failure stays until it is seen");
+  other.center.close();
+  assert.deepEqual(other.gone, []);
+  other.center.open();
+  assert.deepEqual(other.gone, ["notice-together"], "the bell led to the same list");
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /notificationCenter\.onOpenChange\(open => \{ if \(open\) noticeCards\.listOpened\(\); \}\);/);
+
+  const home = [], both = createNoticeList({ send() {} });
+  createNoticeCards({ list: both, includes: () => true, show: card => home.push(card.title), dismiss() {} });
+  both.receive({ kind: "notice_list", full: true, notices: [asks("a"), { ...asks("b"), window_id: "agent-a", project_key: ELSEWHERE }] });
+  assert.deepEqual(home, ["2 agents need you"], "the same window number in two projects is two agents");
 });
 
 test("a page takes the list from its Hub connection and answers there", () => {

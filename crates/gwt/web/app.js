@@ -4256,7 +4256,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
       const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
-      createNoticeCards({
+      const noticeCards = createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
         show: (card, [notice, ...more]) => {
           const source = [projectNoticeName(activeProjectTab()), !more.length && notice.issue_number && `#${notice.issue_number}`];
@@ -4264,6 +4264,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if ([notice, ...more].some(({ category }) => category === "decision")) notificationSettings.decisionArrived();
         },
       });
+      notificationCenter.onOpenChange(open => { if (open) noticeCards.listOpened(); });
       const noticeChanges = createUiStateStore(null);
       noticeChanges.subscribe(event => event, event => { if (event) noticeList.receive(event); });
 
