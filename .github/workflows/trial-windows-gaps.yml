@@ -4,65 +4,422 @@ on:
     branches: [bridge/trial-windows-gaps]
 permissions:
   contents: read
-concurrency:
-  group: trial-windows-gaps
-  cancel-in-progress: true
-env:
-  CARGO_PROFILE_DEV_DEBUG: "0"
-defaults:
-  run:
-    shell: bash
 jobs:
-  lib:
+  test-windows-rust:
+    name: Test (Windows regressions)
+    strategy:
+      fail-fast: false
+      matrix: {n: [1, 2, 3]}
     runs-on: windows-latest
-    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          # T453 receipts must describe the pushed head, not a synthetic merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Snapshot real HOME project stores
+        if: ${{ hashFiles('scripts/ci_home_guard.py') != '' }}
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
       - uses: actions/setup-node@v7
-        with: {node-version: 22}
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
-        with: {save-if: false, shared-key: windows-workspace}
+        with:
+          save-if: false
+          shared-key: windows-workspace
         continue-on-error: true
-      - run: node scripts/ci-windows-tests.mjs build default-lib
-      - run: |
-          t=scripts/trial-windows-gaps.sh
-          bash $t run-lib gwt-agent lib gwt_agent ALL
-          bash $t run-lib gwt-terminal lib gwt_terminal ALL
-          bash $t run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: managed_assets:: agent_maintenance:: pm_registry:: session_finalizer:: persistence:: account_homes:: account_switch:: project_runtime::owner:: project_runtime:: execution_environments:: index_worker:: pm_conversation:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: runtime_support:: cli::open:: cli::hook::runtime_state cli::execution_state:: agent_registry:: scheduler_worker:: monitor_duplicate_runtime:: project_work_events:: machine_settings:: first_run_setup:: setup_checks:: cli::pane:: environment_choice:: cli::diagnostics:: session_inventory:: issue_cache:: daemon_runtime:: launch_wizard:: mobile_connection:: mobile_host:: work_results:: cli::hook:: cli::daemon:: start_work:: usage_collection:: perf:: agents_migration:: themes::
-  bin:
+      - name: Check Windows test runner
+        run: node --test scripts/ci-windows-tests.test.mjs
+      - name: Build Windows regression targets once
+        id: build
+        # Test inherits dev; keep assertions/features while omitting CI line tables.
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: node scripts/ci-windows-tests.mjs build default-runtime
+        timeout-minutes: 30
+      # Every regression step below runs even after another one failed: a release
+      # candidate then reports all of its failures at once.
+      # Issue #1921 T453: prove each accepted filter executes one native test.
+      - name: Run T453 exact Windows runtime regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          exact() {
+            "$@" | tee "$RUNNER_TEMP/t453-exact.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/t453-exact.log"
+          }
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::continuation_authority_tests::continue_work_nonlocal_liveness_distinguishes_live_dead_and_stopped_owners -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt tests::powershell_agent_wrapper_quotes_spaced_path_and_single_quotes -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_to_explicit_hook_binary_pin -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::continuation_completion_tests::agent_use_converges_legacy_config_without_a_runtime_guard -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts hook_health_test::codex_repair_migrates_only_the_legacy_dispatcher_in_a_shared_event -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts hook_health_test::managed_hook_health_understands_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts hook_health_test::managed_hook_health_understands_all_provider_runtime_indirect_fallbacks -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test cli_contracts discussion_cli_test::discussion_update_creates_single_canonical_discussions_file -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test cli_contracts memory_cli_test::memory_add_writes_to_machine_local_work_notes -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-runtime gwt test cli_contracts gwtd_cli_test::auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks -- --exact --test-threads=1 --nocapture
+        timeout-minutes: 15
+      - name: Run cross-process FIFO reservation contention regression
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt test cli_contracts verification_lease_cli_test::deferred_fifo_survives_status_read_contention_and_new_processes -- --exact --nocapture
+        timeout-minutes: 5
+      - name: Run managed hook audit and repair regression
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts hook_health_test::codex_hook_audit_and_repair_cover_worktree_local_and_workspace_home_copies -- --exact --test-threads=1
+        timeout-minutes: 15
+      # Issue #6476: pair, reconnect and type from a phone, against a stand-in GitHub.
+      - name: Run phone connection end-to-end contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: 'node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests mobile_link_test:: -- --test-threads=1'
+        timeout-minutes: 10
+      - name: Run GUI dispatch stall diagnostic regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1
+        timeout-minutes: 15
+      # Issue #4777 AC-85: files dropped on or pasted into a terminal are
+      # staged on this host, so Windows paths and receipts need a native run.
+      - name: Run terminal attachment regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt attachment -- --test-threads=1
+        timeout-minutes: 5
+      - name: Run priority roundtrip from Normal and BelowNormal launchers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt-core test process_priority_roundtrip -- --nocapture
+        timeout-minutes: 15
+      - name: Run shared Windows process resolver tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt-core test windows_process_resolver
+          node scripts/ci-windows-tests.mjs run-runtime gwt-core test process_adapter_parity
+        timeout-minutes: 15
+      - name: Run real Claude probe caller regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt-core test windows_claude_user_agent
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt real_bun_global_placeholder_fixture
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt command_prompt_agent_wrapper
+        timeout-minutes: 15
+      # Issue #3631: the GUI-subsystem start gate must attach to ConPTY.
+      # Both guards are Windows-only and are skipped by the Linux suite.
+      - name: Run Windows PTY start-gate console contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt test ci_contracts windows_binary_subsystem_test:: -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test ci_contracts ci_concurrency_contract_test::windows_diagnostic_selftest_keeps_secret_sentinels_private -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests pty_start_gate_console_test:: -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt-terminal test pty_start_gate_test -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run Issues scheduled driver contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt scheduled_tick_is_single_flight_per_canonical_project_scope -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt scheduled_tick_drives_disabled_claim_cleanup_without_scanning -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt scheduled_tick_advances_autonomous_launch_without_an_external_daemon -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime_local_driver_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::scheduler_claim_tests::app_runtime_full_scheduler_scan_migrates_legacy_git_failure_and_persists_marker -- --exact --test-threads=1
+        timeout-minutes: 15
+      - name: Run Issues launch_now control-path contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt embedded_server::tests::authenticated_monitor_scan_routes_scope_guard_and_result_only_to_origin_socket -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_pm_scan_now_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_scan_now_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::scheduler_handoff_tests::issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::frontend_scheduler_events_use_snake_case_wire_shape -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::agent_scheduler_scan_ -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run agent process resolver caller contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: 'node scripts/ci-windows-tests.mjs run-runtime gwt test runtime_tests agent_process_resolution_contract_test::'
+        timeout-minutes: 15
+      - name: Run Windows cmd probe and verification driver regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Issue #5466 AC-4: all ten passes retain their real-artifact assertions.
+        # Each process has private fixture HOME/project/target directories.
+        # The cmd probe writes only its own artifacts; overlap its build/wait
+        # with the five drivers. Its former 15m cap shares this step's 20m cap.
+        run: |
+          $jobs = @()
+          try {
+            $jobs += Start-Job -ArgumentList (Get-Location).Path -ScriptBlock {
+              param($repo)
+              $ErrorActionPreference = 'Stop'
+              Set-Location $repo
+              $env:CARGO_PROFILE_DEV_DEBUG = '0'
+              python crates/gwt-core/tests/fixtures/run_windows_cmd_runner_probe.py
+              if ($LASTEXITCODE -ne 0) { throw "cmd probe failed ($LASTEXITCODE)" }
+            }
+            1..5 | ForEach-Object {
+              $jobs += Start-Job -ArgumentList (Get-Location).Path,$_ -ScriptBlock {
+                param($repo, $worker)
+                $ErrorActionPreference = 'Stop'
+                Set-Location $repo
+                for ($attempt = 1; $attempt -le 2; $attempt++) {
+                  Write-Host "Windows verification driver worker $worker attempt $attempt of 2"
+                  node scripts/ci-windows-tests.mjs run-runtime gwt test cli_contracts verification_driver_cli_test:: -- --test-threads=1
+                  if ($LASTEXITCODE -ne 0) { throw "driver worker $worker failed ($LASTEXITCODE)" }
+                }
+              }
+            }
+            $results = $jobs | Wait-Job
+            $results | Receive-Job -ErrorAction Continue
+            if (@($results | Where-Object State -ne Completed).Count -ne 0) { exit 1 }
+          } finally {
+            $jobs | Wait-Job | Out-Null
+            $jobs | Remove-Job -Force
+          }
+        timeout-minutes: 20
+      - name: Preserve Windows cmd consumer provenance
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-cmd-consumer-provenance-${{ matrix.n }}
+          path: target/issue6474-probe/green.json
+          if-no-files-found: error
+      - name: Run release asset contract tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/test_release_assets.cjs
+        timeout-minutes: 15
+      # Issue #4821: keep the readiness contract within 60 seconds.
+      # Native timing measurements run on the nightly path.
+      - name: Check Windows startup tray readiness contract
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt test startup_tray_performance startup_metric_and_native_command_contract -- --exact --test-threads=1 --nocapture
+        timeout-minutes: 1
+      # Issue #4803 AC-4: Linux runs this in the workspace suite; pin it here
+      # too so exceeding the deterministic 1500-session Git budget fails CI.
+      - name: Check startup update Git-spawn budget
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::workspace_resume_tests::startup_restore_update_marker_1500_sessions_bounds_git_spawns -- --exact --test-threads=1
+        timeout-minutes: 15
+      # pr-ci-throughput FR-032.
+      - name: Run the Windows start, restore, update and hook tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::workspace_watcher_tests::
+          node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts
+        timeout-minutes: 10
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
+  test-windows-rust-lib:
+    name: Test (Windows library regressions)
+    strategy:
+      fail-fast: false
+      matrix: {n: [1, 2, 3]}
     runs-on: windows-latest
-    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          # T453 receipts must describe the pushed head, not a synthetic merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Snapshot real HOME project stores
+        if: ${{ hashFiles('scripts/ci_home_guard.py') != '' }}
+        id: home-guard
+        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
       - uses: actions/setup-node@v7
-        with: {node-version: 22}
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
-        with: {save-if: false, shared-key: windows-workspace}
+        with:
+          save-if: false
+          shared-key: windows-workspace
         continue-on-error: true
-      - run: node scripts/ci-windows-tests.mjs build default-runtime
-      - run: |
-          t=scripts/trial-windows-gaps.sh
-          bash $t run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::native_project_picker:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::workspace_watcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: native_app embedded_server:: tests::powershell app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::managed_launch_tests:: app_runtime::tests::startup_status_tests:: app_runtime::tests::pane_control_tests:: app_runtime::tests::workspace_watcher_tests:: app_runtime::tests::window_expiry_startup_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::launch_stage_tests:: app_runtime::tests::frontend_launch_tests::
-          bash $t run-runtime gwt test runtime_tests ALL
-          bash $t run-runtime gwt test hook_contracts ALL
-          bash $t run-runtime gwt test coordination_tests ALL
-          bash $t run-runtime gwt test cli_contracts ALL
-  crates:
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with: {save-if: false, shared-key: windows-workspace}
-        continue-on-error: true
-      - run: |
-          for p in gwt-config gwt-records gwt-git gwt-skills gwt-docker gwt-github gwt-lanes gwt-decisions gwt-clipboard; do
-            s=$(date +%s); cargo test -p $p --no-run > b.log 2>&1; b=$(( $(date +%s) - s )); s=$(date +%s)
-            timeout 900 cargo test -p $p --no-fail-fast > out.log 2>&1; rc=$?
-            echo "GAP $p build=${b}s run=$(( $(date +%s) - s ))s rc=$rc $(grep -E '^test result' out.log | tr '\n' '|')"
-            if [ $rc -ne 0 ]; then grep -E '\.\.\. FAILED|panicked|^error' -A3 out.log | cut -c1-500 | head -60; fi
+      - name: Check Windows test runner
+        run: node --test scripts/ci-windows-tests.test.mjs
+      # Issue #8687: the PowerShell checks link with junctions, which only
+      # Windows can create, so the ubuntu run of this test cannot cover them.
+      - name: Check shared runtime junction cleanup
+        run: node --test scripts/shared-runtime-link.test.mjs
+      - name: Build Windows library regression targets once
+        id: build
+        # Test inherits dev; keep assertions/features while omitting CI line tables.
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: node scripts/ci-windows-tests.mjs build default-lib
+        timeout-minutes: 30
+      # Issue #1921 T453: prove each accepted filter executes one native test.
+      - name: Run T453 exact Windows library regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          exact() {
+            "$@" | tee "$RUNNER_TEMP/t453-exact.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/t453-exact.log"
+          }
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::env::tests::dispatch_json_envelope_hook_doctor_can_repair_missing_managed_configs -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::env::tests::dispatch_json_envelope_hook_health_returns_managed_health_json -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::env::tests::hook_doctor_repair_does_not_persist_path_local_build_binary -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::env::tests::new_for_hooks_keeps_detached_cache_root -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::env::tests::owner_runtime_override_requires_complete_explicit_loopback_environment -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::execution_state::tests::command::repair_recovers_mirror_pointer_partial_authority_advertised_by_status -- --exact --test-threads=1 --nocapture
+          exact node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::execution_state::tests::command::repair_recovers_malformed_mirror_only_ecr -- --exact --test-threads=1 --nocapture
+        timeout-minutes: 15
+      - name: Run Windows feedback ownership and bootstrap contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::feedback -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/feedback-ownership.log"
+          # A floor, not an exact count: a new test must not hold back a release candidate.
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/feedback-ownership.log")"
+          [[ "${passed:-0}" -ge 43 ]]
+      - name: Run native fleet orphan process handle contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          both() {
+            "$@" | tee "$RUNNER_TEMP/fleet-process-handles.log"
+            grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/fleet-process-handles.log"
+          }
+          both node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::fleet_disposition::tests::orphan_process_handle_ -- --test-threads=1 --nocapture
+        timeout-minutes: 5
+      - name: Run Windows diagnostic issuer contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::actions::diagnostic::tests:: -- --test-threads=1 --nocapture | tee "$RUNNER_TEMP/diagnostic-issuer.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/diagnostic-issuer.log")"
+          [[ "${passed:-0}" -ge 7 ]]
+        timeout-minutes: 5
+      # Issue #6476: only Windows can show that its access lists keep others out.
+      - name: Run phone connection private storage and input permit contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_coordinator::storage::windows_tests:: -- --nocapture | tee "$RUNNER_TEMP/phone-storage.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-storage.log")"
+          [[ "${passed:-0}" -ge 4 ]]
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt mobile_input_permit:: -- --nocapture | tee "$RUNNER_TEMP/phone-permit.log"
+          passed="$(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; 0 ignored;.*/\1/p' "$RUNNER_TEMP/phone-permit.log")"
+          [[ "${passed:-0}" -ge 5 ]]
+        timeout-minutes: 5
+      - name: Run targeted issue cache refresh regression
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-lib gwt lib gwt issue_cache::tests::targeted_issue_refresh_writes_one_snapshot_without_marking_full_cache_fresh -- --exact
+        timeout-minutes: 15
+      - name: Run real Claude probe caller regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent real_bun_global_placeholder_fixture
+          node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent direct_runner_resolution_failure_still_emits_an_end_summary
+        timeout-minutes: 15
+      - name: Run Windows PTY resolver adapter tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal pty::windows_spawn::tests -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run raw monitor input ConPTY regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::hook::runtime_state::tests::raw_monitor_input_ -- --nocapture | tee "$RUNNER_TEMP/raw-monitor-hook.log"
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/raw-monitor-hook.log"
+        timeout-minutes: 5
+      - name: Run inherited Claude session environment regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent claude_child_session_marker -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run Issues scheduled driver contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt local_fallback_lease -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run Issues launch_now control-path contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::windows_launch_now_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::immediate_scan_delivery_never_claims_an_unacknowledged_schedule -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::pane_websocket_request_carries_the_agent_capability_in_authorization -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::scheduler_scan_client_ -- --test-threads=1
+        timeout-minutes: 15
+      # Issue #7451: shared admission never treats an unknown or expired
+      # observation of live workers as a free slot.
+      - name: Run shared machine admission unknown and stale observation contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt machine_agent_admission::tests::uncertain_manual_observation_refuses_but_auto_preserves_existing_admission -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt session_inventory::tests::issue_5644_expired_inventory_is_uncertain_instead_of_empty -- --exact --test-threads=1
+        timeout-minutes: 10
+      - name: Run Windows runtime daemon named-pipe transport contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::daemon::transport -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::daemon::client -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::daemon::tests -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt daemon_subscriber -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt daemon_supervisor -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt process::tests -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt-core lib gwt_core daemon_pipe_name -- --test-threads=1
+        timeout-minutes: 20
+      - name: Repeat pending-endpoint Quit regression on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          for (( run = 1; run <= 50; run++ )); do
+            echo "Pending-endpoint Quit run $run/50"
+            node scripts/ci-windows-tests.mjs run-lib gwt lib gwt daemon_subscriber::project_owner_tests::explicit_quit_retries_an_endpoint_published_during_delivery -- --exact --test-threads=1 |
+              tee "$RUNNER_TEMP/pending-endpoint-quit.log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/pending-endpoint-quit.log"
           done
-          exit 0
+        timeout-minutes: 5
+      # Issue #4746: Windows uses the in-process verification runner, and
+      # reclaiming an exited workload's stalled driver needs native taskkill.
+      - name: Run Windows verification completion and reclaim regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::verification_record::tests::verification_records_exit_while_grandchild_holds_output -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::verification_record::tests::windows_verify_run_launches_bare_npm_global_pnpm -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::verification_lease:: -- --test-threads=1
+        timeout-minutes: 15
+      - name: Run Windows verification driver pinning contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::verification_record::driver:: -- --test-threads=1
+        timeout-minutes: 15
+      # Issue #4078: pin both the wait declaration and its durable prefs fallback.
+      - name: Run Issues wait declaration contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::monitor_wait_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::wait_declaration_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::agent_status_projects_the_wait_declaration -- --exact --test-threads=1
+        timeout-minutes: 15
+      # pr-ci-throughput FR-032: what a Windows installation starts, updates,
+      # replaces on disk or takes away again. Each filter ran on this runner in
+      # seconds; the slow rest of the suite stays with Linux.
+      - name: Run the Windows launch, terminal and file tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
+          node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal -- --skip pty::tests::
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
+        timeout-minutes: 15
+      - name: Run the tests of the worktree, settings, skill, record and container crates
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --no-fail-fast -p gwt-git -p gwt-config -p gwt-skills -p gwt-records -p gwt-docker -p gwt-github
+        timeout-minutes: 15
+      - name: Check tests left real HOME project stores unchanged
+        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
+        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
+
