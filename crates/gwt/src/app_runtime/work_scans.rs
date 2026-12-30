@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, PoisonError, RwLock,
+        mpsc, Arc, Mutex, PoisonError, RwLock,
     },
     time::SystemTime,
 };
@@ -380,7 +380,7 @@ impl WorkScanInputs {
         let healthy = Arc::clone(&self.healthy);
         let watched = Arc::clone(&self.watched);
         let stores = self.stores.as_ref().map(|stores| Arc::clone(&stores.0));
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let read = move |event: notify::Result<notify::Event>| {
             let roots = watched
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -394,23 +394,33 @@ impl WorkScanInputs {
             let lost = event
                 .as_ref()
                 .map_or_else(|_| Vec::new(), |event| roots.lost(event));
-            let about = event.as_ref().ok();
-            let about = about.map(|event| (event.need_rescan(), event.paths.first().cloned()));
+            // macOS says who was too slow: this reader or itself.
+            let dropped = event.as_ref().ok().filter(|event| event.need_rescan());
+            let dropped = dropped.map(|event| event.info().unwrap_or("not told why").to_owned());
+            let path = event
+                .as_ref()
+                .ok()
+                .map(|event| event.paths.first().cloned());
             // Whoever reads the new revision finds what changed with it.
             let mut changes = changes.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
                 let wide = [StatusScope::Everywhere, StatusScope::Unknown];
                 if wide.iter().any(|scope| scopes.contains(scope)) {
-                    changes.reason = Some(match about {
-                        Some((true, path)) => format!("the system dropped changes in {path:?}"),
-                        Some((false, path)) => format!("a change that may count for all: {path:?}"),
-                        None => "the watch failed".to_owned(),
+                    changes.reason = Some(match (path, dropped) {
+                        (Some(path), Some(why)) => {
+                            format!("the system dropped changes in {path:?} ({why})")
+                        }
+                        (Some(path), None) => {
+                            format!("a change that may count for all: {path:?}")
+                        }
+                        (None, _) => "the watch failed".to_owned(),
                     });
                 }
                 changes.note(scopes);
                 changes.lost.extend(lost);
             }
-        });
+        };
+        let watcher = read_aside(read).and_then(notify::recommended_watcher);
         // Together: macOS starts all of them again for each one that is added.
         let operations = folders.iter().map(notify::PathOp::watch_recursive);
         let watching = watcher.and_then(|mut watcher| {
@@ -449,6 +459,24 @@ impl WorkScanInputs {
         self.external = None;
         self.stores = None;
     }
+}
+
+/// Takes each notice from the system at once and has it read on a thread of its
+/// own, in the same order. macOS keeps few notices for a slow reader, and what
+/// it drops has to be looked for everywhere: 10 microseconds for each were
+/// already too slow for three new worktrees at a time. The thread ends with the
+/// watch, after the last notice.
+fn read_aside(
+    read: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
+) -> notify::Result<impl notify::EventHandler> {
+    let (taken, notices) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("gwt-worktree-notices".into())
+        .spawn(move || notices.into_iter().for_each(read))
+        .map_err(notify::Error::io)?;
+    Ok(move |notice| {
+        let _ = taken.send(notice);
+    })
 }
 
 /// Why every finished worktree is asked again: for the log, because it costs one
@@ -1318,6 +1346,30 @@ mod tests {
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(repo.join(".git/refs/heads/main"), "first\n").unwrap();
         dunce::canonicalize(repo).unwrap()
+    }
+
+    /// Also when many come at once and the reader is held up.
+    #[test]
+    fn the_system_never_waits_for_the_reader_of_its_notices() {
+        use notify::EventHandler;
+
+        let (go_on, wait) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        let read = move |event: notify::Result<notify::Event>| {
+            wait.recv().unwrap();
+            tell.send(event.unwrap().paths.remove(0)).unwrap();
+        };
+        let mut system = read_aside(read).unwrap();
+        let names: Vec<_> = (0..1000).map(|n| PathBuf::from(n.to_string())).collect();
+        for name in &names {
+            let created = notify::EventKind::Create(notify::event::CreateKind::File);
+            system.handle_event(Ok(notify::Event::new(created).add_path(name.clone())));
+        }
+        assert!(told.try_recv().is_err(), "all are taken, none is read");
+        // The watch ends, and what it told before is still read, in its order.
+        drop(system);
+        names.iter().for_each(|_| go_on.send(()).unwrap());
+        assert_eq!(told.iter().collect::<Vec<_>>(), names);
     }
 
     fn wait_for_change(inputs: &WorkScanInputs, previous: u64) -> u64 {
