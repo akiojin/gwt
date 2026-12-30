@@ -1882,8 +1882,10 @@ cover a bounded window (`window_only:true`), not the complete history. A turn th
 is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
-Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > Phone & system > My computers**.
+Press **Connect my computers** on every machine in **gwt settings > Phone & system > My computers**.
+The first press creates the private repository `gwt-my-computers` in your GitHub
+account, and the others find it. You can enter the address of an empty private
+repository of your own instead (any git remote only you can read works).
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:

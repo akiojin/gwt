@@ -265,7 +265,7 @@ test.describe("Machine settings", () => {
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.locator("[data-project-accounts]")).toContainText("Same as this computer · 2 accounts");
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
-        if (tab === "system") await expect(panel.getByLabel("Repository address")).toBeVisible();
+        if (tab === "system") await expect(panel.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -788,6 +788,9 @@ test.describe("Machine settings", () => {
     expect(await sent(page, "own_machines")).toEqual([]);
     await openSettingsTab(page, "system");
     const card = page.locator("[data-settings-own-computers]");
+    await expect(card.getByRole("button", { name: "Connect my computers", exact: true })).toBeEnabled();
+    await expect(card.getByLabel("Repository address")).toBeHidden();
+    await card.getByText("Use another git repository", { exact: true }).click();
     const connect = card.getByRole("button", { name: "Connect", exact: true });
     await expect(connect).toBeDisabled();
     const address = "https://github.com/octo/a-private-repository-for-my-own-computers.git";
@@ -808,7 +811,7 @@ test.describe("Machine settings", () => {
       await info.attach(`settings-own-computers-${width}`, { path: shot, contentType: "image/png" });
     }
     await card.getByRole("button", { name: "Turn off", exact: true }).click();
-    await expect(card.getByLabel("Repository address")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
     expect((await sent(page, "own_machines")).map((message: any) => message.action)).toEqual(["status", "connect", "turn_off"]);
   });
 

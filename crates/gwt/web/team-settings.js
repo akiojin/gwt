@@ -113,6 +113,7 @@ export const createOwnComputers = ({ send, replies }) => createSection({
   actions: ask => ({
     sync: () => ask("sync"),
     connect: address => ask("connect", { address }),
+    connectMine: () => ask("connect_mine"),
     turnOff: () => ask("turn_off"),
   }),
 });

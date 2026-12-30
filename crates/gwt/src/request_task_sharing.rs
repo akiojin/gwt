@@ -19,6 +19,7 @@ mod on_github;
 pub mod overlap;
 pub mod own_machines;
 mod own_questions;
+mod own_repository;
 pub mod panel;
 pub mod people;
 pub mod questions;
