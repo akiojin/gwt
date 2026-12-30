@@ -2345,12 +2345,14 @@ mod tests {
 
         // One that chose only such an account waits: no other plan is used.
         for tool in ["qwen", "zcode"] {
-            let mut prefs = SchedulerPrefs::default();
-            prefs.execution_environments = vec![ProjectExecutionEnvironment {
-                environment_id: tool.into(),
-                tool: tool.into(),
+            let prefs = SchedulerPrefs {
+                execution_environments: vec![ProjectExecutionEnvironment {
+                    environment_id: tool.into(),
+                    tool: tool.into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }];
+            };
             assert_eq!(pick(&prefs, 1), None, "{tool}");
         }
     }

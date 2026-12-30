@@ -713,6 +713,35 @@ fn startup_updates_only_the_tools_chosen_to_update_by_themselves() {
     }
 }
 
+// tools-and-accounts FR-050: while a tool is there in two ways the person
+// decides first, so the start of gwt neither updates it nor tries to.
+#[cfg(unix)]
+#[test]
+fn startup_leaves_a_tool_that_is_there_twice_to_the_person() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, events, tasks) = startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", false);
+    let (first, second) = (temp.path().join("agent-bin"), temp.path().join("other-bin"));
+    fs::create_dir(&second).unwrap();
+    fs::copy(first.join("codex"), second.join("codex")).unwrap();
+    let path = runtime.profile_config_path().unwrap();
+    let mut settings = Settings::load_from_path(&path).unwrap();
+    settings.profiles.profiles[0].env_vars.insert(
+        "PATH".into(),
+        format!("{}:{}", first.display(), second.display()),
+    );
+    settings.save(&path).unwrap();
+    runtime.start_agent_auto_update();
+    let outbound = finish_startup_worker(&mut runtime, &events, &tasks);
+    let calls = fs::read_to_string(first.join("calls")).unwrap();
+    assert!(calls.contains("view"), "a newer version is there: {calls}");
+    assert!(!calls.contains("install"), "{calls}");
+    for event in &outbound {
+        let event = serde_json::to_value(&event.event).unwrap();
+        assert_ne!(event["kind"], "supported_agent_maintenance", "{event}");
+    }
+}
+
 // tools-and-accounts AC-044: gwt's own copy of a version is used and left
 // alone, and the installed tool is never touched.
 #[cfg(unix)]
