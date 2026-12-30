@@ -318,6 +318,13 @@ mod tests {
             serde_json::to_value(&saved).unwrap()
         );
 
+        // A project from before there were agents starts as usual.
+        let without_agent = || SchedulerLaunchProfile::for_tool("codex");
+        assert_eq!(
+            candidate_with_boost(&desk.prefs, without_agent(), Some(7)),
+            candidate_with_boost(&saved, without_agent(), Some(7))
+        );
+
         // Docker signs in by itself.
         let mut in_docker = desk.prefs.clone();
         in_docker.runs_on = Some(LaunchRuntimeTarget::Docker);

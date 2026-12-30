@@ -952,6 +952,12 @@ impl OwnerState {
         let root = self.root.clone();
         let source_id = source.id.clone();
         let model = source.model.clone();
+        // Work of a boost moves by itself only where a boost may work (the
+        // boost specification, FR-008). Otherwise it waits, also once its pane
+        // has stopped.
+        let by_itself = request.reason == AccountSwitchReason::RateLimit
+            || (request.account_deleted && request.chosen.is_none());
+        let boosted = by_itself && source.boost.is_some();
         let allow_fresh_start = request.reason == AccountSwitchReason::RateLimit
             && self.runtimes.get(id).is_some_and(may_start_fresh);
         if source.exact_resume_session_id().is_none()
@@ -992,12 +998,6 @@ impl OwnerState {
         let reason = request.reason;
         let current = request.account_id.clone();
         let list_other_tools = reason == AccountSwitchReason::Manual;
-        // Work of a boost moves by itself only where a boost may work (the
-        // boost specification, FR-008). Otherwise it waits for the reset.
-        let boosted = reason == AccountSwitchReason::RateLimit
-            && (self.runtimes.get(id))
-                .and_then(|runtime| runtime.agent.as_ref())
-                .is_some_and(|agent| agent.snapshot.boost.is_some());
         request.probing = true;
         let waiting = self.account_switches[id].scheduled.clone();
         let issue = (reason == AccountSwitchReason::RateLimit)
@@ -1049,7 +1049,7 @@ impl OwnerState {
                 AccountPoolProbe {
                     asked_for: reason,
                     missing_model,
-                    other_tool_is_free: issue.is_some_and(|issue| {
+                    other_tool_is_free: issue.filter(|_| !boosted).is_some_and(|issue| {
                         another_tool_can_start(&root, issue, &tool, signed_out)
                     }),
                     // A record that can't be read now is asked again before the
@@ -2993,6 +2993,128 @@ mod tests {
             super::super::OwnerMessage::MonitorFailureFinished { id, .. } if id == "pane"
         ));
         drop(stopped);
+    }
+
+    /// The boost specification, FR-008: work of a boost moves by itself only to
+    /// an account that a boost may use, also after its pane has stopped to wait
+    /// for one, and to no other tool.
+    #[cfg(unix)]
+    #[test]
+    fn work_of_a_boost_waits_for_an_account_that_cannot_cost_more() {
+        use super::super::{tests::unbound_fixture, OwnerMessage};
+        use gwt_core::usage::{
+            codex, snapshot_store, CodexCredits, ProviderUsage, UsageProvider, UsageState,
+            UsageWindow, WindowKind,
+        };
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        let sign_in = |home: &std::path::Path, account: &str| {
+            std::fs::create_dir_all(home).unwrap();
+            let tokens = serde_json::json!({"access_token": "sample", "refresh_token": "sample", "account_id": account});
+            let plan = serde_json::json!({"auth_mode": "chatgpt", "tokens": tokens});
+            std::fs::write(home.join("auth.json"), plan.to_string()).unwrap();
+        };
+        sign_in(&root.path().join(".codex"), "a");
+        let (_, [paid, plan]) = crate::execution_environments::mutate(|store| {
+            store.register_account("codex").unwrap();
+            store.register_account("claude").unwrap();
+            Ok([
+                store.add_pool_account("codex")?,
+                store.add_pool_account("codex")?,
+            ])
+        })
+        .unwrap();
+        let now = super::UtcTimestamp::now();
+        let rows = [(&paid, "b", true), (&plan, "c", false)].map(|(account, who, has_credits)| {
+            let home = std::path::PathBuf::from(account.credential_home.as_deref().unwrap());
+            sign_in(&home, who);
+            ProviderUsage {
+                pool_account_id: Some(account.id.clone()),
+                account_id: codex::read_auth_account_identity(&home),
+                windows: vec![UsageWindow::new(
+                    WindowKind::Weekly,
+                    50.0,
+                    Some(now + time::Duration::hours(9)),
+                )],
+                credits: Some(CodexCredits {
+                    has_credits,
+                    ..Default::default()
+                }),
+                fetched_at: Some(now),
+                ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::Ok)
+            }
+        });
+        let snapshot = snapshot_store::provider_usage_snapshot_path();
+        snapshot_store::write_provider_usage_snapshot(&snapshot, &rows, now).unwrap();
+
+        let (mut session, pane) = unbound_fixture(root.path());
+        session.agent_id = gwt_agent::AgentId::Codex;
+        session.agent_session_id = Some("0190a000-0000-7000-8000-000000000001".into());
+        session.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "codex".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        let (mut state, receiver, _handle) = super::super::owner_fixture(root.path());
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        state
+            .install_pane("pane".into(), 1, pane, current.clone())
+            .unwrap();
+        for boost in [None, Some("boost-a".to_string())] {
+            session.boost.clone_from(&boost);
+            let mut agent = scheduled_agent(&state, root.path(), &session, current.clone());
+            agent.active.agent_id = "codex".into();
+            state.runtimes.get_mut("pane").unwrap().agent = Some(agent);
+            use gwt_agent::AccountSwitchReason::{Manual, RateLimit};
+            for (reason, account_deleted, stopped) in [
+                (RateLimit, false, false),
+                (RateLimit, false, true),
+                (Manual, true, false),
+            ] {
+                let runtime = stopped.then(|| state.runtimes.remove("pane").unwrap());
+                state.account_switches.insert(
+                    "pane".into(),
+                    AccountSwitchState {
+                        request: Some(super::SwitchRequest {
+                            incarnation: 1,
+                            account_id: "codex".into(),
+                            reason,
+                            account_deleted,
+                            selected: None,
+                            probing: false,
+                            read_failed: false,
+                            refusal: None,
+                            no_other_account: false,
+                            chosen: None,
+                        }),
+                        retired: stopped.then(|| super::RetiredAccountPane {
+                            source: session.clone(),
+                            cols: 80,
+                            rows: 24,
+                        }),
+                        ..Default::default()
+                    },
+                );
+                state.probe_account_pool("pane");
+                let pool = loop {
+                    let next = gwt_core::test_support::recv_event(&receiver, "the accounts");
+                    if let OwnerMessage::AccountPoolProbed { pool, .. } = next {
+                        break pool.unwrap();
+                    }
+                };
+                state.input_jobs -= 1;
+                let what = format!("{boost:?} {reason:?} stopped {stopped}");
+                assert!(pool.signed_in.contains(&plan.id), "{what}");
+                assert_eq!(pool.signed_in.contains(&paid.id), boost.is_none(), "{what}");
+                if let Some(runtime) = runtime {
+                    state.runtimes.insert("pane".into(), runtime);
+                }
+            }
+        }
     }
 
     #[test]

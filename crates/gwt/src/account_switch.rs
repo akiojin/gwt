@@ -137,8 +137,17 @@ pub(crate) fn pool_account_for_launch(
     report: impl FnMut(String),
 ) -> Result<Option<PoolAccountLaunch>, String> {
     let boost = config.boost.clone();
+    let mut stays_on = None;
     if let Some(boost) = &boost {
         config.execution_account_id = Some(boost.account.clone());
+    } else if !started_by_hand(config) && config.execution_account_id.is_none() {
+        // Work of a boost that gwt opens again stays where it ran: another
+        // account may go on with paid use (the boost specification, FR-008).
+        stays_on = predecessor
+            .filter(|session| session.boost.is_some())
+            .and_then(|session| session.execution_account.as_ref())
+            .map(|account| account.account_id.clone());
+        config.execution_account_id.clone_from(&stays_on);
     }
     let launch = account_for_launch(
         config,
@@ -150,6 +159,13 @@ pub(crate) fn pool_account_for_launch(
     )?;
     if let Some(boost) = &boost {
         crate::boosted_start::last_check(boost, config, project_root, cwd, launch.as_ref())?;
+    }
+    let runs_on = launch.as_ref().map(|launch| &launch.account.account_id);
+    if stays_on.is_some() && stays_on.as_ref() != runs_on {
+        return Err(format!(
+            "The {} account this boosted work ran on cannot be used now, and gwt does not move it to another one by itself. Sign in to it again, or continue this work by hand.",
+            config.agent_id.display_name()
+        ));
     }
     Ok(launch)
 }
@@ -1737,6 +1753,73 @@ mod tests {
             pool_account_for_launch(&mut config, None, Some(&previous), home.path(), |_| {})
                 .is_err()
         );
+    }
+
+    /// The boost specification, FR-008: work of a boost that gwt opens again by
+    /// itself stays on its account, whichever is the first one now.
+    #[test]
+    fn work_of_a_boost_that_opens_again_stays_on_its_account() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            for id in ["first", "second"] {
+                let path = account_homes::prepare("codex", id).unwrap();
+                std::fs::write(
+                    path.join("auth.json"),
+                    r#"{"tokens":{"refresh_token":"dummy"}}"#,
+                )?;
+                store.accounts.push(Account {
+                    id: id.into(),
+                    tool: "codex".into(),
+                    name: id.into(),
+                    credential_home: Some(path.to_str().unwrap().to_owned()),
+                    added_at: None,
+                    origin: Some(AccountOrigin::Added),
+                    sign_in_identity: None,
+                    api_key_end: None,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut before = Session::new(home.path(), "develop", AgentId::Codex);
+        before.agent_session_id = Some("existing-conversation".into());
+        before.execution_account = Some(ExecutionAccount {
+            account_id: "second".into(),
+            env_key: "CODEX_HOME".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        use gwt_agent::LaunchRoute::{Autonomous, Manual};
+        for (boost, route, account) in [
+            (None, Autonomous, "first"),
+            (Some("boost-a"), Autonomous, "second"),
+            (Some("boost-a"), Manual, "first"),
+        ] {
+            before.boost = boost.map(str::to_owned);
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&before);
+            config.launch_route = route;
+            let launch =
+                pool_account_for_launch(&mut config, None, Some(&before), home.path(), |_| {})
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(launch.account.account_id, account, "{boost:?} {route:?}");
+        }
+
+        // Signed out there, it goes to no other account.
+        let signed_in = account_homes::prepare("codex", "second").unwrap();
+        std::fs::remove_file(signed_in.join("auth.json")).unwrap();
+        for boost in [None, Some("boost-a")] {
+            before.boost = boost.map(str::to_owned);
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&before);
+            config.launch_route = Autonomous;
+            let launch =
+                pool_account_for_launch(&mut config, None, Some(&before), home.path(), |_| {});
+            assert_eq!(launch.is_err(), boost.is_some(), "{boost:?}");
+        }
     }
 
     #[test]

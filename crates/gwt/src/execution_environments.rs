@@ -2051,8 +2051,12 @@ pub(crate) fn candidate_with_boost(
 ) {
     if let Some(start) = &prefs.boosted {
         let (started, boosted) = started_candidate(prefs, profile.clone(), issue_number);
-        // Docker brings a sign-in of its own, which gwt cannot look at.
-        if boosted && started.runtime_target == gwt_agent::LaunchRuntimeTarget::Host {
+        // Docker brings a sign-in of its own, which gwt cannot look at. Without
+        // an agent the start is not told of the boost, so nothing would check
+        // its account.
+        let is_checked = started.agent_member_id.is_some()
+            && started.runtime_target == gwt_agent::LaunchRuntimeTarget::Host;
+        if boosted && is_checked {
             return (started, Some(start.launch().clone()));
         }
         let mut usual = prefs.clone();
@@ -2075,7 +2079,7 @@ fn started_candidate(
     );
     let work = work.on(&profile.agent_id);
     let boosted = work.boosted.is_some();
-    let is_agent = profile.agent_member_id.is_some() || boosted;
+    let is_agent = profile.agent_member_id.is_some();
     let model_is_chosen = is_agent || work.level_decided;
     if model_is_chosen {
         profile.model = match model_for(&profile.agent_id, work.level) {
