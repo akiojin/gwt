@@ -197,6 +197,8 @@ root_js_modules! {
     "github-apps.js" => "createGithubApps",
     "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
+    // Custom Agents and Agent Backends. execution-environments.js imports it.
+    "agent-tools.js" => "createAgentTools",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.
