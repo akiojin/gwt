@@ -8,8 +8,9 @@ authors.workspace = true
 description = "What ties the code of a repository to its specification files, and what a change leaves untied"
 publish = false
 
-# No dependency, so the pull request check builds this crate in seconds.
+# Few dependencies, so the pull request check builds this crate in seconds.
 [dependencies]
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

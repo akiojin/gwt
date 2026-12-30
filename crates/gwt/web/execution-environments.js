@@ -360,9 +360,10 @@ const PLAN_PAGES = {
   codex: { sign_in: "https://chatgpt.com/codex/settings/usage" },
 };
 
-// Until the person turns it off and on, work that is running does not move to
-// a key that was on before running work did (tools-and-accounts FR-053).
-const ONLY_NEW_WORK = "Only new work uses it. Turn it off and on to let running work move here at a limit";
+// A key that was on before the update costs no more by the update alone, until
+// the person turns it off and on (tools-and-accounts FR-053).
+const LAST_RESORT = "Tasks start here only when nothing else has room, and running ones do not move here. Turn it off and on to use it like the others";
+const LAST_RESORT_IN_THE_LIST = "Tasks use it only when nothing else has room";
 // One that somebody signed in to outside gwt (tools-and-accounts FR-051).
 const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
 
@@ -375,9 +376,9 @@ export function accountColumn(view, rows, usage = []) {
   const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
   const off = new Set(view?.accounts_off || []);
   const found = view?.accounts_found_on_a_key || {};
-  const onlyNew = new Set(view?.accounts_only_new_work_takes || []);
+  const lastResorts = new Set(view?.accounts_only_new_work_takes || []);
   const outside = new Set(view?.accounts_found || []);
-  const note = id => outside.has(id) && off.has(id) ? FOUND_TEXT : onlyNew.has(id) ? ONLY_NEW_WORK : "";
+  const note = id => outside.has(id) && off.has(id) ? FOUND_TEXT : lastResorts.has(id) ? LAST_RESORT : "";
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
@@ -394,7 +395,7 @@ export function accountColumn(view, rows, usage = []) {
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
-      detail: [named ? who : "", outside.has(id) ? note(id) : ""].filter(Boolean).join(" · "),
+      detail: [named ? who : "", outside.has(id) ? note(id) : lastResorts.has(id) ? LAST_RESORT_IN_THE_LIST : ""].filter(Boolean).join(" · "),
       note: note(id),
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
@@ -405,8 +406,12 @@ export function accountColumn(view, rows, usage = []) {
   // (tools-and-accounts FR-043).
   const twin = row => !row.server && !row.named && column.some(other => other !== row && other.title === row.title);
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
+  // The order is the Project Manager's (launch-resolver FR-038): an account
+  // that it cannot use has no number.
+  const forPm = row => !view?.pm_tools || !row.server && row.tools.some(tool => view.pm_tools.includes(tool.id));
+  let number = 0;
   return column.map((row, index) => ({
-    ...row, place: index + 1, on: !off.has(row.id),
+    ...row, place: index + 1, number: forPm(row) ? (number += 1) : null, on: !off.has(row.id),
     detail: twin(row) ? [accounts.get(row.id).name, row.detail].filter(Boolean).join(" · ") : row.detail,
     onlyOne: lastOn && !row.server && !off.has(row.id),
     canMoveUp: index > 0, canMoveDown: index < column.length - 1,

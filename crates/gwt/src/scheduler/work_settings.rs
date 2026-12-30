@@ -27,11 +27,21 @@ pub struct IssueWorkSettingsChange {
     pub level: Option<Proficiency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<TraitReasoningLevel>,
-    /// The coding tool to prefer, for a kind whose record favors one. Normally
-    /// left out: gwt picks where to run at the moment the work starts.
+    /// The coding tool to prefer. Normally left out: gwt draws one at the
+    /// moment the work starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// Why that tool, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_reason: Option<String>,
+    /// The finished Issue whose work this one corrects (launch-resolver
+    /// FR-037). Such work is a bug fix unless its kind says otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrects: Option<u64>,
 }
+
+/// The longest reason that is kept, in characters.
+const LONGEST_TOOL_REASON: usize = 200;
 
 impl IssueWorkSettingsChange {
     pub fn is_empty(&self) -> bool {
@@ -41,7 +51,13 @@ impl IssueWorkSettingsChange {
     /// Whether every given value can be saved. A caller that writes elsewhere
     /// first asks this before it does.
     pub fn check(&self) -> Result<(), String> {
+        if self.corrects == Some(0) {
+            return Err("corrects must be the number of a finished Issue".into());
+        }
         match self.tool.as_deref() {
+            None | Some(ANY_TOOL) if self.tool_reason.is_some() => {
+                Err("Give tool_reason together with the tool it is for".into())
+            }
             None | Some(ANY_TOOL) => Ok(()),
             Some(tool) => crate::agent_names::validate_registration_tool(tool),
         }
@@ -58,6 +74,8 @@ pub struct IssueWorkSettingsRecord {
     pub reasoning: Option<TraitReasoningLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_reason: Option<String>,
     pub decided_by: WorkSettingsAuthor,
     pub decided_at: String,
 }
@@ -73,11 +91,14 @@ pub struct IssueWorkSettings {
     /// level does the work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// Why that tool, where whoever named it said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_reason: Option<String>,
     pub level_decided: bool,
     pub reasoning_decided: bool,
-    /// The tool whose usage limit stopped this work, while that limit holds.
+    /// What its next start is drawn with (launch-resolver FR-030).
     #[serde(skip)]
-    pub left_at_limit: Option<String>,
+    pub ticket: crate::environment_choice::Ticket,
 }
 
 /// The settings of one Issue as its screen shows them, with who decided them.
@@ -132,6 +153,10 @@ impl SchedulerPrefs {
             return Err("Give at least one of kind, level, reasoning or tool".into());
         }
         change.check()?;
+        let reason = change.tool_reason.as_deref().map(|reason| {
+            let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            line.chars().take(LONGEST_TOOL_REASON).collect::<String>()
+        });
         let tool = change.tool.as_deref().map(|tool| {
             (tool != ANY_TOOL)
                 .then(|| normalize_scheduler_provider(tool))
@@ -139,11 +164,19 @@ impl SchedulerPrefs {
         });
         let before = self.work_settings.get(&issue_number);
         let record = IssueWorkSettingsRecord {
-            kind: change.kind.or(before.and_then(|record| record.kind)),
+            kind: change
+                .kind
+                .or(before.and_then(|record| record.kind))
+                .or(change.corrects.map(|_| PresetKind::BugFix)),
             level: change.level.or(before.and_then(|record| record.level)),
             reasoning: change
                 .reasoning
                 .or(before.and_then(|record| record.reasoning)),
+            // A tool that is named anew has the reason given with it, or none.
+            tool_reason: match tool {
+                Some(_) => reason.filter(|reason| !reason.is_empty()),
+                None => before.and_then(|record| record.tool_reason.clone()),
+            },
             tool: tool.unwrap_or_else(|| before.and_then(|record| record.tool.clone())),
             decided_by,
             decided_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
@@ -183,9 +216,10 @@ impl SchedulerPrefs {
             level: level.unwrap_or_else(|| first_level(kind)),
             reasoning: reasoning.unwrap_or_else(|| first_reasoning(kind)),
             tool: record.and_then(|record| record.tool.clone()),
+            tool_reason: record.and_then(|record| record.tool_reason.clone()),
             level_decided: level.is_some(),
             reasoning_decided: reasoning.is_some(),
-            left_at_limit: None,
+            ticket: Default::default(),
         }
     }
 
@@ -255,6 +289,29 @@ mod tests {
             decide(&mut prefs, serde_json::json!({"tool": "any"})).tool,
             None
         );
+        let why = decide(
+            &mut prefs,
+            serde_json::json!({"tool": "codex", "tool_reason": "Mainly Codex today,\n as you said"}),
+        );
+        assert_eq!(
+            why.tool_reason.as_deref(),
+            Some("Mainly Codex today, as you said")
+        );
+        let named = decide(&mut prefs, serde_json::json!({"tool": "claude"}));
+        assert_eq!(named.tool_reason, None, "that reason was for Codex");
+        let alone: IssueWorkSettingsChange =
+            serde_json::from_value(serde_json::json!({"tool_reason": "why not"})).unwrap();
+        assert!(alone.check().is_err());
+
+        let correction = serde_json::json!({"corrects": 7});
+        prefs
+            .set_issue_work_settings(
+                50,
+                serde_json::from_value(correction).unwrap(),
+                WorkSettingsAuthor::Pm,
+            )
+            .unwrap();
+        assert_eq!(prefs.issue_work_settings(50).kind, Some(PresetKind::BugFix));
         assert!(prefs
             .set_issue_work_settings(
                 42,
