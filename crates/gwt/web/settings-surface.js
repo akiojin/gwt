@@ -13,8 +13,8 @@
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
-// - pmOverview, standingInstructions: how every PM is, and what they always
-//   follow (pm-overview.js). Read while their section is open.
+// - pmOverview, pmReview, standingInstructions: how every PM is, how it did,
+//   and what they always follow (pm-overview.js). Read while their section is open.
 // - projectContainers: the containers of the project (project-containers.js).
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - projectMemory: what its agents learned (project-memory.js).
@@ -119,6 +119,7 @@ export function createSettingsSurface({
   developerMode = null,
   teamSettings = null,
   pmOverview = null,
+  pmReview = null,
   standingInstructions = null,
   projectContainers = null,
   ownComputers = null,
@@ -556,7 +557,7 @@ export function createSettingsSurface({
     // is never answered.
     if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: "The connection was lost, so this change may not have been made. Look before you repeat it." });
     markQueued = false;
-    for (const section of [teamSettings, ownComputers, pmOverview, standingInstructions, projectContainers, developerMode]) section?.connected();
+    for (const section of [teamSettings, ownComputers, pmOverview, pmReview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
 
   const released = island => island && (() => island.unmount());
@@ -604,6 +605,7 @@ export function createSettingsSurface({
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
+      pmReview: pmReview && (host => pmReview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
       standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
         openOther: () => openSection(body, "pm", true) })),

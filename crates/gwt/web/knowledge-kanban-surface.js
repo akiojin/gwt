@@ -809,6 +809,8 @@ export function createKnowledgeKanbanSurface({
   openWindow,
   openReports = () => {},
   specsForIssue = () => [],
+  // An issue was opened: reads what it takes care of in its specs.
+  readSpecRules = () => {},
   currentProjectRoot = () => undefined,
   // Semantic search must never use the reconnect queue. This dependency
   // performs one atomic OPEN check + socket.send and reports whether the
@@ -2418,6 +2420,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       function requestKnowledgeDetail(windowId, knowledgeKind, number) {
+        if (knowledgeKind === "issue") readSpecRules(number);
         return dispatchKnowledgeDetailRequest(
           windowId,
           knowledgeKind,
@@ -3271,7 +3274,7 @@ export function createKnowledgeKanbanSurface({
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
           openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
-          openSpec: id => openSpec(id, number()),
+          openSpec: id => openSpec(id, number(), detail()?.title),
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
           edit(field) {
@@ -3645,7 +3648,9 @@ export function createKnowledgeKanbanSurface({
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]
             .filter(note => note.text),
-          pills: [work?.pr_number ? `PR #${work.pr_number}` : "", entry.is_spec ? "Spec" : ""].filter(Boolean),
+          pills: [work?.pr_number ? `PR #${work.pr_number}` : ""].filter(Boolean),
+          // Says so before the themes are read, too.
+          theme: (entry.labels || []).includes("gwt-theme"),
         };
       }
 

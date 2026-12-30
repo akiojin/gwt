@@ -71,3 +71,32 @@ export const createStandingInstructions = ({ send, replies }) => createSection({
     withdraw: (scope, id) => ask("withdraw", { scope, id }),
   }),
 });
+
+/** How each Project Manager did, and what another tool found when it checked
+ * them (pm-evaluation-and-audit FR-032). One project is open at a time. */
+export function createPmReview({ send, replies }) {
+  const open = createUiStateStore(null);
+  let asked = 0, started = 0;
+  const section = createSection({
+    replies, kind: "pm_review", island: "pm-review",
+    send: message => {
+      const shown = open.read();
+      asked = message.request_id;
+      if (message.action === "run") started = asked;
+      return send(shown ? { shown, ...message } : message);
+    },
+    // A busy gwt has no list; the one on screen stays.
+    keep: (view, before) => (view.projects.length || !before ? view : before),
+    actions: ask => ({
+      show: key => { open.update(() => key); if (key) ask("status"); },
+      turn: enabled => ask("switch", { enabled }),
+      check: () => ask("run"),
+      mark: (decision, needless) => ask("needless", { decision, needless }),
+    }),
+  });
+  // A check ends long after it began; by then something else may be asked.
+  replies.subscribe(reply => reply, reply => {
+    if (reply?.request_id === started && started !== asked) section.refresh();
+  });
+  return Object.freeze({ connected: section.connected, mount: container => section.mount(container, { open }) });
+}

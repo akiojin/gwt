@@ -79,6 +79,12 @@ pub(super) fn run<E: CliEnv>(
         &options.release_branch,
         build_stamp(),
     );
+    let waits = matches!(
+        outcome.check.state,
+        ReleaseCheckState::PrOpen | ReleaseCheckState::Stalled
+    );
+    let version = outcome.check.pending_version.as_deref().filter(|_| waits);
+    crate::pm_audit::release_waits(&repo_path, version);
     render(&outcome, &generation, Some(&repo_path), out)
 }
 

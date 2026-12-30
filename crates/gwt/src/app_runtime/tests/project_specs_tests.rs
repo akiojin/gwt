@@ -31,7 +31,7 @@ fn specs_reply(
         .flatten()
         .filter(|event| event.target == DispatchTarget::Client("specs".into()))
         .map(|event| serde_json::to_value(&event.event).unwrap())
-        .filter(|value| value["kind"].as_str().unwrap().starts_with("spec"))
+        .filter(|value| value["kind"].as_str().unwrap().contains("spec"))
         .collect();
     assert_eq!(replies.len(), 1, "one reply to the requesting client");
     replies.remove(0)
@@ -146,7 +146,10 @@ fn the_progress_of_a_spec_is_shown_without_a_word_to_github() {
         serde_json::json!({"kind": "load_specs", "request_id": 1}),
         serde_json::json!({"kind": "load_specs", "request_id": 2, "spec": "alpha"}),
         serde_json::json!({"kind": "load_specs", "request_id": 3, "spec": "alpha"}),
+        serde_json::json!({"kind": "load_specs", "request_id": 4, "issue": 7}),
+        serde_json::json!({"kind": "load_specs", "request_id": 5, "issue": 8}),
     ] {
+        let issue = request["issue"].as_u64();
         let detail = request.get("spec").is_some();
         let reply = specs_reply(&mut runtime, &recorded, &tasks, request);
         if detail {
@@ -154,6 +157,17 @@ fn the_progress_of_a_spec_is_shown_without_a_word_to_github() {
             assert_eq!(criterion["id"], "AC-001", "{reply}");
             assert_eq!(criterion["progress"]["state"], "open");
             assert_eq!(criterion["progress"]["issues"][0]["number"], 7);
+        }
+        // specs-screen AC-012: what the Issue takes care of, and nothing for
+        // one that is not kept here.
+        match issue {
+            Some(7) => {
+                assert_eq!(reply["kind"], "task_specs", "{reply}");
+                assert_eq!(reply["specs"][0]["id"], "alpha");
+                assert_eq!(reply["specs"][0]["rules"][0]["id"], "AC-001");
+            }
+            Some(_) => assert_eq!(reply["specs"], serde_json::json!([]), "{reply}"),
+            None => {}
         }
     }
 
