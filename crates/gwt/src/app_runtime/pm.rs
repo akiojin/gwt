@@ -407,6 +407,15 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
             waiting.insert("concerns could not be read".into());
         }
     }
+    // What an audit found waits for its answer, too.
+    match gwt_core::pm_audit::load(project_root) {
+        Ok(audits) => waiting.extend(
+            gwt_core::pm_audit::unanswered(&audits)
+                .into_iter()
+                .map(|(_, finding)| finding.id.clone()),
+        ),
+        Err(error) => tracing::warn!(%error, "the audits could not be read for the PM's tick"),
+    }
     waiting
 }
 

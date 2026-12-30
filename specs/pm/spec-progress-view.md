@@ -2,7 +2,7 @@
 id: spec-progress-view
 title: "仕様進捗の表示（gwt 内の読取り専用ビュー）"
 area: pm
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on:
@@ -57,7 +57,7 @@ supersedes_issues: []
 
 - **FR-005**: ビューは、仕様画面（specs/gui/specs-screen.md）の詳細の中に置く。各基準の行に、状態、主担当 Issue、最新の証拠を並べ、詳細の上に状態ごとの基準の数を出す。別のウィンドウは作らない。
 - **FR-006**: 主担当 Issue は、Issue の本文の担当の行（specs/core/issue-completion-settlement.md FR-028）から引く。証拠は、同仕様 FR-015 の永続化した認定から引く。Issue の受け入れ基準の文面がその基準の番号を挙げているときは、その判定を証拠とする。挙げていないときは、全ての基準が達成と認定されて閉じた Issue だけを証拠とする。Issue が閉じていることだけでは、満たしたとしない。 証拠がそろっていない認定と、ほかの Issue へ引き渡した認定は、達成に数えない。
-- **FR-007**: 状態は次の 7 つとする。満たした（Met）、進行中（In progress：担当の Issue が開いていて、証拠がまだ無い）、未達（Not met：未達と認定された）、閉じたが証拠が無い（Closed, not certified）、担当が 2 つ以上（More than one Issue）、番号の重なり（Number used twice）、担当なし（No Issue）。担当を持つ基準が 1 つも無い仕様では、行ごとには出さず、上に 1 度だけ出す。
+- **FR-007**: 状態は次の 7 つとする。満たした（Met）、進行中（In progress：担当の Issue が開いていて、証拠がまだ無い）、未達（Not met：未達と認定された）、閉じたが証拠が無い（Closed, not certified）、担当が 2 つ以上（More than one task）、番号の重なり（Number used twice）、担当なし（No task）。担当を持つ基準が 1 つも無い仕様では、行ごとには出さず、上に 1 度だけ出す。
 - **FR-008**: 進捗は、仕様の詳細を読むたびに、その端末の Issue の控えと認定の記録から作る。GitHub には問い合わせず、作った結果を保存しない。
 
 ## 受け入れ基準
@@ -98,5 +98,6 @@ supersedes_issues: []
 
 ## 変更履歴
 
+- v3 r1（2026-12-29、#7007）：意味変更。担当の無い基準と、担当が 2 つ以上の基準の語を「No task」「More than one task」とした（FR-007）。画面で課題を「task」と書くことに合わせた。
 - v2 r1（2026-12-25、#7007）：ビューの置き場（FR-005）、データの出どころ（FR-006）、状態（FR-007）、鮮度（FR-008）と AC-005 を追加し、未決事項の 3〜5 を閉じた。
 - v1 r1（2026-12-10、#8149）：初版。オーナー裁定（2026-12-10）からの起草。

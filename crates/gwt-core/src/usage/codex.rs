@@ -23,7 +23,7 @@ use base64::{engine::general_purpose, Engine as _};
 use time::Duration;
 
 use crate::timestamp::UtcTimestamp;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::incremental::{sort_newest_first, ListedFile};
@@ -160,6 +160,34 @@ pub(super) fn parse_rate_limits_at(
         credits: rate_limits.get("credits").and_then(parse_credits),
         limit_reached,
     })
+}
+
+/// The account limits in Codex's answer to `account/rateLimits/read`. It says
+/// the same as a rollout's `rate_limits`, with other names.
+pub fn parse_answered_limits(answer: &Value) -> Option<CodexAccount> {
+    let limits = answer.get("rateLimits")?;
+    let window = |key: &str| {
+        let window = limits.get(key).filter(|window| window.is_object())?;
+        Some(json!({
+            "used_percent": window["usedPercent"],
+            "window_minutes": window["windowDurationMins"],
+            "resets_at": window["resetsAt"],
+        }))
+    };
+    parse_rate_limits_at(
+        &json!({
+            "primary": window("primary"),
+            "secondary": window("secondary"),
+            "plan_type": limits["planType"],
+            "rate_limit_reached_type": limits["rateLimitReachedType"],
+            "credits": {
+                "has_credits": limits["credits"]["hasCredits"],
+                "unlimited": limits["credits"]["unlimited"],
+                "balance": limits["credits"]["balance"],
+            },
+        }),
+        None,
+    )
 }
 
 /// Preserve the source event time: rereading a rollout is not a new observation.
@@ -647,6 +675,32 @@ pub fn read_codex_session(home: &Path, session_id: &str) -> Option<SessionUsage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-057: Codex's own answer reads the same as what its sessions write.
+    #[test]
+    fn an_answer_of_codex_reads_like_a_rollout() {
+        let answer = json!({"ordinaryUsageAllowed":true, "rateLimitsByLimitId":null,
+            "rateLimits":{"limitId":"codex", "planType":"pro", "rateLimitReachedType":null,
+                "primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798600000},
+                "secondary":{"usedPercent":47,"windowDurationMins":10080,"resetsAt":1798900000},
+                "credits":{"hasCredits":true,"unlimited":false,"balance":"5"}}});
+        let written = json!({"plan_type":"pro", "rate_limit_reached_type":null,
+            "primary":{"used_percent":12,"window_minutes":300,"resets_at":1798600000},
+            "secondary":{"used_percent":47,"window_minutes":10080,"resets_at":1798900000},
+            "credits":{"has_credits":true,"unlimited":false,"balance":"5"}});
+        let read = parse_answered_limits(&answer);
+        assert_eq!(read, parse_rate_limits_at(&written, None));
+        assert_eq!(read.unwrap().windows.len(), 2);
+
+        let full = json!({"rateLimits":{"rateLimitReachedType":"rate_limit_reached",
+            "primary":{"usedPercent":100}, "secondary":null, "credits":null}});
+        let read = parse_answered_limits(&full).unwrap();
+        assert!(read.limit_reached);
+        assert_eq!((read.windows.len(), read.credits), (1, None));
+        for nothing in [json!({}), json!({"rateLimits":{"primary":null}})] {
+            assert_eq!(parse_answered_limits(&nothing), None);
+        }
+    }
 
     #[test]
     fn a_rollout_names_its_conversation() {

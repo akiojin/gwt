@@ -3,19 +3,16 @@ name: Official installers
 # Runs the real installers of the tools' makers on a machine that is thrown
 # away afterwards. They change without notice and nothing else here reaches
 # them. No secret is given to this workflow.
+# Run it by hand after a change of agent_maintenance.rs. It is not a check of a
+# pull request: what it finds can lie with the makers, so it must not hold one.
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - crates/gwt/src/agent_maintenance.rs
-      - crates/gwt-agent/src/environment.rs
-      - .github/workflows/official-installers.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

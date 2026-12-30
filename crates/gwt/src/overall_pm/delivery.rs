@@ -516,7 +516,7 @@ pub(super) fn begun_by(key: &str, prompt: &str) -> io::Result<(Vec<String>, Stri
 }
 
 /// `text` without its first occurrence of `part` as whole lines.
-fn without_lines(text: &str, part: &str) -> Option<String> {
+pub(super) fn without_lines(text: &str, part: &str) -> Option<String> {
     let start = text.match_indices(part).map(|(at, _)| at).find(|at| {
         let end = at + part.len();
         (*at == 0 || text.as_bytes()[at - 1] == b'\n')
