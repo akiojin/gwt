@@ -26,7 +26,7 @@ pub const STILL_MAX_SECS: i64 = 2 * 60 * 60;
 
 /// How long a request to the PM that it was told of is no news, also when it
 /// went away and came back: any sign of life of the agent ends one.
-const ASKED_SECS: i64 = 24 * 60 * 60;
+const ASKED_SECS: i64 = 4 * 60 * 60;
 
 /// How many due plans one wake names, and how much of each name.
 const DUE_NAMES: usize = 3;
@@ -199,14 +199,14 @@ fn observe(
 }
 
 /// Names what gwt asks the PM about one Issue. The same words about another
-/// commit are another request; another count or time in them is not.
+/// commit are another request. Words with a digit in them are not compared: a
+/// count, a time, or the id an error gives each attempt.
 fn asked(record: &AutonomousIssueRecord) -> Option<String> {
-    let words: String = record
-        .steering
-        .as_ref()?
-        .reason
-        .chars()
-        .filter(|c| !c.is_ascii_digit())
+    let reason = &record.steering.as_ref()?.reason;
+    let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_:.".contains(c);
+    let words: String = reason
+        .split_inclusive(|c| !of_a_word(c))
+        .filter(|word| !word.contains(|c: char| c.is_ascii_digit()))
         .collect();
     Some(crate::pm_registry::pm_delivery_prompt_sha256(&format!(
         "{}:{:?}:{:?}:{words}",
@@ -561,8 +561,22 @@ mod tests {
         };
         let still = looks("still", &|_| quiet.clone());
         assert_eq!(looks("stands", &|_| first.clone()), still);
-        let comes_and_goes = |minute| [&quiet, &first][minute as usize % 2].clone();
-        assert_eq!(looks("comes and goes", &comes_and_goes), still + 1);
+        // One that keeps coming and going is one news.
+        for every in [1, 5, 40] {
+            let comes_and_goes = |minute| [&quiet, &first][(minute / every) as usize % 2].clone();
+            let looks = looks(&format!("every {every}"), &comes_and_goes);
+            assert_eq!(looks, still + 1, "every {every} minutes");
+        }
+        // gwt's reason can hold an error with another id each time.
+        let refused = |minute: i64| {
+            let id = format!("D4E{minute}:3F1A:{:X}", minute * 7919);
+            let reason = format!(
+                "CI retry readback unavailable: rate limit exceeded, request ID {id}, at 12:{:02}",
+                minute % 60
+            );
+            asks(&[(1, "a", reason.as_str()), (2, "a", "")])
+        };
+        assert_eq!(looks("another id each time", &refused), still);
 
         let project = root.path().join("one");
         let mut minute = 0;
@@ -594,14 +608,11 @@ mod tests {
             (1, "b", ""),
             (2, "a", "Fixed 3 of 3 times")
         ])));
-        // Told again while it stands, it is remembered; gone for a day, it is not.
+        // Told again while it stands, it is remembered; gone for four hours, it is not.
         assert!(!load(&project).asked.is_empty());
-        look(&project, &quiet, &at(25 * 60));
+        look(&project, &quiet, &at(5 * 60));
         assert!(load(&project).asked.is_empty());
-        assert_eq!(
-            look(&project, &first, &at(25 * 60 + 1)),
-            Some(Reason::Round)
-        );
+        assert_eq!(look(&project, &first, &at(5 * 60 + 1)), Some(Reason::Round));
     }
 
     #[test]
