@@ -5,24 +5,45 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    runs-on: macos-15
-    timeout-minutes: 20
+  both:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: bridge/intake-by-folder
+          fetch-depth: 0
           persist-credentials: false
-      - name: The probe on 600 worktrees
+      - name: Both changes together
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/p" && cd "$RUNNER_TEMP/p"
-          git init -q main && cd main
           git config user.name trial && git config user.email trial@example.invalid
-          perl -e 'use File::Path "make_path"; for (0..255) { my $d = sprintf ".gwt/work/events/%02x", $_; make_path $d; open my $f, ">", "$d/a.jsonl"; print $f "x$_\n" }'
-          git add -A && git commit -qm one
-          for i in $(seq 600); do git worktree add -q --detach "../w$i"; done
-          sleep 3
-          python3 -I "$GITHUB_WORKSPACE/.github/trial/bulk-check.py" "$RUNNER_TEMP/p/main"
-          sudo purge
-          python3 -I "$GITHUB_WORKSPACE/.github/trial/bulk-check.py" "$RUNNER_TEMP/p/w7"
-          git -C ../w7 status --short | head
+          git merge --no-edit origin/bridge/intake-reads-less
+          git log --oneline -3
+      - name: Reset broken pre-installed Rust on macOS runners
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -e
+          rm -rf "$HOME/.cargo" "$HOME/.rustup" || true
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+          shared-key: ${{ runner.os == 'macOS' && 'macos-workspace-v3' || 'windows-workspace' }}
+        continue-on-error: true
+      - name: The intake, three times
+        shell: bash
+        run: |
+          for i in 1 2 3; do cargo test --locked -p gwt --lib -- project_work_events; done
+      - name: The history and the Console
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked -p gwt-core --lib -- work_history process
