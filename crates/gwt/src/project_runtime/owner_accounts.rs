@@ -3091,6 +3091,7 @@ mod tests {
                 break;
             }
             drop(pane);
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the echo of the terminal ends the loop.
             assert!(Instant::now() < deadline, "the terminal shows the words");
             std::thread::yield_now();
         }
