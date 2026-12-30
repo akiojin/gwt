@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><style>
+body{font:13px system-ui;margin:20px;background:#1c1c22;color:#ddd}
+.row{display:flex;gap:8px;padding:8px;border-bottom:1px solid #444}
+svg{width:14px;height:14px;fill:none;stroke:#5bd;stroke-width:1.6}
+@keyframes t{to{transform:rotate(1turn)}}
+.turn svg{animation:t 3.2s linear infinite}
+.s32 svg{animation:t 3.2s steps(32) infinite}
+.s16 svg{animation:t 3.2s steps(16) infinite}
+</style><body><script>
+const [kind,n]=location.search.slice(1).split(','); document.body.className=kind;
+for(let i=0;i<20;i++){const r=document.createElement('div');r.className='row';
+r.innerHTML=(i<+n?'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" opacity=".3"/><path d="M8 2a6 6 0 1 1-6 6"/></svg>':'')+'<b>A task</b> what it is doing, line '+i;document.body.append(r)}
+window.frames60=0;
+</script>
