@@ -105,7 +105,7 @@ fn strings(value: Option<&Value>) -> Option<Vec<String>> {
 }
 
 /// A text is one string, or several that join with nothing between them.
-fn joined(value: Option<&Value>) -> Option<String> {
+pub(crate) fn joined(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => Some(text.clone()),
         value => strings(Some(value)).map(|parts| parts.concat()),
