@@ -651,7 +651,7 @@ export function createSettingsSurface({
         if (await confirm(`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: "Delete this agent", action: "Delete" })) send({ kind: "delete_custom_agent", agent_id: id });
       },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
-      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),
+      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", ...change }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       chooseBaseBranch: branch => requestBaseBranch(project.root, branch),
