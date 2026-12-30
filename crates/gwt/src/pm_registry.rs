@@ -369,7 +369,7 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
     let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
     Some(format!(
         "{} Then use Restart Project Manager.",
-        crate::execution_environments::paid_use_reason(tool) + "."
+        crate::execution_environments::waits_for_a_yes_reason(tool) + "."
     ))
 }
 

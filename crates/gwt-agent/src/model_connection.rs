@@ -59,6 +59,33 @@ impl OtherCompany {
         Self::ALL.into_iter().find(|company| company.id() == id)
     }
 
+    /// What its keys count as where work goes to one tool or the next: a tool
+    /// of their own, although Claude Code or Codex runs on them.
+    pub fn tool(self) -> &'static str {
+        match self {
+            Self::ZAi => "company-zai",
+            Self::DeepSeek => "company-deepseek",
+            Self::Moonshot => "company-moonshot",
+        }
+    }
+
+    pub fn from_tool(tool: &str) -> Option<Self> {
+        let tool = tool.trim();
+        Self::ALL
+            .into_iter()
+            .find(|company| company.tool().eq_ignore_ascii_case(tool))
+    }
+
+    /// Its models with whose they are: `Z.ai GLM`, `DeepSeek`.
+    pub fn full_name(self) -> String {
+        let (name, product) = (self.name(), self.product());
+        if product.starts_with(name) {
+            product.to_owned()
+        } else {
+            format!("{name} {product}")
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::ZAi => "Z.ai",
