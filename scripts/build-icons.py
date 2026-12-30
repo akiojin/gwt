@@ -30,6 +30,8 @@ DARK_GROUND = "1f1a45"
 # middle of 1024 px. The body of icon.svg is 448 wide.
 MARGIN = 448 * 100 / 824
 MACOS_VIEW = f"{32 - MARGIN:.2f} {32 - MARGIN:.2f} {448 + 2 * MARGIN:.2f} {448 + 2 * MARGIN:.2f}"
+# One whole pixel around it at 16 px, where the grid has a pixel and a half.
+MACOS_SMALL_VIEW = "-36.57 -36.57 585.14 585.14"
 
 
 class Box(ctypes.Structure):
@@ -181,7 +183,13 @@ def layered(icon):
     for name, pattern in (("line", r'  <path id="line"[^>]*/>\n'), ("branch", r'  <g id="branch".*\n  </g>\n')):
         body = re.search(pattern, icon, re.S).group(0)
         files[f"Assets/{name}.svg"] = f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="32 32 448 448">\n{body}</svg>\n'
-        layers.append({"glass": False, "image-name": f"{name}.svg", "name": name})
+        layers.append({
+            # Without a color of its own the icon is told apart by its brightness.
+            "fill-specializations": [{"appearance": "tinted", "value": {"solid": "extended-gray:1.00000,1.00000"}}],
+            "glass": False,
+            "image-name": f"{name}.svg",
+            "name": name,
+        })
     files["icon.json"] = json.dumps({
         "fill-specializations": [
             {"value": {"solid": color(ground)}},
@@ -221,7 +229,7 @@ def main():
     files = {
         "assets/icons/icon.png": png(icon, 512),
         "assets/icons/icon.ico": ico([(size, png(small if size <= 32 else edge, size)) for size in (32, 16, 24, 48, 64, 256)]),
-        "assets/icons/icon.icns": icns(small, viewed(icon, MACOS_VIEW)),
+        "assets/icons/icon.icns": icns(viewed(small, MACOS_SMALL_VIEW), viewed(icon, MACOS_VIEW)),
         "assets/icons/apple-touch-icon.png": png(viewed(squared(icon), "32 32 448 448"), 180, opaque=True),
         "assets/icons/icon-maskable.png": png(squared(icon), 512, opaque=True),
         "assets/tray/tray.png": png(small, 64),

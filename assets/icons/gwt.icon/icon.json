@@ -16,11 +16,27 @@
     {
       "layers": [
         {
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
           "glass": false,
           "image-name": "line.svg",
           "name": "line"
         },
         {
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ],
           "glass": false,
           "image-name": "branch.svg",
           "name": "branch"
