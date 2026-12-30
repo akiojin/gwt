@@ -362,7 +362,7 @@ pub fn introduced(
 }
 
 /// The person agreed, at `said_at`, to be connected with this very computer.
-/// Changes nothing when it was offered after that.
+/// Changes nothing unless it was offered before that.
 pub fn agree(
     root: &Path,
     account: &str,
@@ -372,7 +372,7 @@ pub fn agree(
 ) -> io::Result<()> {
     change(root, |saved| {
         let mut offered = saved.person(account).new.iter();
-        if offered.any(|new| new.id == *computer && said_at < new.used_at) {
+        if offered.any(|new| new.id == *computer && said_at <= new.used_at) {
             return Ok(());
         }
         want(saved, account)?;

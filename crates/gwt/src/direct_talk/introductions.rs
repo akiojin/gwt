@@ -93,7 +93,7 @@ pub fn settle(root: &Path) -> io::Result<()> {
         for computer in &person.new {
             match card_of(computer) {
                 Some(card) => {
-                    if let Some(said_at) = yes(card).filter(|at| *at >= computer.used_at) {
+                    if let Some(said_at) = yes(card).filter(|at| *at > computer.used_at) {
                         let now = UtcTimestamp::now();
                         agreement::agree(root, &account, &computer.id, said_at, now)?;
                     }
@@ -253,8 +253,9 @@ fn introduce(
         ..entry
     };
     // Whoever reads "it was told" or "it was taken back" here relies on it.
+    // Queued once: to queue it again after it went out would send it twice.
     board_discussions::queue(root, &entry)?;
-    crate::board_provider::post_entry_outcome(root, entry).map_err(io::Error::other)?;
+    coordination::import_remote_entries(root, vec![entry]).map_err(io::Error::other)?;
     Ok(())
 }
 

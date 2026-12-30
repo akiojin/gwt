@@ -386,8 +386,9 @@ pub fn decode(
     let introduces = entry.person_question.as_ref();
     let introduces = introduces.and_then(|part| part.introduces.as_ref());
     // Under the name of its author, but perhaps in the words of another. To
-    // take a computer back is safe in anybody's words.
-    if introduces.is_some_and(|it| !(comment.as_written || it.gone)) {
+    // take a computer back is safe in anybody's words, but an app never speaks
+    // for a person.
+    if introduces.is_some_and(|it| !(comment.by_person && (comment.as_written || it.gone))) {
         return None;
     }
     Some(entry)
@@ -502,6 +503,7 @@ mod tests {
             author: "owner".into(),
             created_at: UtcTimestamp::now(),
             as_written: true,
+            by_person: true,
         }
     }
 
@@ -656,7 +658,7 @@ mod tests {
             name: "laptop".into(),
             gone,
         };
-        let read = |gone, as_written| {
+        let read = |gone, as_written, by_person| {
             let mut post = entry(BoardEntryKind::Status, "owner can talk directly");
             post.person_question = Some(PersonQuestion {
                 question_id: uuid::Uuid::new_v4().to_string(),
@@ -667,14 +669,18 @@ mod tests {
             let body = encode(&post, Some(&question), Path::new("/r")).unwrap();
             let comment = DiscussionComment {
                 as_written,
+                by_person,
                 ..comment(body)
             };
             let read = decode(&comment, TopicKey::Project, None, UtcTimestamp::now())?;
             read.person_question.unwrap().introduces
         };
-        assert_eq!(read(false, true), Some(introduces(false)));
-        assert_eq!(read(false, false), None);
-        assert_eq!(read(true, false), Some(introduces(true)));
+        assert_eq!(read(false, true, true), Some(introduces(false)));
+        assert_eq!(read(false, false, true), None);
+        assert_eq!(read(true, false, true), Some(introduces(true)));
+        for gone in [false, true] {
+            assert_eq!(read(gone, true, false), None, "an app wrote it");
+        }
     }
 
     #[test]

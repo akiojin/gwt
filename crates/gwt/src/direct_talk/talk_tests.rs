@@ -219,13 +219,20 @@ async fn a_post_that_cannot_be_stored_is_not_confirmed() {
     // What is there can be read, and nothing can be added.
     std::fs::create_dir_all(store.join("project-state/direct-talk.lock")).unwrap();
     assert!(!akio.waits());
-    let end = hears(
-        &akio,
-        vec![Frame::Said {
-            post: question("x"),
+    let (one, mut other) = connected().await;
+    let asks = async {
+        let post = question("x");
+        other.send(Frame::Said { post }.write()).unwrap();
+        let mut answers = Vec::new();
+        while let Ok(answer) = other.next(Instant::now() + TURN).await {
+            answers.extend(answer);
         }
-        .write()],
-    )
-    .await;
+        answers
+    };
+    let (end, answers) = tokio::join!(carry(one, &akio.between), asks);
     assert!(matches!(end, End::Storage(_)), "{end:?}");
+    assert!(
+        answers.iter().all(|answer| !answer.contains("heard")),
+        "{answers:?}"
+    );
 }

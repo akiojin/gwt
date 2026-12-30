@@ -66,6 +66,7 @@ fn as_comment(comment: &Comment) -> Option<DiscussionComment> {
         author: comment.author.into(),
         created_at: UtcTimestamp::now(),
         as_written: true,
+        by_person: true,
     })
 }
 

@@ -509,10 +509,11 @@ pub struct DiscussionComment {
     pub body: String,
     pub author: String,
     pub created_at: UtcTimestamp,
-    /// GitHub says that a person wrote it and nobody edited it. Whoever
-    /// maintains the repository can edit the comments of others, which stay
-    /// under the name of their author, and an App stands for no person.
+    /// GitHub says that nobody edited it. Whoever maintains the repository can
+    /// edit the comments of others, which stay under the name of their author.
     pub as_written: bool,
+    /// GitHub says that a person wrote it. An App can have the name of one.
+    pub by_person: bool,
 }
 
 /// Identity returned after creating a Discussion in this client's repository.

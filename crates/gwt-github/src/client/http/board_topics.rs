@@ -304,7 +304,9 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         }
         match value.pointer("/data/node") {
             Some(Value::Null) => Ok(false),
-            Some(node) => Ok(comment(node, operation)?.is_some_and(|comment| comment.as_written)),
+            Some(node) => {
+                Ok(comment(node, operation)?.is_some_and(|it| it.as_written && it.by_person))
+            }
             None => Err(invalid(operation, "/data/node missing")),
         }
     }
@@ -429,9 +431,9 @@ fn comment(node: &Value, operation: &str) -> Result<Option<DiscussionComment>, A
             .to_string(),
         created_at: UtcTimestamp::parse_rfc3339(&created_at)
             .ok_or_else(|| invalid(operation, "createdAt invalid"))?,
-        as_written: node.pointer("/author/__typename") == Some(&json!("User"))
-            && node.get("includesCreatedEdit") == Some(&Value::Bool(false))
+        as_written: node.get("includesCreatedEdit") == Some(&Value::Bool(false))
             && node.get("lastEditedAt") == Some(&Value::Null),
+        by_person: node.pointer("/author/__typename") == Some(&json!("User")),
     }))
 }
 

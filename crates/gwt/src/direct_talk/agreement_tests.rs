@@ -307,8 +307,11 @@ fn a_yes_from_before_the_end_counts_for_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(2));
     sota.wants("mio", false).unwrap();
     for computer in [&first, &second] {
-        agree(sota.root(), "Mio", &id(computer), before, now()).unwrap();
-        assert!(!sota.talks_with(computer));
+        let ended = person(sota.root(), "mio").unwrap().new[0].used_at;
+        for said_at in [before, ended] {
+            agree(sota.root(), "Mio", &id(computer), said_at, now()).unwrap();
+            assert!(!sota.talks_with(computer));
+        }
     }
     assert!(!person(sota.root(), "mio").unwrap().wanted);
     sota.agrees(&second).unwrap();
