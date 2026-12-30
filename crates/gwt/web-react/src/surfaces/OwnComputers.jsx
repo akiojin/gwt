@@ -71,7 +71,7 @@ function Connected({ view, pending, actions }) {
       </>} />)}
     {unreadable.map(({ machine, reason }) => <SettingsRow key={machine} title="A computer that cannot be read" help={reason} />)}
     {computers.length + unreadable.length === 0
-      ? <SettingsRow title="No other computer yet" help={view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. The address there must be this one: another means another GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes."} /> : null}
+      ? <SettingsRow title="No other computer yet" help={view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. Both addresses must name the same GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes."} /> : null}
   </>;
 }
 
