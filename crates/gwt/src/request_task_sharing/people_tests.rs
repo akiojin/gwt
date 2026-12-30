@@ -474,3 +474,84 @@ fn no_operation_gives_an_agent_the_text_before_the_person_agreed() {
     assert!(shown[0] && shown[3], "{shown:?}");
     assert!(shown[5], "the records of the Issue have it: {shown:?}");
 }
+
+mod ordinary_posts {
+    use super::*;
+
+    fn post(text: &str, person: bool, parent: Option<&str>) -> BoardEntry {
+        let (author, kind) = if person {
+            (AuthorKind::User, BoardEntryKind::Decision)
+        } else {
+            (AuthorKind::Agent, BoardEntryKind::Question)
+        };
+        let mut draft = BoardEntryDraft::new(author, "Somebody", kind, text);
+        draft.parent_id = parent.map(str::to_string);
+        draft.related_owners = vec!["7".into()];
+        draft.finalize().unwrap()
+    }
+
+    #[test]
+    fn ordinary_posts_stay_readable() {
+        let sota = Sota::new();
+        let held = sota.hears_from_mio("held", None);
+        let plain = post("ordinary-1", false, None);
+        board_discussions::receive_for_test(sota.root(), &plain, "Mio");
+        let reply = post("ordinary-2", false, Some(&plain.id));
+        board_discussions::receive_for_test(sota.root(), &reply, "Mio");
+        let typed = post("ordinary-3", true, Some(&plain.id));
+        board_discussions::receive_for_test(sota.root(), &typed, "Mio");
+        let below = post("ordinary-4", true, Some(&typed.id));
+        board_discussions::receive_for_test(sota.root(), &below, "carol");
+        let lost_parent = post(
+            "ordinary-5",
+            true,
+            Some("00000000-0000-4000-8000-000000000000"),
+        );
+        board_discussions::receive_for_test(sota.root(), &lost_parent, "carol");
+        for (text, parent) in [
+            ("ordinary-6", None),
+            ("ordinary-7", Some(plain.id.as_str())),
+        ] {
+            coordination::post_entry(sota.root(), post(text, true, parent)).unwrap();
+        }
+        let _ = held;
+        let check = |when: &str| {
+            let seen = shown(&sota);
+            for number in 1..=7 {
+                assert!(
+                    seen.contains(&format!("ordinary-{number}")),
+                    "{when} {number}: {seen}"
+                );
+            }
+            assert!(!seen.contains("held|"), "{when}: {seen}");
+        };
+        check("me unknown");
+        super::super::remember_me(sota.root(), "sota");
+        check("me known");
+        std::fs::write(path(sota.root()), b"{").unwrap();
+        check("people unreadable");
+        let config = gwt_config::Settings::global_config_path().unwrap();
+        std::fs::write(config, "[board.discussions]\nenabled = false\n").unwrap();
+        check("switched off");
+        std::fs::write(sota.root().join(".git/config"), "").unwrap();
+        check("no origin");
+    }
+
+    #[test]
+    fn a_reply_is_held_while_the_board_cannot_tell_what_it_stands_under() {
+        let sota = Sota::new();
+        let plain = post("ordinary", false, None);
+        board_discussions::receive_for_test(sota.root(), &plain, "Mio");
+        let reply = post("typed", true, Some(&plain.id));
+        board_discussions::receive_for_test(sota.root(), &reply, "carol");
+        assert!(!questions::holds(sota.root())(&reply));
+        let segments = coordination::coordination_events_segments_dir(sota.root());
+        for file in std::fs::read_dir(segments).unwrap() {
+            let file = file.unwrap().path();
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+        }
+        assert!(questions::holds(sota.root())(&reply));
+        assert!(!questions::holds(sota.root())(&plain));
+    }
+}

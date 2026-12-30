@@ -62,7 +62,7 @@ export function decisionMessageLines(item) {
   return [
     ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,
-    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
+    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : item.changed ? null : item.reason,
     item.against ? `Speaks against it: ${item.against}` : null,
     item.unknowns ? `Still unknown: ${item.unknowns}` : null,
     item.impact,
