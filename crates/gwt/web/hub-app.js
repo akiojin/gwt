@@ -381,9 +381,10 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const cards = createNoticeStack(doc, doc.getElementById("operator-notice-stack") || doc.body);
   createNoticeCards({
     list: allNotices.list, includes: () => true, dismiss: cards.dismiss,
-    show: (card, notice) => {
-      if (notice.category === "decision") machine.decisionArrived();
+    show: (card, [notice, ...more]) => {
+      if ([notice, ...more].some(({ category }) => category === "decision")) machine.decisionArrived();
       if (view === "notifications" || setupOnly) return;
+      if (more.length) { cards.push({ ...card, source: "", onActivate: () => { if (view !== "notifications") toggleNotices(); } }); return; }
       const project = notice.project_key && catalog.projects.find(entry => entry.project_key === notice.project_key);
       cards.push({ ...card, source: [project && projectDisplayName(project), notice.issue_number && `#${notice.issue_number}`].filter(Boolean).join(" "),
         onActivate: () => allNotices.activate(notice.id) });
