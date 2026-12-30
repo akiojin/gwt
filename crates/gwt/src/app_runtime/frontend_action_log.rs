@@ -880,6 +880,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::PaneSendInput { session_id, .. } => {
             FrontendUserActionLog::new("pane_send_input", "terminal").target(session_id)
         }
+        FrontendEvent::AnswerAgentQuestion { session_id, .. } => {
+            FrontendUserActionLog::new("answer_agent_question", "terminal").target(session_id)
+        }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
         }
