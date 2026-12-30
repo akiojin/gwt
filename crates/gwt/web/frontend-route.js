@@ -66,7 +66,7 @@ export function keepLastProject(view, projectKey) {
 // Where this browser was last, for "When gwt opens: The last screen". It holds
 // names only, so the address is always built here.
 const LAST_PLACE_KEY = "gwt.lastPlace";
-const LINKED_SCREENS = Object.freeze({ "project-agents": "agents", task: "issues", themes: "issues", agent: "issues" });
+const LINKED_SCREENS = Object.freeze({ "project-agents": "agents", task: "issues", "task-spec": "issues", themes: "issues", agent: "issues" });
 export function keepLastPlace(view, projectKey, surface) {
   try { view.localStorage.setItem(LAST_PLACE_KEY, `${projectKey || ""} ${surface || ""}`); } catch { /* see readLastProject */ }
 }

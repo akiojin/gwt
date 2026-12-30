@@ -111,7 +111,7 @@ test("already-open Work windows migrate to the Issue surface", () => {
 });
 
 // SPEC issue-window-sole-work-surface FR-070: the screen says "task".
-// "Issue" is left for GitHub's own: the tab that shows its content, and #N.
+// "Issue" is left for GitHub's own: the link that opens it there, and #N.
 test("the Tasks screen names its parts and buttons as tasks", () => {
   const source = name => readFileSync(resolve(here, "..", name), "utf8");
   const surfaces = ["surfaces/IssueDetail.jsx", "surfaces/IssuePairs.jsx", "surfaces/IssueWindow.jsx", "components/IssueActions.jsx",
@@ -120,5 +120,7 @@ test("the Tasks screen names its parts and buttons as tasks", () => {
   const kanban = source("knowledge-kanban-surface.js");
   const actions = kanban.slice(kanban.indexOf("const ISSUE_ROW_ACTION_VIEWS"), kanban.indexOf("function issueRowActionView("));
   assert.doesNotMatch(actions, /"[^"\n]*\b(?:Issues?|Launch agent)\b[^"\n]*"/);
+  const written = ["IssueDetail", "TaskConversation"].map(name => source(`../web-react/src/surfaces/${name}.jsx`)).join("\n");
+  assert.deepEqual(written.match(/>[^<>{}\n]*\bIssues?\b[^<>{}\n]*<\//g), null);
   assert.doesNotMatch(kanban, /title: "Issues?(?: \w+)?"|Capacity pending/);
 });
