@@ -20,6 +20,9 @@ use crate::{
     usage::{forecast::ExpectedUse, ProviderUsage, UsageProvider, UsageState, WindowKind},
 };
 
+mod offer;
+pub use offer::{BoostAnswer, BoostNotOffered, BoostOffer, OfferedBoost};
+
 /// This much of the week likely unused fills the gauge, and is when gwt asks.
 pub const FULL_SPARE_PERCENT: f32 = 30.0;
 /// The gauge has this many cells.
@@ -269,6 +272,9 @@ pub struct BoostRecord {
     /// Oldest first. Only the last one can be running.
     #[serde(default)]
     boosts: Vec<Boost>,
+    /// The card that waits for the person. One per computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offered: Option<OfferedBoost>,
 }
 
 /// Why a boost did not start.
@@ -312,26 +318,28 @@ impl BoostRecord {
     /// Start `boost`. The same answer starts one only once, also after it ended.
     /// Settle first: one whose time is over still counts as running until then.
     pub fn start(path: &Path, boost: Boost) -> Result<(), BoostNotStarted> {
-        Self::change(path, |record| {
-            if record.running().is_some() {
-                return Err(BoostNotStarted::Running);
-            }
-            if record
-                .boosts
-                .iter()
-                .any(|earlier| earlier.decision_id == boost.decision_id)
-            {
-                return Err(BoostNotStarted::Answered);
-            }
-            let empty = boost.budget_percent.is_nan() || boost.budget_percent <= 0.0;
-            if empty || boost.ends_at <= boost.started_at || boost.ended.is_some() {
-                return Err(BoostNotStarted::Empty);
-            }
-            record.boosts.push(boost);
-            let extra = record.boosts.len().saturating_sub(KEPT);
-            record.boosts.drain(..extra);
-            Ok(())
-        })
+        Self::change(path, |record| record.push(boost))
+    }
+
+    fn push(&mut self, boost: Boost) -> Result<(), BoostNotStarted> {
+        if self.running().is_some() {
+            return Err(BoostNotStarted::Running);
+        }
+        if self
+            .boosts
+            .iter()
+            .any(|earlier| earlier.decision_id == boost.decision_id)
+        {
+            return Err(BoostNotStarted::Answered);
+        }
+        let empty = boost.budget_percent.is_nan() || boost.budget_percent <= 0.0;
+        if empty || boost.ends_at <= boost.started_at || boost.ended.is_some() {
+            return Err(BoostNotStarted::Empty);
+        }
+        self.boosts.push(boost);
+        let extra = self.boosts.len().saturating_sub(KEPT);
+        self.boosts.drain(..extra);
+        Ok(())
     }
 
     /// Write down that the running boost is over, if a rule says so. Returns
