@@ -324,9 +324,12 @@ test("gwt's own pages start in the frame", async () => {
   port.onmessage({ data: { file: { id: said.at(-1).id, problem: "No." } } });
   await assert.rejects(refused, /No\./);
   const went = [];
+  // Chosen while gwt was still starting.
+  port.onmessage({ data: { screen: "branches" } });
   window.gwtPhone.onOpen(screen => went.push(screen));
+  assert.deepEqual(went, ["branches"]);
   port.onmessage({ data: { screen: "specs" } });
-  assert.deepEqual(went, ["specs"]);
+  assert.deepEqual(went, ["branches", "specs"]);
   assert.equal(window.gwtPhone.mayShow("issues"), true);
   assert.deepEqual({ ...said.at(-1) }, { shows: "issues" });
   assert.equal(window.gwtPhone.mayShow("settings"), false);

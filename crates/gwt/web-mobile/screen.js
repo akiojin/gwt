@@ -20,6 +20,8 @@
   let port;
   /// Opens one of the computer's screens, once its pages are there.
   let open;
+  /// The one that was chosen before that.
+  let chosen = null;
   /// The files that are on their way to the computer.
   const sending = new Map();
   /// The connections of the pages, while each lives. gwt's pages connect twice:
@@ -35,7 +37,7 @@
   });
 
   function receive({ open: opened, text, closed, screen, file }) {
-    if (screen) return open?.(screen);
+    if (screen) return open ? open(screen) : void (chosen = screen);
     if (file) return told(file);
     if (!project) return;
     if (opened) project.opened();
@@ -174,7 +176,10 @@
         port.postMessage(may ? { shows: screen } : screen === "needs" ? { questions: true } : { later: true });
         return may;
       },
-      onOpen: act => (open = act),
+      onOpen: act => {
+        open = act;
+        if (chosen) open(chosen);
+      },
       openTerminal: id => port.postMessage({ terminal: String(id) }),
     });
 
