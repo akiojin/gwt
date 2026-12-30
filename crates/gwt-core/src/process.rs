@@ -339,12 +339,7 @@ fn forward_bytes_to_hub(
         .collect::<Vec<_>>();
     newest.reverse();
     for piece in newest {
-        let piece = &String::from_utf8_lossy(piece);
-        // Match the redact + ANSI strip discipline of the async
-        // `spawn_logged` path so the hub never sees raw secrets or
-        // ANSI sequences.
-        let sanitized =
-            crate::process_console::redact_line(&crate::process_console::strip_ansi(piece));
+        let sanitized = crate::process_console::console_text(&String::from_utf8_lossy(piece));
         hub.push(crate::process_console::ProcessLine::new(
             crate::process_console::ProcessKind::Git,
             spawn_id,

@@ -4237,6 +4237,61 @@ fn a_project_start_that_runs_out_of_time_says_what_to_do_and_starts_when_pressed
     assert!(gwt::load_scheduler_prefs(&path).unwrap().enabled);
 }
 
+/// The saves of a start after its launch list, and a stop, say it in plain
+/// words too when their time runs out (first-run-setup FR-041).
+#[test]
+fn a_switch_that_runs_out_of_time_says_what_to_do() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
+        &path,
+        &gwt::SchedulerPrefs {
+            launch_profiles: vec![codex_scheduler_launch_profile()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    // No daemon is running, so the save is made here, with no time for it.
+    runtime.scheduler_fallback_commit_timeout = std::time::Duration::ZERO;
+    for running in [true, false] {
+        let events = runtime.handle_frontend_event(
+            "client-1".to_string(),
+            FrontendEvent::SetProjectAutonomy {
+                automatic: true,
+                force_stop: None,
+                now: false,
+                project_key: None,
+                running,
+            },
+        );
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                BackendEvent::SchedulerToast { message, level, .. } if level == "error" => {
+                    Some(message.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!told.is_empty(), "running {running}");
+        assert!(
+            told.iter().all(|message| *message
+                == "This computer was too busy to save the change in time. Try again."),
+            "{told:?}"
+        );
+    }
+    assert!(!gwt::load_scheduler_prefs(&path).unwrap().enabled);
+}
+
 /// Only a save that ran out of time is tried once more.
 #[test]
 fn the_launch_list_is_saved_once_more_only_when_its_time_ran_out() {

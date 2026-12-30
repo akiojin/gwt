@@ -4,9 +4,10 @@
 //! by the terminal's gwtd on its behalf (see [`crate::terminal_gwtd`]).
 //!
 //! Account-level usage is sourced here:
-//! - Codex: local rollout files (always allowed when enabled).
+//! - Codex: local rollout files (always allowed when enabled), and what Codex
+//!   itself answers when those are old, asked at most every `ASK_AGAIN_SECS`.
 //! - Claude: what Claude Code itself answers to `/usage`, opt-in and asked at
-//!   most every `CLAUDE_MIN_FETCH_SECS`; the last successful result is cached
+//!   most every `ASK_AGAIN_SECS`; the last successful result is cached
 //!   in between so the UI keeps showing the value (with staleness applied).
 //!
 //! Per-session rows are gathered by [`collect_sessions`], which enumerates the
@@ -24,7 +25,7 @@ use gwt_core::usage::{
     cache::UsageCache,
     claude, codex,
     forecast::{usage_pace_path, UsagePace},
-    state::{age_secs, apply_staleness, should_fetch_claude, DEFAULT_STALE_AFTER_SECS},
+    state::{age_secs, apply_staleness, may_ask_again, DEFAULT_STALE_AFTER_SECS},
     zai, ProviderConsumption, ProviderUsage, SessionTelemetry, SessionUsage, UsageProvider,
     UsageSnapshot, UsageState, WindowKind,
 };
@@ -36,8 +37,8 @@ use crate::github_apps::keys::{OsSecretStore, SecretStore};
 #[path = "usage_collection_sources.rs"]
 mod sources;
 
-/// Base polling cadence. Codex (local) refreshes every tick; Claude is further
-/// gated by [`should_fetch_claude`].
+/// Base polling cadence. What Codex wrote on this computer is read every tick;
+/// a tool is asked only as often as [`may_ask_again`] lets it.
 pub const TICK_SECS: u64 = 30;
 
 /// Consumption aggregation scans many local files, so it is recomputed at most
@@ -176,6 +177,9 @@ struct AccountState {
     codex_account_id: Option<String>,
     codex_auth_observed: bool,
     codex_authenticated_at: Option<UtcTimestamp>,
+    /// What Codex itself last said is left of the plan, and when.
+    codex_answer: Option<(codex::CodexAccount, UtcTimestamp)>,
+    last_codex_ask: Option<UtcTimestamp>,
     claude_account_id: Option<String>,
     /// The name of the plan, asked for once per sign-in.
     claude_plan: Option<String>,
@@ -340,13 +344,30 @@ fn codex_ran(
     }
 }
 
-/// One Codex account's row from what `ran` says is its own.
+/// How a Codex account is asked for its limits: with its `CODEX_HOME`.
+type AskCodex = fn(&std::path::Path) -> Option<codex::CodexAccount>;
+
+/// Whether Codex is to be asked, because the numbers at hand are old or a
+/// limit has started again since. While its sessions run they write new ones.
+fn codex_is_to_be_asked(row: &ProviderUsage, now: UtcTimestamp) -> bool {
+    may_ask_again(row.fetched_at, now)
+        || row
+            .windows
+            .iter()
+            .any(|window| window.resets_at.is_some_and(|at| at <= now))
+}
+
+/// One Codex account's row from what `ran` says is its own, or from what
+/// Codex answers when that is old.
+#[allow(clippy::too_many_arguments)]
 fn codex_row(
     transcripts: &mut UsageCache,
     state: &mut AccountState,
     home: &std::path::Path,
     ran: impl Fn(&std::path::Path, Option<UtcTimestamp>) -> bool,
+    ask: AskCodex,
     now: UtcTimestamp,
+    force: bool,
 ) -> (ProviderUsage, bool) {
     let identity = codex::read_auth_account_identity(home);
     let changed = !state.codex_auth_observed || state.codex_account_id != identity;
@@ -358,8 +379,33 @@ fn codex_row(
         };
         state.codex_account_id = identity;
         state.codex_auth_observed = true;
+        state.codex_answer = None;
+        state.last_codex_ask = None;
     }
-    let account = transcripts.codex_account_matching(home, now, state.codex_authenticated_at, ran);
+    let mut read = |state: &AccountState| {
+        transcripts.codex_account_matching(
+            home,
+            now,
+            state.codex_authenticated_at,
+            state.codex_answer.clone(),
+            &ran,
+        )
+    };
+    let mut account = read(state);
+    if state.codex_account_id.is_some()
+        && account.account_id == state.codex_account_id
+        && (force
+            || may_ask_again(state.last_codex_ask, now) && codex_is_to_be_asked(&account, now))
+    {
+        state.last_codex_ask = Some(now);
+        // Whoever signed in meanwhile, the next read says whose row this is.
+        if let Some(limits) = ask(home) {
+            if codex::read_auth_account_identity(home) == state.codex_account_id {
+                state.codex_answer = Some((limits, now));
+            }
+        }
+        account = read(state);
+    }
     if account.account_id != state.codex_account_id {
         // The auth file changed during collection. Publish identity only;
         // the next tick will establish the new observation boundary.
@@ -400,7 +446,7 @@ fn claude_row(
     force: bool,
 ) -> (ProviderUsage, bool) {
     let mut changed = state.observe_claude_identity(claude::read_profile_account_identity(home));
-    if !force && !should_fetch_claude(state.last_claude_fetch, now) {
+    if !force && !may_ask_again(state.last_claude_fetch, now) {
         // Asked a moment ago: reuse the cached value with staleness.
         let nothing = ProviderUsage {
             account_id: state.claude_account_id.clone(),
@@ -674,7 +720,9 @@ impl Poller {
                         state,
                         &home,
                         |rollout, at| codex_ran(owners, Some(&account.id), rollout, at),
+                        crate::account_homes::ask_codex_limits,
                         now,
+                        force,
                     )
                     .0
                 }
@@ -734,7 +782,7 @@ impl Poller {
                 .map(|end| format!("API key ••••{end}"));
             let before = before.filter(|(_, row)| row.account_label == label);
             let asked = before.as_ref().map(|(asked, _)| *asked);
-            if !force && !should_fetch_claude(asked, now) {
+            if !force && !may_ask_again(asked, now) {
                 let (asked, row) = before.expect("a plan that was asked about");
                 rows.push(serve_cached_or(&Some(row.clone()), now, row.clone()));
                 self.plans.insert(server.id.clone(), (asked, row));
@@ -813,7 +861,12 @@ impl Poller {
 
     /// The default Codex home's row. Conversations run by another pool
     /// account are that account's, not this one's.
-    fn codex_account(&mut self, config: &UsageConfig, now: UtcTimestamp) -> ProviderUsage {
+    fn codex_account(
+        &mut self,
+        config: &UsageConfig,
+        now: UtcTimestamp,
+        force: bool,
+    ) -> ProviderUsage {
         if !config.codex_enabled {
             return ProviderUsage::degraded(UsageProvider::Codex, UsageState::Disabled);
         }
@@ -826,7 +879,9 @@ impl Poller {
             &mut self.primary,
             &home,
             |rollout, at| codex_ran(owners, None, rollout, at),
+            crate::account_homes::ask_codex_limits,
             now,
+            force,
         );
         if changed {
             self.last_consumption_at = None;
@@ -2420,14 +2475,109 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        assert!(!poller.codex_account(&config, now()).windows.is_empty());
+        assert!(!poller
+            .codex_account(&config, now(), false)
+            .windows
+            .is_empty());
         std::fs::remove_file(home.path().join("auth.json")).unwrap();
-        let lost = poller.codex_account(&config, now());
+        let lost = poller.codex_account(&config, now(), false);
         assert!(lost.windows.is_empty());
         assert!(lost.account_id.is_none());
     }
 
     // Issue #7841 T-301: account homes share one `sessions/` directory, so
+    // FR-057: with old numbers, or once a limit has started again, Codex
+    // itself is asked, no more often than the pause between two asks.
+    #[test]
+    fn a_codex_row_with_old_numbers_is_what_codex_says_now() {
+        thread_local!(static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        fn answers(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            codex::parse_answered_limits(&serde_json::json!({"rateLimits":{"planType":"pro",
+                "primary":{"usedPercent":3,"windowDurationMins":300,"resetsAt":1780018000}}}))
+        }
+        fn silent(_: &std::path::Path) -> Option<codex::CodexAccount> {
+            ASKED.set(ASKED.get() + 1);
+            None
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        let sign_in = |account: &str| {
+            std::fs::write(
+                home.path().join("auth.json"),
+                format!(r#"{{"tokens":{{"account_id":"{account}"}}}}"#),
+            )
+            .unwrap();
+        };
+        sign_in("account-a");
+        let wrote = |used: u32, at: UtcTimestamp, resets_at: i64| {
+            let event = serde_json::json!({"timestamp":at.to_rfc3339(), "type":"event_msg",
+                "payload":{"type":"token_count", "rate_limits":{"primary":{"used_percent":used,
+                "window_minutes":300,"resets_at":resets_at}}}});
+            std::fs::write(
+                home.path()
+                    .join("sessions/rollout-2026-11-24T01-00-00-one.jsonl"),
+                event.to_string(),
+            )
+            .unwrap();
+        };
+        let mut state = AccountState {
+            codex_auth_observed: true,
+            codex_account_id: codex::read_auth_account_identity(home.path()),
+            codex_authenticated_at: Some(now() - SignedDuration::hours(9)),
+            ..Default::default()
+        };
+        let mut row = |ask: AskCodex, seconds: i64, force: bool| {
+            let at = now() + SignedDuration::seconds(seconds);
+            let mut transcripts = UsageCache::default();
+            let row = codex_row(
+                &mut transcripts,
+                &mut state,
+                home.path(),
+                |_, _| true,
+                ask,
+                at,
+                force,
+            )
+            .0;
+            let used = row.windows.first().map(|window| window.used_percent);
+            (
+                used,
+                row.fetched_at.map(|read| (at - read).whole_seconds()),
+                ASKED.take(),
+            )
+        };
+        let later = now().timestamp() + 3600;
+
+        // A session has just written: nothing to ask.
+        wrote(40, now(), later);
+        assert_eq!(row(answers, 60, false), (Some(40.0), Some(60), 0));
+        // It stopped. When Codex does not answer, what it wrote stays, with
+        // its time, and Codex is left alone for a while.
+        assert_eq!(row(silent, 200, false), (Some(40.0), Some(200), 1));
+        assert_eq!(row(answers, 300, false), (Some(40.0), Some(300), 0));
+        assert_eq!(row(answers, 380, false), (Some(3.0), Some(0), 1));
+        // The answer is kept until it is old too.
+        assert_eq!(row(answers, 500, false), (Some(3.0), Some(120), 0));
+        assert_eq!(row(answers, 560, false), (Some(3.0), Some(0), 1));
+        // A person who asks does not wait.
+        assert_eq!(row(answers, 570, true), (Some(3.0), Some(0), 1));
+        // A session runs again, and its limit starts again under it.
+        wrote(
+            50,
+            now() + SignedDuration::seconds(800),
+            now().timestamp() + 830,
+        );
+        assert_eq!(row(answers, 820, false), (Some(50.0), Some(20), 0));
+        assert_eq!(row(answers, 840, false), (Some(3.0), Some(0), 1));
+
+        // Somebody else signed in: the answer was not about them.
+        sign_in("account-b");
+        assert_eq!(row(silent, 850, false), (None, None, 1));
+        std::fs::remove_file(home.path().join("auth.json")).unwrap();
+        assert_eq!(row(answers, 2000, true), (None, None, 0));
+    }
+
     // each Codex pool account reads only the conversations it ran, and the
     // default home's row no longer counts another account's conversations.
     #[test]
@@ -2512,7 +2662,7 @@ mod tests {
             codex_enabled: true,
             claude_account_enabled: false,
         };
-        let default_row = poller.codex_account(&config, now());
+        let default_row = poller.codex_account(&config, now(), false);
         assert_eq!(default_row.windows[0].used_percent, 40.0);
         let rows = poller.pool_accounts(&config, &store, now(), false);
         assert_eq!(rows.len(), 1);
@@ -2565,7 +2715,7 @@ mod tests {
             }
             poller.codex_owners = codex_owners(runs);
             poller.transcripts.begin_poll();
-            let first = poller.codex_account(&config, now());
+            let first = poller.codex_account(&config, now(), false);
             let second = poller
                 .pool_accounts(&config, &store, now(), false)
                 .remove(0);
@@ -2662,7 +2812,7 @@ mod tests {
             codex_enabled: false,
             claude_account_enabled: false,
         };
-        let account = poller.codex_account(&config, now());
+        let account = poller.codex_account(&config, now(), false);
         assert_eq!(account.provider, UsageProvider::Codex);
         assert_eq!(account.state, UsageState::Disabled);
     }

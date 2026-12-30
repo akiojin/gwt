@@ -253,6 +253,14 @@ struct Stored {
     withdrawn: Vec<Withdrawn>,
 }
 
+impl Stored {
+    fn has_key_to_withdraw(&self, held: &[Slot]) -> bool {
+        self.withdrawn
+            .iter()
+            .any(|entry| entry.token.is_some() && !held.contains(&entry.slot))
+    }
+}
+
 /// What the PC shows of the pairing it has open.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
@@ -350,6 +358,9 @@ pub struct Link {
     key: HostKey,
     binding: HostBinding,
     stored: Mutex<Stored>,
+    /// Held while `stored` goes to the disk, so that of two saves at once the
+    /// older one never comes last.
+    saving: Mutex<()>,
     key_notes: Mutex<KeyNotes>,
     /// The entry of a key whose pairing goes on. It is on the list only in
     /// case gwt ends before the key is a phone's.
@@ -537,6 +548,7 @@ impl Link {
             key,
             binding,
             stored: Mutex::new(stored),
+            saving: Mutex::new(()),
             key_notes: Mutex::new(key_notes),
             held: Mutex::default(),
             preparing: Arc::default(),
@@ -624,7 +636,7 @@ impl Link {
         create_repository: bool,
         now: u64,
     ) -> Result<(), LinkError> {
-        if locked(&self.key_notes).remove_all {
+        if self.still_removes_all() {
             return Err(LinkError::RemovingKeys);
         }
         if let Some(until) = self.pairing_waits() {
@@ -843,6 +855,7 @@ impl Link {
     }
 
     fn save(&self) -> Result<(), LinkError> {
+        let _saving = locked(&self.saving);
         let bytes = Zeroizing::new(
             serde_json::to_vec(&*locked(&self.stored)).map_err(|_| LinkError::InvalidSettings)?,
         );
@@ -1053,6 +1066,21 @@ impl Link {
         locked(&self.key_notes).remove_all
     }
 
+    /// Like `removes_all`, but takes note when the last key is gone.
+    fn still_removes_all(&self) -> bool {
+        if !self.removes_all() {
+            return false;
+        }
+        // Kept locked, so that no key the person wants gone comes in between.
+        let held = locked(&self.held);
+        let stored = locked(&self.stored);
+        let left = stored.has_key_to_withdraw(&held);
+        if !left {
+            self.note_keys(|notes| notes.remove_all = false);
+        }
+        left
+    }
+
     /// Whether another computer's phone has an open mailbox. Such a phone could
     /// not come back without its key.
     async fn others_have_phones(&self, github: &GitHub) -> Result<bool, GitHubError> {
@@ -1156,14 +1184,16 @@ impl Link {
     /// computers still use. The access here has ended before this.
     pub(super) fn remove_all_keys(&self) -> Result<(), LinkError> {
         self.withdraw_unapproved();
-        let keys = self.withdrawn().iter().any(|entry| entry.token.is_some());
+        // Kept locked, so that the last key does not go in between.
+        let held = locked(&self.held);
+        let stored = locked(&self.stored);
         let mut notes = locked(&self.key_notes);
         let mut next = notes.clone();
-        next.remove_all = keys;
+        next.remove_all = stored.has_key_to_withdraw(&held);
         next.unused.clear();
         self.save_notes(&next)?;
         *notes = next;
-        drop(notes);
+        drop((notes, stored, held));
         self.wake.notify_one();
         Ok(())
     }
@@ -1221,9 +1251,7 @@ impl Link {
                 Err(error) => problem = problem.and(Err(error)),
             }
         }
-        if self.removes_all() && self.withdrawn().iter().all(|entry| entry.token.is_none()) {
-            self.note_keys(|notes| notes.remove_all = false);
-        }
+        self.still_removes_all();
         problem
     }
 
@@ -2258,4 +2286,74 @@ async fn new_key(
         return Err(stopped(error));
     }
     Ok((held, key.token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(home: &Path) -> Arc<Link> {
+        let app = MobileApp {
+            client_id: "Iv1.test".into(),
+            slug: "test".into(),
+            page_origin: "https://page.example".into(),
+        };
+        let setup = LinkSetup::new(
+            app,
+            Arc::new(|| None),
+            Arc::new(|| {}),
+            GitHubWaits::new(|| 1_800_000_000),
+        );
+        Link::open(home, setup).unwrap().link
+    }
+
+    fn ended(token: Option<&str>) -> Withdrawn {
+        Withdrawn {
+            slot: new_key_slot(),
+            token: token.map(|token| Token(Zeroizing::new(token.to_owned()))),
+        }
+    }
+
+    /// The person allows a phone while gwt tidies up behind it.
+    #[test]
+    fn what_two_save_at_once_is_all_on_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let start = std::sync::Barrier::new(2);
+        for round in 1..=50 {
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        start.wait();
+                        locked(&link.stored).withdrawn.push(ended(None));
+                        link.save().unwrap();
+                    });
+                }
+            });
+            let path = home.path().join(".gwt/mobile/host").join(LINK_FILE);
+            let kept: Stored = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(kept.withdrawn.len(), 2 * round, "the older one came last");
+        }
+    }
+
+    #[test]
+    fn a_qr_code_can_be_asked_for_as_soon_as_no_key_is_left() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let pair = || link.pair(project.clone(), true, 0);
+        locked(&link.stored).withdrawn.push(ended(Some("key")));
+        link.remove_all_keys().unwrap();
+        assert!(matches!(pair(), Err(LinkError::RemovingKeys)));
+        assert_eq!(link.status().keys_left, 1);
+
+        // GitHub took it. That it was the last one is noted a moment later, or
+        // never if it went just before the person asked for this.
+        let slot = locked(&link.stored).withdrawn[0].slot;
+        assert!(link.key_is_gone(slot));
+        assert_eq!(link.status().revocations_left, 0);
+        pair().unwrap();
+        // The key of the next phone is not one of those the person meant.
+        assert!(!locked(&link.key_notes).remove_all);
+    }
 }

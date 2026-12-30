@@ -71,7 +71,7 @@ impl<'p> UsageSource<PollContext<'p>> for CodexUsageSource {
     }
 
     fn poll<'a>(&'a mut self, ctx: &'a mut PollContext<'p>) -> UsagePoll<'a> {
-        Box::pin(async move { ctx.poller.codex_account(ctx.config, ctx.now) })
+        Box::pin(async move { ctx.poller.codex_account(ctx.config, ctx.now, ctx.force) })
     }
 }
 
@@ -235,7 +235,7 @@ mod tests {
         let mut direct = Poller::default();
         let expected = vec![
             direct.claude_account(&config, now(), false),
-            direct.codex_account(&config, now()),
+            direct.codex_account(&config, now(), false),
         ];
 
         let rows = through_registry(&mut Poller::default(), &config).await;
@@ -289,7 +289,7 @@ mod tests {
             ..Default::default()
         };
 
-        let expected = observed().codex_account(&config, now());
+        let expected = observed().codex_account(&config, now(), false);
         let rows = through_registry(&mut observed(), &config).await;
 
         assert_eq!(expected.windows.len(), 2, "{expected:?}");

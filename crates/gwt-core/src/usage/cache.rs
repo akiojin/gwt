@@ -543,7 +543,7 @@ impl UsageCache {
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
     ) -> ProviderUsage {
-        self.codex_account_matching(home, now, authenticated_at, |_, _| true)
+        self.codex_account_matching(home, now, authenticated_at, None, |_, _| true)
     }
 
     /// Like [`Self::codex_account_since`], reading only what `ran` says is the
@@ -555,6 +555,7 @@ impl UsageCache {
         home: &Path,
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
+        answered: Option<(codex::CodexAccount, UtcTimestamp)>,
         ran: impl Fn(&Path, Option<UtcTimestamp>) -> bool,
     ) -> ProviderUsage {
         codex::read_codex_account_with(home, now, authenticated_at, || {
@@ -576,6 +577,7 @@ impl UsageCache {
                         said.find(|(_, at)| at.is_none() || ran(&file.path, *at))?;
                     Some((account.clone()?, *at))
                 })
+                .chain(answered.map(|(account, at)| (account, Some(at))))
                 .collect()
         })
     }

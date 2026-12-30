@@ -1709,7 +1709,7 @@ mod tests {
         let next = started(&prefs, "m-claude", 1).unwrap();
         assert_eq!(
             (next.0.as_str(), next.1.as_deref()),
-            ("claude", Some("glm-5.3"))
+            ("claude", Some("glm-5.4"))
         );
         assert_eq!(pick(&prefs, 1).as_deref(), Some("company-zai"));
         // The level never changes: GLM has no model of Level 2 in the table.

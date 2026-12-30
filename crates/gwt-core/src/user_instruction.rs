@@ -357,7 +357,8 @@ fn secret_assignment_regex() -> &'static Regex {
     ).expect("secret assignment regex"))
 }
 
-pub(crate) fn redact(value: &str) -> String {
+/// Hide the secret values of a text that leaves gwt's own stores.
+pub fn redact(value: &str) -> String {
     static TOKEN: OnceLock<Regex> = OnceLock::new();
     let token = TOKEN.get_or_init(|| {
         Regex::new(r"\b(?:sk-(?:proj-|ant-)?|github_pat_)[A-Za-z0-9_-]{16,}")

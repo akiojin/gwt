@@ -138,7 +138,7 @@ test("quiet words can still be read, and what is hidden cannot be reached", () =
   assert.match(hidden, /visibility: hidden/);
 });
 
-test("a notice rests above the box one writes in, on every screen that has one", () => {
+test("a notice rests above the box one writes in and the buttons at the foot, on every screen that has them", () => {
   const css = app + components, uses = [...css.matchAll(/anchor\((--[\w-]+)/g)].map(([, name]) => name);
   assert.ok(uses.includes("--notice-composer"));
   for (const name of new Set(uses)) assert.match(css, new RegExp(`anchor-name: ${name};`), `something carries ${name}`);
@@ -146,5 +146,5 @@ test("a notice rests above the box one writes in, on every screen that has one",
     .matchAll(/<form className="([\w-]+__composer)"/g)].map(([, name]) => name));
   assert.ok(boxes.length >= 2);
   const carriers = css.match(/([^{}]*)\{ anchor-name: --notice-composer; \}/)[1];
-  for (const name of boxes) assert.match(carriers, new RegExp(`\\.${name}\\b`));
+  for (const name of [...boxes, "repo-screen__picked"]) assert.match(carriers, new RegExp(`\\.${name}\\b`));
 });
