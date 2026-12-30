@@ -20078,6 +20078,7 @@ function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
   const asking = view.asking.find(({ sessionId }) => sessionId === selected.id);
   const live = output.state === "live", id = selected.windowId ?? selected.id;
+  const elsewhere = live && actions.openElsewhere;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__terminal", children: [
     view.unreadable ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__quiet", "data-unreadable": "", children: [
       "gwt cannot read ",
@@ -20098,7 +20099,8 @@ function Terminal({ view, actions, openTerminal }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary is-compact", "data-action": "answer-in-conversation", onClick: () => actions.openTab("conversation"), children: "Answer in the conversation" })
     ] }) : null,
-    actions.copyOutput && (live || output.state === "ready") ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tools", role: "group", "aria-label": "Terminal actions", children: [
+    elsewhere ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__elsewhere", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "open-terminal", onClick: () => elsewhere(id), children: "Open the terminal" }) }) : null,
+    !elsewhere && actions.copyOutput && (live || output.state === "ready") ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tools", role: "group", "aria-label": "Terminal actions", children: [
       live && actions.selectKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__hint", children: [
         "Hold ",
         actions.selectKey,
@@ -20108,7 +20110,7 @@ function Terminal({ view, actions, openTerminal }) {
       live && actions.pasteText ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "paste-text", title: "Paste the text or the picture you copied", onClick: () => actions.pasteText(id), children: "Paste" }) : null,
       live ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "attach-files", title: "Attach files to this agent", onClick: () => actions.attachFiles(id), children: "Attach" }) : null
     ] }) : null,
-    live || output.state === "ready" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    elsewhere ? null : live || output.state === "ready" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_TerminalHost.TerminalHost,
       {
         id,
@@ -20118,7 +20120,7 @@ function Terminal({ view, actions, openTerminal }) {
       },
       live ? "live" : "output"
     ) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: output.state === "error" ? "task-talk__error" : "task-talk__quiet", role: "status", children: output.state === "loading" ? "Reading the last output…" : output.state === "error" ? output.message : "This agent left no output." }),
-    live && actions.sendKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__keys", role: "group", "aria-label": "Keys", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalKeys.TerminalKeys, { onKey: (data) => actions.sendKey(id, data) }) }) : null
+    live && !elsewhere && actions.sendKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__keys", role: "group", "aria-label": "Keys", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalKeys.TerminalKeys, { onKey: (data) => actions.sendKey(id, data) }) }) : null
   ] });
 }
 function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {

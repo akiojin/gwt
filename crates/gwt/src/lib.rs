@@ -94,6 +94,7 @@ pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
 pub mod mobile_project;
+pub mod mobile_screen;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;

@@ -120,6 +120,7 @@ axum = { version = "0.8", features = ["ws"] }
 # still pulled in transitively by tray-icon for menu construction.
 tao = "0.38"
 base64.workspace = true
+flate2.workspace = true
 regex.workspace = true
 quick-xml = "0.43.0"
 # Keep the version in one place so dependency updates cannot leave Windows

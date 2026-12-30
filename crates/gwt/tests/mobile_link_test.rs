@@ -6,7 +6,11 @@
 mod support;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use gwt::mobile_host::handshake::check_code;
+use gwt::{
+    mobile_host::handshake::check_code,
+    project_transport::{ClientScope, DispatchTarget, OutboundEvent},
+    protocol::{BackendEvent, FrontendEvent},
+};
 use gwt_core::repo_hash::ProjectKey;
 use ring::{
     hmac,
@@ -755,6 +759,201 @@ async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
     line.size(1, 60_000);
     let (cols, rows, _) = line.sized().await;
     assert_eq!((cols, rows), (20, 200));
+}
+
+/// The next frame about the PC's own screens; the terminals go on meanwhile.
+async fn screen_frame(line: &mut Line) -> Value {
+    loop {
+        let frame = line.frame().await.expect("the PC closed the session");
+        let kind = frame["type"].as_str().unwrap_or_default();
+        if kind.starts_with("screen_") {
+            return frame;
+        }
+    }
+}
+
+/// The next event of the PC for its screens, put together from its parts.
+async fn screen_event(line: &mut Line) -> Value {
+    serde_json::from_slice(&screen_parts(line, None).await).unwrap()
+}
+
+async fn screen_parts(line: &mut Line, id: Option<&str>) -> Vec<u8> {
+    use base64::engine::general_purpose::STANDARD;
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    loop {
+        let part = screen_frame(line).await;
+        assert_eq!(part["type"], "screen_chunk", "{part}");
+        assert!(id.is_none_or(|id| part["id"] == id), "{part}");
+        bytes.extend(
+            STANDARD
+                .decode(part["data_base64"].as_str().unwrap())
+                .unwrap(),
+        );
+        if part["index"].as_u64().unwrap() + 1 < part["count"].as_u64().unwrap() {
+            continue;
+        }
+        if id.is_none() && part["gzip"] == true {
+            let mut whole = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut whole)
+                .unwrap();
+            return whole;
+        }
+        return bytes;
+    }
+}
+
+fn toast(message: &str) -> BackendEvent {
+    BackendEvent::SchedulerToast {
+        notification_transition_id: None,
+        notification_transition: None,
+        level: "info".into(),
+        message: message.into(),
+        issue_number: None,
+        host_notice: false,
+    }
+}
+
+/// The PC's own screens on a phone (Issue #6476, FR-048 to FR-051).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
+    use sha2::Digest as _;
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (phone, mut line) = stage.paired().await;
+    let hub = &stage.pc.hub;
+    let own = ProjectKey::parse(PROJECT).unwrap();
+    let other = ProjectKey::parse("fedcba9876543210").unwrap();
+    let ask = |line: &Line, event: Value| {
+        line.send(&json!({"type": "screen_ask", "part": event.to_string(), "more": false}));
+    };
+
+    // Nothing is asked for a page that is not shown.
+    ask(&line, json!({"kind": "load_themes", "request_id": 1}));
+
+    // The files come whole, under the name of their content, and only once.
+    line.send(&json!({"type": "screen_files", "have": null}));
+    let files = screen_frame(&mut line).await;
+    assert_eq!(
+        (&files["type"], &files["same"]),
+        (&json!("screen_files"), &json!(false))
+    );
+    let bytes = screen_parts(&mut line, Some("files")).await;
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&bytes)),
+        files["hash"].as_str().unwrap()
+    );
+    line.send(&json!({"type": "screen_files", "have": files["hash"]}));
+    let again = screen_frame(&mut line).await;
+    assert_eq!(
+        (&again["hash"], &again["same"]),
+        (&files["hash"], &json!(true))
+    );
+
+    line.send(&json!({"type": "screen", "on": true}));
+    assert_eq!(screen_frame(&mut line).await["type"], "screen_opened");
+
+    // Only what is about this project comes, without its terminals, and of a
+    // list that names every project only the part about this one.
+    let count = |project: &ProjectKey| gwt::DecisionCountView {
+        project_key: project.to_string(),
+        waiting_count: Some(1),
+        checks_count: 0,
+        asking_count: 0,
+    };
+    let event = |target, event| OutboundEvent {
+        target,
+        event,
+        knowledge_wire_metadata: None,
+        terminal_stream_seq: None,
+        terminal_project: None,
+        error_origin: None,
+        knowledge_load_timing: None,
+    };
+    hub.dispatch(vec![
+        event(DispatchTarget::All, toast("for every page")),
+        event(DispatchTarget::Hub, toast("for Home")),
+        OutboundEvent::project(other.clone(), toast("of another project")),
+        OutboundEvent::project(
+            own.clone(),
+            BackendEvent::TerminalPreview {
+                id: PANE.into(),
+                text: "a terminal".into(),
+            },
+        ),
+        OutboundEvent::project(own.clone(), toast("its own")),
+        OutboundEvent::project(
+            own.clone(),
+            BackendEvent::DecisionCounts {
+                request_id: 1,
+                projects: vec![count(&other), count(&own)],
+            },
+        ),
+        OutboundEvent::project(own.clone(), toast(&"long ".repeat(20_000))),
+    ]);
+    assert_eq!(screen_event(&mut line).await["message"], "its own");
+    let counts = screen_event(&mut line).await;
+    assert_eq!(counts["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(counts["projects"][0]["project_key"], PROJECT);
+    let long = screen_event(&mut line).await;
+    assert_eq!(long["message"].as_str().unwrap().len(), 100_000);
+
+    // A request can come in parts. What a phone does not get is not passed on.
+    line.send(&json!({"type": "screen_ask", "part": r#"{"kind":"load_themes","#, "more": true}));
+    line.send(&json!({"type": "screen_ask", "part": r#""request_id":7}"#, "more": false}));
+    ask(&line, json!({"kind": "get_system_settings"}));
+    ask(&line, json!({"kind": "not_a_kind"}));
+    ask(
+        &line,
+        json!({"kind": "start_github_sign_in", "add_permission": false}),
+    );
+    let refused = screen_frame(&mut line).await;
+    assert_eq!(refused["type"], "screen_refused");
+    assert_eq!(
+        (&refused["kind"], &refused["why"]),
+        (&json!("start_github_sign_in"), &json!("computer"))
+    );
+    ask(
+        &line,
+        json!({"kind": "stop_task", "request_id": 8, "issue_number": 2, "how": "now"}),
+    );
+    wait_for(|| stage.pc.asked.lock().unwrap().len() == 2).await;
+    let asked = stage.pc.asked.lock().unwrap().clone();
+    assert!(matches!(
+        asked[0].event,
+        FrontendEvent::LoadThemes { request_id: 7, .. }
+    ));
+    assert!(matches!(
+        asked[1].event,
+        FrontendEvent::StopTask { request_id: 8, .. }
+    ));
+    assert!(asked.iter().all(|request| stage.pc.still_allows(request)));
+    assert_eq!(asked[0].access.project(), &own);
+    // It is a client of that project, and nobody who looks at the PC.
+    let client = asked[0].client_id.clone();
+    assert_eq!(hub.scope(&client), Some(ClientScope::Project(own.clone())));
+    assert!(hub.browser_session_state().1, "the PC's own page");
+    hub.dispatch(vec![
+        OutboundEvent::reply("browser", toast("for the PC's page")),
+        OutboundEvent::reply(&client, toast("the answer")),
+    ]);
+    assert_eq!(screen_event(&mut line).await["message"], "the answer");
+
+    // Another page of the phone starts anew: nothing of the last one comes.
+    line.send(&json!({"type": "screen", "on": true}));
+    assert_eq!(screen_frame(&mut line).await["type"], "screen_opened");
+    assert_eq!(hub.scope(&client), None);
+    line.send(&json!({"type": "screen", "on": false}));
+    ask(&line, json!({"kind": "load_themes", "request_id": 9}));
+    line.type_in("still here\r", 0);
+    line.shows("still here").await;
+    assert_eq!(stage.pc.asked.lock().unwrap().len(), 2);
+
+    // What was asked before the access ended is not done afterwards.
+    stage.end_access(&phone);
+    line.ended().await;
+    assert!(!asked.iter().any(|request| stage.pc.still_allows(request)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
