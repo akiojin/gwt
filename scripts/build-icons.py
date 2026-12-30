@@ -173,16 +173,56 @@ def squared(svg):
     return once(r'<path id="tile"[^>]* fill="([^"]*)"/>', r'<rect width="512" height="512" fill="\1"/>', svg)
 
 
+def outlined(path, width):
+    """The outline of a stroke of M, H and C, all absolute. macOS gives a tinted
+    icon another fill, and a stroke would keep its own and be filled as well."""
+    points, at = [], (0.0, 0.0)
+    for command, numbers in re.findall(r"([MHC])([^MHC]*)", path):
+        values = [float(value) for value in re.findall(r"-?[\d.]+", numbers)]
+        if command == "C":
+            corners = [at, *zip(values[::2], values[1::2])]
+            steps = [step / 32 for step in range(1, 33)]
+            points += [
+                tuple(
+                    sum(weight * corner[axis] for weight, corner in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t**3), corners))
+                    for axis in (0, 1)
+                )
+                for t in steps
+            ]
+        else:
+            points.append((values[0], values[1] if command == "M" else at[1]))
+        at = points[-1]
+    sides = [], []
+    for index, (x, y) in enumerate(points):
+        before, after = points[max(index - 1, 0)], points[min(index + 1, len(points) - 1)]
+        across, down = after[0] - before[0], after[1] - before[1]
+        scale = width / 2 / (across**2 + down**2) ** 0.5
+        for side, way in zip(sides, (1, -1)):
+            side.append(f"{x + way * down * scale:.2f} {y - way * across * scale:.2f}")
+    return "M" + "L".join(sides[0] + sides[1][::-1]) + "Z"
+
+
 def layered(icon):
     """The Icon Composer file: macOS 26 and later draw the light, dark, clear and
     tinted icon from it. Every effect is off, so that the icon stays flat."""
     ground = re.search(r'id="tile"[^>]* fill="#(\w{6})"', icon).group(1)
     color = lambda value: "srgb:" + ",".join(f"{int(value[at:at + 2], 16) / 255:.5f}" for at in (0, 2, 4)) + ",1.00000"
+    color_of = lambda name: re.search(rf'id="{name}"[^>]* (?:fill|stroke)="(#\w{{6}})"', icon).group(1)
+    branch = re.search(r'<g id="branch".*\n  </g>', icon, re.S).group(0)
+    width = float(re.search(r'fill="none" stroke-width="(\d+)"', branch).group(1))
+    start, y, end, line = map(float, re.search(r'id="line" d="M(\d+) (\d+)H(\d+)"[^>]* stroke-width="(\d+)"', icon).groups())
+    shapes = {
+        "line": f'<rect x="{start - line / 2:g}" y="{y - line / 2:g}" width="{end - start + line:g}" height="{line:g}" rx="{line / 2:g}"/>',
+        "branch": "".join(f'<path d="{outlined(path, width)}"/>' for path in re.findall(r'd="([^"]*)"', branch))
+        + "".join(re.findall(r"<circle[^>]*/>", branch)),
+    }
     files, layers = {}, []
     # The first layer is the one in front.
-    for name, pattern in (("line", r'  <path id="line"[^>]*/>\n'), ("branch", r'  <g id="branch".*\n  </g>\n')):
-        body = re.search(pattern, icon, re.S).group(0)
-        files[f"Assets/{name}.svg"] = f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="32 32 448 448">\n{body}</svg>\n'
+    for name, body in shapes.items():
+        files[f"Assets/{name}.svg"] = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="32 32 448 448">'
+            f'<g fill="{color_of(name)}">{body}</g></svg>\n'
+        )
         layers.append({
             # Without a color of its own the icon is told apart by its brightness.
             "fill-specializations": [{"appearance": "tinted", "value": {"solid": "extended-gray:1.00000,1.00000"}}],
