@@ -107,7 +107,8 @@ fn claude_settings_file_suffix(fast_mode: bool, ultracode: bool) -> &'static str
 /// PowerShell wrappers mangle embedded quotes for `.cmd` targets, breaking
 /// `--settings {"fastMode":true}` into invalid JSON. The filename is keyed
 /// by the toggle combination so concurrent launches with the same toggles
-/// write identical bytes and the directory never accumulates stale files.
+/// write identical bytes and the directory never accumulates stale files. It
+/// is replaced in one go, so another launch never reads it half written.
 fn materialize_claude_settings_file(
     dir: &Path,
     fast_mode: bool,
@@ -119,7 +120,7 @@ fn materialize_claude_settings_file(
         "claude-settings-{}.json",
         claude_settings_file_suffix(fast_mode, ultracode)
     ));
-    std::fs::write(&path, json)?;
+    gwt_core::atomic_file::write_atomic(&path, json.as_bytes())?;
     Ok(path)
 }
 
@@ -2276,6 +2277,18 @@ mod tests {
         let again = materialize_claude_settings_file(temp.path(), true, true, json)
             .expect("settings file rewrites");
         assert_eq!(again, path);
+
+        // Launches at the same time read the file while another writes it.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..500 {
+                        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+                    }
+                });
+            }
+        });
     }
 
     #[test]
