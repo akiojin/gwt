@@ -14,7 +14,7 @@ supersedes_issues:
 
 # OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
 
-> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-043（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
+> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-055（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
 
 > 転記注記：出典は Issue #3151 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed。第2弾「Launch wizard parity」を含む）。原典に ID 付きの受け入れ基準はないため、受け入れシナリオ 1〜4 を AC-001〜AC-004 へ、第2弾の AS-5〜AS-7 を AC-005〜AC-007 へ、成功基準を AC-008〜AC-011 へ対応づけた。FR-001〜FR-011 は原典 ID を保持する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の plan / tasks 節は転記対象外。実装過程で確定した前提の変化（FR-004 の前提条件が偽であること、npm package 経路の廃止、AS-2 の未了）は差異注記として記録し、本文は原文どおり転記した。本 SPEC は v1 と Launch Wizard parity が出荷済みとして 2026-10-16 に PM が close した。
 

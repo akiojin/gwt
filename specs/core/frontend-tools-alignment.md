@@ -15,7 +15,7 @@ supersedes_issues: []
 
 # フロントエンド型ツールの整合 — Hermes Agent・OpenCode・OpenClaw の共通要件と差分
 
-> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-043（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
+> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-055（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
 
 ## 目的と対象範囲
 

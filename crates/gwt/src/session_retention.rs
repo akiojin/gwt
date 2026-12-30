@@ -121,6 +121,10 @@ pub(crate) fn prune_session_ledger(
             if let Err(error) = gwt::session_output::forget(sessions_dir, &session.id) {
                 tracing::warn!(%error, "the pruned Session's last output was kept");
             }
+            if let Err(error) = gwt::cli::hook::antigravity_event::forget(sessions_dir, &session.id)
+            {
+                tracing::warn!(%error, "what was kept of the pruned Session's turn is still there");
+            }
             stats.sessions_pruned += 1;
         }
     }
@@ -394,9 +398,11 @@ mod tests {
         let now = gwt_core::timestamp::UtcTimestamp::now();
         fs::create_dir_all(sessions.join("output")).unwrap();
         let output = |id: &str| sessions.join("output").join(format!("{id}.ansi"));
+        let turn = |id: &str| sessions.join(format!("{id}.antigravity.json"));
         for (id, age_days) in [("day-89", 89), ("day-91", 91)] {
             stopped_session(&sessions, &worktree, id, now, age_days);
             fs::write(output(id), "last screen").unwrap();
+            fs::write(turn(id), "{}").unwrap();
         }
 
         prune_session_ledger(&sessions, now).unwrap();
@@ -405,6 +411,8 @@ mod tests {
         assert!(output("day-89").exists());
         assert!(!sessions.join("day-91.toml").exists());
         assert!(!output("day-91").exists());
+        assert!(turn("day-89").exists());
+        assert!(!turn("day-91").exists());
     }
 
     #[test]

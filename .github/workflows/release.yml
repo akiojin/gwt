@@ -337,9 +337,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             "target/${{ matrix.target }}/release/gwt"
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             "target/${{ matrix.target }}/release/gwtd"
           codesign --verify --strict --verbose=4 "target/${{ matrix.target }}/release/gwt"
           codesign --verify --strict --verbose=4 "target/${{ matrix.target }}/release/gwtd"
@@ -431,8 +431,17 @@ jobs:
     # build-gwt built from the stamped version, so the app reports the same
     # version as the portable archive. Pinned by
     # crates/gwt/tests/release_workflow_contract_test.rs.
-    needs: [create-tag, build-gwt]
-    if: needs.create-tag.outputs.tag_name != ''
+    #
+    # A candidate that failed a check is never published, and Apple can take
+    # hours to answer (v9.187.0-rc.470), with every later merge waiting behind
+    # the run. So it is sent to Apple only after the checks upload-release asks
+    # for. A formal release skips them, and a skipped need must not skip this.
+    needs: [create-tag, build-gwt, verify-build, verify-test]
+    if: >-
+      ${{ !cancelled() &&
+      needs.build-gwt.result == 'success' &&
+      (needs.create-tag.outputs.prerelease != 'true' ||
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}
     runs-on: macos-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
@@ -543,11 +552,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app/Contents/MacOS/gwtd
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app/Contents/MacOS/gwt
-          codesign --force --options runtime --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
+          scripts/macos-sign.sh --options runtime \
             dist/GWT.app
           codesign --verify --deep --strict --verbose=4 dist/GWT.app
       - name: Create DMG
@@ -577,8 +586,7 @@ jobs:
             fi
           done
 
-          codesign --force --timestamp --sign "$GWT_CODESIGN_IDENTITY" \
-            dist/${{ matrix.dmg_name }}
+          scripts/macos-sign.sh dist/${{ matrix.dmg_name }}
           codesign --verify --strict --verbose=4 dist/${{ matrix.dmg_name }}
 
           # Issue #5170: submit once, then wait for the result in a separate

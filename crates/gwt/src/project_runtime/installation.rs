@@ -8,6 +8,7 @@ use super::workspace::{
     save_workspace_launch_projection, WorkspaceLaunchProjectionKind,
 };
 use super::{launch_finalization::*, launch_payload::*, ActiveLaunchHandshakeCleanup};
+use crate::execution_environments::companies;
 use crate::launch_runtime::same_worktree_path;
 use crate::session_launch::{
     durable_launch_recovery_exists, recovery::clear_durable_launch_recovery,
@@ -1466,6 +1467,13 @@ pub fn install_agent_launch(
             session.updated_at = gwt_core::timestamp::UtcTimestamp::now();
             session.launch_origin = input.origin;
             session.restore_source_session_id = input.auto_resume_source_session_id.clone();
+            if let Some(source) = input
+                .auto_resume_source_snapshot
+                .as_ref()
+                .filter(|source| source.id == session.id)
+            {
+                session.carried_on_from = source.carries_on();
+            }
             Ok(())
         },
     ) {
@@ -3648,7 +3656,7 @@ fn record_model_rank(
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
     let Some(record) = level.and_then(|level| {
         crate::launch_wizard::model_ranks::rank_record(
-            config.agent_id.command(),
+            &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
             level,
             config.model.as_deref(),
         )
@@ -3780,7 +3788,10 @@ pub(crate) fn prepare_owner_agent_admission(
                 input.project_root,
             ))
             .map_err(|error| error.to_string())?;
-            if !prefs.environment_allows_tool(config.agent_id.command()) {
+            if !prefs.environment_allows_tool(&companies::tool_of(
+                config.agent_id.command(),
+                config.model.as_deref(),
+            )) {
                 return Err(
                     "The tool is no longer available for the selected agent. Reload and try again."
                         .into(),
@@ -3840,7 +3851,8 @@ pub(crate) fn prepare_owner_agent_admission(
             // never matched and its launch was refused on every retry.
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
-            let tool = config.agent_id.command();
+            // Another company's model starts as Claude Code or Codex too.
+            let tool = &companies::tool_of(config.agent_id.command(), config.model.as_deref());
             let candidate = if config.launch_route.is_attended() {
                 prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
             } else {
@@ -4368,7 +4380,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .get("GWT_AGENT_MEMBER_ID")
                     .filter(|_| inherited_agent_name.is_some() || input.is_continue_work)
                     .map(String::as_str),
-                config.agent_id.command(),
+                &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
                 selected_agent_member_id.as_deref(),
             )?,
         };
@@ -4377,7 +4389,7 @@ pub(crate) fn prepare_owner_agent_admission(
         let work = worked_issue.and_then(|number| {
             let path = crate::scheduler_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
-            let store = crate::execution_environments::load().ok();
+            let store = crate::execution_environments::load_for_work().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
             Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
@@ -5135,7 +5147,7 @@ pub fn workspace_resume_context_for_work_item(
     branch: Option<&str>,
     worktree_path: &Path,
 ) -> WorkspaceResumeContext {
-    let item = gwt_core::workspace_projection::load_workspace_work_items(project_state_root)
+    let item = gwt_core::workspace_projection::load_shared_workspace_work_items(project_state_root)
         .ok()
         .flatten()
         .and_then(|projection| {

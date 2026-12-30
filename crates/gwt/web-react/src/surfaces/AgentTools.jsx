@@ -3,7 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { CustomAgentEnvEditor } from "./CustomAgentEnvEditor.jsx";
 
 // Beside gwt's own list of tools until they are retired
-// (tools-and-accounts FR-038): the commands a person added, and the providers
+// (tools-and-accounts FR-054): the commands a person added, and the providers
 // saved for Claude Code and Codex.
 
 const selectState = state => state;

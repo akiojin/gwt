@@ -3858,7 +3858,7 @@ fn production_host_launch_all_runner_failure_leaves_no_session_or_success_dispat
     );
 }
 
-/// tools-and-accounts FR-043 (AC-047): gwt no longer works with these. Work
+/// tools-and-accounts FR-055 (AC-061): gwt no longer works with these. Work
 /// done with one opens as it was, and starting it again says why it cannot and what to do.
 #[cfg(unix)]
 #[test]

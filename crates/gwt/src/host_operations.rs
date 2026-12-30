@@ -572,6 +572,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "OwnMachines",
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
     ),
+    (
+        "PmReview",
+        "Turn the check by another tool on or off, start one, or mark a question that need not have been asked, in gwt's Settings, under PM.",
+    ),
     ("PoolAccountLoginInput", SIGN_IN),
     (
         "ProjectMemory",

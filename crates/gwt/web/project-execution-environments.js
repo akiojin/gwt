@@ -10,12 +10,12 @@ const NOT_NOW = new Set(["not_installed", "settings", "signed_out"]);
 const some = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
 
 // What the choice looks like. `chosen` is null while the project uses the same
-// accounts as this computer; `before` is what it had chosen earlier. A local
-// model is not among the rows: gwt uses one only where a person picked it.
+// accounts as this computer; `before` is what it had chosen earlier. A model
+// gwt uses only where a person picked it is not among the rows.
 export function accountChoice(view, chosen, before = null) {
   const connections = connectionRows(view, accountPools(view, []), environmentRows(view, null, null));
   const same = chosen == null;
-  const rows = accountColumn(view, connections).filter(row => !row.server).map(row => {
+  const rows = accountColumn(view, connections).filter(row => !row.server || row.server.starts_with?.length).map(row => {
     const usable = row.on && !NOT_NOW.has(row.state.kind);
     return {
       id: row.id, product: [row.maker, row.product].filter(Boolean).join(" "), name: row.name, title: row.title, usable,
@@ -50,8 +50,9 @@ export function accountChoice(view, chosen, before = null) {
 export function accountsWaiting(view, usage) {
   const project = view?.project;
   if (!project || project.same) return null;
-  const connections = connectionRows(view, accountPools(view, accountRows(usage)), environmentRows(view, usage, null));
-  const usable = accountColumn(view, connections).filter(row => project.accounts.includes(row.id) && row.on && !NOT_NOW.has(row.state.kind));
+  const read = accountRows(usage);
+  const connections = connectionRows(view, accountPools(view, read), environmentRows(view, usage, null));
+  const usable = accountColumn(view, connections, read).filter(row => project.accounts.includes(row.id) && row.on && !NOT_NOW.has(row.state.kind));
   if (!usable.length) return { reason: "unusable" };
   if (usable.some(row => row.state.kind !== "limit")) return null;
   // The limit seen last may be over while the usage read since tells of another.

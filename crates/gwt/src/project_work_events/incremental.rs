@@ -12,23 +12,27 @@ mod tests;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use gwt_core::{
+    file_version::FileVersion,
     work_history::{works_need_recovery, EntryId, EntrySet, SourcePlace, WorkHistory},
     GwtError,
 };
-use gwt_git::blob::{WorkEventBlobContents, WorkEventTrees};
+use gwt_git::blob::{TreeBlobEntry, WorkEventBlobContents, WorkEventTrees};
 
 use super::{
     group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
-    scan_recovered_events, shard_snapshot_path, validate_work_event_shard,
-    work_event_shard_path_hash, workspace_state_load_error, worktree_group_name,
-    worktree_group_scans, LocalGroupScan, VerifiedGroupLookup, WorkEventsIngestSummary,
-    WorkEventsRebuildCause, WorkEventsSourceKind, EVENTS_TREE_DIR, EVENTS_TREE_PATH,
-    SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED, SOURCE_REF, SOURCE_WORKTREE,
+    scan_recovered_events, scan_worktree_entry, shard_snapshot_path,
+    store_watch::{self, StoreWatch},
+    validate_work_event_shard, was_scanned_at_rest, work_event_shard_path_hash,
+    workspace_state_load_error, worktree_group_name, CheckedOutShards, DeferredSidecar,
+    IntakeGroup, ScanPart, ShardScan, VerifiedGroupLookup, WorkEventsIngestSummary,
+    WorkEventsRebuildCause, WorkEventsSourceKind, WorktreeEventScan, EVENTS_TREE_DIR,
+    EVENTS_TREE_PATH, SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED, SOURCE_REF,
+    SOURCE_WORKTREE,
 };
 use crate::worktree_inventory::WorktreeEntry;
 
@@ -96,6 +100,18 @@ fn rounds() -> MutexGuard<'static, BTreeMap<PathBuf, Round>> {
     ROUNDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Scans of stores in which something happens again and again, by the history
+/// and the worktree. A sidecar is megabytes, so it is written once nothing more
+/// happened since the last pass. A gwt that ends before goes by the one on
+/// disk, and lists again what moved since.
+type Unsaved = HashMap<(PathBuf, String), DeferredSidecar>;
+
+fn unsaved() -> MutexGuard<'static, Unsaved> {
+    static UNSAVED: OnceLock<Mutex<Unsaved>> = OnceLock::new();
+    let unsaved = UNSAVED.get_or_init(Default::default);
+    unsaved.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One pass. An error leaves everything as it was for the next one.
 pub(super) fn ingest(
     project_root: &Path,
@@ -153,7 +169,17 @@ pub(super) fn ingest(
     let mut limit = PassLimit::new(limit);
     let mut round = rounds().remove(history.dir()).unwrap_or_default();
     if let Some(entries) = entries {
-        take_in_worktrees(&mut history, entries, &mut summary, &mut limit, &mut round)?;
+        // Without a watch every store is looked at.
+        let watch = store_watch::of(project_root);
+        let watch = watch.as_deref();
+        take_in_worktrees(
+            &mut history,
+            entries,
+            watch,
+            &mut summary,
+            &mut limit,
+            &mut round,
+        )?;
     }
     if !summary.unfinished {
         take_in_recovered(&mut history, project_root, &mut summary, &mut limit)?;
@@ -208,6 +234,7 @@ fn complete_engine_state(state_path: &Path) -> String {
 fn take_in_worktrees(
     history: &mut WorkHistory,
     entries: &[WorktreeEntry],
+    watch: Option<&StoreWatch>,
     summary: &mut WorkEventsIngestSummary,
     limit: &mut PassLimit,
     round: &mut Round,
@@ -220,6 +247,11 @@ fn take_in_worktrees(
         .collect::<HashMap<_, _>>();
     let lookup = std::cell::Cell::new(Some(VerifiedGroupLookup::Intake(&folded)));
     let mut vanished = folded.keys().cloned().collect::<HashSet<_>>();
+    // Before anything is read: what moves from here on is for the next pass.
+    let position = watch.and_then(|watch| {
+        watch.look_again();
+        watch.position()
+    });
     for entry in entries {
         let name = worktree_group_name(entry);
         // A history that lost the source since needs it again.
@@ -230,6 +262,24 @@ fn take_in_worktrees(
             vanished.remove(&name);
             continue;
         }
+        let place = SourcePlace {
+            branch: entry.branch.clone(),
+            root: Some(entry.path.clone()),
+        };
+        let unchanged = watch.and_then(|watch| watch.unchanged(&name, &entry.path));
+        // The history must still hold what was found there.
+        if let Some(revision) = unchanged.filter(|found| found.as_ref() == folded.get(&name)) {
+            vanished.remove(&name);
+            drop(unsaved().remove(&(scans_dir.clone(), name.clone())));
+            round.insert(name.clone(), revision.is_some());
+            if let Some(revision) = revision {
+                summary.sources_skipped += 1;
+                if !history.is_current(&name, &revision, &place) {
+                    history.relocate_source(&name, place);
+                }
+            }
+            continue;
+        }
         if summary.unfinished || limit.ends_here() {
             summary.unfinished = true;
             vanished.remove(&name);
@@ -237,18 +287,55 @@ fn take_in_worktrees(
         }
         limit.looked_at += 1;
         round.insert(name.clone(), false);
-        let place = SourcePlace {
-            branch: entry.branch.clone(),
-            root: Some(entry.path.clone()),
+        let looked_at = |revision| {
+            if let Some((watch, position)) = watch.zip(position) {
+                watch.looked_at(&name, &entry.path, position, revision);
+            }
         };
-        let scanned =
-            worktree_group_scans(std::slice::from_ref(entry), Some(&scans_dir), Some(&lookup))
-                .next()
-                .transpose();
+        // Not before a scan is kept in its file: the next start goes by that.
+        let looked_at_group = |group: IntakeGroup| {
+            let mut kept = group.verified_snapshot;
+            if position.is_some() && !kept {
+                kept = was_scanned_at_rest(&scans_dir, &name);
+                let key = (scans_dir.clone(), name.clone());
+                let earlier = unsaved().remove(&key);
+                let at_rest = (earlier.as_ref()).is_some_and(|it| it.finds_the_same(&group));
+                if let Some(earlier) = earlier {
+                    earlier.forget();
+                }
+                if kept && !at_rest {
+                    unsaved().insert(key, group.sidecar.save_later());
+                } else {
+                    drop(group.sidecar);
+                    kept = was_scanned_at_rest(&scans_dir, &name);
+                }
+            }
+            if kept {
+                looked_at(Some(group.snapshot));
+            }
+        };
+        // A pass that comes right after the checkout keeps nothing, so the next
+        // one is spared the same files again.
+        let checked_out = if cfg!(unix) && !was_scanned_at_rest(&scans_dir, &name) {
+            checked_out_shards(history, &entry.path)?
+        } else {
+            CheckedOut::default()
+        };
+        let scan = |names| {
+            scan_worktree_entry(entry, Some(&scans_dir), Some(&lookup), names)
+                .map(WorktreeEventScan::into_intake_group)
+        };
+        let mut scanned = scan(Some(&checked_out.names));
+        if !checked_out.still_stands(&entry.path) {
+            scanned = scan(None);
+        }
         let group = match scanned {
             Ok(Some(group)) => group,
             // No event store: whatever this worktree held is gone.
-            Ok(None) => continue,
+            Ok(None) => {
+                looked_at(None);
+                continue;
+            }
             Err(error) => {
                 tracing::warn!(%error, "work history: worktree event source discovery failed");
                 vanished.remove(&name);
@@ -259,18 +346,24 @@ fn take_in_worktrees(
         round.insert(name.clone(), true);
         if history.is_current(&name, &group.snapshot, &place) {
             summary.sources_skipped += 1;
+            looked_at_group(group);
             continue;
         }
         if group.verified_snapshot {
             history.relocate_source(&name, place);
+            looked_at_group(group);
             continue;
         }
         match held_by_worktree(history, &group, limit) {
             Ok(held) => {
-                if held.unfinished {
+                let whole = !held.unfinished;
+                if !whole {
                     round.remove(&name);
                 }
                 take_in_group(history, &name, &group, place, held, summary, limit);
+                if whole {
+                    looked_at_group(group);
+                }
             }
             // The scan is kept as it was, so the next pass looks again.
             Err(Unread::Source(error)) => {
@@ -281,7 +374,11 @@ fn take_in_worktrees(
     }
     for name in vanished {
         history.remove_source(&name);
-        let _ = std::fs::remove_file(shard_snapshot_path(&scans_dir, &name));
+        let sidecar = shard_snapshot_path(&scans_dir, &name);
+        if let Some(unsaved) = unsaved().remove(&(scans_dir.clone(), name)) {
+            unsaved.forget();
+        }
+        let _ = std::fs::remove_file(sidecar);
     }
     Ok(())
 }
@@ -334,6 +431,99 @@ fn take_in_recovered(
     Ok(())
 }
 
+/// The event files Git wrote into a new worktree.
+#[derive(Default)]
+struct CheckedOut {
+    names: CheckedOutShards,
+    /// The index that says so, and what it holds.
+    index: Option<FileVersion>,
+    files: Vec<TreeBlobEntry>,
+}
+
+impl CheckedOut {
+    /// Whether Git wrote none of the files since, so that what was listed in
+    /// between are these. `git status` puts a new index in place too.
+    fn still_stands(&self, worktree: &Path) -> bool {
+        let now = index_at_rest(worktree);
+        self.names.is_empty()
+            || now == self.index
+            || now.is_some()
+                && gwt_git::blob::index_files(worktree, EVENTS_TREE_DIR)
+                    .is_ok_and(|files| files == self.files)
+                && index_at_rest(worktree) == now
+    }
+}
+
+/// The index of `worktree`; `None` while Git changes the checkout. It holds the
+/// lock from before it touches the first file, and puts a new index in place
+/// after the last one.
+fn index_at_rest(worktree: &Path) -> Option<FileVersion> {
+    let git_dir = gwt_core::repo_hash::resolve_git_dir(worktree)?;
+    let changing = std::fs::symlink_metadata(git_dir.join("index.lock")).is_ok();
+    (!changing)
+        .then(|| FileVersion::read(&git_dir.join("index")))
+        .flatten()
+}
+
+/// The names of the event files Git wrote into a new worktree, as long as the
+/// history knows exactly one event each of them can be (FR-005e). A checkout
+/// holds tens of thousands of them, and asking the disk for the size of each
+/// took longer than everything else a new worktree costs. Windows hands the
+/// size over with the name.
+fn checked_out_shards(history: &mut WorkHistory, worktree: &Path) -> gwt_core::Result<CheckedOut> {
+    let mut checked_out = CheckedOut::default();
+    if !worktree.join(EVENTS_TREE_DIR).is_dir() {
+        return Ok(checked_out);
+    }
+    checked_out.index = index_at_rest(worktree);
+    if checked_out.index.is_none() {
+        return Ok(checked_out);
+    }
+    let files = match gwt_git::blob::index_files(worktree, EVENTS_TREE_DIR) {
+        Ok(files) => files,
+        Err(error) => {
+            // Then every file is looked at.
+            tracing::warn!(%error, "work history: the index of a worktree could not be read");
+            return Ok(checked_out);
+        }
+    };
+    for file in &files {
+        let path = Path::new(&file.path);
+        // The refs brought in nearly all of them.
+        let held = match history.content(&file.oid) {
+            Some(&[id]) => id,
+            _ => continue,
+        };
+        if only_shard(history, path)? == Some(held) {
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                checked_out.names.insert(name.to_owned());
+            }
+        }
+    }
+    checked_out.files = files;
+    #[cfg(test)]
+    BEFORE_LISTING.with_borrow_mut(|act| act.take().map(|act| act()));
+    Ok(checked_out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files that were matched with an event by their names.
+    static MATCHED_SHARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// What another program does between the read of the index and the listing.
+    static BEFORE_LISTING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The one event the history holds under the name of this file.
+fn only_shard(history: &mut WorkHistory, path: &Path) -> gwt_core::Result<Option<EntryId>> {
+    let mut hash = [0; 32];
+    match work_event_shard_path_hash(path).map(|name| hex_decode(name, &mut hash)) {
+        Ok(true) => history.only_shard(&hash),
+        _ => Ok(None),
+    }
+}
+
 enum Unread {
     /// This source could not be read right now.
     Source(GwtError),
@@ -350,7 +540,7 @@ struct Held {
 fn take_in_group(
     history: &mut WorkHistory,
     name: &str,
-    group: &LocalGroupScan,
+    group: &IntakeGroup,
     place: SourcePlace,
     held: Held,
     summary: &mut WorkEventsIngestSummary,
@@ -368,57 +558,36 @@ fn take_in_group(
 
 fn held_by_worktree(
     history: &mut WorkHistory,
-    group: &LocalGroupScan,
+    group: &IntakeGroup,
     limit: &mut PassLimit,
 ) -> Result<Held, Unread> {
     let mut held = EntrySet::default();
-    for (source, _) in &group.sources {
-        let is_shard = matches!(source.kind, WorkEventsSourceKind::Shard);
-        if is_shard {
-            if let Some(id) = known_shard(history, &source.events_path, &source.metadata)
-                .map_err(Unread::History)?
-            {
-                held.insert(id);
-                continue;
+    for part in &group.parts {
+        let whole = match part {
+            ScanPart::Source(source) => {
+                let is_shard = matches!(source.kind, WorkEventsSourceKind::Shard);
+                let known = is_shard
+                    .then(|| known_shard(history, &source.events_path, source.stat_len()))
+                    .transpose()
+                    .map_err(Unread::History)?
+                    .flatten();
+                match known {
+                    Some(id) => {
+                        held.insert(id);
+                        true
+                    }
+                    None => read_source(history, &source.events_path, is_shard, &mut held, limit)?,
+                }
             }
-        }
-        if limit.ends_within() {
+            ScanPart::Bucket(_, dir, shards) => {
+                held_by_bucket(history, dir, shards, &mut held, limit)?
+            }
+        };
+        if !whole {
             return Ok(Held {
                 entries: held,
                 unfinished: true,
             });
-        }
-        let bytes =
-            std::fs::read(&source.events_path).map_err(|error| Unread::Source(error.into()))?;
-        if is_shard && validate_work_event_shard(&source.events_path, &bytes).is_ok() {
-            let before = history.event_count().map_err(Unread::History)?;
-            let known = std::str::from_utf8(&bytes)
-                .ok()
-                .map(|line| history.add_shard(line))
-                .transpose()
-                .map_err(Unread::History)?;
-            // A file its name does not settle is opened by every pass that
-            // gets here, so only an event that was not there is a step on.
-            if history.event_count().map_err(Unread::History)? > before {
-                limit.progressed();
-            }
-            if let Some(id) = known.flatten() {
-                held.insert(id);
-                continue;
-            }
-        }
-        // Legacy logs, and shards nobody here can read.
-        let key = format!("sha256:{}", sha256(&bytes));
-        let ids = match history.content(&key) {
-            Some(ids) => ids.to_vec(),
-            None => {
-                limit.progressed();
-                add_content(history, &key, &source.events_path, is_shard, &bytes)
-                    .map_err(Unread::History)?
-            }
-        };
-        for id in ids {
-            held.insert(id);
         }
     }
     Ok(Held {
@@ -427,22 +596,112 @@ fn held_by_worktree(
     })
 }
 
+/// The events of one bucket. Which these are is asked once for each scan of it:
+/// a worktree somebody works in holds tens of thousands, and gains one in one
+/// bucket (FR-005h). `false`: the pass reached its limit within the bucket.
+fn held_by_bucket(
+    history: &mut WorkHistory,
+    dir: &Path,
+    shards: &ShardScan,
+    held: &mut EntrySet,
+    limit: &mut PassLimit,
+) -> Result<bool, Unread> {
+    let numbering = history.numbering();
+    let before = shards.held().clone();
+    if let Some((_, ids)) = before.filter(|(of, _)| *of == numbering) {
+        for id in ids.iter() {
+            held.insert(*id);
+        }
+        return Ok(true);
+    }
+    let mut ids = Vec::with_capacity(shards.len());
+    for shard in shards.iter() {
+        let path = dir.join(&*shard.name);
+        let len = shard.stat.map(|(len, _)| len);
+        match known_shard(history, &path, len).map_err(Unread::History)? {
+            Some(id) => {
+                held.insert(id);
+                ids.push(id);
+            }
+            None if read_source(history, &path, true, held, limit)? => {}
+            None => return Ok(false),
+        }
+    }
+    // A file that had to be opened is looked at again.
+    if ids.len() == shards.len() {
+        *shards.held() = Some((numbering, ids.into()));
+    }
+    Ok(true)
+}
+
+/// Open one file. `false`: the pass reached its limit, and it stays unread.
+fn read_source(
+    history: &mut WorkHistory,
+    path: &Path,
+    is_shard: bool,
+    held: &mut EntrySet,
+    limit: &mut PassLimit,
+) -> Result<bool, Unread> {
+    if limit.ends_within() {
+        return Ok(false);
+    }
+    let bytes = std::fs::read(path).map_err(|error| Unread::Source(error.into()))?;
+    if is_shard && validate_work_event_shard(path, &bytes).is_ok() {
+        let before = history.event_count().map_err(Unread::History)?;
+        let known = std::str::from_utf8(&bytes)
+            .ok()
+            .map(|line| history.add_shard(line))
+            .transpose()
+            .map_err(Unread::History)?;
+        // A file its name does not settle is opened by every pass that
+        // gets here, so only an event that was not there is a step on.
+        if history.event_count().map_err(Unread::History)? > before {
+            limit.progressed();
+        }
+        if let Some(id) = known.flatten() {
+            held.insert(id);
+            return Ok(true);
+        }
+    }
+    // Legacy logs, and shards nobody here can read.
+    let key = format!("sha256:{}", sha256(&bytes));
+    let ids = match history.content(&key) {
+        Some(ids) => ids.to_vec(),
+        None => {
+            limit.progressed();
+            add_content(history, &key, path, is_shard, &bytes).map_err(Unread::History)?
+        }
+    };
+    for id in ids {
+        held.insert(id);
+    }
+    Ok(true)
+}
+
 fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
 /// The event a shard file must hold, from its name and size alone (FR-005).
+/// `None` for the size of one of [`CheckedOutShards`].
 fn known_shard(
     history: &mut WorkHistory,
     path: &Path,
-    metadata: &str,
+    file_bytes: Option<u64>,
 ) -> gwt_core::Result<Option<EntryId>> {
-    let Some(file_bytes) = metadata
-        .split(':')
-        .nth(1)
-        .and_then(|len| len.parse::<u64>().ok())
-    else {
+    #[cfg(test)]
+    MATCHED_SHARDS.set(MATCHED_SHARDS.get() + 1);
+    let file_bytes = if file_bytes.is_none() {
+        if let Some(id) = only_shard(history, path)? {
+            return Ok(Some(id));
+        }
+        // Another event of this name came to be known since.
+        std::fs::symlink_metadata(path).ok().map(|file| file.len())
+    } else {
+        file_bytes
+    };
+    let Some(file_bytes) = file_bytes else {
         return Ok(None);
     };
     let mut hash = [0; 32];

@@ -34,7 +34,7 @@ async function openAgents({ confirm, view = "custom-agents" } = {}) {
     saves: () => sent.filter(message => message.kind === "update_custom_agent") };
 }
 
-// tools-and-accounts FR-038.
+// tools-and-accounts FR-054.
 test("the tools lead to both, and both lead back", async () => {
   const { list, open, press, asked, named } = await openAgents({ view: "tools" });
   assert.deepEqual([...list.querySelectorAll("[data-agent-tool] b")].map(title => title.textContent), ["Custom Agents", "Agent Backends"]);

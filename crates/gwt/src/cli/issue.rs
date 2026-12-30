@@ -6510,8 +6510,8 @@ fn monitor_profiles_projection(prefs: &crate::SchedulerPrefs) -> serde_json::Val
             if let Some(object) = value.as_object_mut() {
                 object.insert("index".to_string(), serde_json::json!(candidate.index));
                 object.insert("summary".to_string(), serde_json::json!(candidate.summary));
-                let initial_prompt_supported = gwt_agent::resolve_agent_id(&profile.agent_id)
-                    .is_some_and(|agent| agent.supports_monitor_initial_prompt());
+                let initial_prompt_supported =
+                    crate::execution_environments::takes_work(&profile.agent_id);
                 object.insert(
                     "initial_prompt_supported".to_string(),
                     serde_json::json!(initial_prompt_supported),

@@ -18,11 +18,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gwt::execution_environments::companies;
 use gwt::{
     knowledge_launch_target_branch_name, KnowledgeKind, LaunchWizardCompletion,
     LaunchWizardContext, LaunchWizardHydration, LaunchWizardLaunchPath, LaunchWizardLaunchRequest,
     LaunchWizardState, LaunchWizardView, LinkedIssueKind,
 };
+use gwt_agent::model_connection::OtherCompany;
 use uuid::Uuid;
 
 /// Longest a CLI update started from the launch wizard may run.
@@ -1123,12 +1125,19 @@ fn left_when_full(
     session.linked_issue_number == Some(issue_number)
         && prefs.conversation_was_renewed(&session.id)
         && (!runs_on_a_private_model(session)
-            || session.agent_id.command().eq_ignore_ascii_case(tool.trim()))
+            || companies::tool_of_session(session).eq_ignore_ascii_case(tool.trim()))
 }
 
-/// What was said on the user's own model server is told to no one else.
+/// What was said on the user's own model server is told to no one else. The
+/// key of another company is no such server: work goes on from it and to it.
 fn runs_on_a_private_model(session: &gwt_agent::Session) -> bool {
     (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server())
+        && companies::company_of_session(session).is_none()
+}
+
+/// The tool a launch counts as: the company, where the model is one of its.
+fn tool_of_profile(profile: &gwt::LaunchWizardPreviousProfile) -> String {
+    companies::tool_of(&profile.agent_id, profile.model.as_deref())
 }
 
 fn left_at_its_limit(
@@ -1137,14 +1146,14 @@ fn left_at_its_limit(
     issue_number: u64,
     tool: &str,
 ) -> bool {
-    let before = session.agent_id.command();
+    let before = companies::tool_of_session(session);
     !runs_on_a_private_model(session)
         && session.linked_issue_number == Some(issue_number)
         && !before.eq_ignore_ascii_case(tool.trim())
         && prefs
             .launch_admission_provider_quota_holds()
             .keys()
-            .any(|held| held.eq_ignore_ascii_case(before))
+            .any(|held| held.eq_ignore_ascii_case(&before))
 }
 
 /// The next session has a conversation of its own, so it is told where the work
@@ -1231,7 +1240,7 @@ fn append_scheduler_completed_slice_handoff(
         {
             return None;
         }
-        let works = work::load_workspace_work_items(project_root).ok()??;
+        let works = work::load_shared_workspace_work_items(project_root).ok()??;
         let work_id = work::current_work_id_for_launch(
             &works,
             project_root,
@@ -1324,6 +1333,7 @@ fn prepare_scheduler_launch(
             &profile.agent_id,
         ));
     }
+    let tool = tool_of_profile(profile);
     let branch =
         knowledge_launch_target_branch_name(request.linked_issue_kind, request.issue_number);
     let resume = if request.launch_session_strategy
@@ -1336,7 +1346,7 @@ fn prepare_scheduler_launch(
             &branch,
             request.issue_number,
             request.linked_issue_kind,
-            &profile.agent_id,
+            &tool,
             sessions_dir,
             cache,
             profile_config_path,
@@ -1382,7 +1392,7 @@ fn prepare_scheduler_launch(
                 project_root,
                 &session.wizard.branch_name,
                 request.issue_number,
-                &profile.agent_id,
+                &tool,
             )?;
             let was_full = prefs.conversation_was_renewed(&before.id);
             Some((before, was_full))
@@ -2818,19 +2828,19 @@ impl AppRuntime {
                 );
             }
             let work_id =
-                gwt_core::workspace_projection::load_workspace_work_items(&tab.project_root)
+                gwt_core::workspace_projection::load_shared_workspace_work_items(&tab.project_root)
                     .ok()
                     .flatten()
                     .and_then(|projection| {
                         projection
                             .work_items
-                            .into_iter()
+                            .iter()
                             .find(|work| {
                                 work.agents
                                     .iter()
                                     .any(|agent| agent.session_id == linked_session.id)
                             })
-                            .map(|work| work.id)
+                            .map(|work| work.id.clone())
                     })
                     .unwrap_or_else(|| format!("work-session-{}", linked_session.id));
             let branch =
@@ -3243,10 +3253,10 @@ impl AppRuntime {
         let sessions_dir = self.sessions_dir.clone();
 
         let workspace_work_item = workspace_id.and_then(|wid| {
-            gwt_core::workspace_projection::load_workspace_work_items(&project_root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&project_root)
                 .ok()
                 .flatten()
-                .and_then(|items| items.work_items.into_iter().find(|item| item.id == wid))
+                .and_then(|items| items.work_items.iter().find(|item| item.id == wid).cloned())
         });
         let work_item_session_ids: Option<std::collections::HashSet<String>> =
             workspace_work_item.as_ref().map(|item| {
@@ -5988,7 +5998,17 @@ impl AppRuntime {
                 .active_agent_sessions
                 .get(window_id)
                 .and_then(|session| gwt_agent::resolve_agent_id(&session.agent_id))
-                .is_some_and(|agent| !agent.command().eq_ignore_ascii_case(tool.trim()))
+                .is_some_and(|agent| {
+                    let held = self.provider_quota_holds.get(window_id);
+                    let before =
+                        match held {
+                            Some(gwt::SchedulerFailure::ProviderUsageLimit {
+                                provider, ..
+                            }) if OtherCompany::from_tool(provider).is_some() => provider.as_str(),
+                            _ => agent.command(),
+                        };
+                    !before.eq_ignore_ascii_case(tool.trim())
+                })
     }
 
     fn issue_agent_windows_matching(
@@ -6364,6 +6384,9 @@ impl AppRuntime {
         else {
             return Ok(None);
         };
+        let profile_tool = previous_profiles
+            .preferred_profile()
+            .map_or_else(|| profile_agent_id.clone(), tool_of_profile);
         // Issue #3676 AC-2: refuse before any terminal is spawned when the
         // profile provider's CLI is definitively unauthenticated. The error
         // funnels through the normal launch-failed path, so the active slot
@@ -6389,7 +6412,7 @@ impl AppRuntime {
             .preferred_profile()
             .and_then(|profile| profile.model.clone());
         let review_model =
-            review_model_for_tool(&project_root, issue_number, &profile_agent_id, review_model);
+            review_model_for_tool(&project_root, issue_number, &profile_tool, review_model);
         let review_model_override = gwt::scheduler::resolve_review_model(
             implementer_model.as_deref(),
             review_model.as_deref(),
@@ -6432,7 +6455,7 @@ impl AppRuntime {
                 // the work goes on with another tool. Two sessions never write
                 // to one worktree, so this one stops first. Its output and its
                 // conversation stay, and the delivery is tried again.
-                if self.pane_is_out_of_quota_on_another_tool(&live_window_id, &profile_agent_id) {
+                if self.pane_is_out_of_quota_on_another_tool(&live_window_id, &profile_tool) {
                     let events = self.stop_window_events(&live_window_id);
                     if !events.is_empty() {
                         self.proxy.send(UserEvent::Dispatch(events));
@@ -6463,7 +6486,7 @@ impl AppRuntime {
                 issue_number,
                 linked_issue_kind,
                 delivery_id.clone(),
-                &profile_agent_id,
+                &profile_tool,
                 prepared.as_mut().map(|facts| {
                     std::mem::replace(
                         &mut facts.resume,
@@ -6759,7 +6782,7 @@ impl AppRuntime {
         issue_number: u64,
         linked_issue_kind: gwt::LinkedIssueKind,
         delivery_id: Option<String>,
-        profile_agent_id: &str,
+        profile_tool: &str,
         prepared: Option<Result<PreparedSchedulerResumeAttempt, String>>,
         prepared_admission: Option<Result<super::launch::PreparedSchedulerSpawnAdmission, String>>,
     ) -> Result<(Option<Vec<OutboundEvent>>, Option<String>), String> {
@@ -6773,7 +6796,7 @@ impl AppRuntime {
                 target_branch,
                 issue_number,
                 linked_issue_kind,
-                profile_agent_id,
+                profile_tool,
                 &self.sessions_dir,
                 &self.launch_wizard_cache,
                 &self.profile_config_path(),
@@ -8626,15 +8649,20 @@ pub(super) fn issue_plan_tools(
             })
     };
     let own = profile(None);
+    let offered = prefs.tools_for_issue(issue_number);
     let mut tools = vec![gwt::LaunchWizardToolCandidate {
         tool: None,
         unavailable_reason: full.clone().or_else(|| {
-            own.is_none()
-                .then(|| "No tool can start this work now. The reasons are below.".to_string())
+            let why = if offered.is_empty() {
+                "This project has no tool to start with. Look in Tools and accounts."
+            } else {
+                "No tool can start this work now."
+            };
+            own.is_none().then(|| why.to_string())
         }),
         profile: own,
     }];
-    for (tool, reason) in prefs.tools_for_issue(issue_number) {
+    for (tool, reason) in offered {
         let name = gwt_agent::resolve_agent_id(&tool)
             .map_or_else(|| tool.clone(), |agent| agent.display_name().to_string());
         let profile = profile(Some(&tool));
@@ -9357,7 +9385,13 @@ fn scheduler_launch_provider_signed_out(
     profile: &gwt::LaunchWizardPreviousProfile,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
 ) -> bool {
-    gwt::scheduler::tool_sign_in_is_missing(&profile.agent_id, profile.runtime_target, auth_probe)
+    // The key of another company needs no sign-in of the tool that runs on it.
+    OtherCompany::from_tool(&tool_of_profile(profile)).is_none()
+        && gwt::scheduler::tool_sign_in_is_missing(
+            &profile.agent_id,
+            profile.runtime_target,
+            auth_probe,
+        )
 }
 
 /// The reason no candidate was eligible: the refusal that names what to fix,
@@ -9446,6 +9480,41 @@ mod limit_handover_tests {
         assert!(!left_at_its_limit(&prefs, &private, 42, "codex"));
 
         assert_eq!(append_handover("Do it.".into(), None, false), "Do it.");
+    }
+
+    /// tools-and-accounts FR-046: the key of another company is left and taken
+    /// like a tool, though Claude Code runs on both sides.
+    #[test]
+    fn work_goes_from_and_to_the_key_of_another_company_with_a_handover() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let saved = serde_json::json!({"schema_version": 1, "servers": [{
+            "id": "key-1", "name": "Z.ai", "company": "zai", "key_end": "1234",
+            "model": "glm-5.3", "models": ["glm-5.3"], "takes_work": true}]});
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let mut session =
+            gwt_agent::Session::new("/tmp/repo", "work/issue-42", gwt_agent::AgentId::ClaudeCode);
+        session.linked_issue_number = Some(42);
+        let mut prefs = gwt::SchedulerPrefs::default();
+        let hold = |prefs: &mut gwt::SchedulerPrefs, tool: &str| {
+            let until = "2999-01-01T00:00:00Z".to_string();
+            prefs.provider_quota_holds = [(tool.to_string(), until)].into();
+        };
+        hold(&mut prefs, "claude");
+        let to = companies::tool_of("claude", Some("glm-5.3"));
+        assert_eq!(to, "company-zai");
+        assert!(left_at_its_limit(&prefs, &session, 42, &to));
+
+        session.execution_account = Some(gwt_agent::ExecutionAccount::model_server("key-1"));
+        assert!(
+            !left_at_its_limit(&prefs, &session, 42, "claude"),
+            "no limit of Z.ai"
+        );
+        hold(&mut prefs, "company-zai");
+        assert!(left_at_its_limit(&prefs, &session, 42, "claude"));
+        assert!(!left_at_its_limit(&prefs, &session, 42, &to));
     }
 
     /// agent-seat-and-conversation AC-017: the next session of a full
@@ -9712,6 +9781,69 @@ mod execution_environment_choice_tests {
         }
     }
 
+    /// FR-105, AC-072: the start itself refuses while only the Project Manager's
+    /// share is left, and the scheduler takes that refusal for a wait.
+    #[test]
+    fn a_start_is_refused_until_a_tool_has_more_than_the_project_managers_share() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageProvider, UsageState};
+        use gwt_core::usage::{UsageWindow, WindowKind};
+        let project = Project::with_saved_settings(serde_json::json!({
+            "launch_profiles": [
+                {"agent_id":"claude","agent_member_id":"m-claude"},
+                {"agent_id":"codex","agent_member_id":"m-codex"}
+            ],
+            "agent_roster": {"schema_version":1,"revision":1,"members":[
+                {"agent_member_id":"m-claude","agent_id":"claude","name":"A","created_at":"now"},
+                {"agent_member_id":"m-codex","agent_id":"codex","name":"B","created_at":"now"}
+            ]}
+        }));
+        environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let used = |claude: f32, codex: f32| {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z");
+            let rows = [
+                (UsageProvider::ClaudeCode, claude),
+                (UsageProvider::Codex, codex),
+            ]
+            .map(|(provider, used)| ProviderUsage {
+                windows: vec![UsageWindow::new(WindowKind::Weekly, used, reset)],
+                ..ProviderUsage::degraded(provider, UsageState::Ok)
+            });
+            let path = snapshot_store::provider_usage_snapshot_path();
+            snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
+        };
+        used(85.0, 85.0);
+        let refused = project.choose(signed_in).unwrap_err();
+        assert!(
+            refused.contains("kept for the Project Manager"),
+            "{refused}"
+        );
+        assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
+
+        used(85.0, 70.0);
+        let started = project.choose(signed_in).unwrap();
+        assert_eq!(started.selected_agent_id.as_deref(), Some("codex"));
+        // One has room but is signed out, and the other keeps the rest: that
+        // is over once the other has room again.
+        fn codex_signed_out(agent_id: &str) -> ProviderAuthState {
+            if agent_id == "codex" {
+                ProviderAuthState::Unauthenticated
+            } else {
+                ProviderAuthState::Unknown
+            }
+        }
+        let refused = project.choose(codex_signed_out).unwrap_err();
+        assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
+        // A sign-in that is missing is not a limit.
+        let refused = project.choose(all_signed_out).unwrap_err();
+        assert!(!gwt::scheduler::waits_for_room(&refused), "{refused}");
+    }
+
     #[test]
     fn an_existing_project_launches_the_same_before_and_after_the_carry_over() {
         let project = Project::with_saved_settings(two_candidates());
@@ -9872,8 +10004,16 @@ fn scheduler_owner_launch_profile_choice(
         }
     }
     let nominee = nominee;
-    let store = gwt::execution_environments::load().ok();
+    let store = gwt::execution_environments::load_for_work().ok();
+    let started = |tool: &str| match &store {
+        Some(store) => companies::started_tool(store, tool).to_owned(),
+        None => tool.to_owned(),
+    };
     let auth_state = |tool: &str| {
+        // A key takes the place of a sign-in.
+        if OtherCompany::from_tool(tool).is_some() {
+            return ProviderAuthState::Authenticated;
+        }
         let state = auth_probe(tool);
         if state == ProviderAuthState::Unauthenticated
             && store
@@ -9890,12 +10030,13 @@ fn scheduler_owner_launch_profile_choice(
     };
     let options = cache.agent_options();
     let usable = |tool: &str| {
+        let started = started(tool);
         avoid != Some(tool)
-            && gwt_agent::resolve_agent_id(tool)
+            && gwt_agent::resolve_agent_id(&started)
                 .is_some_and(|agent| agent.supports_monitor_initial_prompt())
             && options
                 .iter()
-                .find(|option| option.id == tool)
+                .find(|option| option.id == started)
                 .is_none_or(|option| option.available)
             && auth_state(tool) != ProviderAuthState::Unauthenticated
     };
@@ -9914,12 +10055,11 @@ fn scheduler_owner_launch_profile_choice(
         .is_some_and(|profile| profile.agent_member_id.is_some())
         && pool.is_empty()
     {
-        let mut waiting = "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable".to_string();
-        let tools = prefs.unavailable_tools_reason(issue_number);
-        if !tools.is_empty() {
-            waiting.push_str(&format!(". {tools}"));
-        }
-        return Err(waiting);
+        return Err(gwt::scheduler::no_agent_ready_refusal(
+            &prefs.unavailable_tools_reason_with(issue_number, |tool| {
+                auth_state(tool) == ProviderAuthState::Unauthenticated
+            }),
+        ));
     }
     if !pool.is_empty() {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
@@ -10071,7 +10211,7 @@ fn prepare_scheduler_resume(
     target_branch: &str,
     issue_number: u64,
     linked_issue_kind: gwt::LinkedIssueKind,
-    profile_agent_id: &str,
+    profile_tool: &str,
     sessions_dir: &Path,
     cache: &LaunchWizardMemoryCache,
     profile_config_path: &Result<PathBuf, String>,
@@ -10141,11 +10281,7 @@ fn prepare_scheduler_resume(
     // its provider matches the Monitor's current launch profile. A
     // mismatched provider must fall through to a fresh launch on the
     // profile provider instead of re-binding the slot to the old CLI.
-    if !session
-        .agent_id
-        .command()
-        .eq_ignore_ascii_case(profile_agent_id.trim())
-    {
+    if !companies::tool_of_session(&session).eq_ignore_ascii_case(profile_tool.trim()) {
         if saved_switch {
             return Err("Saved Work source provider does not match the Monitor profile".into());
         }

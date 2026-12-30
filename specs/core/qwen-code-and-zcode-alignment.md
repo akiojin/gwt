@@ -16,9 +16,9 @@ supersedes_issues: []
 
 # Qwen Code・ZCode 整合 — 導入・起動・再開と、実物で確かめるまでの扱い
 
-> 廃止の記録（2026-12-30）：Qwen Code（オーナー決定、2026-12-30）に続き、ZCode（オーナーから任された決定、2026-12-30）も、gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-043（前の作業が開けること、保存済みの設定、履歴、アカウントを消さないこと）だけである。
+> 廃止の記録（2026-12-30）：Qwen Code（オーナー決定、2026-12-30）に続き、ZCode（オーナーから任された決定、2026-12-30）も、gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-055（前の作業が開けること、保存済みの設定、履歴、アカウントを消さないこと）だけである。
 
-> 変更注記（v2、2026-12-30）：Qwen Code を対応ツールから外した（オーナー決定、2026-12-30。後継は specs/core/tools-and-accounts.md の FR-043）。本仕様のうち Qwen Code の要件（FR-001、FR-005、FR-013 と、FR-003・FR-004・FR-007〜FR-012 の Qwen Code の部分）は廃止し、文面は記録として残す。ZCode の要件は、v3 で廃止した。
+> 変更注記（v2、2026-12-30）：Qwen Code を対応ツールから外した（オーナー決定、2026-12-30。後継は specs/core/tools-and-accounts.md の FR-055）。本仕様のうち Qwen Code の要件（FR-001、FR-005、FR-013 と、FR-003・FR-004・FR-007〜FR-012 の Qwen Code の部分）は廃止し、文面は記録として残す。ZCode の要件は、v3 で廃止した。
 
 ## 目的と対象範囲
 
@@ -122,7 +122,7 @@ Alibaba の Qwen Code（コマンドは `qwen`）と、Z.ai の ZCode（コマ�
 
 - `specs/core/runtime-environment-model.md`：ツールとプロバイダの種類。
 - `specs/core/agent-distribution-routes-and-setup.md`：配布経路と導入の案内。
-- `specs/core/tools-and-accounts.md`：対応するツールと、外したツールの扱い（FR-043）。
+- `specs/core/tools-and-accounts.md`：対応するツールと、外したツールの扱い（FR-055）。
 
 ## 変更履歴
 

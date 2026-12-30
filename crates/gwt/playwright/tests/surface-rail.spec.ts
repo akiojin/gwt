@@ -1096,7 +1096,7 @@ test.describe("Surface rail", () => {
     });
   });
 
-  // tools-and-accounts FR-038.
+  // tools-and-accounts FR-054.
   test("Custom Agents and Agent Backends are under the tools, with 44px tap targets on a phone", async ({ page }, info) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page);

@@ -36,7 +36,7 @@ pub struct ProviderApiError {
 /// status bar) and the CLI writes its "done" line under the error too, so the
 /// error itself sits six or seven lines up before it has even wrapped. Eight
 /// would clear that by nothing at all.
-const TAIL_LINES: usize = 16;
+pub(super) const TAIL_LINES: usize = 16;
 
 /// The longest summary worth carrying into a status row.
 const SUMMARY_MAX_CHARS: usize = 160;
@@ -51,7 +51,44 @@ const PREFIX: &str = "api error";
 /// carries a reset instant this does not), and for an error that has already
 /// scrolled out of the tail.
 pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
-    let lines: Vec<(&str, bool)> = screen
+    let lines = readable_lines(screen);
+    let start = lines.len().saturating_sub(TAIL_LINES);
+    // Last wins: a pane that failed twice is reporting the newer failure.
+    let (line, rest) = lines[start..].iter().rev().find_map(|line| {
+        split_prefix(line.text)
+            .or_else(|| line.native.then(|| split_codex_stop(line.text)).flatten())
+            .map(|rest| (line.text, rest))
+    })?;
+
+    if is_quoted_mention(line, rest) {
+        return None;
+    }
+    let summary = summarize(rest);
+    if summary.is_empty() {
+        return None;
+    }
+    if describes_a_quota_block(&summary.to_ascii_lowercase()) {
+        return None;
+    }
+    let http_status = parse_http_status(&summary);
+    Some(ProviderApiError {
+        transient: is_transient(http_status, &summary.to_ascii_lowercase()),
+        http_status,
+        summary,
+    })
+}
+
+/// A line of the screen that says something.
+pub(super) struct ReadableLine<'a> {
+    pub raw: &'a str,
+    /// Without the signs that the CLI draws before it.
+    pub text: &'a str,
+    /// It starts at the edge of the screen, outside a code block.
+    pub native: bool,
+}
+
+pub(super) fn readable_lines(screen: &str) -> Vec<ReadableLine<'_>> {
+    screen
         .lines()
         .scan(None::<(char, usize)>, |fence, raw| {
             let line = strip_gutter(raw.trim());
@@ -77,34 +114,14 @@ pub fn detect_provider_api_error(screen: &str) -> Option<ProviderApiError> {
                     }
                 }
             }
-            Some((line, fence.is_none() && raw.trim_end() == line))
+            Some(ReadableLine {
+                raw,
+                text: line,
+                native: fence.is_none() && raw.trim_end() == line,
+            })
         })
-        .filter(|(line, _)| !line.is_empty())
-        .collect();
-    let start = lines.len().saturating_sub(TAIL_LINES);
-    // Last wins: a pane that failed twice is reporting the newer failure.
-    let (line, rest) = lines[start..].iter().rev().find_map(|(line, native)| {
-        split_prefix(line)
-            .or_else(|| native.then(|| split_codex_stop(line)).flatten())
-            .map(|rest| (*line, rest))
-    })?;
-
-    if is_quoted_mention(line, rest) {
-        return None;
-    }
-    let summary = summarize(rest);
-    if summary.is_empty() {
-        return None;
-    }
-    if describes_a_quota_block(&summary.to_ascii_lowercase()) {
-        return None;
-    }
-    let http_status = parse_http_status(&summary);
-    Some(ProviderApiError {
-        transient: is_transient(http_status, &summary.to_ascii_lowercase()),
-        http_status,
-        summary,
-    })
+        .filter(|line| !line.text.is_empty())
+        .collect()
 }
 
 /// Render one line for a reader who will not see the pane, naming the account
@@ -147,7 +164,7 @@ fn strip_gutter(line: &str) -> &str {
 
 /// Split a line on the renderer's prefix, returning what follows it. Both
 /// `API Error:` and `API Error (…)` are produced in the wild.
-fn split_prefix(line: &str) -> Option<&str> {
+pub(super) fn split_prefix(line: &str) -> Option<&str> {
     let lowered = line.to_ascii_lowercase();
     if !lowered.starts_with(PREFIX) {
         return None;
@@ -174,6 +191,15 @@ fn split_codex_stop(line: &str) -> Option<&str> {
 }
 
 impl ProviderApiError {
+    /// The provider had too much to do, whatever this account has left.
+    pub fn is_a_crowd(&self) -> bool {
+        let summary = self.summary.to_ascii_lowercase();
+        self.http_status.is_some()
+            || ["rejected (429)", "temporarily limiting", "high load"]
+                .iter()
+                .any(|words| summary.contains(words))
+    }
+
     /// A retry later is enough.
     pub fn is_codex_at_capacity(&self) -> bool {
         self.transient && self.summary.starts_with(CODEX_AT_CAPACITY)
@@ -194,6 +220,11 @@ pub struct TurnFailure {
     /// What it said, where that is the usage limit of the plan, as its screen
     /// shows it. The words need not stand there any more.
     pub plan_limit: Option<String>,
+    /// What the key lacks, where the turn ran on a key of another company.
+    pub company_refusal: Option<super::company_refusal::CompanyRefusal>,
+    /// Whose words these are for a plan of which nothing is left. They count
+    /// only for a turn of that tool.
+    pub used_up: Option<super::UsageProvider>,
 }
 
 impl TurnFailure {
@@ -242,6 +273,8 @@ impl TurnFailure {
                 summary,
             },
             passes: passes && !plan_limit,
+            company_refusal: super::company_refusal::in_report(cause, said),
+            used_up: says_used_up(said),
             // On a screen this line tells a refusal from talk about one, and a
             // report does not carry it.
             plan_limit: plan_limit.then(|| format!("{}\n/usage-credits ", said.trim())),
@@ -249,12 +282,34 @@ impl TurnFailure {
     }
 }
 
+/// Whether Grok Build says that its plan or its credits are used up, or
+/// Antigravity CLI that the quota of the account is. gwt reads no time in
+/// either. What only a busy server also says is left out, such as Grok Build's
+/// "You've hit the rate limit for your plan".
+fn says_used_up(said: &str) -> Option<super::UsageProvider> {
+    let said = said.to_lowercase().replace('\u{2019}', "'");
+    let grok = [
+        "usage balance exhausted",
+        "run out of credits",
+        "ran out of credits",
+        "out of credits",
+        "spending limit",
+        "spending-limit",
+        "grok build usage limit",
+    ];
+    if grok.iter().any(|words| said.contains(words)) {
+        return Some(super::UsageProvider::GrokBuild);
+    }
+    let google = ["quota reached", "quota will reset"];
+    (google.iter().any(|words| said.contains(words))).then_some(super::UsageProvider::Antigravity)
+}
+
 /// Whether this line is prose *about* an error rather than the error itself.
 ///
 /// The give-away is what sits immediately before the prefix: the renderer
 /// writes it at the start of its own line, so anything quoting it has to open
 /// a quote or a code span first.
-fn is_quoted_mention(line: &str, rest: &str) -> bool {
+pub(super) fn is_quoted_mention(line: &str, rest: &str) -> bool {
     let opened = line
         .len()
         .checked_sub(rest.len())
@@ -303,8 +358,11 @@ fn parse_http_status(summary: &str) -> Option<u16> {
 /// Quota exhaustion is a different diagnosis with a different remedy and its
 /// own detector, so it is declined here even when it arrives wearing a status.
 fn describes_a_quota_block(summary: &str) -> bool {
+    // "Server is temporarily limiting requests (not your usage limit)".
+    let summary = summary.replace("not your usage limit", "");
     summary.contains("usage limit")
         || summary.contains("weekly limit")
+        || summary.contains("spend limit")
         || summary.contains("limit reached")
         || summary.contains("resets at")
         || summary.contains("purchase more credits")
@@ -327,6 +385,37 @@ fn is_transient(http_status: Option<u16>, summary: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The words are those of Grok Build's own source.
+    #[test]
+    fn grok_build_tells_a_used_up_plan_from_a_short_pause() {
+        let used_up = |said: &str| {
+            let used_up = TurnFailure::new("unknown", Some(said)).used_up;
+            used_up == Some(crate::usage::UsageProvider::GrokBuild)
+        };
+        for said in [
+            "Turn failed: Request failed (402): Grok Build usage balance exhausted",
+            "Turn failed: status 403: run out of credits",
+            "You\u{2019}ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
+        ] {
+            assert!(used_up(said), "{said}");
+        }
+        for said in [
+            "You\u{2019}ve hit the rate limit for your plan. Upgrade your account or try again later.",
+            "Turn failed: API error (status 500 Internal Server Error)",
+            "",
+        ] {
+            assert!(!used_up(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn antigravity_tells_a_used_up_quota_from_a_busy_server() {
+        let used_up = |said: &str| TurnFailure::new("rate_limit", Some(said)).used_up;
+        let google = Some(crate::usage::UsageProvider::Antigravity);
+        assert_eq!(used_up("Individual quota reached. Resets in 6h."), google);
+        assert_eq!(used_up("RESOURCE_EXHAUSTED (code 429): no capacity"), None);
+    }
+
     /// skill-system-and-hooks FR-237.
     #[test]
     fn the_cause_a_cli_names_says_whether_the_turn_can_go_on() {
@@ -340,6 +429,15 @@ mod tests {
 
         for cause in ["rate_limit", "max_output_tokens"] {
             assert!(TurnFailure::new(cause, None).passes, "{cause}");
+        }
+        // Both are for a moment, says the maker's list of errors.
+        for said in [
+            "API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited",
+            "API Error: Request rejected (429) · this may be a temporary capacity issue",
+        ] {
+            let crowd = TurnFailure::new("rate_limit", Some(said));
+            assert!(crowd.passes && crowd.error.is_a_crowd(), "{said}");
+            assert_eq!(crowd.plan_limit, None);
         }
         for cause in [
             "authentication_failed",
@@ -359,19 +457,26 @@ mod tests {
             assert!(!failure.passes && failure.error.transient, "{cause}");
         }
         // The limit of a plan comes as the same cause as a crowd.
-        let words = "You've hit your weekly limit";
-        let limit = TurnFailure::new("rate_limit", Some(words));
-        assert!(!limit.passes);
-        let refusal = limit.plan_limit.expect("the words of the limit");
-        let now = crate::timestamp::UtcTimestamp::now();
-        let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
-        assert_eq!(
-            notice.provider,
-            Some(crate::usage::UsageProvider::ClaudeCode)
-        );
-        assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+        for (words, name) in [
+            ("You've hit your weekly limit", "weekly"),
+            (
+                "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
+                "monthly",
+            ),
+        ] {
+            let limit = TurnFailure::new("rate_limit", Some(words));
+            assert!(!limit.passes);
+            let refusal = limit.plan_limit.expect("the words of the limit");
+            let now = crate::timestamp::UtcTimestamp::now();
+            let notice = crate::usage::detect_provider_limit_notice(&refusal, now).expect(words);
+            assert_eq!(
+                notice.provider,
+                Some(crate::usage::UsageProvider::ClaudeCode)
+            );
+            assert!(crate::usage::detect_provider_limit_notice(words, now).is_none());
+            assert!(!limit.error.summary.contains(name));
+        }
         assert_eq!(overloaded.plan_limit, None);
-        assert!(!limit.error.summary.contains("weekly"));
     }
 
     /// pm-agent FR-3431-R7.

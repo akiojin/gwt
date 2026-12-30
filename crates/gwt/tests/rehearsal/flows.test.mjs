@@ -8,16 +8,23 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { open, sleep } from "./rig.mjs";
 
 const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodbye as well as hello";
 const NUMBER = 2; // The theme is #1.
 
+// The flows run side by side, and most of their time is waiting. Only the start
+// of a gwt keeps a machine busy, so they start one after another.
+let started = Promise.resolve();
+const afterTheOthers = work => { const own = started.then(work); started = own.catch(() => {}); return own; };
+
 async function walk(options, body) {
   const rig = await open(options), passed = [], began = Date.now();
   const step = async (name, work) => { const from = Date.now(); const value = await work(); passed.push(`${((Date.now() - began) / 1000).toFixed(0)}s  ${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   try {
-    await step("gwt starts and opens the project", async () => {
+    await afterTheOthers(() => step("gwt starts and opens the project", async () => {
       await rig.start();
       // The first one is opened last, so it is the page the person looks at.
       for (const name of (options.projects ?? ["rehearsal"]).toReversed()) {
@@ -28,7 +35,7 @@ async function walk(options, body) {
         await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000);
         rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
       }
-    });
+    }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
     await step("nothing stopped a stand-in part", () => assert.deepEqual(rig.lines("mistakes.jsonl"), []));
@@ -71,23 +78,63 @@ function open_notices(rig) {
   return [...rows.values()].filter(row => !row.resolved).map(({ category, title, message, details, issue_number }) => ({ category, title, message, details, issue_number }));
 }
 
+// A limit that ends at a full minute, at least `ms` from now, as its clock shows minutes.
+function limitFor(ms) {
+  const ends = new Date(Math.ceil((Date.now() + ms) / 60_000) * 60_000), hour = ends.getUTCHours();
+  return { limit: `${hour % 12 || 12}:${String(ends.getUTCMinutes()).padStart(2, "0")}${hour < 12 ? "am" : "pm"}`, until: ends.getTime() };
+}
+const FIRST = ".claude", LONG = 3 * 60 * 60_000;
+const isAgent = cwd => cwd.endsWith(`issue-${NUMBER}`), isPm = cwd => /[/\\]pm[/\\]runtime$/.test(cwd);
+const sum = file => createHash("sha256").update(readFileSync(file)).digest("hex");
+const conversationIn = (home, session) => readdirSync(home, { recursive: true }).find(name => basename(name) === `${session}.jsonl`);
+
+// The person adds a second account of Claude Code; which agents start on it,
+// and which on the first.
+async function signedInTwice(rig) {
+  const home = `.gwt/accounts/claude/${await rig.addAccount()}`;
+  const on = folder => (own = () => true) => rig.lines("claude-starts.jsonl").filter(row => (row.env.CLAUDE_CONFIG_DIR ?? rig.at(FIRST)) === rig.at(folder) && own(row.cwd));
+  const sessions = own => new Set(rig.lines("typed.jsonl").filter(row => own(row.cwd) && conversationIn(rig.at(home), row.session)).map(row => row.session));
+  const works = own => { const its = sessions(own); return rig.lines("hooks.jsonl").filter(row => row.event === "PostToolUse" && its.has(row.session)).length; };
+  return { home, starts: on(home), first: on(FIRST), sessions, works };
+}
+
 // What the person can see, in the words of a rehearsal.
 function watching(rig) {
   const agents = () => rig.lines("operations.jsonl").filter(row => row.cwd.endsWith(`issue-${NUMBER}`));
   return Object.assign(rig, {
     task: () => rig.latest("side_list")?.tasks.find(task => task.issue_number === NUMBER),
+    // Every task, as the page adds up what gwt sends of the list.
+    tasks: () => {
+      const rows = new Map();
+      for (const said of rig.messages) {
+        if (said.kind !== "side_list") continue;
+        if (said.full) rows.clear();
+        for (const id of said.removed ?? []) rows.delete(id);
+        for (const task of said.tasks) rows.set(task.id, task);
+      }
+      return [...rows.values()].sort((a, b) => a.issue_number - b.issue_number);
+    },
     notices: () => open_notices(rig),
     // How much the agent has done, in tools.
     done: () => { const own = new Set(agents().map(row => row.session)); return rig.lines("hooks.jsonl").filter(row => own.has(row.session) && row.event === "PostToolUse").length; },
     async goesOn(what, more = 3) { const from = rig.done(); await rig.until(what, () => rig.done() >= from + more, 90_000); },
     homeView: () => rig.ask({ kind: "load_home_conversation", request_id: 9 }, "home_conversation"),
     homePage: async () => (await rig.homeView()).projects.find(project => project.project_key === rig.key),
+    // The PM's answers to "How is this project doing?" that stand in its chat.
+    answers: async () => (await rig.homePage()).conversation.messages.filter(row => row.role === "assistant" && /and I changed nothing\.$/.test(row.text)).length,
     // The chat with the overall PM: what the person sees in it, and each thing
     // that PM or a project's PM was told in its terminal.
     all: async () => (await rig.homeView()).all,
     pms: () => rig.processes().filter(({ args }) => /\/parts\/claude\.cjs/.test(args) && args.includes("$gwt-pm")).map(({ pid }) => pid).sort(),
     told: words => rig.lines("typed.jsonl").filter(row => row.text === words).map(row => row.cwd),
     said: async (words, from = 0) => (await rig.all()).messages.slice(from).find(row => row.author === "pm" && !row.decision && words.test(row.text)),
+    isClaimed: async () => (await rig.github()).issues.find(issue => issue.number === NUMBER).comments.some(row => /gwt-auto-improve:/.test(row.body) && /"status":\s*"active"/.test(row.body)),
+    // The last turn of the PM is over, and what was typed last had its turn.
+    pmRests() {
+      const typed = rig.lines("typed.jsonl").findLast(row => isPm(row.cwd));
+      const last = rig.lines("hooks.jsonl").findLast(row => row.session === typed?.session);
+      return last?.event === "Stop" && last.at > typed.at && Date.now() - Date.parse(last.at) > 1500 && typed;
+    },
     async asks() {
       await rig.tell(ASKED);
       await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
@@ -97,6 +144,8 @@ function watching(rig) {
       assert.deepEqual(rig.latest("side_list").tasks.map(task => task.title), [TITLE], "one task, and the PM is none");
       return question;
     },
+    // Between two accounts gwt takes no words for the PM, and says so.
+    takes: words => rig.until("gwt takes the words", async () => (await rig.tell(words)).ok, 60_000, 1000),
     answer: question => rig.send({ kind: "home_answer_decision", project_key: rig.key, decision_id: question.id, answer: question.options[0], request_id: 10 }),
     async finishes() {
       await rig.until("the pull request is merged", async () => (await rig.github()).pulls.some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
@@ -148,11 +197,16 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await sleep(Math.max(0, ends.getTime() - Date.now()));
       await rig.goesOn("the agent works after the limit");
       assert.ok(!rig.notices().some(row => row.title === "At its usage limit" && row.issue_number === NUMBER));
+      assert.ok(await rig.isClaimed(), "no other computer may start the task");
     });
     // Signed out, the agent and the PM both stop, and gwt starts again before
     // anyone signs in: its windows then have other ids.
     await step("an ended sign-in is one notice for each that it stops, and says what to do", async () => {
       const told = () => rig.notices().filter(row => row.category === "decision" || /reauthentication/.test(row.details));
+      // Not into the turn that the PM goes on with after the limit. It would be
+      // refused twice at once, and the question counts as an answer to the first
+      // notice, so gwt waits up to a minute until it shows the second.
+      await rig.until("the PM is through with its turn", () => rig.pmRests());
       rig.weather({ signedOut: true });
       rig.tell("How is it going?");
       await rig.until("the notices on the sign-in", () => told().length >= 2);
@@ -259,6 +313,204 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });
+  }));
+
+  // multi-account-pool-proxy FR-010, AC-023; agent-seat-and-conversation FR-029, FR-030.
+  for (const [length, tokens] of [["short", 1200], ["long", 120_000]]) {
+    test(`two accounts: the first is at its limit, and a ${length} conversation goes on with the second`, () => walk({ pace: 12, tokens }, async (rig, step) => {
+      const second = await step("the person adds a second account", () => signedInTwice(rig));
+      // The conversation that `own` has on the first account goes on with the second.
+      const moves = async (what, own, limit) => {
+        // A wake by gwt may have met the limit before this, and moved the PM.
+        const { session } = rig.lines("typed.jsonl").findLast(row => own(row.cwd) && conversationIn(rig.at(FIRST), row.session)), file = rig.at(FIRST, conversationIn(rig.at(FIRST), session));
+        await limit();
+        const start = await rig.until(`${what} starts on the second account`, () => second.starts(own)[0], 90_000), stays = sum(file);
+        if (length === "short") {
+          assert.ok(start.argv.includes("--fork-session"), JSON.stringify(start.argv));
+          assert.equal(start.argv[start.argv.indexOf("--resume") + 1], file);
+        } else {
+          assert.ok(!start.argv.includes("--resume") && !start.argv.includes("--fork-session"), JSON.stringify(start.argv));
+          // Claude Code cuts off what is longer than this. The limit is the last it said.
+          await rig.until("it is told what the one before knew", () => rig.lines("hooks.jsonl").some(row => row.event === "SessionStart" && second.sessions(own).has(row.session)
+            && /You go on from another conversation[^]*The last exchange, word for word[^]*You've hit your 5-hour limit/.test(JSON.parse(row.stdout).hookSpecificOutput.additionalContext.slice(0, 10_000))));
+        }
+        return () => assert.equal(sum(file), stays, "the conversation before stays as it was");
+      };
+      await step("the PM makes a theme and one task", () => rig.asks());
+      const question = await step("the agent starts and asks", () => rig.question());
+      assert.deepEqual(second.starts(), [], "the first account comes first");
+      // Its menu stays open: nobody is there to close it, and gwt types nothing in it.
+      const menu = length === "short";
+      const agentStays = await step("the agent reaches the limit and goes on with the second account", () => moves("the agent", isAgent, () => {
+        rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), menu } } });
+        rig.answer(question);
+      }));
+      await step("it works on", () => rig.until("the agent works on the second account", () => second.works(isAgent) > 3));
+      const HOW = "How is this project doing?";
+      const pmStays = await step("the PM reaches the limit at a question", () => moves("the PM", isPm, () => rig.takes(HOW)));
+      await step("and answers it from the second account", () => rig.until("the answer", () => rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && row.ok && row.params.question === HOW), 90_000, 1000));
+      const first = second.first().length;
+      await step("checked, reviewed, merged and reported", () => rig.finishes());
+      agentStays(); pmStays();
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
+      assert.equal(second.first().length, first, "nothing starts on the account at its limit, the reviewer neither");
+      assert.deepEqual(rig.notices().filter(row => /limit|account/i.test(row.title)), [], "nothing is left to say about the limit");
+    }));
+  }
+
+  // launch-resolver FR-024. The first words of a long task only name its file.
+  test("two accounts: a reviewer meets a limit nobody knew of with its first words", () => walk({ pace: 12 }, async (rig, step) => {
+    const second = await step("the person adds a second account", () => signedInTwice(rig)), isReviewer = cwd => cwd.endsWith("/.intake");
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    rig.weather({ limits: { [FIRST]: { ...limitFor(LONG), in: "/.intake" } } });
+    rig.answer(question);
+    // gwt closes the reviewer on its verdict, so what gwt keeps says that it took it.
+    await step("gwt takes the verdict", () => rig.until("the review has passed", () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8"))
+      .autonomous_records?.some(row => row.issue_number === NUMBER && row.review_passed), 300_000));
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    assert.equal(second.first(isReviewer).length, 1);
+    assert.deepEqual(second.starts(isAgent), [], "the agent at work met no limit");
+    const verdicts = file => rig.lines(file).filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [true]);
+    assert.ok(verdicts("operations.jsonl").every(row => row.ok));
+  }));
+
+  // The person's own "go on with the next account", at no limit at all.
+  test("two accounts: the person moves an agent that waits for an answer", () => walk({ pace: 12 }, async (rig, step) => {
+    const second = await step("the person adds a second account", () => signedInTwice(rig));
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const { window_id: id } = rig.tasks().find(row => row.issue_number === NUMBER);
+    await step("it goes on with the second account, and waits there", async () => {
+      rig.sendPage({ kind: "resume_next_pool_account", id });
+      await rig.until("the agent starts on the second account", () => second.starts(isAgent).length === 1, 60_000);
+      await sleep(3000);
+      assert.equal(second.works(isAgent), 0, "nobody has told it anything");
+    });
+    await step("the answer reaches it there", async () => {
+      rig.answer(question);
+      await rig.goesOn("the agent works");
+      assert.ok(second.works(isAgent) > 0);
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    assert.equal(second.starts().length, 1, "all other work starts on the first of the list");
+  }));
+
+  // The one whose limit ends first takes the work, whichever it is, and gwt may
+  // end while everything waits.
+  for (const [name, killed] of [["", null], [", and gwt is killed while it waits", "kill"], [", and the machine goes down while it waits", "powerCut"]]) {
+    test(`two accounts, both at their limits${name}`, () => walk({ pace: 12 }, async (rig, step) => {
+      const second = await step("the person adds a second account", () => signedInTwice(rig));
+      await step("the PM makes a theme and one task", () => rig.asks());
+      const question = await step("the agent starts and asks", () => rig.question());
+      // The limits come once gwt has told the PM of the agent, a minute after its
+      // last turn, and the PM has read it. A question that meets these words is
+      // gone when the machine goes down, and one asked after both accounts
+      // refused them is not taken until an account is free (#9703 solves this).
+      if (killed === "powerCut") await step("gwt has told the PM of the agent", () => rig.until("the PM is through with it", () => rig.pmRests()?.text?.startsWith("[gwt]"), 120_000));
+      const soon = limitFor(100_000), late = limitFor(LONG);
+      const shown = () => rig.messages.findLast(said => said.kind === "terminal_status" && said.status === "waiting")?.detail ?? "";
+      await step("it waits for the account that has room again first", async () => {
+        // With its menu open, on both: the person is told all the same.
+        const menu = !killed;
+        rig.weather({ limits: { [FIRST]: { ...soon, menu }, [second.home]: { ...late, menu } } });
+        rig.answer(question);
+        await rig.until("the agent started on both", () => second.starts(isAgent).length === 1);
+        await rig.until("the window says until when", () => shown().includes(new Date(soon.until).toISOString().slice(0, 16)));
+        const told = await rig.until("the notice on the limit", () => rig.notices().find(row => row.issue_number === NUMBER && row.title === "At its usage limit"));
+        assert.equal(told.category, "info");
+        assert.deepEqual(rig.notices().filter(row => row.category === "decision"), []);
+      });
+      const HOW = "How is this project doing?";
+      await step("the PM waits too, with a question it was asked", async () => {
+        await rig.takes(HOW);
+        await rig.until("the PM started on both", () => second.starts(isPm).length === 1, 60_000);
+        await sleep(3000);
+        assert.equal(await rig.answers(), 0);
+      });
+      let first = second.first(isAgent).length;
+      if (killed) await step("gwt starts again", async () => {
+        await rig[killed](); await sleep(1000);
+        await rig.start(); await rig.openProject();
+      });
+      await step("nobody tries before that", async () => {
+        // A gwt that remembers nothing of the limits may ask each account once.
+        const again = killed === "powerCut" ? 1 : 0;
+        await sleep(Math.max(0, soon.until - Date.now() - 2000));
+        assert.equal(second.first(isAgent).length, first + again);
+        first += again;
+      });
+      const starts = second.starts(isAgent).length;
+      await step("it goes on with the first account", async () => {
+        await rig.goesOn("the agent works again");
+        assert.equal(second.first(isAgent).length, first + 1);
+      });
+      await step("and the PM answers its question, once", async () => {
+        await rig.until("the answer", rig.answers, 120_000, 1000);
+        await sleep(3000);
+        assert.equal(await rig.answers(), 1);
+      });
+      await step("checked, reviewed, merged and reported", () => rig.finishes());
+      assert.equal(second.starts(isAgent).length, starts, "nothing starts on the account at its limit any more");
+      assert.deepEqual(rig.lines("chosen.jsonl"), []);
+    }));
+  }
+
+  test("two accounts: three agents reach the limit of the first at once", () => walk({ pace: 60 }, async (rig, step) => {
+    const MANY = [2, 3, 4], at = number => cwd => cwd.endsWith(`issue-${number}`);
+    const second = await step("the person adds a second account", () => signedInTwice(rig));
+    rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 3 });
+    await step("the PM makes three tasks", async () => {
+      await rig.tell("Please make it say goodbye in three ways.");
+      await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
+    });
+    const questions = await step("three agents ask", () => rig.until("three questions", async () => { const { decisions } = await rig.homePage(); return decisions.length === 3 && decisions; }, 240_000, 1500));
+    await step("each goes on with the second account, once", async () => {
+      for (const question of questions) rig.answer(question);
+      await rig.until("all three work", () => MANY.every(number => rig.lines("operations.jsonl").some(row => at(number)(row.cwd) && row.operation === "decision.record")));
+      rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
+      await rig.until("all three work on the second", () => MANY.every(number => second.works(at(number)) > 3), 90_000);
+      await sleep(5000);
+      for (const number of MANY) { assert.equal(second.first(at(number)).length, 1); assert.equal(second.starts(at(number)).length, 1); }
+    });
+    await step("none counts as failed", async () => {
+      assert.deepEqual(rig.tasks().map(task => [task.issue_number, task.state]), MANY.map(number => [number, "running"]));
+      const { gui_status: { autonomous_issues: rows } } = await rig.operation("scheduler.status");
+      assert.deepEqual(rows.map(row => [row.issue_number, row.attempts]).sort(), MANY.map(number => [number, 0]));
+    });
+  }));
+
+  // Nothing of Claude Code can be opened by Codex, so it starts over with what gwt
+  // has on record. The answer comes after the change, to the one that did not ask.
+  test("two tools: Claude Code is at its limit, and Codex takes the work over", () => walk({ pace: 12, codex: () => 'model = "gpt-6-astra"\n', codexWorks: true }, async (rig, step) => {
+    const codex = own => rig.lines("codex-starts.jsonl").filter(row => own(row.cwd)), claude = own => rig.lines("claude-starts.jsonl").filter(row => own(row.cwd)).length;
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 0]);
+    await step("at the limit the work goes to Codex", async () => {
+      rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
+      rig.answer(question);
+      await rig.until("Codex starts", () => codex(isAgent).length === 1, 120_000);
+      const told = await rig.until("it is told what it takes over", () => rig.lines("typed.jsonl").findLast(row => isAgent(row.cwd))?.text.match(/takes over unfinished work.*handover\.read/s));
+      assert.ok(told);
+    });
+    const HOW = "How is this project doing?";
+    // gwt trusts the worktrees it makes, and leaves this folder to the person.
+    await step("the PM goes to Codex too, which asks about its folder once", async () => {
+      const sent = await rig.tell(HOW);
+      const asks = await rig.until("Codex asks", () => rig.messages.findLast(said => said.kind === "terminal_status" && /Codex asks something/.test(said.detail)), 120_000);
+      rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
+      // Asked while Codex shows its question, the person is told that nothing
+      // was sent, and asks again.
+      if (!sent.ok) await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
+    });
+    await step("the PM answers the question it was asked before", async () => {
+      await rig.until("the answer", rig.answers, 120_000, 1000);
+      assert.equal(codex(isPm).length, 1);
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 1], "nobody starts twice");
   }));
 
   // The overall PM is off until a person turns it on. With it the person needs

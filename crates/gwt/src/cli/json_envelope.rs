@@ -3046,6 +3046,35 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 why: optional_string(params, "why")?,
             })
         }
+        "pm.audit.read" => {
+            reject_unknown_params(params, &["project_root"], "pm.audit.read")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::AuditRead {
+                project_root: optional_string(params, "project_root")?,
+            })
+        }
+        "pm.audit.reply" => {
+            reject_unknown_params(params, &["finding", "outcome", "text"], "pm.audit.reply")?;
+            use gwt_core::pm_audit::ReplyOutcome;
+            CliCommand::Pm(crate::cli::pm::PmCommand::AuditReply {
+                finding: required_string(params, "finding")?,
+                outcome: match required_string(params, "outcome")?.as_str() {
+                    "fixed" => ReplyOutcome::Fixed,
+                    "disputed" => ReplyOutcome::Disputed,
+                    _ => {
+                        return Err(CliParseError::InvalidJson(
+                            "params.outcome must be fixed or disputed".into(),
+                        ))
+                    }
+                },
+                text: required_string(params, "text")?,
+            })
+        }
+        "pm.evaluation.read" => {
+            reject_unknown_params(params, &["project_root"], "pm.evaluation.read")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::EvaluationRead {
+                project_root: optional_string(params, "project_root")?,
+            })
+        }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
             project_root: optional_string(params, "project_root")?,
         }),

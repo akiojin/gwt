@@ -515,6 +515,7 @@ fn with_accounts(mut check: SetupCheck, known: &dyn Known) -> SetupCheck {
     // field for.
     if check.state == CheckState::Ready
         && check.id != "gh"
+        && !crate::execution_environments::keeps_one_account(&check.id)
         && account_homes::pool_login_tool_refusal(&check.id).is_none()
     {
         tool.add_account = Some(
@@ -631,10 +632,9 @@ fn by_exit_code(tool: &str, answer: io::Result<SpawnOutput>) -> SetupCheck {
 /// A tool without one is started, and asks on its first start.
 pub fn tool_sign_in(tool: &str) -> Result<AccountLogin, String> {
     let (program, args): (&str, &[&str]) = match tool {
-        "claude" | "codex" | "grok" => {
+        "claude" | "codex" | "grok" | "agy" => {
             return account_homes::own_login_command(tool).map_err(|error| error.to_string())
         }
-        "agy" => ("agy", &["login"]),
         "gh" => ("copilot", &["login"]),
         "muse" => (tool, &[]),
         _ => return Err("Sign in to this tool from its own app or command line.".into()),

@@ -71,9 +71,9 @@ Primary User Story（原典）: gwt のユーザーが起動ウィザードで�
 - **FR-006**: セットアップ導線はエージェント非依存の機構として実装し、対象エージェントの追加が descriptor の記述だけで完結する。
 - **FR-007**: セットアップ導線は初期設定に加えてインストールの実行も対象とする。
 - **FR-008**: 既存のインストール案内テーブルを削除せず、preflight 段階の失敗でも発火するよう条件を修正する。
-- **FR-009**: OpenClaw の配布経路として npm 上の正規パッケージ `openclaw` を配線する。（2026-12-29 追記：gwt が入れる時は、提供元のインストーラーを使う。中で同じパッケージを入れる。tools-and-accounts の FR-041）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **FR-009**: OpenClaw の配布経路として npm 上の正規パッケージ `openclaw` を配線する。（2026-12-29 追記：gwt が入れる時は、提供元のインストーラーを使う。中で同じパッケージを入れる。tools-and-accounts の FR-041）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 - **FR-010**: Antigravity CLI の配布経路を公式インストーラとして表現し、npm を配布経路に採用しない。同名 npm パッケージが squat であり参照禁止である旨をコード上に記述する。
-- **FR-011**: Hermes Agent の配布経路として第三者の非公式 npm パッケージを既定で採用しない。（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **FR-011**: Hermes Agent の配布経路として第三者の非公式 npm パッケージを既定で採用しない。（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 - **FR-012**: GitHub Copilot の配布経路を `gh extension` として表現する。（2026-12-25 のオーナー決定で一部置き換え：`gh extension` での提供は終わった。Copilot CLI の npm パッケージ `@github/copilot` で入れ、起動は今までどおり `gh copilot` を使う。後継は specs/core/tools-and-accounts.md の FR-011）
 - **FR-013**: 起動前に「Installed が使えるか」「latest が使えるか」「どちらも使えずセットアップが必要か」のいずれかが確定し、ユーザーに提示される。
 - **FR-014**: Gemini CLI (legacy) を本対応の対象から除外し、既存の選択肢と起動挙動を変更しない。
@@ -99,7 +99,7 @@ Primary User Story（原典）: gwt のユーザーが起動ウィザードで�
 - **AC-007**: 既存のインストール案内が preflight 段階の失敗でも発火することを検証する（FR-008）。（検証方法：原典 AC-7）
 - **AC-008**: OpenClaw が PATH に無い環境で latest 経路により起動できることを検証する（FR-009）。（検証方法：原典 AC-8）（廃止、2026-12-27 に明記：起動のたびに最新版を取り寄せる経路は無い。入れてあるツールだけを起動し、入っていないツールは設定で入れてから使う。specs/core/agent-management.md FR-1921-L1・FR-1921-L2）
 - **AC-009**: Antigravity CLI の配布経路に npm が採用されておらず、squat 参照禁止の記述が存在することを検証する（FR-010）。（検証方法：原典 AC-9）
-- **AC-010**: Hermes Agent の既定の配布経路に第三者の非公式パッケージが含まれないことを検証する（FR-011）。（検証方法：原典 AC-10）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **AC-010**: Hermes Agent の既定の配布経路に第三者の非公式パッケージが含まれないことを検証する（FR-011）。（検証方法：原典 AC-10）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 - **AC-011**: GitHub Copilot の配布経路が `gh extension` として表現されることを検証する（FR-012）。（検証方法：原典 AC-11）（2026-12-25 のオーナー決定で一部置き換え：経路は npm とする。後継は specs/core/tools-and-accounts.md の AC-006）
 - **AC-012**: `agy` と `openclaw` を PATH から外した状態で起動ウィザードを開き、`Installed` が出ないこととセットアップ導線が出ることを実ブラウザ E2E（Playwright）で確認する（FR-013）。（検証方法：原典 AC-12）（一部置き換え、2026-12-27 に明記：起動の画面に、入っていないツールの入れ方を出す部分は廃止。起動の画面には入っているツールだけを出し、入れる操作は設定に置く。入っていないツールを「入っている」と見せないことは有効。specs/core/agent-management.md FR-1921-L6・FR-1921-L9）
 - **AC-013**: Gemini CLI (legacy) の選択肢と起動挙動が変更されていないことを既存テストで確認する（FR-014）。（検証方法：原典 AC-13）（廃止、2026-12-27 に明記：Gemini CLI は、組み込みのツールから外した。保存した設定に名前が残っていても、知らせを出して読み飛ばす。specs/core/agent-management.md の「Issue #4660」の節）

@@ -3,59 +3,110 @@
 // `people.cjs`. It reaches nothing outside this machine and holds no account.
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 
 const HOME = process.env.REHEARSAL_HOME;
 const argv = process.argv.slice(2);
-const config = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
+// `codex.cjs` lends its place to the parts below when it is to work.
+const codex = process.env.REHEARSAL_TOOL === "codex";
+const config = codex ? process.env.CODEX_HOME || path.join(HOME, ".codex") : process.env.CLAUDE_CONFIG_DIR || path.join(HOME, ".claude");
 const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.stringify(value)}\n`);
 // What goes wrong around the agents, written by the driver:
 // {"limit": "3:05pm", "until": <ms>}, {"signedOut": true}. Read before each model answer.
+// {"limits": {".claude": {"limit": "3:05pm", "until": <ms>}}}: the same for one account, by the folder of its sign-in.
+// With "in": ".intake" it meets only the agents in that folder.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
 // {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
+const account = path.relative(HOME, config);
 const weather = () => {
-  try { const now = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")); return now.until <= Date.now() ? {} : now; } catch { return {}; }
+  try { const all = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")), now = { ...all, ...all.limits?.[account] }; return now.until <= Date.now() || now.in && !cwd.endsWith(now.in) ? {} : now; } catch { return {}; }
 };
 
 if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.358 (Claude Code)"); process.exit(0); }
 if (argv.includes("--help") || argv.includes("-h")) { console.log("Usage: claude [options] [command] [prompt]\n\nOptions:\n  --dangerously-skip-permissions\n  --permission-mode <mode>\n  --model <model>\n  --effort <level>\n  --settings <file-or-json>\n  --resume [value]\n  --continue\n  --fork-session\n  --session-id <uuid>\n  --append-system-prompt <prompt>\n"); process.exit(0); }
 if (argv[0] === "auth") {
   const signedIn = !weather().signedOut;
+  if (argv[1] === "login") {
+    // Every folder is another person's sign-in.
+    fs.writeFileSync(path.join(config, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
+    fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: randomUUID(), emailAddress: "second@example.invalid", organizationUuid: randomUUID() } }));
+    console.log("Login successful."); process.exit(0);
+  }
   if (argv[1] === "status") { console.log(JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? "claude.ai" : "none", email: "person@example.invalid", subscriptionType: "max" })); process.exit(signedIn ? 0 : 1); }
   process.exit(0);
 }
 
-const values = new Set(["--settings", "--resume", "-r", "--model", "--effort", "--permission-mode", "--session-id", "--append-system-prompt", "--append-system-prompt-file", "--system-prompt", "--add-dir", "--allowedTools", "--disallowedTools", "--mcp-config", "--output-format", "--input-format", "--max-turns", "--fallback-model", "--agents", "--json-schema"]);
+const values = new Set(["--settings", "--resume", "-r", "--model", "--effort", "--permission-mode", "--session-id", "--append-system-prompt", "--append-system-prompt-file", "--system-prompt", "--add-dir", "--allowedTools", "--disallowedTools", "--mcp-config", "--output-format", "--input-format", "--max-turns", "--fallback-model", "--agents", "--json-schema", "-c", "--enable", "--disable", "--sandbox", "resume"]);
 const option = name => { const at = argv.indexOf(name); return at < 0 ? undefined : argv[at + 1]; };
-const words = argv.filter((arg, i) => !arg.startsWith("-") && !values.has(argv[i - 1]));
-log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
+const words = argv.filter((arg, i) => !arg.startsWith("-") && arg !== "resume" && !values.has(argv[i - 1]));
+// A long first message reaches Codex as a file it is told to read.
+const written = codex && /^Read the complete initial task from the UTF-8 file `([^`]+)`/.exec(words[0] ?? "");
+if (written) words[0] = fs.readFileSync(written[1], "utf8");
+if (!codex) log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
 if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
+// In a folder it has not run in, it first waits for a key at its welcome, with
+// or without a sign-in. Then it asks whether it may work in this repository, one
+// time for all its worktrees. The person said yes in their usual home; anywhere
+// else nobody is there to say it.
+if (!codex) {
+  const own = path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json");
+  const seen = () => { try { return JSON.parse(fs.readFileSync(own, "utf8")); } catch { return {}; } };
+  if (!seen().hasCompletedOnboarding) {
+    log("welcomes.jsonl", { cwd: process.cwd(), account });
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    process.stdout.write("\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
+    fs.writeFileSync(own, JSON.stringify({ ...seen(), hasCompletedOnboarding: true, theme: "auto" }));
+  }
+  let place = process.cwd();
+  if (fs.existsSync(path.join(place, ".git"))) {
+    const common = fs.realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
+    place = path.basename(common) === ".git" ? path.dirname(common) : common;
+  }
+  const projects = seen().projects ?? {};
+  if (!projects[place]?.hasTrustDialogAccepted) {
+    if (process.env.CLAUDE_CONFIG_DIR) {
+      log("trust-questions.jsonl", { place, account });
+      if (process.stdin.isTTY) process.stdin.setRawMode(true);
+      process.stdout.write(`\n  Trust this repository?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this repository\n\n  enter to confirm \u00b7 esc to cancel\n`);
+      for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
+      process.exit(1);
+    }
+    fs.writeFileSync(`${own}.${process.pid}`, JSON.stringify({ ...seen(), projects: { ...seen().projects, [place]: { hasTrustDialogAccepted: true } } }));
+    fs.renameSync(`${own}.${process.pid}`, own);
+  }
+}
 
 // ------------------------------------------------------------- conversation file
 const cwd = process.cwd();
-const folder = path.join(config, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
-const resumed = option("--resume") ?? option("-r");
+const folder = codex ? path.join(config, "sessions/2026/12/29") : path.join(config, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+const resumed = option("--resume") ?? option("-r") ?? option("resume");
+const named = id => path.join(folder, codex ? `rollout-2026-12-29T00-00-00-${id}.jsonl` : `${id}.jsonl`);
 const fork = argv.includes("--fork-session");
 let session = option("--session-id") ?? randomUUID(), last = null;
 fs.mkdirSync(folder, { recursive: true });
 if (resumed) {
-  const from = resumed.endsWith(".jsonl") ? resumed : path.join(folder, `${resumed}.jsonl`);
+  const from = resumed.endsWith(".jsonl") ? resumed : named(resumed);
   if (!fs.existsSync(from)) { console.log(`No conversation found with session ID: ${resumed}`); process.exit(1); }
   if (!fork) session = resumed;
   else fs.writeFileSync(path.join(folder, `${session}.jsonl`), fs.readFileSync(from, "utf8").split("\n").filter(Boolean).map(line => JSON.stringify({ ...JSON.parse(line), sessionId: session })).join("\n") + "\n");
 }
-const file = path.join(folder, `${session}.jsonl`);
+const file = named(session);
+if (codex && !resumed) fs.writeFileSync(file, `${JSON.stringify({ timestamp: new Date().toISOString(), type: "session_meta", payload: { id: session, cwd, cli_version: "0.179.0", originator: "codex_cli_rs", source: "cli" } })}\n`);
 const past = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 last = past.at(-1)?.uuid ?? null;
 function record(type, body) {
   const row = { parentUuid: last, isSidechain: false, userType: "external", cwd, sessionId: session, version: "2.1.358", gitBranch: "", type, ...body, uuid: randomUUID(), timestamp: new Date().toISOString() };
   last = row.uuid; past.push(row);
-  fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+  const { role, content } = row.message ?? {}, kind = role === "user" ? "input_text" : "output_text";
+  const text = typeof content === "string" ? content : (content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
+  if (!codex) fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+  else if (text) fs.appendFileSync(file, `${JSON.stringify({ timestamp: row.timestamp, type: "response_item", payload: { type: "message", id: row.uuid, role, content: [{ type: kind, text }] } })}\n`);
   return row;
 }
 const model = option("--model") ?? "claude-opus";
-const usage = { input_tokens: 1200, cache_creation_input_tokens: 0, cache_read_input_tokens: 800, output_tokens: 300 };
+const usage = { input_tokens: JSON.parse(fs.readFileSync(path.join(HOME, "rehearsal.json"), "utf8")).tokens ?? 1200, cache_creation_input_tokens: 0, cache_read_input_tokens: 800, output_tokens: 300 };
 const spoke = (content, more = {}) => record("assistant", { message: { id: `msg_${randomUUID().slice(0, 8)}`, type: "message", role: "assistant", model, content, stop_reason: "end_turn", usage }, ...more });
 const heard = (content, more = {}) => record("user", { message: { role: "user", content }, ...more });
 
@@ -63,8 +114,11 @@ const heard = (content, more = {}) => record("user", { message: { role: "user", 
 let typed = "", busy = false, drawn = 0, limited = null;
 const width = () => process.stdout.columns || 100;
 function clear() { if (drawn) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`); drawn = 0; }
+// What 2.1.358 asks at a limit in place of its input line, with credits for money.
+const menu = () => ["What do you want to do?", "", "❯ 1. Stop and wait for limit to reset", `  2. Wait here, then continue automatically at ${limited}`, "  3. Add funds to continue with usage credits", "", "Enter to confirm · Esc to cancel"];
 function draw() {
   clear();
+  if (limited && weather().menu) { process.stdout.write(menu().join("\r\n") + "\r\n"); drawn = menu().length; return; }
   const line = "─".repeat(Math.max(10, width() - 1)), shown = typed.replace(/\n/g, " ").slice(0, width() - 4);
   const rows = [...(busy ? ["✻ Working… (esc to interrupt)", ""] : [""]), line, `❯ ${shown}`, line, argv.includes("--dangerously-skip-permissions") ? "  ⏵⏵ bypass permissions on (shift+tab to cycle)" : "  ? for shortcuts"];
   if (limited) rows.splice(-1, 0, `  ⚠ Usage limit reached · limit resets ${limited}`, `    Continuing automatically at ${limited} · esc to cancel`);
@@ -75,7 +129,7 @@ function print(text) { clear(); process.stdout.write(`${text.replace(/\n/g, "\r\
 // ------------------------------------------------------------------------ hooks
 function hooksFor(event, subject) {
   const inline = option("--settings");
-  const sources = [path.join(config, "settings.json"), path.join(cwd, ".claude/settings.json"), path.join(cwd, ".claude/settings.local.json"), inline];
+  const sources = codex ? [path.join(cwd, ".codex/hooks.json")] : [path.join(config, "settings.json"), path.join(cwd, ".claude/settings.json"), path.join(cwd, ".claude/settings.local.json"), inline];
   const found = [];
   for (const source of sources.filter(Boolean)) {
     let settings; try { settings = JSON.parse(source.trimStart().startsWith("{") ? source : fs.readFileSync(source, "utf8")); } catch { continue; }
@@ -92,7 +146,7 @@ async function hook(event, more = {}, subject) {
     const { code, stdout, stderr } = await run(entry.args ? entry.command : "/bin/sh", entry.args ?? ["-c", entry.command], input, (entry.timeout ?? 60) * 1000, { CLAUDE_PROJECT_DIR: cwd, ...(unheard ? { GWT_HOOK_FORWARD_URL: "http://127.0.0.1:9/internal/hook-live" } : {}) });
     let answer = {}; try { answer = stdout.trim().startsWith("{") ? JSON.parse(stdout) : { text: stdout.trim() }; } catch { answer = { text: stdout.trim() }; }
     const own = answer.hookSpecificOutput ?? {};
-    log("hooks.jsonl", { at: new Date().toISOString(), session, event, subject, code, ms: Date.now() - began, ...(unheard ? { unheard } : {}), ...(crowded ? { crowded } : {}), ...(stderr.trim() ? { stderr: stderr.slice(0, 1500) } : {}), ...(stdout.trim() ? { stdout: stdout.slice(0, 6000) } : {}) });
+    log("hooks.jsonl", { at: new Date().toISOString(), session, event, subject, code, ms: Date.now() - began, ...(unheard ? { unheard } : {}), ...(crowded ? { crowded } : {}), ...(stderr.trim() ? { stderr: stderr.slice(0, 1500) } : {}), ...(stdout.trim() ? { stdout: stdout.slice(0, 40_000) } : {}) });
     if (code === 2) outcome.block = stderr.trim() || "blocked";
     if (answer.decision === "block") outcome.block = answer.reason ?? "blocked";
     if (own.permissionDecision === "deny") outcome.block = own.permissionDecisionReason ?? "denied";
@@ -153,8 +207,17 @@ const api = {
     if (done.code !== 0 && !allowFailure) throw new Error(`${command} exited ${done.code}: ${said.slice(0, 1500)}`);
     return done;
   },
+  // What a person asked in this conversation, when only a limit followed it.
+  unanswered() {
+    const words = row => { const { content } = row.message ?? {}; return typeof content === "string" ? content : content?.find(part => part.type === "text")?.text; };
+    const said = past.filter(row => words(row) && !row.isApiErrorMessage), at = said.findLastIndex(row => row.type === "assistant");
+    return said.slice(at + 1).filter(row => row.type === "user").map(words).findLast(text => !text.startsWith("$gwt-pm")) ?? "";
+  },
   // One gwtd operation, as an agent sends it.
   async gwtd(operation, params = {}, { allowFailure = false, timeout } = {}) {
+    // gwt closes some agents on their answer, so on a busy machine nothing after
+    // the operation is written any more.
+    log("asked.jsonl", { at: new Date().toISOString(), session, cwd, operation });
     const done = await api.bash("gwtd", { input: JSON.stringify({ schema_version: 1, operation, params }), allowFailure: true, timeout });
     let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
     log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });
@@ -168,7 +231,7 @@ const api = {
 function guard() {
   if (interrupted) throw new Interrupted();
   const now = weather();
-  if (now.limit || now.signedOut) throw new Refused(now.limit ? `You've hit your 5-hour limit · resets ${now.limit} (UTC)` : "Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.");
+  if (now.limit || now.signedOut) throw new Refused(now.menu ? "You've hit your monthly spend limit · raise it at clau.de/usage-credits" : now.limit ? `You've hit your 5-hour limit · resets ${now.limit} (UTC)` : "Please run /login · API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.");
 }
 async function accept(text, midTurn = false) {
   const said = await hook("UserPromptSubmit", { prompt: text });
@@ -207,9 +270,14 @@ async function turn(text) {
     else if (error instanceof Refused) {
       // As 2.1.358 writes both on its screen.
       const { limit, until } = weather();
+      if (codex) {
+        // It names the end of the limit, tells no hook, and does not go on by itself.
+        print(`■ You've hit your usage limit. Upgrade to Pro or try again at ${limit.replace(/([ap]m)$/, " $1").toUpperCase()}.`);
+        busy = false; draw(); return;
+      }
       spoke([{ type: "text", text: error.message }], { isApiErrorMessage: true, error: limit ? "rate_limit" : "authentication_failed", ...(limit ? {} : { apiErrorStatus: 401 }) });
       limited = limit ?? null;
-      print(limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
+      print(limit && weather().menu ? `  ⎿  ${error.message}` : limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
       if (limit && until) setTimeout(goOn, until - Date.now()).unref();
       const cause = limit ? "rate_limit" : "authentication_failed";
       await hook("StopFailure", { error: cause, last_assistant_message: error.message }, cause);
@@ -241,6 +309,7 @@ function submit() {
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
 function input(chunk) {
+  if (limited && weather().menu) return log("chosen.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
   let text = held + chunk; held = "";
   while (text) {
     if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
@@ -269,7 +338,7 @@ function input(chunk) {
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.setEncoding("utf8"); process.stdin.on("data", input);
   process.stdout.write("\x1b[?2004h");
-  process.stdout.write(` ▐▛███▜▌   Claude Code v2.1.358\r\n▝▜█████▛▘  ${model}\r\n  ▘▘ ▝▝    ${cwd}\r\n\r\n`);
+  process.stdout.write(codex ? `>_ OpenAI Codex (v0.179.0)\r\n\r\ndirectory: ${cwd}\r\n\r\n` : ` ▐▛███▜▌   Claude Code v2.1.358\r\n▝▜█████▛▘  ${model}\r\n  ▘▘ ▝▝    ${cwd}\r\n\r\n`);
   for (const signal of ["SIGTERM", "SIGHUP"]) process.once(signal, () => void leave(0));
   const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
   api.context.push(...start.context);

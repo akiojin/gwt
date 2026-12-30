@@ -24,7 +24,9 @@ use super::{
 
 struct CodexTranscript {
     session: SessionUsage,
-    account: Option<(codex::CodexAccount, Option<UtcTimestamp>)>,
+    /// What each `token_count` said of the account, oldest first. Those in a
+    /// row that say the same count once, as of the last of them.
+    accounts: Vec<(Option<codex::CodexAccount>, Option<UtcTimestamp>)>,
     events: Vec<ConsumptionEvent>,
     /// Of `events`, until the next line.
     span: OnceLock<EventSpan>,
@@ -37,7 +39,7 @@ impl Default for CodexTranscript {
     fn default() -> Self {
         Self {
             session: codex::parse_codex_session("", ""),
-            account: None,
+            accounts: Vec::new(),
             events: Vec::new(),
             span: OnceLock::new(),
             last_event_total: None,
@@ -77,10 +79,17 @@ impl CodexTranscript {
                 .get("timestamp")
                 .and_then(Value::as_str)
                 .and_then(UtcTimestamp::parse_rfc3339);
-            self.account = payload
+            let account = payload
                 .get("rate_limits")
-                .and_then(|limits| codex::parse_rate_limits_at(limits, observed_at))
-                .map(|account| (account, observed_at));
+                .and_then(|limits| codex::parse_rate_limits_at(limits, observed_at));
+            if self
+                .accounts
+                .last()
+                .is_some_and(|(last, _)| codex::says_the_same(last.as_ref(), account.as_ref()))
+            {
+                self.accounts.pop();
+            }
+            self.accounts.push((account, observed_at));
             let info = payload.get("info");
             // Cache only the reported window: a later model-only line must
             // not inherit an estimate made for an earlier model.
@@ -534,25 +543,27 @@ impl UsageCache {
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
     ) -> ProviderUsage {
-        self.codex_account_matching(home, now, authenticated_at, |_| true)
+        self.codex_account_matching(home, now, authenticated_at, None, |_, _| true)
     }
 
-    /// Like [`Self::codex_account_since`], reading only the rollouts `include`
-    /// accepts. Account homes share one `sessions/` directory (Issue #7841),
-    /// so each pool account reads only the conversations it ran.
+    /// Like [`Self::codex_account_since`], reading only what `ran` says is the
+    /// account's: a rollout, and in it what was said at a time. Account homes
+    /// share one `sessions/` directory (Issue #7841), and one conversation can
+    /// go on from one account to another.
     pub fn codex_account_matching(
         &mut self,
         home: &Path,
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
-        include: impl Fn(&Path) -> bool,
+        answered: Option<(codex::CodexAccount, UtcTimestamp)>,
+        ran: impl Fn(&Path, Option<UtcTimestamp>) -> bool,
     ) -> ProviderUsage {
         codex::read_codex_account_with(home, now, authenticated_at, || {
             let paths: Vec<_> = self
                 .paths(home, UsageProvider::Codex)
                 .ordered
                 .iter()
-                .filter(|file| include(&file.path))
+                .filter(|file| ran(&file.path, None))
                 .take(8)
                 .cloned()
                 .collect();
@@ -560,11 +571,13 @@ impl UsageCache {
                 .iter()
                 .filter_map(|file| {
                     self.active_paths.insert(file.path.clone());
-                    self.codex
-                        .read_listed(file, CodexTranscript::apply)?
-                        .account
-                        .clone()
+                    let read = self.codex.read_listed(file, CodexTranscript::apply)?;
+                    let mut said = read.accounts.iter().rev();
+                    let (account, at) =
+                        said.find(|(_, at)| at.is_none() || ran(&file.path, *at))?;
+                    Some((account.clone()?, *at))
                 })
+                .chain(answered.map(|(account, at)| (account, Some(at))))
                 .collect()
         })
     }

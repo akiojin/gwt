@@ -280,6 +280,38 @@ fn audit(repo: &Path, value: Value) -> io::Result<()> {
     file.sync_all()
 }
 
+/// One operation the Project Manager ran, as the record of it says.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OperationOutcome {
+    pub event: String,
+    pub at: UtcTimestamp,
+    pub operation: String,
+    #[serde(default)]
+    pub params: Value,
+    pub permission_stage: String,
+    #[serde(default)]
+    pub after: Value,
+}
+
+/// The operations that ended after `since`, the oldest first. Reads the whole
+/// record, so it is for a rare look and not for a screen.
+pub fn outcomes_since(repo: &Path, since: UtcTimestamp) -> io::Result<Vec<OperationOutcome>> {
+    let content = match fs::read_to_string(audit_path(repo)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let ended = |outcome: &OperationOutcome| {
+        matches!(outcome.event.as_str(), "succeeded" | "failed") && outcome.at > since
+    };
+    // Other lines are approvals and starts, which have no end.
+    Ok(content
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(ended)
+        .collect())
+}
+
 /// Only call after a native human decision; no JSON caller supplies that decision.
 pub fn record_approval(
     repo: &Path,
@@ -1445,6 +1477,38 @@ mod tests {
         assert!(authorize(&repo, &changed, &authorization, Some("pm"), Value::Null).is_err());
         changed.params = serde_json::json!({"number":18,"reviewed_head_sha":"a".repeat(40)});
         assert!(authorize(&repo, &changed, &authorization, Some("pm"), Value::Null).is_err());
+    }
+
+    #[test]
+    fn only_what_ended_after_the_time_asked_for_is_an_outcome() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        let at = |text: &str| UtcTimestamp::parse_rfc3339(text).unwrap();
+        assert!(outcomes_since(&repo, at("2026-12-01T00:00:00Z"))
+            .unwrap()
+            .is_empty());
+        fs::create_dir_all(audit_path(&repo).parent().unwrap()).unwrap();
+        for (event, time) in [
+            ("succeeded", "2026-12-01T00:00:00Z"),
+            ("started", "2026-12-02T00:00:00Z"),
+            ("failed", "2026-12-02T00:00:01Z"),
+        ] {
+            let line = serde_json::json!({
+                "event":event, "at":time, "operation":"issue.close",
+                "params":{"number":7}, "permission_stage":AUTONOMOUS, "after":null,
+            });
+            audit(&repo, line).unwrap();
+        }
+        audit(
+            &repo,
+            serde_json::json!({"event":"revoked","approval_id":"a"}),
+        )
+        .unwrap();
+        let since = outcomes_since(&repo, at("2026-12-01T00:00:00Z")).unwrap();
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].event, "failed");
+        assert_eq!(since[0].params["number"], 7);
     }
 
     #[test]

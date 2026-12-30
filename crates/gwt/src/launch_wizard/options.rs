@@ -371,16 +371,20 @@ pub(super) fn reasoning_options_for_agent_model(
     }
 }
 
-// Issue #7778: the steps an Antigravity model's `agy models` labels carry.
+// The steps in which `agy models` lists a model.
 fn antigravity_reasoning_options_for_model(model: &str) -> Vec<ReasoningDisplayOption> {
     let Some(row) = gwt_agent::antigravity_model(model) else {
         return Vec::new();
     };
     CODEX_REASONING_LADDER
         .iter()
-        .filter(|option| row.efforts.contains(&option.stored_value))
+        .filter(|option| {
+            row.efforts
+                .iter()
+                .any(|effort| effort == option.stored_value)
+        })
         .map(|option| ReasoningDisplayOption {
-            is_default: row.default_effort == Some(option.stored_value),
+            is_default: row.default_effort() == Some(option.stored_value),
             ..*option
         })
         .collect()
@@ -873,14 +877,15 @@ pub(super) fn model_display_options(agent_id: &str) -> Vec<ModelDisplayOption> {
                 description: row.description.clone(),
             })
             .collect(),
-        // Issue #7778: `agy --model` takes the `agy models` label; the
-        // reasoning suffix is chosen on the reasoning step.
-        "agy" => gwt_agent::ANTIGRAVITY_MODELS
-            .iter()
+        // What the signed-in account can use, the strongest first: the first
+        // one is chosen until the person changes it. The reasoning is chosen on
+        // the reasoning step.
+        "agy" => super::model_ranks::google_models()
+            .into_iter()
             .map(|model| ModelDisplayOption {
-                label: model.label.to_string(),
-                stored_value: model.label.to_string(),
-                description: model.description.to_string(),
+                label: model.name,
+                stored_value: model.id,
+                description: String::new(),
             })
             .collect(),
         _ => Vec::new(),
@@ -1428,15 +1433,18 @@ mod tests {
             reasoning("grok", None, Level::Standard).as_deref(),
             Some("medium")
         );
-        // Issue #7778: Antigravity's label steps follow the same rounding.
-        assert_eq!(
-            reasoning("agy", Some("Gemini 3.1 Pro"), Level::Standard).as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            reasoning("agy", Some("Gemini 3.5 Flash"), Level::Max).as_deref(),
-            Some("high")
-        );
+        // The steps `agy models` lists follow the same rounding.
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::antigravity_cli::tests::signed_in_with(&[
+            "gemini-4-neon-low",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+        ]);
+        for (level, expected) in [(Level::Standard, "low"), (Level::Max, "xhigh")] {
+            let chosen = reasoning("agy", Some("gemini-4-neon"), level);
+            assert_eq!(chosen.as_deref(), Some(expected));
+        }
         for (agent, model) in [("claude", Some("haiku")), ("opencode", None)] {
             assert_eq!(
                 reasoning(agent, model, Level::High),
@@ -2047,16 +2055,28 @@ mod tests {
         );
         assert!(current_model_options("gemini").is_empty());
         assert!(model_display_options("gemini").is_empty());
-        // Issue #7778: Antigravity offers `agy models` labels, never slugs.
-        let agy = current_model_options("agy");
-        assert!(agy.contains(&"Gemini 3.1 Pro".to_string()));
-        assert!(agy.iter().all(|model| model.contains(' ')));
-        let pro: Vec<_> = reasoning_options_for_agent_model("agy", "Gemini 3.1 Pro", false)
+        // Antigravity offers what its account lists, and nothing before.
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        assert!(current_model_options("agy").is_empty());
+        crate::antigravity_cli::tests::signed_in_with(&[
+            "gemini-3-other",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-medium",
+        ]);
+        assert_eq!(
+            current_model_options("agy"),
+            ["gemini-4-hydrogen", "gemini-3-other"]
+        );
+        let steps = reasoning_options_for_agent_model("agy", "gemini-4-hydrogen", false);
+        let steps = steps
             .iter()
-            .map(|option| (option.stored_value, option.is_default))
-            .collect();
-        assert_eq!(pro, vec![("low", false), ("high", true)]);
-        assert!(reasoning_options_for_agent_model("agy", "Claude Opus 4.6", false).is_empty());
+            .map(|option| (option.stored_value, option.is_default));
+        assert_eq!(
+            steps.collect::<Vec<_>>(),
+            [("medium", true), ("high", false)]
+        );
+        assert!(reasoning_options_for_agent_model("agy", "gemini-3-other", false).is_empty());
         assert!(current_model_options("custom").is_empty());
         assert!(model_display_options("custom").is_empty());
         assert!(!model_display_options("codex").is_empty());

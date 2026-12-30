@@ -1,5 +1,6 @@
 //! gwt-skills: Embedded skill bundling, distribution, and hooks management for gwt.
 
+mod antigravity_plugin;
 pub mod asset_io;
 pub mod assets;
 mod codex_config_edit;
@@ -30,6 +31,7 @@ pub mod registry;
 pub mod settings_local;
 pub mod validate;
 
+pub use antigravity_plugin::generate_antigravity_plugin;
 pub use asset_io::{AssetIoError, AssetRoute};
 pub use codex_home::{
     codex_env_key, codex_home_for_worktree, codex_provider_id,

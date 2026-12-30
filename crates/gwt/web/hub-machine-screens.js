@@ -10,7 +10,7 @@ import { createGuide } from "./guide.js";
 import { createLogsSurface } from "./logs-surface.js";
 import { createNotificationSettings } from "./notification-settings.js";
 import { createPhoneConnection } from "./phone-connection.js";
-import { createPmOverview, createStandingInstructions } from "./pm-overview.js";
+import { createPmOverview, createPmReview, createStandingInstructions } from "./pm-overview.js";
 import { copyText, createDetachedIslandContainer } from "./react/islands.js";
 import { createReleaseNotesWindow } from "./release-notes-window.js";
 import { createSettingsSurface } from "./settings-surface.js";
@@ -35,7 +35,7 @@ export function createHubMachineScreens({
 
   const { applyBugReportEvent, ...bug } = createBugReport({ document, send });
   const guide = createGuide({ document });
-  const developerReplies = createUiStateStore(null), pmReplies = createUiStateStore(null), pmStarts = createUiStateStore(null), standingReplies = createUiStateStore(null);
+  const developerReplies = createUiStateStore(null), pmReplies = createUiStateStore(null), pmReviews = createUiStateStore(null), pmStarts = createUiStateStore(null), standingReplies = createUiStateStore(null);
   const notifications = createNotificationSettings({ window, send });
   const { handleUpdateState, handleUpdateAutoApply, handleUpdateProgress, handleUpdateApplyError, handleUpdateReady, handleUpdateDownloadStatus,
     handleUpdateApplyPendingPersisted, handleUpdateSettings, handleUpdateCheckResult, handleUpdateRestartImpact, ...updateController } = createUpdateCtaController({
@@ -69,6 +69,7 @@ export function createHubMachineScreens({
     sideStore: side,
     developerMode: createDeveloperMode({ send, replies: developerReplies }),
     pmOverview,
+    pmReview: createPmReview({ send, replies: pmReviews }),
     standingInstructions: createStandingInstructions({ send, replies: standingReplies }),
     phoneConnection: createPhoneConnection({ window, project: () => null }),
   });
@@ -126,6 +127,7 @@ export function createHubMachineScreens({
     native_notification_permission: ({ state }) => notifications.applyNativePermission(state),
     developer_mode: event => developerReplies.update(() => event),
     pm_overview: event => pmReplies.update(() => event),
+    pm_review: event => pmReviews.update(() => event),
     overall_pm_start: event => pmStarts.update(() => event),
     standing_instructions: event => standingReplies.update(() => event),
     ...Object.fromEntries(["log_entries", "log_entry_appended", "log_error", "logs_export"].map(kind => [kind, logs.applyLogsReceiveEvent])),

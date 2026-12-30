@@ -997,7 +997,7 @@ impl LaunchWizardState {
     }
 
     /// Why the last session cannot go on: gwt no longer works with its tool
-    /// (tools-and-accounts FR-043). Another tool would not find it either.
+    /// (tools-and-accounts FR-055). Another tool would not find it either.
     pub(super) fn last_session_refusal(&self) -> Option<String> {
         let (_, entry) = self.latest_quick_start_entry()?;
         agent_id_from_key(&entry.agent_id).retired_notice()
@@ -1609,7 +1609,9 @@ impl LaunchWizardState {
             } else {
                 self.model.clear();
             }
-        } else if self.model.is_empty() || !models.iter().any(|model| model == &self.model) {
+        } else if self.model.is_empty()
+            || !models.iter().any(|model| model == &self.model) && !self.company_has(&self.model)
+        {
             self.model = models[0].to_string();
         }
 
@@ -1618,6 +1620,13 @@ impl LaunchWizardState {
             self.codex_speed = Default::default();
         }
         self.sync_reasoning_state();
+    }
+
+    /// Whether `model` is one of another company's key. It decides that the
+    /// work goes there (tools-and-accounts FR-046).
+    fn company_has(&self, model: &str) -> bool {
+        let agent = self.effective_agent_id();
+        crate::execution_environments::companies::company_of(agent, Some(model)).is_some()
     }
 
     fn apply_saved_model(&mut self, model: Option<&str>) {
@@ -1639,13 +1648,11 @@ impl LaunchWizardState {
         let options = current_model_options(self.effective_agent_id());
         if self.effective_agent_id() == "codex" {
             self.model = model.to_string();
-            self.model_fallback_notice = (!options.iter().any(|candidate| candidate == model))
-                .then(|| {
-                    format!(
-                        "Codex no longer offers {model}; the saved model is kept and not replaced."
-                    )
-                });
-        } else if options.iter().any(|candidate| candidate == model) {
+            let known = options.iter().any(|candidate| candidate == model);
+            self.model_fallback_notice = (!known && !self.company_has(model)).then(|| {
+                format!("Codex no longer offers {model}; the saved model is kept and not replaced.")
+            });
+        } else if options.iter().any(|candidate| candidate == model) || self.company_has(model) {
             self.model = model.to_string();
         } else if self.current_agent_supports_freetext_model() {
             self.model = model.trim().to_string();
@@ -4167,7 +4174,7 @@ mod tests {
         assert_eq!(state.reasoning, "high");
     }
 
-    // tools-and-accounts FR-043, AC-047.
+    // tools-and-accounts FR-055, AC-061.
     #[test]
     fn work_of_a_tool_gwt_no_longer_works_with_only_starts_anew() {
         let notice = gwt_agent::AgentId::Hermes.retired_notice().unwrap();

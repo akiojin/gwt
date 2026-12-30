@@ -1531,19 +1531,31 @@ mod real {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "{}").unwrap();
         }
+        let path = std::env::var_os("PATH").unwrap();
         let mut failed = Vec::new();
         // The ones on npm are there from npm first, as gwt used to put them.
-        for (tool, npm) in [
+        let tools = [
             ("claude", true),
             ("codex", true),
             ("grok", true),
             ("agy", false),
             ("muse", false),
-        ] {
+        ];
+        for (tool, npm) in tools {
             let started = std::time::Instant::now();
             let outcome = try_out(tool, npm, &config, folder.path());
             println!("== {tool} ({:?}): {outcome:?}", started.elapsed());
             if outcome.is_err() {
+                failed.push(tool);
+            }
+        }
+        // What gwt does when it starts, here with the `PATH` from before.
+        std::env::set_var("PATH", path);
+        gwt_agent::environment::apply_host_path_hydration_to_std_env();
+        for (tool, _) in tools {
+            let found = which::which(tool);
+            println!("== {tool} after a new start: {found:?}");
+            if found.is_err() {
                 failed.push(tool);
             }
         }

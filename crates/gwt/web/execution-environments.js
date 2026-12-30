@@ -200,7 +200,9 @@ export function providerRows(snapshot, now = Date.now()) {
 export function accountPools(view, usage) {
   const pools = [];
   const registered = Array.isArray(view?.pool_providers);
-  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason).map(option => option.tool));
+  const availableTools = new Set((view?.pool_providers || []).filter(option => !option.blocked_reason || option.one_account_here).map(option => option.tool));
+  // A sign-in there replaces the one that is here (tools-and-accounts FR-048).
+  const replaced = new Set((view?.pool_providers || []).filter(option => option.one_account_here).map(option => option.tool));
   for (const account of view?.accounts || []) {
     let pool = pools.find(candidate => candidate.tool === account.tool);
     if (!pool) {
@@ -220,6 +222,7 @@ export function accountPools(view, usage) {
       signInIdentity: account.sign_in_identity,
       registered,
       signedIn,
+      replacesSignIn: signedIn && replaced.has(account.tool),
       managed: account.id !== account.tool,
       canSignIn: !account.sign_in_blocked_reason && availableTools.has(account.tool),
       deleteBlockedReason: account.delete_blocked_reason,
@@ -335,7 +338,7 @@ export function connectionRows(view, pools, environments) {
     return pool.accounts.map(account => ({
       ...base, id: account.id, account, shares: shareChoices(view, account),
       name: pool.accounts.length === 1 ? environment.name : account.name,
-      connection: view?.accounts_paid_by_use?.includes(account.id) ? `${pool.toolName}, billed for each use` : `${services.get(account.id) || pool.toolName} sign-in`,
+      connection: view?.accounts_found_on_a_key?.[account.id] != null ? pool.toolName : `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
       state: rowState({ environment, signIn: account.signIn, usage: account.usage }),
       deleteBlockedReason: account.deleteBlockedReason, deleteImpact: account.deleteImpact,
@@ -354,56 +357,69 @@ const PLAN_PAGES = {
   codex: { sign_in: "https://chatgpt.com/codex/settings/usage" },
 };
 
-// A sign-in that costs money each time (tools-and-accounts FR-008).
-const paidText = off => off ? "Billed for each use, so gwt uses it only after you turn it on" : "Billed for each use";
+// Until the person turns it off and on, work that is running does not move to
+// a key that was on before running work did (tools-and-accounts FR-053).
+const ONLY_NEW_WORK = "Only new work uses it. Turn it off and on to let running work move here at a limit";
+// One that somebody signed in to outside gwt (tools-and-accounts FR-051).
+const FOUND_TEXT = "Signed in outside gwt, so gwt uses it only after you turn it on";
 
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
-// `connectionRows`; a local model has none there.
-export function accountColumn(view, rows) {
+// `connectionRows`, `usage` those of `accountRows` for the keys of other
+// companies; neither has one for a local model.
+export function accountColumn(view, rows, usage = []) {
   const accounts = new Map((view?.accounts || []).map(account => [account.id, account]));
   const servers = new Map((view?.model_servers || []).map(server => [server.id, server]));
   const off = new Set(view?.accounts_off || []);
-  const paid = new Set(view?.accounts_paid_by_use || []);
+  const found = view?.accounts_found_on_a_key || {};
+  const onlyNew = new Set(view?.accounts_only_new_work_takes || []);
+  const outside = new Set(view?.accounts_found || []);
+  const note = id => outside.has(id) && off.has(id) ? FOUND_TEXT : onlyNew.has(id) ? ONLY_NEW_WORK : "";
   const order = view?.account_order || [...accounts.keys(), ...servers.keys()];
   const column = order.flatMap(id => {
     const server = servers.get(id);
-    if (server) return [serverRow(server)];
+    if (server) return [serverRow(server, usage.find(item => item.poolAccountId === id) || null)];
     const account = accounts.get(id);
     const row = rows.find(item => item.id === id);
     if (!account || !row) return [];
     const named = account.given_name || null;
-    const who = account.key_end ? `API key ••••${account.key_end}`
+    const end = account.key_end || found[id];
+    const who = end ? `API key ••••${end}`
       : account.email || row.usage?.accountLabel || row.account?.signInIdentity || account.name;
     const maker = MAKERS[account.tool] || "";
-    const product = account.key_end ? "API" : paid.has(id) ? account.tool_name : account.service_name || account.tool_name;
+    const product = account.key_end ? "API" : found[id] != null ? account.tool_name : account.service_name || account.tool_name;
     return [{
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
-      detail: [named ? who : "", paid.has(id) ? paidText(off.has(id)) : ""].filter(Boolean).join(" · "),
-      paid: paid.has(id) ? paidText(off.has(id)) : "",
+      detail: [named ? who : "", outside.has(id) ? note(id) : ""].filter(Boolean).join(" · "),
+      note: note(id),
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
-      planPage: paid.has(id) ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
+      planPage: found[id] != null ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
     }];
   });
+  // Two sign-ins of one person are told apart by the names gwt gave them
+  // (tools-and-accounts FR-043).
+  const twin = row => !row.server && !row.named && column.some(other => other !== row && other.title === row.title);
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
   return column.map((row, index) => ({
     ...row, place: index + 1, on: !off.has(row.id),
+    detail: twin(row) ? [accounts.get(row.id).name, row.detail].filter(Boolean).join(" · ") : row.detail,
     onlyOne: lastOn && !row.server && !off.has(row.id),
     canMoveUp: index > 0, canMoveDown: index < column.length - 1,
   }));
 }
 
-function serverRow(server) {
+function serverRow(server, usage) {
   const { company } = server;
   if (company) {
     const key = `API key ••••${server.key_end || ""}`;
     const maker = company.product.startsWith(company.name) ? "" : company.name;
     return {
-      ...serverState(server), kind: "company", maker, product: company.product,
+      ...serverState(server), ...companyState(server, usage), kind: "company", maker, product: company.product,
       name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,
-      detail: [server.given_name ? key : "", server.model].filter(Boolean).join(" · "),
+      detail: [server.given_name ? key : "", (server.starts_with?.length ? server.starts_with : [server.model]).join(" or ")].filter(Boolean).join(" · "),
+      usage,
     };
   }
   const host = server.address.replace(/^https?:\/\//, "");
@@ -413,6 +429,13 @@ function serverRow(server) {
     ...serverState(server), kind: "local", maker: "", product: "Local model",
     name: named ? server.name : host, title: `Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
   };
+}
+
+// The key of another company takes work by itself (tools-and-accounts FR-042),
+// unless gwt knows the strength of none of its models.
+function companyState(server, usage) {
+  if (server.not_ready || !server.starts_with?.length) return {};
+  return { state: rowState({ environment: { installed: server.tools.some(tool => tool.installed) }, signIn: SIGN_IN.unknown, usage }) };
 }
 
 function serverState(server) {
@@ -592,7 +615,7 @@ export function createExecutionEnvironments({
     const agents = supportedAgentsModel?.read()?.agents ?? null;
     const accounts = accountRows(snapshot);
     const rows = connectionRows(definitions, accountPools(definitions, accounts), environmentRows(definitions, snapshot, agents));
-    const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows);
+    const column = accountColumn(definitions && order ? { ...definitions, account_order: order } : definitions, rows, accounts);
     const choices = addChoices(definitions);
     const tools = supportedAgentsModel?.read();
     const projects = (definitions?.project_accounts || []).map(project => ({

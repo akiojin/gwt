@@ -153,6 +153,29 @@ pub(super) fn supported_agent_catalog(
     }
 }
 
+/// The installed tools that `catalog` found a newer version of.
+fn tools_to_update(
+    catalog: &BackendEvent,
+    skipped: &[String],
+    config_path: &Path,
+) -> Vec<(String, MaintenanceAction)> {
+    let BackendEvent::SupportedAgentList { agents, .. } = catalog else {
+        return Vec::new();
+    };
+    agents
+        .iter()
+        .filter(|agent| {
+            agent.update_available
+                && !skipped.contains(&agent.id)
+                && gwt_agent::builtin_agent_descriptor_for_command(&agent.id)
+                    .is_some_and(supports_updates)
+                // The person decides about those first.
+                && !has_several_copies(&agent.id, config_path)
+        })
+        .map(|agent| (agent.id.clone(), MaintenanceAction::Update))
+        .collect()
+}
+
 fn result_event(result: MaintenanceResult) -> BackendEvent {
     BackendEvent::SupportedAgentMaintenance {
         agent_id: result.agent_id,
@@ -660,19 +683,18 @@ impl AppRuntime {
                     }
                     MaintenanceWork::UpdateAllExcept(skipped) => {
                         cache.refresh_agent_options_for_profile(&config_path, &cwd);
-                        cache
-                            .supported_agents()
-                            .into_iter()
-                            .filter(|agent| {
-                                agent.installed
-                                    && !skipped.contains(&agent.id)
-                                    && gwt_agent::builtin_agent_descriptor_for_command(&agent.id)
-                                        .is_some_and(supports_updates)
-                                    // The person decides about those first.
-                                    && !has_several_copies(&agent.id, &config_path)
-                            })
-                            .map(|agent| (agent.id, MaintenanceAction::Update))
-                            .collect()
+                        let catalog = supported_agent_catalog(&cache, &config_path, &cwd);
+                        let targets = tools_to_update(&catalog, &skipped, &config_path);
+                        // The PM and every restored agent wait for this worker.
+                        // With nothing to replace, what it has read is enough.
+                        if targets.is_empty() {
+                            return AgentMaintenanceCompletion {
+                                results: Vec::new(),
+                                cache: Some(cache),
+                                catalog: Some(catalog),
+                            };
+                        }
+                        targets
                     }
                 };
                 let results = targets

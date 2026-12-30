@@ -2352,6 +2352,39 @@ pub(crate) const CAPACITY_READ_REFUSAL: &str = "Monitor capacity read failed: ";
 /// The tool is signed out.
 pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
 
+/// No agent of the project can start the Issue with a tool of its own now.
+const NO_AGENT_READY_REFUSAL: &str =
+    "Waiting for the selected Agent: its fixed tool, enabled slot or exact member is unavailable";
+/// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
+/// room again by itself.
+const AT_ITS_LIMIT: &str = "is at its usage limit";
+/// gwt tries it again by itself after some hours (tools-and-accounts FR-045).
+const REFUSED_WITHOUT_A_TIME: &str = "refused the last work and gave no time to wait for";
+const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
+const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
+
+/// `tools` is what [`SchedulerPrefs::unavailable_tools_reason`] says.
+pub fn no_agent_ready_refusal(tools: &str) -> String {
+    if tools.is_empty() {
+        NO_AGENT_READY_REFUSAL.to_string()
+    } else {
+        format!("{NO_AGENT_READY_REFUSAL}. {tools}")
+    }
+}
+
+/// Whether a start was refused only until a tool has room again.
+pub fn waits_for_room(message: &str) -> bool {
+    message.starts_with(NO_AGENT_READY_REFUSAL)
+        && [
+            AT_ITS_LIMIT,
+            REFUSED_WITHOUT_A_TIME,
+            NOTHING_LEFT,
+            KEPT_FOR_THE_PM,
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
+}
+
 /// Why gwt put a task back whose sign-in is there again.
 const SIGNED_IN_AGAIN: &str = "signed in again";
 
@@ -2374,10 +2407,11 @@ fn is_start_wait_refusal(message: &str) -> bool {
         .iter()
         .any(|refusal| message.starts_with(refusal))
         || waits_for_a_yes_to_paid_use(message)
+        || waits_for_room(message)
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
-    message.contains(crate::execution_environments::PAID_USE_WAITS)
+    message.contains(crate::execution_environments::WAITS_FOR_A_YES)
 }
 
 /// Last attempt, last successful readback, and last failure remain inspectable
@@ -4800,7 +4834,7 @@ impl SchedulerPrefs {
         if self.provider_quota_holds.is_empty() {
             return BTreeMap::new();
         }
-        crate::execution_environments::load().map_or_else(
+        crate::execution_environments::load_for_work().map_or_else(
             |_| self.provider_quota_holds.clone(),
             |store| self.holds_by_account(&store),
         )
@@ -5744,6 +5778,8 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        "agy" => Some(UsageProvider::Antigravity),
+        tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
 }
@@ -5832,9 +5868,7 @@ pub fn select_launch_profile(
         .filter(|profile| profile.agent_member_id.is_some())
         .and_then(|profile| normalize_scheduler_provider(&profile.agent_id));
     for (index, profile) in pool.iter().enumerate() {
-        if !gwt_agent::resolve_agent_id(&profile.agent_id)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
-        {
+        if !crate::execution_environments::takes_work(&profile.agent_id) {
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
@@ -5993,6 +6027,12 @@ pub(crate) fn provider_auth_state_now(
 ) -> ProviderAuthState {
     let state = provider_auth_state(agent_id, probe);
     let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::GrokBuild) => {
+            return match crate::account_homes::grok_is_signed_out() {
+                true => ProviderAuthState::Unauthenticated,
+                false => state,
+            };
+        }
         Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
         Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
         _ => return state,
@@ -6010,6 +6050,9 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
     let provider = match usage_provider_for_agent(agent_id) {
         Some(gwt_core::usage::UsageProvider::Codex) => "Codex",
         Some(gwt_core::usage::UsageProvider::ClaudeCode) => "Claude Code",
+        _ if gwt_agent::resolve_agent_id(agent_id) == Some(gwt_agent::AgentId::GrokBuild) => {
+            "Grok Build"
+        }
         _ => agent_id,
     };
     format!(
@@ -7190,6 +7233,11 @@ pub struct AutonomousIssueRecord {
     /// authorize a healthy-provider bypass by deadline coincidence alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_hold_provider: Option<String>,
+    /// The tool whose usage limit stopped this work last. Unlike the hold, a
+    /// new launch keeps it: while that limit holds, the work goes on with the
+    /// next tool in the machine's order (launch-resolver FR-024).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at_limit: Option<String>,
     /// SPEC #3200 T-044/T-045/FR-013: RFC3339 of the last observed liveness
     /// signal from the launched agent — the anchor for stuck/idle detection.
     #[serde(default)]
@@ -8241,6 +8289,7 @@ impl AutonomousIssueRecord {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -15320,7 +15369,8 @@ impl SchedulerState {
             .registered_launch_profiles_for_issue(issue_number);
         let profile =
             registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
-        let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
+        let started = crate::execution_environments::companies::started_now(&profile.agent_id);
+        let agent_id = gwt_agent::resolve_agent_id(&started)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
             // not `None` for the agent: without `skip_permissions_args` the
@@ -15496,12 +15546,46 @@ impl SchedulerState {
         first
     }
 
+    /// tools-and-accounts FR-045: a company that refused a key for its money,
+    /// its plan or the key itself says no time. The person mends that in gwt,
+    /// which ends the wait, or at the company, which nobody tells gwt.
+    fn try_companies_again(&mut self, now: &str) {
+        const AT_THE_COMPANY: time::Duration = time::Duration::hours(6);
+        use crate::execution_environments::companies;
+        let Some(at) = parse_rfc3339_utc(now) else {
+            return;
+        };
+        let held = self
+            .provider_quota_holds
+            .iter()
+            .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
+        let over: Vec<String> = held
+            .filter_map(|(tool, _)| {
+                // These give no time either.
+                let silent = matches!(
+                    gwt_agent::resolve_agent_id(tool),
+                    Some(gwt_agent::AgentId::GrokBuild | gwt_agent::AgentId::Antigravity)
+                );
+                (silent || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                    .then_some(())?;
+                let evidence = self.provider_quota_hold_evidence.get(tool)?;
+                let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
+                let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
+                (mended || at >= refused + AT_THE_COMPANY).then(|| tool.clone())
+            })
+            .collect();
+        for tool in over {
+            self.clear_provider_quota_hold(&tool, "it may have room again", now);
+        }
+    }
+
     /// Scheduler FR-044: with no candidate left and no reset to wait for, let
     /// one provider be tried again, less and less often.
     fn retry_unknown_quota_hold(&mut self, now: &str) {
         if !self.config.enabled {
             return;
         }
+        self.try_companies_again(now);
         let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
             self.unknown_quota_retry(now)
                 .filter(|(_, due, _)| *due <= now)
@@ -22004,7 +22088,12 @@ impl SchedulerState {
         let count = previous
             .map_or(0, |attempts| attempts.count)
             .saturating_add(u32::from(failed));
-        let is_news = failed || previous.is_none_or(|attempts| attempts.last_error != message);
+        // What is left and the time it is back change while it waits for room.
+        let is_news = failed
+            || previous.is_none_or(|attempts| {
+                attempts.last_error != message
+                    && !(waits_for_room(&attempts.last_error) && waits_for_room(&message))
+            });
         let backoff = if failed {
             autonomous_retry_backoff_secs(count, base, cap)
         } else if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
@@ -24845,6 +24934,10 @@ impl SchedulerState {
                 self.record_permission_readiness_block(issue, &record);
                 continue;
             }
+            // A launch that a usage limit stopped keeps its claim, for the agent
+            // that goes on after it. Where another tool starts instead, that
+            // claim would refuse the new one until it expires.
+            self.release_confirmed_claim_for_issue(issue_number);
             let kind = scheduler_linked_issue_kind(&issue);
             let launched_work_id = knowledge_launch_target_branch_name(kind, issue_number);
             let proposal_id = uuid::Uuid::new_v4();
@@ -26103,7 +26196,9 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("gwt switched the tool from {preferred} to {selected}"),
+                        crate::execution_environments::companies::switch_notice(
+                            &preferred, &selected,
+                        ),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -27402,15 +27497,57 @@ impl SchedulerState {
     /// tombstones and re-stamps the activity clock. Neither is true here —
     /// nothing was launched, an older window was found again — so the recovery
     /// restores the binding and the queue position and touches nothing else.
-    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
-        // A person, or gwt after a new sign-in, put the task back while its agent
-        // was still open. No fresh claim comes to end the release, and while it
-        // stands every load forgets this launch: its PR was never reviewed.
-        if self
-            .released_failures
+    /// A person, or gwt after a new sign-in, put the task back while its agent
+    /// was still open.
+    fn put_back_with_its_agent_open(&self, issue_number: u64) -> bool {
+        self.released_failures
             .get(&issue_number)
             .is_some_and(|release| release.operator_requested || release.reason == SIGNED_IN_AGAIN)
-        {
+    }
+
+    /// The sign-in that ended at `since` stopped the agent in this window after
+    /// its task was put back, and before the next scan found that agent. An
+    /// older end is the one that the task was put back from.
+    pub(crate) fn put_back_agent_lost_its_sign_in(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        since: &str,
+    ) -> bool {
+        let time = gwt_core::timestamp::UtcTimestamp::parse_rfc3339;
+        self.put_back_with_its_agent_open(issue_number)
+            && self
+                .released_failures
+                .get(&issue_number)
+                .and_then(|release| time(&release.released_at))
+                .zip(time(since))
+                .is_some_and(|(put_back, ended)| ended > put_back)
+            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            && self.queue.contains(&issue_number)
+            && !self.active_launches.contains(&issue_number)
+            && !self.launched_windows.contains_key(&issue_number)
+            && !self
+                .pending_launch_deliveries
+                .iter()
+                .any(|delivery| delivery.issue_number == issue_number)
+            && !self.pending_effects.iter().any(|effect| {
+                matches!(
+                    effect.payload,
+                    SchedulerEffectPayload::AcquireClaim { issue_number: number, .. }
+                        if number == issue_number
+                )
+            })
+    }
+
+    /// What that agent reports says that it is there.
+    pub(crate) fn find_put_back_agent(&mut self, issue_number: u64, window_id: &str) {
+        self.readopt_live_launch(issue_number, window_id);
+    }
+
+    fn readopt_live_launch(&mut self, issue_number: u64, window_id: &str) {
+        // No fresh claim comes to end the release, and while it stands every
+        // load forgets this launch: its PR was never reviewed.
+        if self.put_back_with_its_agent_open(issue_number) {
             self.released_failures.remove(&issue_number);
             if self.autonomous_mode
                 && self.autonomous_record(issue_number).is_some_and(|record| {
@@ -28248,9 +28385,6 @@ impl SchedulerState {
                 None,
             ),
         };
-        // Nobody renews it from here on, and until it expires it refuses the
-        // next launch, also the one of another tool that could start now.
-        self.release_confirmed_claim_for_issue(issue_number);
         self.release_provider_limited_source_tracking(issue_number);
         if provider.is_some() {
             self.compensate_uncommitted_provider_claims(now);
@@ -28258,6 +28392,9 @@ impl SchedulerState {
         let record = self.autonomous_record_mut(issue_number);
         record.retry_not_before = floor;
         record.retry_hold_reason = reason;
+        if retry_hold_provider.is_some() {
+            record.left_at_limit.clone_from(&retry_hold_provider);
+        }
         record.retry_hold_provider = retry_hold_provider;
         self.set_inbox_state(issue_number, MonitorInboxState::Queued);
         if let Some(item) = self
@@ -36938,6 +37075,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37081,6 +37219,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: Some("2026-07-20T00:00:00Z".to_string()),
             had_started: false,
             pr_number: None,
@@ -37170,6 +37309,7 @@ mod tests {
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
+                left_at_limit: None,
                 last_heartbeat: None,
                 had_started: false,
                 pr_number: None,
@@ -37259,6 +37399,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37337,6 +37478,7 @@ mod tests {
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
+            left_at_limit: None,
             last_heartbeat: None,
             had_started: false,
             pr_number: None,
@@ -37728,11 +37870,13 @@ mod tests {
         );
     }
 
-    /// The task goes on with another tool at once, and its own claim would
-    /// refuse that start until it expires.
+    /// The stopped agent goes on with its claim after the limit. Another tool
+    /// that starts instead would be refused by it, so only then it is released.
     #[test]
-    fn a_provider_quota_block_releases_the_claim_of_the_stopped_launch() {
+    fn the_claim_of_a_limited_launch_stays_until_the_task_starts_anew() {
         let mut monitor = acked_delivery_monitor();
+        monitor.config.enabled = true;
+        let launched = monitor.launch_identity(42);
         let outcome = monitor.try_hold_provider_usage_limit(
             42,
             "tab-1::agent-42",
@@ -37743,14 +37887,56 @@ mod tests {
             "2026-08-16T02:26:00Z",
         );
         assert_eq!(outcome, SchedulerProviderUsageLimitOutcome::Held);
+        let start = |monitor: &mut SchedulerState| {
+            monitor.set_gui_connected(true);
+            monitor
+                .try_prepare_claim_effects_with_probe(
+                    "host/session",
+                    "2026-08-16T02:27:00Z",
+                    1,
+                    |_| Ok::<_, std::convert::Infallible>(false),
+                )
+                .unwrap()
+        };
+        assert_eq!(start(&mut monitor), 0);
+        assert!(monitor.pending_effects().is_empty());
+        // While it waits, no other host may take the task either.
+        let live = BTreeMap::from([(42, "generation".to_string())]);
+        let mut waiting = monitor.clone();
+        assert_eq!(
+            waiting.prepare_claim_renewal_effects("2026-08-16T02:40:00Z", &live),
+            1
+        );
+
+        let mut same_agent = monitor.clone();
+        same_agent.readopt_live_launch(42, "tab-1::agent-42");
+        assert_eq!(same_agent.launch_identity(42).claim_id, launched.claim_id);
+
+        assert!(monitor.clear_retry_hold(42));
+        assert_eq!(start(&mut monitor), 1);
         assert!(monitor.prefs().claim_identities.is_empty());
-        assert!(matches!(
-            monitor.pending_effects(),
-            [PendingSchedulerEffect {
-                payload: SchedulerEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner },
-                ..
-            }] if claim_id == "claim-42" && owner == "host/session"
-        ));
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            &effect.payload,
+            SchedulerEffectPayload::ReleaseClaim { issue_number: 42, claim_id, owner }
+                if claim_id == "claim-42" && owner == "host/session"
+        )));
+        // Both steps are saved as one, so a gwt that ends between them does
+        // the rest at its next start, and does not begin a second launch.
+        let mut restarted = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        scan_queued_candidates(&mut restarted, &[issue(42)], "2026-08-16T02:28:00Z");
+        assert_eq!(restarted.pending_effects().len(), 2);
+        assert_eq!(start(&mut restarted), 0);
+        assert_eq!(restarted.pending_effects().len(), 2);
+        // The claim is given back and the start comes to nothing: the task
+        // waits in the queue as before, and the next look starts it.
+        for effect in restarted.pending_effects().to_vec() {
+            assert!(restarted.mark_pending_effect_attempting(&effect.attempt_key()));
+            assert!(restarted
+                .complete_pending_effect(&effect.attempt_key())
+                .is_some());
+        }
+        assert_eq!(start(&mut restarted), 1);
+        assert_eq!(restarted.pending_effects().len(), 1);
     }
 
     /// Issue #3616 AC-2/AC-6: a provider quota block is held, never failed.
@@ -48384,6 +48570,7 @@ mod tests {
         successor_disk.autonomous_records = vec![AutonomousIssueRecord {
             phase: AutonomousPhase::Implementing,
             retry_hold_provider: None,
+            left_at_limit: None,
             ..AutonomousIssueRecord::new(42)
         }];
         let mut observer = test_monitor_with_prefs(SchedulerConfig::default(), durable_reopen);
@@ -52606,7 +52793,7 @@ mod tests {
             // Each use of the tool is billed and nobody has said yes to that.
             format!(
                 "{}.",
-                crate::execution_environments::paid_use_reason("codex")
+                crate::execution_environments::waits_for_a_yes_reason("codex")
             ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
@@ -63709,6 +63896,54 @@ mod tests {
         }
     }
 
+    /// tools-and-accounts FR-045.
+    #[test]
+    fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
+        use crate::execution_environments::{companies::tests::computer_with, model_servers};
+        let home = tempfile::tempdir().unwrap();
+        let key = "model-server-key";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", true)]);
+        let at = |minutes: i64| {
+            (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
+                .to_rfc3339()
+        };
+        let held = |refused: String| {
+            let evidence = SchedulerProviderQuotaHoldEvidence {
+                recorded_at: refused,
+                ..quota_hold_evidence_fixture()
+            };
+            test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    enabled: true,
+                    provider_quota_holds: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
+                    )]),
+                    provider_quota_hold_evidence: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        evidence,
+                    )]),
+                    ..SchedulerPrefs::default()
+                },
+            )
+        };
+        let waits =
+            |monitor: &SchedulerState| monitor.provider_quota_holds.contains_key("company-zai");
+        let mut monitor = held(at(-10));
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(waits(&monitor), "nothing was done for the key");
+        model_servers::turn_on(key).unwrap();
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(!waits(&monitor));
+
+        let mut monitor = held(at(10));
+        monitor.retry_unknown_quota_hold(&at(11));
+        assert!(waits(&monitor));
+        monitor.retry_unknown_quota_hold(&at(10 + 6 * 60));
+        assert!(!waits(&monitor), "the person may have mended it there");
+    }
+
     /// Issue #3923 AC-1 / AC-2 / AC-4: a hold is listed with the evidence it
     /// was formed from, and an explicit operator release removes the
     /// provider-wide hold and readmits every issue it was holding.
@@ -68803,6 +69038,54 @@ mod tests {
         monitor.record_launch_failed_at(41, EVERY_TOOL_HELD_REFUSAL, reset);
         assert_eq!(review_attempts_of(&monitor, 41).unwrap().count, 0);
         assert!(review_hold_of(&monitor, 41).is_some_and(|hold| hold.contains("waits to start")));
+    }
+
+    /// FR-105, AC-072: the rest of a limit is kept for the Project Manager, so a
+    /// review waits for its reset like one whose tools were refused.
+    #[test]
+    fn a_review_that_waits_for_room_spends_no_try() {
+        let start = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-09-07T04:00:00Z")
+            .expect("start");
+        let tries = |tools: &dyn Fn(i64) -> String| {
+            let mut monitor = autonomous_launched_cohort(&[(41, "tab-1::impl-41")]);
+            monitor.set_max_active_agents(3);
+            for round in 0..5 {
+                let now = (start + time::Duration::seconds(round * 400)).to_rfc3339_seconds();
+                if monitor
+                    .dispatch_review(review_dispatch_for(41, 410), &now)
+                    .is_err()
+                {
+                    break;
+                }
+                monitor.take_pending_review_dispatches();
+                let refusal = no_agent_ready_refusal(&tools(round));
+                monitor.record_launch_failed_at(41, refusal, &now);
+            }
+            let hold = review_hold_of(&monitor, 41).unwrap_or_default();
+            let count = review_attempts_of(&monitor, 41).unwrap().count;
+            let told = monitor.take_autonomous_notices();
+            let told = told
+                .iter()
+                .filter(|notice| notice.message.contains("waits to start"));
+            (count, told.count(), hold)
+        };
+        // What is left changes with each try, and the person is told once.
+        let kept = |round| {
+            format!(
+                "Claude Code has {}% {KEPT_FOR_THE_PM} until 2026-09-07T09:00:00Z",
+                15 - round
+            )
+        };
+        let (count, told, hold) = tries(&kept);
+        assert_eq!((count, told), (0, 1));
+        assert!(
+            hold.contains("waits to start") && hold.contains(&kept(4)),
+            "{hold}"
+        );
+        // The key of another company may be refused without a time.
+        assert_eq!(tries(&|_| format!("Z.ai {REFUSED_WITHOUT_A_TIME}")).0, 0);
+        // What no limit explains still counts, and stops after three.
+        assert_eq!(tries(&|_| String::new()).0, 3);
     }
 
     /// FR-105, AC-069: a review whose tool is signed out never uses up the

@@ -68,10 +68,10 @@ function sections({ tasks, themes, filter, folds, shown }) {
     const rest = Math.max(0, waiting.length - limit);
     const folded = folds[id] ?? finished;
     return {
-      id: String(id), title: theme?.title ?? (themes.length ? "No theme" : "Tasks"), number: theme?.number ?? null,
+      id: String(id), title: theme?.title ?? (themes.length ? "Tasks without a theme" : "Tasks"), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
       pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
-      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : "No tasks are left here.",
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : theme && !theme.total ? "The PM is planning this theme. Its tasks appear here." : "No tasks are left here.",
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
       rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
@@ -103,7 +103,7 @@ function emptyView({ query, filter, total, closed, searchGap }) {
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
   folds = {}, shown = {}, closed = 0, ready = true, unread = false, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
-  const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
+  const listed = tasks.filter(task => !themeNumbers.has(task.number) && !task.theme).sort(byRank);
   const count = key => {
     const { groups } = FILTERS.find(item => item.key === key);
     return groups && (unread ? "—" : listed.filter(task => groups.includes(task.group)).length);

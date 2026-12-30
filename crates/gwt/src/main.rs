@@ -40,6 +40,7 @@ use gwt::docker_launch;
 mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
+mod pm_audit_watch;
 mod project_index_bootstrap;
 mod project_lane_watch;
 mod repo_browser;
@@ -2769,6 +2770,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::StartOverallPm { .. }
             // gwt's settings, its updates and a report about gwt need no project.
             | FrontendEvent::LoadPmOverview { .. }
+            | FrontendEvent::PmReview { .. }
             | FrontendEvent::StandingInstructions { .. }
             | FrontendEvent::NativeNotificationPermission { .. }
             | FrontendEvent::GetUpdateSettings
@@ -4099,6 +4101,7 @@ mod tests {
             r#"{"kind":"set_auto_apply_updates","enabled":true}"#,
             r#"{"kind":"open_release_notes","id":"notes-1"}"#,
             r#"{"kind":"load_pm_overview","request_id":1}"#,
+            r#"{"kind":"pm_review","request_id":1,"action":"status"}"#,
             r#"{"kind":"standing_instructions","request_id":1,"action":"status"}"#,
             r#"{"kind":"native_notification_permission","ask":false}"#,
             r#"{"kind":"bug_report","request_id":1,"action":"open"}"#,
@@ -5497,6 +5500,7 @@ mod tests {
             linked_issue_number: None,
             runtime_started_at_ms: None,
             released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -12528,6 +12532,11 @@ fn main() -> std::io::Result<()> {
         std::sync::Arc::new(move |accounts| {
             let _ = usage_proxy.send_event(UserEvent::ProviderUsageSnapshot { accounts });
         }),
+    );
+    drop(
+        runtime
+            .handle()
+            .spawn(pm_audit_watch::run(clients.clone(), usage_projects.clone())),
     );
     let monitor_projects = Arc::new(RwLock::new(BTreeMap::new()));
     // Capacity observation belongs to the host, independently of browser clients.

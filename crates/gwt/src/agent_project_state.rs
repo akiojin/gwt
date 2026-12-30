@@ -1353,11 +1353,10 @@ impl ExecutionRecoveryContext {
                 require_exclusive_container: true,
             },
         )?;
-        let works =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.project_state_root)?
-                .ok_or_else(|| {
-                    workspace_ensure_error(&self.session.id, "canonical Work is missing")
-                })?;
+        let works = gwt_core::workspace_projection::load_shared_workspace_work_items(
+            &self.project_state_root,
+        )?
+        .ok_or_else(|| workspace_ensure_error(&self.session.id, "canonical Work is missing"))?;
         if gwt_core::workspace_projection::current_work_id(
             &works,
             &self.project_state_root,
@@ -1672,8 +1671,9 @@ pub fn continuation_requires_new_session(
     session: &Session,
 ) -> std::result::Result<bool, AgentWorkspaceUpdateError> {
     let session_id = session.id.as_str();
-    let works = gwt_core::workspace_projection::load_workspace_work_items(project_state_root)
-        .map_err(|_| execution_binding_error("execution_continuation_work_unreadable"))?;
+    let works =
+        gwt_core::workspace_projection::load_shared_workspace_work_items(project_state_root)
+            .map_err(|_| execution_binding_error("execution_continuation_work_unreadable"))?;
     let projection = load_workspace_projection(project_state_root)
         .map_err(|_| execution_binding_error("execution_continuation_assignment_unreadable"))?;
     // Terminal membership survives Unassigned history and must never move to

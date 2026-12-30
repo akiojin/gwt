@@ -15,13 +15,17 @@ mod tests;
 
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard, OnceLock, PoisonError,
+    },
 };
 
-use corpus::Corpus;
 pub use corpus::EntryId;
+use corpus::{Corpus, CorpusStamp};
 use fs2::FileExt;
 use ledger::{Contents, Ledger, Source};
 pub use ledger::{EntrySet, SourcePlace};
@@ -95,7 +99,31 @@ pub struct WorkHistory {
     /// Every source this pass moved, as it was before.
     moved: BTreeMap<String, Option<Source>>,
     changed: bool,
+    numbering: u64,
     _lock: WriterLock,
+}
+
+/// The corpus that this process last published for each history, and the number
+/// of its numbering.
+fn numberings() -> MutexGuard<'static, HashMap<PathBuf, (CorpusStamp, u64)>> {
+    static NUMBERINGS: OnceLock<Mutex<HashMap<PathBuf, (CorpusStamp, u64)>>> = OnceLock::new();
+    let numberings = NUMBERINGS.get_or_init(Default::default);
+    numberings.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the corpus that this pass begins with is the one that this process
+/// published last. A pass that is not published leaves no numbering behind: the
+/// next one may give the same numbers to other events.
+fn numbering_of(dir: &Path, corpus: &CorpusStamp) -> u64 {
+    match numberings().remove(dir) {
+        Some((published, numbering)) if published == *corpus => numbering,
+        _ => new_numbering(),
+    }
+}
+
+fn new_numbering() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Released by hand: a child process another thread is just starting shares
@@ -129,7 +157,9 @@ impl WorkHistory {
             fs::metadata(&corpus_path).map_or(0, |metadata| metadata.len())
                 >= ledger.corpus.bytes as u64
         });
+        let ledger = ledger.unwrap_or_default();
         let mut history = Self {
+            numbering: numbering_of(&dir, &ledger.corpus),
             dir,
             works_path: works_path.to_path_buf(),
             corpus: None,
@@ -137,7 +167,7 @@ impl WorkHistory {
             contents_changed: false,
             changed: false,
             moved: BTreeMap::new(),
-            ledger: ledger.unwrap_or_default(),
+            ledger,
             _lock: WriterLock(lock),
         };
         if history.ledger.corpus.sha256.is_empty() {
@@ -229,6 +259,13 @@ impl WorkHistory {
         self.contents.get_mut().expect("loaded above")
     }
 
+    /// Two passes with the same numbering mean the same event by an
+    /// [`EntryId`], and none came to share its shard name in between. It never
+    /// outlives the process.
+    pub fn numbering(&self) -> u64 {
+        self.numbering
+    }
+
     /// How many events the corpus holds.
     pub fn event_count(&mut self) -> Result<usize> {
         Ok(self.corpus()?.len())
@@ -238,7 +275,18 @@ impl WorkHistory {
     /// nothing else is kept. `None`: nobody here can read the event.
     pub fn add_shard(&mut self, line: &str) -> Result<Option<EntryId>> {
         self.changed = true;
-        self.corpus()?.insert(line)
+        self.insert(line)
+    }
+
+    fn insert(&mut self, line: &str) -> Result<Option<EntryId>> {
+        let corpus = self.corpus()?;
+        let before = corpus.namesakes;
+        let id = corpus.insert(line)?;
+        // What a name stood for may have been the other event all along.
+        if corpus.namesakes > before {
+            self.numbering = new_numbering();
+        }
+        Ok(id)
     }
 
     /// Take in the event lines of content that was not read before. `None`
@@ -250,7 +298,7 @@ impl WorkHistory {
             if line.trim().is_empty() {
                 continue;
             }
-            match self.corpus()?.insert(line)? {
+            match self.insert(line)? {
                 Some(id) => ids.push(id),
                 None => rejected = true,
             }
@@ -267,6 +315,11 @@ impl WorkHistory {
     /// size. `None`: read the file.
     pub fn shard(&mut self, hash: &[u8; 32], file_bytes: u64) -> Result<Option<EntryId>> {
         Ok(self.corpus()?.shard(hash, file_bytes))
+    }
+
+    /// The one event of this shard name. `None`: there is none, or more.
+    pub fn only_shard(&mut self, hash: &[u8; 32]) -> Result<Option<EntryId>> {
+        Ok(self.corpus()?.only_shard(hash))
     }
 
     pub fn set_source(&mut self, name: &str, revision: &str, place: SourcePlace, held: EntrySet) {
@@ -489,6 +542,8 @@ impl WorkHistory {
                 .map(|path| fs::metadata(path).map_or(0, |metadata| metadata.len()))
                 .iter()
                 .sum::<u64>();
+        let published = (self.ledger.corpus.clone(), self.numbering);
+        numberings().insert(self.dir.clone(), published);
         Ok(report)
     }
 

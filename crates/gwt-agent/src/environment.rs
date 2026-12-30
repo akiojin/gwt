@@ -124,16 +124,13 @@ where
 /// that live in those directories.
 ///
 /// Idempotent: re-running on an already-hydrated PATH yields the same value
-/// because `push_unique_path` deduplicates entries. No-op on Windows.
+/// because `push_unique_path` deduplicates entries.
 ///
 /// Reads the current process env via `vars_os` (not `vars`) and lossily
 /// decodes non-Unicode entries so a single value does not panic startup. Skips
 /// writing to `std::env` if the computed PATH is empty so we never blank a
 /// usable PATH.
 pub fn apply_host_path_hydration_to_std_env() {
-    if cfg!(windows) {
-        return;
-    }
     apply_host_path_hydration(process_env_lossy(), |hydrated| {
         std::env::set_var("PATH", hydrated);
     });
@@ -144,9 +141,6 @@ where
     I: IntoIterator<Item = (String, String)>,
     F: FnMut(&str),
 {
-    if cfg!(windows) {
-        return;
-    }
     let base_env = base_env.into_iter().collect::<Vec<_>>();
     let before = base_env
         .iter()
@@ -705,7 +699,9 @@ fn hydrate_host_path(env: &mut HashMap<String, String>) {
         }
     }
     if let Ok(path) = std::env::join_paths(&entries) {
-        env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+        if !path.is_empty() {
+            env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+        }
     }
 }
 
@@ -1432,6 +1428,26 @@ mod tests {
             compute_hydrated_path(base_env).as_deref(),
             Some(r"C:\Windows\System32")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_folders_installers_use_are_added_on_windows() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join(r".local\bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let path_in = |entries: &str| {
+            let env = [
+                ("Path", entries),
+                ("USERPROFILE", home.path().to_str().unwrap()),
+            ];
+            let env = env.map(|(key, value)| (key.to_string(), value.to_string()));
+            compute_hydrated_path(env).expect("PATH")
+        };
+        let once = path_in(r"C:\Windows\System32");
+        let entries: Vec<_> = std::env::split_paths(&once).collect();
+        assert_eq!(entries, [PathBuf::from(r"C:\Windows\System32"), bin]);
+        assert_eq!(path_in(&once), once, "nothing is added twice");
     }
 
     #[test]

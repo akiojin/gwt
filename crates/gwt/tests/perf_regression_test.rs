@@ -45,13 +45,17 @@ fn capability_pane_send_uses_the_instrumented_owner_writer() {
         .0;
     assert!(send_arm.contains("write_current_pane_input("));
     // The live Shell regression drives this same writer and requires its sample.
-    let writer = dispatch
-        .split_once("pub fn write_current_pane_input(")
-        .expect("owner's typed prompt writer")
-        .1
-        .split_once("\n}\n")
-        .expect("end of typed prompt writer")
-        .0;
+    let body = |signature: &str| {
+        dispatch
+            .split_once(signature)
+            .expect("owner's typed prompt writer")
+            .1
+            .split_once("\n}\n")
+            .expect("end of typed prompt writer")
+            .0
+    };
+    assert!(body("pub fn write_current_pane_input(").contains("write_current_pane_input_noting("));
+    let writer = body("pub(crate) fn write_current_pane_input_noting(");
     assert!(writer.contains("RouteTimer::start(crate::perf::PerfRoute::PromptSend)"));
 }
 

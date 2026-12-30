@@ -368,7 +368,7 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
     let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
     Some(format!(
         "{} Then use Restart Project Manager.",
-        crate::execution_environments::paid_use_reason(tool) + "."
+        crate::execution_environments::waits_for_a_yes_reason(tool) + "."
     ))
 }
 
@@ -425,7 +425,7 @@ fn project_manager_choice(
     let holds = prefs.holds_by_account(&store);
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &holds);
-    leave_out_missing_tools(&mut places, running, |tool| which::which(tool).is_ok());
+    leave_out_missing_tools(&mut places, running, tool_is_here);
     // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
     // only for one that is there: alone it says best what is wrong.
     let mut refused: Option<ProjectManagerPlace> = None;
@@ -460,6 +460,18 @@ fn project_manager_choice(
         }
         places.retain(|place| *place != chosen);
     }
+}
+
+/// Also a tool that was installed after gwt started, in a folder that its own
+/// `PATH` does not have.
+fn tool_is_here(tool: &str) -> bool {
+    which::which(tool).is_ok()
+        || gwt_agent::environment::host_process_env()
+            .get("PATH")
+            .is_some_and(|path| {
+                which::which_in_global(tool, Some(path))
+                    .is_ok_and(|mut found| found.next().is_some())
+            })
 }
 
 /// A sign-in can be there without its tool, and moving to it would end a
@@ -6846,6 +6858,22 @@ mod tests {
         assert_eq!(left(None, &[]), ["claude", "codex", "grok"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_installed_after_gwt_started_is_here() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let bin = home.path().join(".local/bin");
+        fs::create_dir_all(&bin).expect("bin");
+        let tool = bin.join("gwt-test-new-tool");
+        assert!(!tool_is_here("gwt-test-new-tool"));
+        fs::write(&tool, "#!/bin/sh\n").expect("tool");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+        let _home = gwt_core::test_support::ScopedEnvOverride::set("HOME", home.path());
+        assert!(which::which("gwt-test-new-tool").is_err());
+        assert!(tool_is_here("gwt-test-new-tool"));
+    }
+
     #[test]
     fn claude_restart_handle_needs_the_conversation_account() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -8199,7 +8227,7 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        // The three at the end were possible before (tools-and-accounts FR-043).
+        // The three at the end were possible before (tools-and-accounts FR-055).
         for agent_id in [
             "gemini", "copilot", "custom", "", "hermes", "openclaw", "opencode",
         ] {

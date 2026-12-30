@@ -9,22 +9,22 @@ use crate::timestamp::UtcTimestamp;
 
 use super::types::UsageState;
 
-/// Minimum interval between Claude account-usage fetches. The undocumented
-/// `/api/oauth/usage` endpoint 429s aggressively below ~180s, so this is a
-/// hard floor.
-pub const CLAUDE_MIN_FETCH_SECS: i64 = 180;
+/// Minimum interval between two times gwt asks a tool, Claude Code or Codex,
+/// for an account's usage. Claude Code itself gets no answer when it is asked
+/// much more often, so this is a hard floor.
+pub const ASK_AGAIN_SECS: i64 = 180;
 
 /// Data older than this is rendered as [`UsageState::Stale`]. Chosen well above
-/// the Claude floor so a single skipped poll does not flap the UI.
+/// that floor so a single skipped poll does not flap the UI.
 pub const DEFAULT_STALE_AFTER_SECS: i64 = 600;
 
-/// Whether a Claude account fetch is allowed now given the last fetch instant.
-/// Returns `true` when never fetched or when at least [`CLAUDE_MIN_FETCH_SECS`]
+/// Whether a tool may be asked again now, given when it was asked last.
+/// Returns `true` when never asked or when at least [`ASK_AGAIN_SECS`]
 /// have elapsed.
-pub fn should_fetch_claude(last_fetch: Option<UtcTimestamp>, now: UtcTimestamp) -> bool {
+pub fn may_ask_again(last_fetch: Option<UtcTimestamp>, now: UtcTimestamp) -> bool {
     match last_fetch {
         None => true,
-        Some(last) => now.signed_duration_since(last) >= Duration::seconds(CLAUDE_MIN_FETCH_SECS),
+        Some(last) => now.signed_duration_since(last) >= Duration::seconds(ASK_AGAIN_SECS),
     }
 }
 
@@ -64,14 +64,14 @@ mod tests {
 
     #[test]
     fn first_fetch_always_allowed() {
-        assert!(should_fetch_claude(None, t(0)));
+        assert!(may_ask_again(None, t(0)));
     }
 
     #[test]
     fn fetch_blocked_within_floor() {
-        assert!(!should_fetch_claude(Some(t(0)), t(120)));
-        assert!(should_fetch_claude(Some(t(0)), t(180)));
-        assert!(should_fetch_claude(Some(t(0)), t(500)));
+        assert!(!may_ask_again(Some(t(0)), t(120)));
+        assert!(may_ask_again(Some(t(0)), t(180)));
+        assert!(may_ask_again(Some(t(0)), t(500)));
     }
 
     #[test]

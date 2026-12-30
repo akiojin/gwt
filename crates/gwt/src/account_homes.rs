@@ -23,7 +23,7 @@
 //!   launch tools. That excluded a signed-in Grok absent from both inventories.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_agent::{resolve_agent_id, AgentId};
+use gwt_agent::{antigravity_account, resolve_agent_id, AgentId};
 use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
@@ -45,6 +45,12 @@ pub const COPILOT_TOKEN_ENV: &str = "COPILOT_GITHUB_TOKEN";
 /// the provider's own credentials and is also used by the enrollment slice.
 pub const COPILOT_KEYCHAIN_SERVICE: &str = "gwt.accounts.copilot";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// A tool asks its maker before it says what is left of its plan. Every row of
+/// the usage waits for this one, and so does the notice that a limit is over.
+const USAGE_WAIT: Duration = Duration::from_secs(15);
+/// How long that tool may go on once nobody waits for it. It can be renewing
+/// its sign-in, and one stopped in the middle would have to be signed in again.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(90);
 const COPILOT_ADOPTION_OVERRIDES: &[&str] = &[
     COPILOT_TOKEN_ENV,
     "COPILOT_GH_HOST",
@@ -96,7 +102,9 @@ pub struct AccountLogin {
 
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
-        Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
+        Some(
+            AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild | AgentId::Antigravity,
+        ) => None,
         Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
         Some(AgentId::Copilot) => Some(
             "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
@@ -129,6 +137,9 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
             &["login", "--device-auth"],
             &["GROK_API_KEY", "XAI_API_KEY", "XAI_BASE_URL"],
         ),
+        // It asks for a code from the browser, so that the browser can be on
+        // another device than gwt.
+        AgentId::Antigravity => (&["login", "--no-browser"], &[]),
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -137,7 +148,6 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         }
         _ => unreachable!("supported pool tool"),
     };
-    let home_key = home_env_key(&account.tool).expect("supported pool tool");
     let user_home = user_home()?;
     let user_home = user_home.to_str().ok_or_else(|| {
         io::Error::new(
@@ -162,9 +172,10 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
                 "The managed account's credential path is unavailable.",
             ));
         }
+        let home_key = home_env_key(&account.tool).expect("a tool with account homes");
         env.insert(home_key.into(), home.clone());
     } else {
-        remove_env.push(home_key.into());
+        remove_env.extend(home_env_key(&account.tool).map(str::to_owned));
     }
     Ok(AccountLogin {
         program: agent.command().into(),
@@ -296,9 +307,13 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
         });
     }
 
-    // Antigravity has a single native keyring profile and no documented
-    // non-interactive identity probe. Opening it to test sign-in can trigger
-    // browser login, so it continues to use the existing launch path.
+    if agent == AgentId::Antigravity {
+        // It keeps one sign-in, in the credential store of the computer, and
+        // says itself whether there is one.
+        return antigravity_account()
+            .filter(|account| account.signed_in && home.is_none())
+            .map(|_| SignIn { identity: None });
+    }
     let default_home = user_home.join(local_home_name(&agent)?);
     let effective_home = home.unwrap_or(&default_home);
     if home.is_some() && !isolated_credentials(&agent, effective_home) {
@@ -313,6 +328,9 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
 /// sign-in, so ask [`sign_in_state`] whether there is one.
 pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
     let agent = resolve_agent_id(tool)?;
+    if agent == AgentId::Antigravity {
+        return antigravity_account()?.email.clone();
+    }
     let home = match home {
         Some(home) => home.to_owned(),
         None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),
@@ -322,6 +340,14 @@ pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
         AgentId::Codex => fs::read_to_string(home.join("auth.json"))
             .ok()
             .and_then(|auth| gwt_core::usage::codex::parse_auth_account_label(&auth)),
+        AgentId::GrokBuild => {
+            let auth: Value =
+                serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()?;
+            let mut profiles = auth.as_object()?.values();
+            profiles
+                .find_map(|profile| profile["email"].as_str())
+                .map(str::to_owned)
+        }
         _ => None,
     }
 }
@@ -356,12 +382,42 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         Some(AgentId::GrokBuild) => read("auth.json").is_some_and(|auth| {
             auth.as_object().is_some_and(|profiles| {
                 profiles.values().any(|profile| {
-                    has_secret(&profile["key"]) || has_secret(&profile["refresh_token"])
+                    // Without a refresh token, a sign-in ends when its key does.
+                    let ended = profile["expires_at"]
+                        .as_str()
+                        .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                        .is_some_and(|end| end <= gwt_core::timestamp::UtcTimestamp::now());
+                    has_secret(&profile["refresh_token"]) || (has_secret(&profile["key"]) && !ended)
                 })
             })
         }),
         _ => false,
     }
+}
+
+/// Whether Grok Build's own sign-in on this computer is over: it was signed
+/// out, its key ended, or its maker refused it. A key of its own in the
+/// environment or in Grok's settings needs no sign-in.
+pub(crate) fn grok_is_signed_out() -> bool {
+    let Some(home) = gwt_core::usage::grok::grok_home().filter(|home| home.is_dir()) else {
+        return false;
+    };
+    // A command of the person's can sign Grok in too.
+    let has_key = [
+        "GROK_API_KEY",
+        "XAI_API_KEY",
+        "GROK_AUTH_PROVIDER_COMMAND",
+        "GROK_AUTH_PATH",
+    ]
+    .iter()
+    .any(|key| gwt_core::env::var(key).is_ok_and(|key| !key.trim().is_empty()))
+        || fs::read_to_string(home.join("config.toml")).is_ok_and(|config| {
+            ["api_key", "env_key", "auth_provider"]
+                .iter()
+                .any(|setting| config.contains(setting))
+        });
+    !has_key
+        && (!has_file_sign_in("grok", &home) || crate::sign_in_losses::is_lost("grok", Some(&home)))
 }
 
 /// Whether each use of this account is billed instead of drawing on a plan:
@@ -388,6 +444,32 @@ pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Acco
         }),
         _ => false,
     }
+}
+
+/// The last characters of the key a tool signs in with, as the tool keeps it:
+/// they tell the person which key it is.
+pub(crate) fn found_key_end(account: &crate::execution_environments::Account) -> Option<String> {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let used = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))?;
+    let key = match resolve_agent_id(&account.tool)? {
+        AgentId::Codex => read_json(&used.join("auth.json"))?["OPENAI_API_KEY"].take(),
+        AgentId::ClaudeCode => {
+            let set = read_json(&used.join("settings.json"))
+                .map(|mut settings| settings["env"]["ANTHROPIC_API_KEY"].take());
+            let state = match home {
+                Some(home) => home.join(".claude.json"),
+                None => used.with_file_name(".claude.json"),
+            };
+            set.filter(has_secret)
+                .or_else(|| Some(read_json(&state)?["primaryApiKey"].take()))?
+        }
+        _ => return None,
+    };
+    let key: Vec<char> = key.as_str()?.trim().chars().collect();
+    // As much of a short one would be most of it.
+    (key.len() > 12).then(|| key[key.len() - 4..].iter().collect())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -628,10 +710,140 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> bool {
     })
 }
 
+/// The accounts a tool is being asked about, by its command and their home.
+static BEING_ASKED: Mutex<BTreeSet<Asked>> = Mutex::new(BTreeSet::new());
+type Asked = (&'static str, Option<PathBuf>);
+
+/// Says when the tool has ended, however it does.
+struct BeingAsked(Asked);
+
+impl BeingAsked {
+    /// `None` while the tool is still busy with the question before.
+    fn begin(asked: Asked) -> Option<Self> {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.insert(asked.clone()).then(|| Self(asked))
+    }
+}
+
+impl Drop for BeingAsked {
+    fn drop(&mut self) {
+        let mut busy = BEING_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        busy.remove(&self.0);
+    }
+}
+
+/// What `ask` says within `wait`. It goes on to its own end when it does not,
+/// and the same question is not asked beside it.
+fn said_within<T: Send + 'static>(
+    wait: Duration,
+    asked: Asked,
+    ask: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let being_asked = BeingAsked::begin(asked)?;
+    let (said, hear) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = ask();
+        drop(being_asked);
+        said.send(answer)
+    });
+    hear.recv_timeout(wait).ok()?
+}
+
+/// What Claude Code answers when it is asked how much of its plan is left. It
+/// signs in by itself, as in a session; gwt only reads the answer.
+pub(crate) fn ask_claude_usage(home: Option<&Path>) -> Option<String> {
+    let home = home.map(Path::to_path_buf);
+    said_within(USAGE_WAIT, ("claude", home.clone()), move || {
+        claude_usage(home.as_deref())
+    })
+}
+
+fn claude_usage(home: Option<&Path>) -> Option<String> {
+    // A folder without a project, so that there is none for it to look into.
+    let nowhere = gwt_core::paths::gwt_home().join("tmp").join("claude-usage");
+    fs::create_dir_all(&nowhere).ok()?;
+    account_cli_in(
+        &nowhere,
+        USAGE_TIMEOUT,
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read Claude plan usage",
+        gwt_core::usage::claude::USAGE_QUESTION,
+        CLAUDE_AUTH_OVERRIDES,
+    )
+    .filter(process_console::SpawnOutput::success)
+    .map(|output| output.stdout)
+}
+
+/// What Codex says is left of the plan `home` is signed in to. It signs in by
+/// itself, as in a session; gwt only reads the answer.
+pub(crate) fn ask_codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
+    let home = home.to_path_buf();
+    said_within(USAGE_WAIT, ("codex", Some(home.clone())), move || {
+        codex_limits(&home)
+    })
+}
+
+fn codex_limits(home: &Path) -> Option<gwt_core::usage::codex::CodexAccount> {
+    if cfg!(test) || gwt_config::home::gwt_home_override().is_some() {
+        return None;
+    }
+    let nowhere = gwt_core::paths::gwt_home().join("tmp").join("codex-limits");
+    fs::create_dir_all(&nowhere).ok()?;
+    let answer = crate::provider_reset::codex::CodexResetClient::limits(
+        Path::new(AgentId::Codex.command()),
+        &nowhere,
+        &user_home().ok()?,
+        home,
+        USAGE_TIMEOUT,
+    )
+    .inspect_err(|error| tracing::debug!(%error, "Codex did not say what is left of its plan"))
+    .ok()?;
+    gwt_core::usage::codex::parse_answered_limits(&answer)
+}
+
+/// The name of the plan Claude Code is signed in to, like `max`.
+pub(crate) fn ask_claude_plan(home: Option<&Path>) -> Option<String> {
+    let output = account_cli(
+        &AgentId::ClaudeCode,
+        home,
+        &user_home().ok()?,
+        "Read the Claude plan",
+        &["auth", "status", "--json"],
+        CLAUDE_AUTH_OVERRIDES,
+    )?;
+    let said = serde_json::from_str::<Value>(&output.stdout).ok()?;
+    said["subscriptionType"].as_str().map(str::to_owned)
+}
+
 /// Run the provider's own command against one account home, isolated from the
 /// credentials in this process's environment. Never in a test or a relocated
 /// gwt home, which must not reach the person's real sign-ins.
 fn account_cli(
+    agent: &AgentId,
+    home: Option<&Path>,
+    user_home: &Path,
+    label: &str,
+    args: &[&str],
+    credential_overrides: &[&str],
+) -> Option<process_console::SpawnOutput> {
+    account_cli_in(
+        user_home,
+        PROBE_TIMEOUT,
+        agent,
+        home,
+        user_home,
+        label,
+        args,
+        credential_overrides,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_cli_in(
+    folder: &Path,
+    timeout: Duration,
     agent: &AgentId,
     home: Option<&Path>,
     user_home: &Path,
@@ -646,7 +858,7 @@ fn account_cli(
     let mut options = SpawnOptions::new(label)
         .env("HOME", user_home)
         .env("USERPROFILE", user_home)
-        .current_dir(user_home.to_path_buf())
+        .current_dir(folder.to_path_buf())
         .capture(true, false)
         .forward_output(false);
     options = if let Some(home) = home {
@@ -663,7 +875,7 @@ fn account_cli(
         agent.command(),
         args,
         options,
-        Instant::now() + PROBE_TIMEOUT,
+        Instant::now() + timeout,
     )
     .ok()
 }
@@ -1178,10 +1390,114 @@ pub(crate) fn claude_conversation_owner_matches(
     }
 }
 
-/// Called after validating the selected account's managed home. Previously
-/// enrolled accounts may still have the original shared history link.
-pub(crate) fn prepare_claude_history(home: &Path) -> io::Result<()> {
-    private_claude_projects(&user_home()?, home)
+/// Called after validating the selected account's managed home, right before
+/// the tool starts in `folder`. Previously enrolled accounts may still have the
+/// original shared history link.
+pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> {
+    let user_home = user_home()?;
+    private_claude_projects(&user_home, home)?;
+    take_over_given_answers(&user_home, home, folder)
+}
+
+/// Claude Code asks its first questions in every home it has not run in. The
+/// person answered them in their usual home, so an added account goes on where
+/// nobody watches. What tools may do, a sign-in and terms are asked for each
+/// account, and the usual home is only read.
+fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
+    let path = home.join(".claude.json");
+    let mut state = match fs::read(&path) {
+        // A file that Claude Code can't read either is left to it.
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(Value::Object(state)) => state,
+            _ => return Ok(()),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error),
+    };
+    let Some(usual) = read_json(&user_home.join(".claude.json")) else {
+        return Ok(());
+    };
+    let welcome = skip_the_welcome_seen_before(&usual, &mut state);
+    let trust = trust_what_was_trusted_before(&usual, &mut state, folder);
+    if !welcome && !trust {
+        return Ok(());
+    }
+    let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic_private(&path, &body)
+}
+
+/// The welcome and the choice of a text style wait for a key.
+fn skip_the_welcome_seen_before(usual: &Value, state: &mut serde_json::Map<String, Value>) -> bool {
+    const WELCOME: [&str; 3] = ["hasCompletedOnboarding", "lastOnboardingVersion", "theme"];
+    let seen = Value::Bool(true);
+    if state.get(WELCOME[0]) == Some(&seen) || usual[WELCOME[0]] != seen {
+        return false;
+    }
+    for name in WELCOME {
+        if let Some(answer) = usual.get(name) {
+            state.insert(name.to_string(), answer.clone());
+        }
+    }
+    true
+}
+
+/// Whether the repository the tool starts in is trusted. Only a yes the person
+/// gave in their usual home for this very place counts, and an answer the
+/// added account already has stays.
+fn trust_what_was_trusted_before(
+    usual: &Value,
+    state: &mut serde_json::Map<String, Value>,
+    folder: &Path,
+) -> bool {
+    const TRUSTED: &str = "hasTrustDialogAccepted";
+    let Some(place) = place_claude_trusts(folder) else {
+        return false;
+    };
+    let is_the_place = |path: &str| {
+        Path::new(path).is_absolute() && dunce::canonicalize(path).is_ok_and(|path| path == place)
+    };
+    let Some(path) = usual["projects"].as_object().and_then(|projects| {
+        projects
+            .iter()
+            .find(|(path, answers)| answers[TRUSTED] == true && is_the_place(path))
+            .map(|(path, _)| path)
+    }) else {
+        return false;
+    };
+    let projects = state
+        .entry("projects")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(projects) = projects.as_object_mut() else {
+        return false;
+    };
+    if projects
+        .iter()
+        .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
+    {
+        return false;
+    }
+    let answers = projects
+        .entry(path)
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(answers) = answers.as_object_mut() else {
+        return false;
+    };
+    answers.insert(TRUSTED.to_string(), Value::Bool(true));
+    true
+}
+
+/// Claude Code keeps one answer for a repository and all its worktrees: under
+/// its main folder, or under the bare repository. Elsewhere it is the folder.
+fn place_claude_trusts(folder: &Path) -> Option<PathBuf> {
+    let folder = dunce::canonicalize(folder).ok()?;
+    if !folder.join(".git").exists() {
+        return Some(folder);
+    }
+    let common = gwt_core::repo_hash::repository_common_dir(&folder)?;
+    match common.file_name().is_some_and(|name| name == ".git") {
+        true => common.parent().map(Path::to_path_buf),
+        false => Some(common),
+    }
 }
 
 fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
@@ -1405,6 +1721,160 @@ mod tests {
     use super::*;
 
     #[test]
+    fn who_asks_does_not_wait_for_a_tool_that_takes_too_long_nor_stops_it() {
+        let one = || ("a tool of this test", Some(PathBuf::from("/one")));
+        let other = ("a tool of this test", Some(PathBuf::from("/other")));
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(7)), Some(7));
+        assert_eq!(said_within(USAGE_WAIT, one(), || None::<u8>), None);
+        let (go_on, waits) = std::sync::mpsc::channel::<()>();
+        let (ended, ends) = std::sync::mpsc::channel();
+        let said = said_within(Duration::ZERO, one(), move || {
+            waits.recv().unwrap();
+            ended.send(()).unwrap();
+            Some(7)
+        });
+        assert_eq!(said, None);
+        // The same account is not asked beside it; another one is.
+        assert_eq!(said_within(USAGE_WAIT, one(), || Some(8)), None);
+        assert_eq!(said_within(USAGE_WAIT, other, || Some(8)), Some(8));
+        go_on.send(()).unwrap();
+        ends.recv().unwrap();
+    }
+
+    #[test]
+    fn an_added_account_skips_only_the_welcome_the_person_saw() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().join("added");
+        fs::create_dir(&home).unwrap();
+        let write = |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap();
+        let of = |path: &Path| read_json(path).unwrap();
+        let (usual, own) = (user.path().join(".claude.json"), home.join(".claude.json"));
+
+        // Nobody saw it yet, so Claude Code still shows it.
+        write(usual.clone(), serde_json::json!({"theme": "dark"}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert!(!own.exists());
+
+        write(
+            usual.clone(),
+            serde_json::json!({
+                "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+                "oauthAccount": {"accountUuid": "one"}, "primaryApiKey": "fixture-key",
+                "customApiKeyResponses": {"approved": ["fixture"]},
+                "bypassPermissionsModeAccepted": true,
+                "projects": {"/work": {"hasTrustDialogAccepted": true}},
+            }),
+        );
+        let account = serde_json::json!({"accountUuid": "two"});
+        write(own.clone(), serde_json::json!({"oauthAccount": account}));
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        let expected = serde_json::json!({
+            "hasCompletedOnboarding": true, "lastOnboardingVersion": "2.1.0", "theme": "dark",
+            "oauthAccount": account,
+        });
+        assert_eq!(of(&own), expected);
+
+        // Later choices in either home stay as they are.
+        write(
+            own.clone(),
+            serde_json::json!({"hasCompletedOnboarding": true, "theme": "light"}),
+        );
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(of(&own)["theme"], "light");
+
+        fs::write(&own, "not json").unwrap();
+        take_over_given_answers(user.path(), &home, user.path()).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "not json");
+    }
+
+    #[test]
+    fn an_added_account_trusts_only_the_same_repository_the_person_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let git = |args: &[&str], cwd: &Path| {
+            let identity = ["-c", "user.name=x", "-c", "user.email=x@example.invalid"];
+            let done = gwt_core::process::hidden_command("git")
+                .args(identity)
+                .args(args)
+                .current_dir(cwd)
+                .status();
+            assert!(done.unwrap().success(), "{args:?}");
+        };
+        for name in ["user/added", "main", "seed", "plain/inside", "other"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["main", "seed", "other"] {
+            git(&["init", "-q"], &root.join(name));
+            git(
+                &["commit", "-q", "--allow-empty", "-m", "x"],
+                &root.join(name),
+            );
+        }
+        git(
+            &["worktree", "add", "-q", "../tree", "-b", "tree"],
+            &root.join("main"),
+        );
+        git(&["clone", "-q", "--bare", "seed", "bare.git"], &root);
+        git(
+            &["worktree", "add", "-q", "../bare-tree", "-b", "t"],
+            &root.join("bare.git"),
+        );
+
+        let (user, home) = (root.join("user"), root.join("user/added"));
+        let (usual, own) = (user.join(".claude.json"), home.join(".claude.json"));
+        let key = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let yes = serde_json::json!({"hasTrustDialogAccepted": true});
+        let said = serde_json::json!({"projects": {
+            key("main"): {
+                "hasTrustDialogAccepted": true, "allowedTools": ["Bash"],
+                "enabledMcpjsonServers": ["one"], "mcpServers": {"two": {}},
+                "hasClaudeMdExternalIncludesApproved": true,
+            },
+            key("bare.git"): yes, key("plain"): yes,
+            key("other"): {"hasTrustDialogAccepted": false},
+        }})
+        .to_string();
+        fs::write(&usual, &said).unwrap();
+        let added = |folder: &str| {
+            let _ = fs::remove_file(&own);
+            take_over_given_answers(&user, &home, &root.join(folder)).unwrap();
+            read_json(&own)
+        };
+
+        for (folder, place) in [
+            ("main", "main"),
+            ("tree", "main"),
+            ("bare-tree", "bare.git"),
+            ("plain", "plain"),
+        ] {
+            let only = serde_json::json!({"projects": {key(place): yes}});
+            assert_eq!(added(folder), Some(only), "{folder}");
+        }
+        for folder in ["other", "seed", "plain/inside"] {
+            assert_eq!(added(folder), None, "{folder}");
+        }
+        assert_eq!(fs::read_to_string(&usual).unwrap(), said);
+
+        // What the added account has of its own stays, a no above all.
+        for answers in [
+            serde_json::json!({"hasTrustDialogAccepted": false}),
+            serde_json::json!({"hasTrustDialogAccepted": true, "allowedTools": ["Read"]}),
+        ] {
+            let kept = serde_json::json!({"projects": {key("main"): answers}}).to_string();
+            fs::write(&own, &kept).unwrap();
+            take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+            assert_eq!(fs::read_to_string(&own).unwrap(), kept);
+        }
+        let tools = serde_json::json!({"allowedTools": ["Read"]});
+        let before = serde_json::json!({"projects": {key("main"): tools, key("other"): tools}});
+        fs::write(&own, before.to_string()).unwrap();
+        take_over_given_answers(&user, &home, &root.join("tree")).unwrap();
+        let mut after = before;
+        after["projects"][key("main")]["hasTrustDialogAccepted"] = true.into();
+        assert_eq!(read_json(&own), Some(after));
+    }
+
+    #[test]
     fn login_uses_the_account_home_and_clears_inherited_credentials() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
@@ -1480,6 +1950,91 @@ mod tests {
             assert!(!has_file_sign_in(tool, &root));
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
+        }
+    }
+
+    #[test]
+    fn a_key_a_tool_signs_in_with_is_known_by_its_end() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| fs::write(home.path().join(name), text).unwrap();
+        let end = |tool: &str| {
+            let mut store = crate::execution_environments::Store::default();
+            store.register_account(tool);
+            let mut account = store.accounts[0].clone();
+            account.credential_home = Some(home.path().display().to_string());
+            found_key_end(&account)
+        };
+        assert_eq!(
+            [end("codex"), end("claude"), end("grok")],
+            [None, None, None]
+        );
+        file("auth.json", r#"{"OPENAI_API_KEY":"fixture-key-000009f3e"}"#);
+        assert_eq!(end("codex").as_deref(), Some("9f3e"));
+        file(
+            ".claude.json",
+            r#"{"primaryApiKey":"fixture-key-000004f2a"}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("4f2a"));
+        file(
+            "settings.json",
+            r#"{"env":{"ANTHROPIC_API_KEY":"fixture-key-000001c1d"}}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("1c1d"));
+        file("auth.json", r#"{"OPENAI_API_KEY":"short"}"#);
+        assert_eq!(end("codex"), None);
+    }
+
+    #[test]
+    fn a_grok_sign_in_says_whose_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(account_email("grok", Some(home.path())), None);
+        let auth = r#"{"https://auth.x.ai::fixture":{"key":"fixture","email":"dev@example.com"}}"#;
+        fs::write(home.path().join("auth.json"), auth).unwrap();
+        assert_eq!(
+            account_email("grok", Some(home.path())).as_deref(),
+            Some("dev@example.com")
+        );
+    }
+
+    #[test]
+    fn a_grok_sign_in_ends_with_its_key_unless_grok_can_renew_it() {
+        let home = tempfile::tempdir().unwrap();
+        for (profile, signed_in) in [
+            (
+                r#"{"key":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                false,
+            ),
+            (
+                r#"{"key":"fixture","expires_at":"2999-01-01T00:00:00Z"}"#,
+                true,
+            ),
+            (r#"{"key":"fixture"}"#, true),
+            (
+                r#"{"key":"fixture","refresh_token":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                true,
+            ),
+        ] {
+            let auth = format!(r#"{{"https://auth.x.ai::fixture":{profile}}}"#);
+            fs::write(home.path().join("auth.json"), auth).unwrap();
+            assert_eq!(
+                has_file_sign_in("grok", home.path()),
+                signed_in,
+                "{profile}"
+            );
+            let _grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", home.path());
+            let _key = gwt_core::test_support::ScopedEnvOverride::unset("XAI_API_KEY");
+            let _other = gwt_core::test_support::ScopedEnvOverride::unset("GROK_API_KEY");
+            let _path = gwt_core::test_support::ScopedEnvOverride::unset("GROK_AUTH_PATH");
+            let command = "GROK_AUTH_PROVIDER_COMMAND";
+            let _command = gwt_core::test_support::ScopedEnvOverride::unset(command);
+            // Work goes to no tool whose sign-in is over.
+            assert_eq!(
+                crate::scheduler::provider_auth_state_from_env("grok"),
+                match signed_in {
+                    true => crate::scheduler::ProviderAuthState::Unknown,
+                    false => crate::scheduler::ProviderAuthState::Unauthenticated,
+                }
+            );
         }
     }
 

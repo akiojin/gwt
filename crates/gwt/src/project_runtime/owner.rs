@@ -2813,16 +2813,7 @@ impl OwnerState {
                 } => {
                     self.input_jobs -= 1;
                     if let Some(input) = input {
-                        if result.is_ok() {
-                            self.remember_account_input(
-                                &input.id,
-                                input.incarnation,
-                                &input.bytes,
-                                input.typed,
-                                input.started,
-                            );
-                        }
-                        self.account_input_finished(&input.id);
+                        self.account_input_written(input, result.is_ok());
                     }
                     let _ = reply.send(
                         result.map(|observation| json!({"ok":true,
@@ -2854,7 +2845,7 @@ impl OwnerState {
                                 &identity.id,
                                 identity.incarnation,
                                 &data,
-                                false,
+                                accounts::InputBy::Keys,
                                 started,
                             );
                         }
@@ -2876,7 +2867,7 @@ impl OwnerState {
                             &id,
                             incarnation,
                             text.as_bytes(),
-                            true,
+                            accounts::InputBy::Wake,
                             started,
                         );
                     }
@@ -3940,9 +3931,9 @@ impl OwnerState {
                 .map(|issue| format!("issue:{issue}")),
         );
         if let Ok(Some(works)) =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.root)
+            gwt_core::workspace_projection::load_shared_workspace_work_items(&self.root)
         {
-            for work in works.work_items {
+            for work in &works.work_items {
                 if work
                     .agents
                     .iter()
@@ -4699,16 +4690,18 @@ impl OwnerState {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
                         }
+                        let began = std::cell::Cell::new(false);
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input(
+                            None => super::agent_dispatch::write_current_pane_input_noting(
                                 &writers,
                                 &id,
                                 &entry,
                                 text.as_deref().expect("typed input"),
                                 None,
+                                &began,
                             ),
                         };
                         let result = result
@@ -4722,6 +4715,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
+                            began: began.get(),
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,
@@ -4993,6 +4987,13 @@ impl OwnerState {
                     self.start_close(id, runtime, cause, reply);
                     return;
                 }
+            }
+            // The page lays a pane out anew as it stops. A pane that is going, or
+            // gone, has no size left to change, and nobody is to be told so.
+            OwnerCommand::Resize { id, .. }
+                if !self.runtimes.contains_key(&id) || self.closing.contains_key(&id) =>
+            {
+                Ok(json!({"ok":true}))
             }
             OwnerCommand::Resize {
                 id,
@@ -8933,6 +8934,15 @@ impl OwnerState {
         if let Some(restore) = restore.as_ref().filter(|_| result.is_ok()) {
             if restore.account_switch.is_some() {
                 self.arm_account_input_replay(&id, incarnation);
+            } else {
+                self.go_on_with_opened_conversation(&restore.source.id, &id, incarnation);
+            }
+            // gwt can end before the new pane has heard what it goes on with.
+            if self.stands_at_a_limit(&id) {
+                let status = Self::runtime_status(&self.runtimes[&id]);
+                if let Err(error) = self.persist_registry_status(&id, Some(&session_id), status) {
+                    tracing::warn!(%error, window_id = %id, "the wait of a moved agent was not saved");
+                }
             }
             if let Err(error) = super::installation::retire_same_session_restore_placeholders(
                 &self.root,
@@ -11802,6 +11812,10 @@ impl OwnerState {
                 agent.monitor_startup_at = None;
             }
         }
+        if progress || event.source_event.as_deref() == Some("Stop") {
+            self.account_turn_was_heard(&id);
+        }
+        let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
             .last_heartbeat
@@ -12490,6 +12504,9 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
@@ -12497,6 +12514,7 @@ impl OwnerState {
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 hook_state: runtime.hook_status,
                 cli: runtime
                     .agent
@@ -13112,12 +13130,16 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
                 window_id: &id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 has_agent_session: runtime.agent.is_some(),
                 is_pm,
                 raw_status,
@@ -13138,9 +13160,6 @@ impl OwnerState {
         if outcome.clear_hook {
             runtime.hook_status = None;
         }
-        if exit_confirmed {
-            runtime._initial_prompt_file = None;
-        }
         runtime.detail = outcome.detail.clone();
         runtime.ordinary_error_detail = outcome.ordinary_error_detail;
         if exit_confirmed
@@ -13155,6 +13174,14 @@ impl OwnerState {
             return;
         }
         let runtime = self.runtimes.get_mut(&id).expect("exact owner status");
+        // Nobody reads the task any more. A pane that goes on with another
+        // account keeps it: a limit can come before the agent has read it.
+        if exit_confirmed {
+            runtime._initial_prompt_file = None;
+            if let Some(switch) = self.account_switches.get_mut(&id) {
+                switch.drop_task_files();
+            }
+        }
         let pm_generic_crash = pm_generic_crash && outcome.quota_hold.is_none();
         let retire = pm_generic_crash
             || outcome.auto_close
@@ -13277,7 +13304,8 @@ impl OwnerState {
             .windows
             .iter()
             .filter(|row| {
-                row.preset.is_agent_terminal() && row.status == crate::WindowProcessStatus::Running
+                row.preset.is_agent_terminal()
+                    && (row.at_limit || row.status == crate::WindowProcessStatus::Running)
             })
             .map(|row| row.id.clone())
             .collect::<Vec<_>>();
@@ -13299,6 +13327,11 @@ impl OwnerState {
         expected_session: Option<&str>,
         status: crate::WindowProcessStatus,
     ) -> Result<(), String> {
+        let ended = matches!(
+            status,
+            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+        );
+        let at_limit = !ended && self.stands_at_a_limit(id);
         let Some(raw) = id.strip_prefix(&format!("{}::", self.project_key)) else {
             return Ok(());
         };
@@ -13311,6 +13344,9 @@ impl OwnerState {
             return Err("owner registry Session changed before terminal status".into());
         }
         registry.set_status(raw, status);
+        if at_limit {
+            registry.set_at_limit(raw);
+        }
         crate::persistence::save_workspace_state_durable(
             &crate::persistence::workspace_state_path(&self.root),
             &registry.persistable_state(),
@@ -16536,7 +16572,8 @@ mod tests {
             statuses.collect::<Vec<_>>(),
             [Status::Stopped, Status::Waiting]
         );
-        assert!(!registry.lock().unwrap().take_worked_at_end("works"));
+        let left = registry.lock().unwrap().take_worked_at_end("works");
+        assert_eq!(left, None);
     }
 
     #[test]
@@ -17890,6 +17927,43 @@ mod tests {
             matches!(result, Ok(Err(error)) if error.code == crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch),
             "an unbound readiness request must receive an explicit owner refusal"
         );
+    }
+
+    #[test]
+    fn a_pane_that_is_stopping_or_gone_takes_a_resize_without_a_complaint() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _receiver, _handle) = owner_fixture(root.path());
+        state.closing.insert(
+            "stopping".into(),
+            ClosingRuntime {
+                incarnation: 3,
+                pm_worktree: false,
+                held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
+            },
+        );
+        let mut answer = |command| {
+            let (reply, mut answer) = oneshot::channel();
+            state.request(request(command), reply);
+            answer.try_recv().expect("answered at once")
+        };
+        for id in ["stopping", "gone"] {
+            let resize = OwnerCommand::Resize {
+                id: id.into(),
+                incarnation: 3,
+                cols: 90,
+                rows: 30,
+            };
+            assert!(answer(resize).is_ok(), "{id}");
+        }
+        // What a person typed is never dropped in silence.
+        let typed = OwnerCommand::Input {
+            id: "gone".into(),
+            incarnation: 3,
+            data: b"x".to_vec(),
+        };
+        assert!(answer(typed).is_err());
     }
 
     #[test]

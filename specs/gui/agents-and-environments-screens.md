@@ -69,11 +69,11 @@ issues:
 - **AC-001**: サインインが 2 つある Claude Code は 2 行になり、画面の文に「account」が無い。（FR-001）（2026-12-25 のオーナー決定で一部置き換え：画面の文に「実行環境」が無いことを確かめる。後継は specs/core/tools-and-accounts.md の AC-001）
 - **AC-002**: 使った量を読めない、読む設定が切、10 分前の値、クレジットで動いている、の 4 つの行が、それぞれ違う文になる。（FR-002）
 - **AC-003**: Codex、Claude の順の端末で、2 つ目の Claude を上へ動かすとサインインの順だけが変わり、1 つ目の Claude を上へ動かすとツールの順が変わる。（FR-003）（2026-12-25 のオーナー決定で置き換え：後継は specs/core/tools-and-accounts.md の AC-015・AC-025。削除せず明記して残す）
-- **AC-004**: Claude の契約を Hermes Agent、OpenClaw、OpenCode につなぐ項目は、Claude のアカウントの詳細で選べず、理由が出る。同じ依頼を裏側に直接送っても断る。（FR-004）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-043）
+- **AC-004**: Claude の契約を Hermes Agent、OpenClaw、OpenCode につなぐ項目は、Claude のアカウントの詳細で選べず、理由が出る。同じ依頼を裏側に直接送っても断る。（FR-004）（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 - **AC-005**: プロジェクトの無いページから、実行環境の取得、サインイン、順番の変更が通り、プロジェクトの一覧の変更は通らない。（FR-006）
 - **AC-006**: PM の名前を変えても、PM の役割と Level 3 が残る。（FR-009）（2026-12-25 のオーナー決定で置き換え：エージェントの登録をなくした。後継は specs/core/work-slots.md の FR-002。削除せず明記して残す）
 - **AC-007**: 作業中の担当、最後の 1 人、PM を外す依頼は、裏側も断る。（FR-010）（2026-12-25 のオーナー決定で置き換え：エージェントの登録をなくした。後継は specs/core/work-slots.md の FR-001。削除せず明記して残す）
-- **AC-008**: GitHub Copilot と Antigravity には FR-013 の知らせが出て、Claude Code、Codex、Hermes Agent には出ない。（FR-013）（2026-12-25 のオーナー決定で一部廃止：Hermes Agent は対応ツールではない）
+- **AC-008**: GitHub Copilot と Qwen Code には FR-013 の知らせが出て、Claude Code、Codex、Antigravity CLI、Hermes Agent には出ない。（FR-013）（2026-12-25 と 2026-12-30 のオーナー決定で一部廃止：Hermes Agent と Qwen Code は対応ツールではない）
 
 ## 非機能要件
 

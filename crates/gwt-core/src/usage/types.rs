@@ -43,6 +43,10 @@ pub enum UsageProvider {
     /// Documents no way to read its plan quota (Issue #9072).
     #[serde(rename = "zcode")]
     ZCode,
+    /// A GLM Coding Plan of Z.ai. It is no tool of its own: Claude Code or
+    /// Codex works with its key ([`super::zai`]).
+    #[serde(rename = "zai")]
+    ZAi,
 }
 
 impl UsageProvider {
@@ -60,6 +64,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse_code",
             UsageProvider::QwenCode => "qwen_code",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "zai",
         }
     }
 
@@ -78,6 +83,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse",
             UsageProvider::QwenCode => "qwen",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "company-zai",
         }
     }
 }
@@ -232,7 +238,8 @@ pub enum UsageState {
     Unknown { reason: String },
 }
 
-/// Optional Claude usage credits, in the units reported by the provider.
+/// Optional Claude usage credits. The amounts are in the smallest unit of
+/// `currency`, cents for USD, as Claude Code reports them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraUsage {
@@ -498,6 +505,7 @@ mod tests {
             (UsageProvider::MuseCode, "muse_code", "muse"),
             (UsageProvider::QwenCode, "qwen_code", "qwen"),
             (UsageProvider::ZCode, "zcode", "zcode"),
+            (UsageProvider::ZAi, "zai", "company-zai"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);

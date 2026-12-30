@@ -5242,6 +5242,32 @@ fn reconcile_deferred_grant_after_authority_commit(
     }
 }
 
+/// The task whose agent this report comes from, when it was put back and no
+/// scan has found that agent since. A sign-in that ended again was refused
+/// there, and nobody put the task back a second time.
+fn put_back_task_of(control: &SchedulerControl, monitor: &crate::SchedulerState) -> Option<u64> {
+    let SchedulerControl::AgentFailed {
+        window_id,
+        source:
+            Some(crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
+                issue_number,
+                identity,
+            }),
+        failure:
+            Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                lost: Some(lost), ..
+            }),
+        ..
+    } = control
+    else {
+        return None;
+    };
+    (identity.active
+        && identity.window_id.as_ref() == Some(window_id)
+        && monitor.put_back_agent_lost_its_sign_in(*issue_number, window_id, &lost.since))
+    .then_some(*issue_number)
+}
+
 fn scheduler_agent_failure_source_matches(
     control: &SchedulerControl,
     monitor: &crate::SchedulerState,
@@ -5251,8 +5277,8 @@ fn scheduler_agent_failure_source_matches(
             window_id,
             source: Some(source),
             ..
-        }
-        | SchedulerControl::WindowClosedFromLaunch {
+        } => source.matches(monitor, window_id) || put_back_task_of(control, monitor).is_some(),
+        SchedulerControl::WindowClosedFromLaunch {
             window_id, source, ..
         } => source.matches(monitor, window_id),
         _ => true,
@@ -5266,6 +5292,11 @@ fn try_apply_scheduler_control(
 ) -> Option<bool> {
     if !scheduler_agent_failure_source_matches(&control, monitor) {
         return Some(false);
+    }
+    if let (Some(issue_number), SchedulerControl::AgentFailed { window_id, .. }) =
+        (put_back_task_of(&control, monitor), &control)
+    {
+        monitor.find_put_back_agent(issue_number, window_id);
     }
     match control {
         // These three come from a person's press on the screen; every other
@@ -13337,6 +13368,53 @@ mod agent_failure_source_contract_tests {
         assert!(!source.matches(&monitor, window_id));
     }
 
+    /// The sign-in ends again before the next scan finds the agent of a task
+    /// that was put back. That report was refused, and the task never went on.
+    #[test]
+    fn an_agent_can_fail_before_a_scan_finds_that_its_task_was_put_back() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let window_id = "tab-1::agent-42";
+        let mut monitor = monitor_with_launch("claim-old", window_id);
+        monitor.set_autonomous_mode(true);
+        let source = SchedulerAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
+            issue_number: Some(42),
+            window_id: window.into(),
+            message: "Please sign in".into(),
+            failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                provider: "claude".into(),
+                lost: Some(crate::sign_in_losses::LostSignIn {
+                    tool: "claude".into(),
+                    home: "/home/a".into(),
+                    since: since.into(),
+                }),
+            }),
+            source: Some(source.clone()),
+        };
+        let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
+        let again = "2026-12-29T06:33:09.200Z";
+        let mut report = |window: &str, since: &str| {
+            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+        };
+        assert_eq!(report(window_id, first), Some(true));
+        // Until somebody puts it back, a second report changes nothing.
+        assert_eq!(report(window_id, again), Some(false));
+        monitor.requeue_failed_issue(42, "back", now);
+        assert!(!monitor.launch_identity(42).active);
+        let mut report = |window: &str, since: &str| {
+            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+        };
+        // The old request still stands on the screen.
+        assert_eq!(report(window_id, first), Some(false));
+        assert_eq!(report("tab-1::other", again), Some(false));
+        assert_eq!(report(window_id, again), Some(true));
+        assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+    }
+
     #[test]
     fn agent_failed_from_launch_rejects_unbound_source_that_became_bound_on_disk() {
         let _prefs_budget = super::pin_prefs_hang_guard();
@@ -19027,6 +19105,7 @@ exit 0
             pending_effects: vec![attempting],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Implementing,
                 active_launch_id: None,
                 attempts: 1,
@@ -19156,6 +19235,7 @@ exit 0
             pending_effects: vec![attempting.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: Some("review-42".to_string()),
                 attempts: 1,
@@ -20169,17 +20249,8 @@ exit 0
             "the exhausted provider must gate every queued Issue while it is held"
         );
         assert!(
-            matches!(
-                restored.pending_effects(),
-                [crate::PendingSchedulerEffect {
-                    payload: crate::SchedulerEffectPayload::ReleaseClaim {
-                        issue_number: 42,
-                        ..
-                    },
-                    ..
-                }]
-            ),
-            "a provider hold must not burn a claim, and gives back the one it had"
+            restored.pending_effects().is_empty(),
+            "a provider hold must not burn a claim"
         );
         assert_eq!(restored.attempt_count(42), 1);
         assert_eq!(restored.attempt_count(43), 0);
@@ -26076,6 +26147,7 @@ exit 0
                 launch_profile: Some(crate::SchedulerLaunchProfile::from(&launch_config)),
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Implementing,
                     active_launch_id: None,
                     attempts: 1,
@@ -26615,6 +26687,7 @@ exit 1
                 pending_effects: vec![arm],
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 42,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -31755,6 +31828,7 @@ exit 1
             pending_effects: vec![arm.clone(), disarm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -31842,6 +31916,7 @@ exit 1
             pending_effects: vec![release.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -31981,6 +32056,7 @@ exit 1
             autonomous_records: vec![
                 crate::AutonomousIssueRecord {
                     issue_number: 7,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -32021,6 +32097,7 @@ exit 1
                 },
                 crate::AutonomousIssueRecord {
                     issue_number: 8,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -32111,6 +32188,7 @@ exit 1
             autonomous_mode: true,
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 7,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33085,6 +33163,7 @@ exit 1
             pending_effects: vec![arm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33217,6 +33296,7 @@ exit 1
             pending_effects: vec![disarm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Delivering,
                 active_launch_id: None,
                 attempts: 1,
@@ -33376,6 +33456,7 @@ exit 1
             pending_effects: vec![arm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
+                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33816,6 +33897,7 @@ exit 1
         let prefs_path = temp.path().join("issue-monitor.json");
         let record = |issue_number, phase, attempts| crate::AutonomousIssueRecord {
             issue_number,
+            left_at_limit: None,
             phase,
             active_launch_id: None,
             attempts,
@@ -34074,6 +34156,7 @@ exit 1
                 failed_issues: vec![competing_failure],
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::NeedsHuman,
                     active_launch_id: None,
                     attempts: 6,
@@ -35141,6 +35224,7 @@ exit 1
                 enabled: true,
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
+                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Implementing,
                     active_launch_id: None,
                     attempts: 1,
@@ -35456,6 +35540,7 @@ exit 1
         };
         let needs_human = crate::AutonomousIssueRecord {
             issue_number: 100,
+            left_at_limit: None,
             phase: crate::AutonomousPhase::NeedsHuman,
             active_launch_id: None,
             attempts: 6,

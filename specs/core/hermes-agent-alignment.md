@@ -14,7 +14,7 @@ supersedes_issues:
 
 # Hermes エージェント整合 — 認証/設定 bridge・起動オプション parity・setup 導線
 
-> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-043（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
+> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-055（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
 
 > 転記注記：出典は Issue #3152 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed。Issue #6868 amendment「initial prompt delivery」を含む）。原典に ID 付きの受け入れ基準はないため、受け入れシナリオ 1〜6 を AC-001〜AC-006 へ、amendment の AS-7 / AS-8 を AC-007 / AC-008 へ、amendment の AC-6868-1〜3 を AC-009〜AC-011 へ（原典のチェック欄は持ち越さない）、成功基準を AC-012〜AC-015 へ対応づけた。FR-001〜FR-008 は原典 ID を保持する（FR-008 は #6868 amendment）。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の plan / tasks 節は転記対象外。FR-006 の移管と FR-004 の現行契約は差異注記として記録し、本文は原文どおり転記した。本 SPEC は独立した実装残件がないため 2026-08-07 に phase/done + completed として close された。
 

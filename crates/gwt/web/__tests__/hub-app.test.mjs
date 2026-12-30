@@ -255,7 +255,7 @@ test("gwt's settings, its updates and a report about it open with no project", a
   assert.deepEqual(assigned, []);
 });
 
-// tools-and-accounts FR-038.
+// tools-and-accounts FR-054.
 test("Home has Custom Agents under its tools, and asks before one is deleted", async () => {
   const { document, sockets, timers } = fixture();
   sockets[0].open();

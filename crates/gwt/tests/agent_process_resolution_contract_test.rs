@@ -14,7 +14,7 @@ const AGENT_PROBE_SITES: &[ProbeSite] = &[
     },
     ProbeSite {
         relative_path: "crates/gwt-core/src/usage/claude.rs",
-        function_name: "claude_user_agent",
+        function_name: "claude_version",
     },
     ProbeSite {
         relative_path: "crates/gwt-agent/src/detect.rs",

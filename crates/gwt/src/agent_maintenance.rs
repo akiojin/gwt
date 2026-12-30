@@ -467,7 +467,12 @@ pub fn run_maintenance(
         ))?;
         result.after_version = after.version;
         if action == MaintenanceAction::Install {
-            installed_path = Some(after.path);
+            // A `.cmd` runs in `cmd.exe`, whose folder is not the one to name.
+            let own = environment
+                .0
+                .get("PATH")
+                .and_then(|path| which::which_in(descriptor.command, Some(path), cwd).ok());
+            installed_path = Some(own.unwrap_or(after.path));
         }
         if let Some(target) = checked_target {
             let actual = result
