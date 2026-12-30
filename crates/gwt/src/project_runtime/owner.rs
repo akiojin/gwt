@@ -17513,6 +17513,9 @@ mod tests {
             assert_eq!(look(&mut state, &went_on), (is, None), "{source}");
         }
         let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
+        // The report of a refusal has gwt read the pane itself.
+        (state.runtimes[&id].pane.lock().unwrap())
+            .process_owner_output(signed_out.replace('\n', "\r\n").as_bytes());
         hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
         let since = |state: &OwnerState| state.runtimes[&id].policy.sign_in_notice.unwrap().since;
