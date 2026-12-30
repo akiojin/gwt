@@ -676,3 +676,39 @@ pub fn tick(roots: &[PathBuf]) {
         }
     }
 }
+
+/// Turn the Board of this test's home on, in a repository at `root`.
+#[cfg(test)]
+pub(crate) fn turn_on_for_test(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        root.join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://github.com/octo/app.git\n",
+    )
+    .unwrap();
+    let config = Settings::global_config_path().unwrap();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[board.discussions]\nenabled = true\n").unwrap();
+}
+
+/// Take `entry` in as a round would, written by `account` on GitHub.
+#[cfg(test)]
+pub(crate) fn receive_for_test(
+    root: &Path,
+    entry: &gwt_core::coordination::BoardEntry,
+    account: &str,
+) {
+    let target = target(root).unwrap().unwrap();
+    let comment = format!("comment-{}", entry.id);
+    let shared = state::Shared {
+        entry: entry.id.clone(),
+        topic: "topic".into(),
+        thread: comment.clone(),
+        comment,
+        account: Some(account.into()),
+    };
+    let mut ledger = store_for(root, &target).ledger();
+    ledger.record(vec![shared]).unwrap();
+    coordination::import_remote_entries(root, vec![entry.clone()]).unwrap();
+}

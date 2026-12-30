@@ -713,8 +713,8 @@ pub fn compute_plan(
     let load_scope = audience_scope.clone();
     let load_author = session.display_name.clone();
     let load_cursor = reminders.board_log_cursor.clone();
-    let load = move || {
-        load_prompt_reminder_for_repo_hash(
+    let load = move || -> gwt_core::Result<_> {
+        let mut read = load_prompt_reminder_for_repo_hash(
             &load_worktree,
             load_repo_hash.as_deref(),
             PromptBoardReadRequest {
@@ -725,7 +725,11 @@ pub fn compute_plan(
                 status_kind: &BoardEntryKind::Status,
                 status_since: history_since,
             },
-        )
+        )?;
+        read.recent_entries.retain(|entry| {
+            !crate::request_task_sharing::questions::is_held(&load_worktree, entry)
+        });
+        Ok(read)
     };
     let outcome = if intent_event == IntentBoundaryEvent::UserPromptSubmit {
         let started = Instant::now();

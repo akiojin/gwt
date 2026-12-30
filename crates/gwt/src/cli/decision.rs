@@ -98,8 +98,11 @@ pub fn run<E: CliEnv>(
             issue,
             include_closed,
         } => {
-            let mut decisions =
-                serde_json::json!(queue::list(&repo, issue, include_closed).map_err(failed)?);
+            let mut listed = queue::list(&repo, issue, include_closed).map_err(failed)?;
+            for item in &mut listed {
+                crate::request_task_sharing::people::hide_the_questions(item);
+            }
+            let mut decisions = serde_json::json!(listed);
             for gone in crate::decision_premises::gone(&repo, &[]) {
                 for decision in decisions.as_array_mut().into_iter().flatten() {
                     if decision["id"] == gone.id.as_str() {

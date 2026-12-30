@@ -582,7 +582,8 @@ pub(super) fn run<E: CliEnv>(
             let view = crate::request_task_sharing::questions::read(env.repo_path(), || {
                 crate::request_task_sharing::questions::person(env.client())
             })
-            .map_err(|error| refusal(format!("pm.team_question: {error}")))?;
+            .map_err(|error| refusal(format!("pm.team_question: {error}")))?
+            .for_the_pm();
             if view
                 .questions
                 .iter()

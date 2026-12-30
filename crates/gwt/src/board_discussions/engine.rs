@@ -474,9 +474,10 @@ impl<R: Remote> Engine<'_, R> {
         round: &mut Round,
     ) -> Result<(), Failure> {
         let mut items = self.outbox.load();
-        if crate::request_task_sharing::questions::is_stopped(self.root) {
-            items.retain(|item| item.entry.person_question.is_none());
-        }
+        let account = |id: &str| ledger.get(id)?.account.clone();
+        items.retain(|item| {
+            !crate::request_task_sharing::questions::may_not_leave(self.root, &item.entry, &account)
+        });
         let mut waiting: Vec<String> = items
             .iter()
             .filter(|item| item.is_sendable())

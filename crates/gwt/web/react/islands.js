@@ -19652,6 +19652,30 @@ function questionText({ from, to, issue, replies, agent_replies_left: left, wait
   const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
   return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
+const PMS_TALK = {
+  agreed: (other) => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
+  asked: (other) => ({ title: `${other}'s PM asks yours something`, help: 'Your PM sees none of it until you agree, once. The question is below and under "Needs you".' }),
+  not_agreed: (other) => ({ title: `${other}: only answers to your questions`, help: "Your PM does not see what their PM asks on its own until you agree, once." }),
+  stopped: (other) => ({ title: `${other}: stopped`, help: "Nothing goes between the two PMs, not even what is waiting to be sent." })
+};
+function OtherPerson({ person: { account, talk }, pending, actions }) {
+  const text = PMS_TALK[talk]?.(account);
+  if (!text) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { ...text, children: [
+    talk === "agreed" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Let our PMs talk: ${account}`, onClick: () => actions.stopPerson(account, false), children: "Let our PMs talk" }),
+    talk === "stopped" ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, "aria-label": `Stop: ${account}`, onClick: () => actions.stopPerson(account, true), children: "Stop" })
+  ] });
+}
+function Replies({ question: { replies } }) {
+  if (replies.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "team-question-replies", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What was said" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: replies.map(({ id, from, by_person: person, at, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-question-text", children: text })
+    ] }, id)) })
+  ] });
+}
 const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
 const ACTS = {
   offered: (who, issue, to) => `${who} offered ${issue} to ${to}`,
@@ -19669,6 +19693,8 @@ const ACTS = {
   questions_resumed: (who) => `${who} let the questions go on`,
   all_questions_stopped: (who) => `${who} stopped the questions in every project`,
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
+  person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };
@@ -19750,7 +19776,7 @@ function OfferedWork({ view, pending, error, actions }) {
 }
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions } = view;
+  const { team, questions, people = [] } = view;
   const stale = team?.not_fresh ?? [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Connection", children: [
@@ -19796,7 +19822,16 @@ function View({ view, pending, error, actions, openSharing }) {
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop them in every project", checked: view.all_questions_stopped, disabled: !!pending, onChange: actions.stopAllQuestions })
         }
       ),
-      questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))
+      people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }, person.account)),
+      questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: question.text,
+          help: questionText(question),
+          details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Replies, { question })
+        },
+        question.id
+      ))
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Record, { entries: view.record ?? [] })
   ] });

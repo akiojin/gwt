@@ -981,6 +981,12 @@ fn stopped_questions_stay_here_and_hold_nothing_else_back() {
     assert_eq!(github.posts(), 1);
     assert_eq!(a.waiting(), [(OutboxState::Queued, None)]);
     stop(false);
+    // The same for the one person it goes to.
+    let people = crate::request_task_sharing::questions::set_person;
+    people(a.root(), "Sota", false).unwrap();
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+    people(a.root(), "sota", true).unwrap();
     a.settle(&github);
     assert_eq!(github.posts(), 2);
 }

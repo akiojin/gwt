@@ -50,6 +50,9 @@ pub enum Act {
     QuestionsResumed,
     AllQuestionsStopped,
     AllQuestionsResumed,
+    /// The PMs may talk with one other person's, or may not any more.
+    PersonAgreed,
+    PersonStopped,
     ProgressShown,
     ProgressHidden,
 }

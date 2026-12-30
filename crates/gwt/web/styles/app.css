@@ -2578,26 +2578,30 @@ a.wizard-button:not([hidden]) {
   overflow-wrap: anywhere;
 }
 
-.own-computers-contents {
+:is(.own-computers-contents, .team-question-replies) {
   margin-top: var(--space-2);
   overflow-wrap: anywhere;
 }
 
-.own-computers-contents > summary {
+:is(.own-computers-contents, .team-question-replies) > summary {
   width: fit-content;
   color: var(--color-text-muted);
   cursor: pointer;
 }
 
-.own-computers-contents > ul {
+:is(.own-computers-contents, .team-question-replies) > ul {
   margin: var(--space-2) 0 0;
   padding: 0;
   list-style: none;
 }
 
-.own-computers-contents li {
+:is(.own-computers-contents, .team-question-replies) li {
   padding: var(--space-2) 0;
   border-top: 1px solid var(--color-border);
+}
+
+.team-question-text {
+  white-space: pre-wrap;
 }
 
 .own-computers-line {

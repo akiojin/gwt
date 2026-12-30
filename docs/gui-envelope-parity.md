@@ -298,7 +298,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
-| `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
+| `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を相手ごとに認めるか、止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
 | `OwnMachines` | 人だけ | — | 設定の「System」の「My computers」。自分のマシンどうしの共有の置き場を決め、止め、今すぐ共有する。ほかのマシンの中身は `pm.request_tasks.read` でも読める（specs/core/request-task-sharing.md）。 |
 | `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |
 | `UpdateMachineSettings` | 一部対応 | `settings.machine.set` | 端末で使うシェル、新しいプロジェクトの置き場所、gwt を開いた時の画面、常時計測の入り切り、保持期間、同時に動かす数、混んでいる時に減らすか、速さを変更する。利用者の確認が要る。追加の支払いになる速さの許可、終わったタスクのフォルダーの扱い、1 日のトークンの知らせは、人だけが変える。 |

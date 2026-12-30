@@ -17,6 +17,7 @@ pub mod issue_work;
 mod on_github;
 pub mod own_machines;
 pub mod panel;
+pub mod people;
 pub mod questions;
 pub mod record;
 pub mod team;

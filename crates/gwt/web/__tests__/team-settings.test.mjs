@@ -144,6 +144,35 @@ test("questions say whose turn it is, and what to do at the limit", async () => 
   assert.match(text(), /Nobody is working now|Connection/);
 });
 
+// SPEC team-work-on-github FR-037 to FR-039.
+test("the PM of another person talks with yours after one press, and one press stops it", async () => {
+  const { host, sent, text, labelled, answer } = setUp();
+  const said = { id: "a", from: "mio", by_person: false, at: "2026-12-25T01:00:00Z", text: "The one\nin the setup guide" };
+  await answer({ questions: [{ ...QUESTION, held: "not_agreed", replies: [said, { ...said, id: "b", from: null, text: "Thanks" }, { ...said, id: "c", by_person: true }] }],
+    people: [{ account: "mio", talk: "asked" }, { account: "rei", talk: "not_agreed" }, { account: "ken", talk: "of_a_newer_gwt" }] });
+  assert.match(text(), /mio's PM asks yours something.*sees none of it until you agree/);
+  assert.match(text(), /rei: only answers to your questions/);
+  assert.doesNotMatch(text(), /ken/);
+  const replies = [...host.querySelectorAll(".team-question-replies li")].map(row => row.textContent);
+  assert.match(replies[0], /^mio's PM · .*The one\nin the setup guide$/s);
+  assert.match(replies[1], /^Your PM · .*Thanks$/);
+  assert.match(replies[2], /^mio · /);
+  labelled("Let our PMs talk: mio").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "stop_person", account: "mio", stopped: false });
+  assert.ok(labelled("Stop: rei").disabled, "one press at a time");
+  await answer({ people: [{ account: "mio", talk: "agreed" }], record: [{ at: said.at, act: "person_agreed", role: "person", with: "mio" }] });
+  assert.match(text(), /mio: the PMs talk/);
+  assert.match(text(), /You let your PM talk with mio's/);
+  assert.equal(labelled("Let our PMs talk: mio"), null);
+  labelled("Stop: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 3, action: "stop_person", account: "mio", stopped: true });
+  await answer({ people: [{ account: "mio", talk: "stopped" }], record: [{ at: said.at, act: "person_stopped", role: "person", with: "mio" }] });
+  assert.match(text(), /mio: stopped/);
+  assert.match(text(), /You stopped the questions with mio/);
+  assert.equal(labelled("Stop: mio"), null);
+});
+
 test("the record says who did what, on which computer, and what an answer cost", async () => {
   const { host, text, answer } = setUp();
   await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });

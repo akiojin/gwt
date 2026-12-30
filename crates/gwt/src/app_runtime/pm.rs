@@ -388,7 +388,8 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
     signals
 }
 
-/// The open questions of agents and the open concerns that wait for the PM.
+/// The open questions of agents and of other people's PMs, and the open
+/// concerns, that wait for the PM.
 pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections::BTreeSet<String> {
     let mut waiting: std::collections::BTreeSet<String> =
         gwt::project_runtime::pm_delivery::open_board_escalation_ids(project_root)
@@ -405,6 +406,9 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
             waiting.insert("concerns could not be read".into());
         }
     }
+    waiting.extend(gwt::request_task_sharing::questions::waiting_for_the_pm(
+        project_root,
+    ));
     waiting
 }
 

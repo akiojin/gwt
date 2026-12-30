@@ -1941,9 +1941,16 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+When the PM of somebody new asks, gwt first asks you in "Needs you" whether the
+two PMs may talk. Your PM sees nothing of the question until you agree, once for
+each person. Then it answers by itself when a question arrives, which uses your
+plan, and leaves to you what only you can decide. Three questions to one person
+can be open, and ten can leave a computer in 24 hours.
+
 Settings > Project settings > Team shows all of this in one place: who works on
 what, offered work and open questions. There you also switch `share_progress`,
-and stop the questions of a project. Only you can let them go on again.
+and stop the questions of one person or of a project. Only you can let them go
+on again.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
