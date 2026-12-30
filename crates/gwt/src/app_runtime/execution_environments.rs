@@ -205,6 +205,7 @@ pub(crate) fn execution_environments_view(
     };
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
+        pm_tools: gwt::pm_registry::tools_of_project_managers(store),
         accounts_off: store.accounts_not_used(),
         accounts_found_on_a_key: store.accounts_found_on_a_key(),
         accounts_only_new_work_takes: store.accounts_only_new_work_takes(),

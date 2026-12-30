@@ -1,11 +1,12 @@
 /* pm-conversation-home FR-032 to FR-034 — the Needs you tab: every waiting
  * question answered where it stands, what the PM changed first, and what was
  * answered or taken back. */
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 
 import { createProjectChat } from "../project-chat.js";
+import { capturePresses } from "./fixtures/pointer.mjs";
 
 const KEY = "aaaaaaaaaaaaaaaa";
 const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
@@ -20,12 +21,13 @@ const undoCard = question("undo", { issue: null, kind: "pm_decision", target: "p
   question: "Keep or undo the PM's `scheduler.config` changes?", materials: "Max active 6 → 5",
   options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" });
 
-async function page(queue) {
+async function page(queue, t = null) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div><div id="needs"></div></body></html>');
   Object.assign(window, { location: new URL(`http://localhost/p/${KEY}`),
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
   globalThis.document = document;
   globalThis.window = window;
+  const pointer = t && capturePresses(window, t);
   const sent = [], opened = [], host = name => document.getElementById(name);
   const chat = createProjectChat({ document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; },
     onOpenThemes() {}, onDecisionsChange() {}, onOpenTask: (key, issue, windowId) => opened.push(windowId ? [key, issue, windowId] : [key, issue]),
@@ -47,7 +49,7 @@ async function page(queue) {
     node.dispatchEvent(new window.Event("input", { bubbles: true }));
     await settle();
   };
-  return { chat, document, find, card, press, type, last, opened, deliver, host };
+  return { chat, document, pointer, find, card, press, type, last, opened, deliver, host };
 }
 
 test("a waiting question shows why, its choices and what each one changes, and is answered in place", async () => {
@@ -475,4 +477,61 @@ test("a card without a recommendation still says what the answer means", async (
   const text = card("ask").textContent;
   assert.match(text, /What led to ask\./);
   assert.match(text, /that uses your plan/);
+});
+
+// operator-design-system FR-094.
+for (const [way, where] of [["on the Needs you tab", "needs"], ["in the conversation with the PM", "chat"]]) {
+  test(`the second press of a double press never answers the next question ${way}`, async t => {
+    let clock = 10_000;
+    mock.method(performance, "now", () => clock);
+    t.after(() => mock.restoreAll());
+    const first = question("first"), second = question("second"), third = question("third");
+    const { chat, card, last, host, pointer } = await page({ decisions: [first, second, third] }, t);
+    if (where === "chat") { chat.setHost("needs", null); chat.setHost("chat", host("chat")); await settle(); }
+    const choice = id => card(id).querySelector('[data-home-option="0"]');
+    const pressAt = async (node, { after = 0, ...press } = {}) => {
+      clock += after;
+      pointer(node, press);
+      await settle();
+    };
+    const answered = () => last("home_answer_decision")?.decision_id;
+    const taken = async (id, rest) => {
+      clock += 100;
+      chat.receive({ kind: "decision_result", id: KEY, request_id: last("home_answer_decision").request_id, decision_id: id, action: "answer", ok: true, error: null,
+        decisions: { waiting_count: rest.length, items: rest } });
+      await settle();
+    };
+    await pressAt(choice("first"));
+    assert.equal(answered(), "first");
+    await taken("first", [second, third]);
+    await pressAt(choice("second"), { x: 204, y: 297, detail: 2, after: 150 });
+    assert.equal(answered(), "first", "the press was meant for the question before");
+    await pressAt(choice("second"), { detail: 0 });
+    assert.equal(answered(), "second", "a key waits for nothing");
+
+    await taken("second", [third]);
+    await pressAt(choice("third"), { y: 420, after: 150 });
+    assert.equal(answered(), "third", "another place is another press");
+  });
+}
+
+test("a press at the same place counts again as soon as a double press is over", async t => {
+  let clock = 10_000;
+  mock.method(performance, "now", () => clock);
+  t.after(() => mock.restoreAll());
+  const { chat, card, last, pointer } = await page({ decisions: [question("first"), question("second")] }, t);
+  const press = async id => {
+    pointer(card(id).querySelector('[data-home-option="0"]'));
+    await settle();
+  };
+  await press("first");
+  chat.receive({ kind: "decision_result", id: KEY, request_id: last("home_answer_decision").request_id, decision_id: "first", action: "answer", ok: true, error: null,
+    decisions: { waiting_count: 1, items: [question("second")] } });
+  await settle();
+  clock += 499;
+  await press("second");
+  assert.equal(last("home_answer_decision").decision_id, "first");
+  clock += 1;
+  await press("second");
+  assert.equal(last("home_answer_decision").decision_id, "second");
 });

@@ -35,8 +35,10 @@ fn text(event: &Event) -> Option<String> {
             format!("work started{again} with {tool}{level}")
         }
         Event::PrOpened => "its pull request was opened".into(),
-        Event::Landed => "the agent said that the work landed".into(),
+        Event::Landed { .. } => "the agent said that the work landed".into(),
         Event::ReviewStarted { .. } => "an independent review started".into(),
+        Event::ReviewEnded { passed: true, .. } => "an independent review passed it".into(),
+        Event::ReviewEnded { passed: false, .. } => "an independent review returned it".into(),
         Event::GatesPassed { pr_number, .. } => {
             format!("pull request #{pr_number} passed every gate")
         }
@@ -44,12 +46,13 @@ fn text(event: &Event) -> Option<String> {
         Event::MergeSeen {
             pr_number,
             merged_at,
+            ..
         } => {
             let when = merged_at
                 .as_ref()
                 .map_or_else(String::new, |at| format!(" at {at}"));
             format!("gwt saw pull request #{pr_number} merged{when}")
         }
-        Event::EndTold | Event::OwnDecisions { .. } => return None,
+        Event::Corrects { .. } | Event::EndTold | Event::OwnDecisions { .. } => return None,
     })
 }

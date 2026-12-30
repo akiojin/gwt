@@ -1697,6 +1697,7 @@ mod tests {
         for (keys, line) in [
             ("!!", "次!!"),
             ("!!", "次"),
+            ("\u{16}", "次[Image #1]"),
             ("\x1b[200~a\nb\n\x1b[201~", "[Pasted text #1 +2 lines]"),
             ("\x1b[A", "earlier words"),
             ("\x1bOA", "earlier words"),
@@ -3604,5 +3605,38 @@ mod tests {
             "PTY descriptors grew across {CYCLES} spawn/exit cycles \
              (baseline {baseline}, samples {samples:?})"
         );
+    }
+
+    /// agent-interruption-lifecycle FR-083: the arrows that go through a menu
+    /// bring nothing into the input line.
+    #[test]
+    fn a_menu_left_with_esc_keeps_no_text_back() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-a-menu-left-with-esc", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let empty = draw("› Explain this codebase\n\n  gpt-6 · 82% left");
+        pane.process_bytes(empty.as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"Go on").unwrap();
+        let menu = "Limit reached\n\n› 1. Stop and wait\n  2. Add funds\n\nEnter to confirm · Esc to cancel";
+        pane.process_bytes(draw(menu).as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        for key in ["\x1b[B", "\x1bOB", "\x1b"] {
+            pty.write_input(key.as_bytes()).unwrap();
+        }
+        // The keys of a phone come this way.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        for key in ["\x1b[B", "\x1b"] {
+            reservation
+                .write_ordinary_input_authorized(key.as_bytes(), |commit| commit(&mut || {}))
+                .unwrap();
+        }
+        drop(reservation);
+        pane.process_bytes(empty.as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"next").expect("nothing waits");
+        drop(reservation);
+        let _ = pane.kill();
     }
 }

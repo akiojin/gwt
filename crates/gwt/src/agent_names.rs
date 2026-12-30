@@ -4979,6 +4979,10 @@ mod tests {
                     ..Default::default()
                 })
                 .to_vec();
+            let named = serde_json::from_value(serde_json::json!({"tool": "codex"})).unwrap();
+            prefs
+                .set_issue_work_settings(42, named, crate::scheduler::WorkSettingsAuthor::Pm)
+                .unwrap();
             prefs.pending_launch_deliveries.push(
                 serde_json::from_value(serde_json::json!({
                     "delivery_id":"delivery", "issue_number":42, "claim_id":"claim",

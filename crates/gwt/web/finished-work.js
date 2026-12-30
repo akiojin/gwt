@@ -9,12 +9,12 @@ import { clockOf } from "./time-format.js";
 const OFFLINE = "Not connected. Try again when the connection is back.";
 
 export function createFinishedWork({ send, repliesModel }) {
-  const store = createUiStateStore({ rows: null, finished: null, error: "", loading: false });
+  const store = createUiStateStore({ rows: null, tools: null, finished: null, error: "", loading: false });
   let request = 0;
   const receive = event => {
     if (event.request_id !== request) return;
     store.update(state => event.error ? { ...state, loading: false, error: event.error }
-      : { rows: event.rows || [], finished: event.finished || [], loading: false, error: "" });
+      : { rows: event.rows || [], tools: event.tools || [], finished: event.finished || [], loading: false, error: "" });
   };
   repliesModel?.subscribe(({ reply }) => reply, reply => { if (reply) receive(reply); });
   return {
@@ -72,10 +72,32 @@ function measured({ tokens, verification } = {}) {
     Number.isInteger(verification?.capacity) && `Checks running on this computer: ${verification.running} of ${verification.capacity}`].filter(Boolean);
 }
 
+// The work after which the results of a tool count (launch-resolver FR-035).
+const ENOUGH = 10;
+
+// Why the draw takes a tool as often as it does (launch-resolver FR-038).
+function whyChance({ chance, last_resort, score }) {
+  if (last_resort) return "Used only when no other tool has room";
+  if (chance == null) return "Takes no new work now";
+  if (!score || score.finished < ENOUGH) return `Its results count once it has finished ${ENOUGH}`;
+  const than = (value, more, less) => value >= 1.1 ? more : value <= 0.9 ? less : "";
+  const found = [than(score.quality, "less of its work comes back", "more of its work comes back"), than(score.speed, "it is faster", "it is slower")].filter(Boolean);
+  if (!found.length) return "As good and as fast as usual";
+  const text = found.join(" and ");
+  return `${text[0].toUpperCase()}${text.slice(1)} than usual`;
+}
+
+function toolRow({ tool, name, level, model, chance, last_resort, score }) {
+  const counts = score || { finished: 0, first_try: 0, returned: 0, corrected: 0 };
+  return { id: `${level}:${tool}`, tool: name || toolName(tool), level: LEVELS[level], model, chance: chance == null ? "—" : `${chance}%`, why: whyChance({ chance, last_resort, score }),
+    counts: [["Finished", counts.finished], ["First try", counts.first_try], ["Came back", counts.returned + counts.corrected]],
+    time: workTime(score?.worked_minutes) || "—" };
+}
+
 // How the work of each kind and level ended, by kind and the highest level
 // first, and what gwt measures now.
-export function resultsView({ rows, error, loading }, now) {
-  return { error, loading, measured: measured(now), rows: rows && [...rows].sort((left, right) => place(left.kind) - place(right.kind)
+export function resultsView({ rows, tools, error, loading }, now) {
+  return { error, loading, measured: measured(now), tools: (tools || []).map(toolRow), rows: rows && [...rows].sort((left, right) => place(left.kind) - place(right.kind)
     || String(right.level || "").localeCompare(String(left.level || "")) || right.done - left.done
     || String(left.model || left.tool).localeCompare(String(right.model || right.tool)))
     .map(row => ({ id: [row.kind, row.level, row.tool, row.model].join(":"), kind: KINDS[row.kind] || "Kind not set", level: LEVELS[row.level] || "No level",

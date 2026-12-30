@@ -176,7 +176,9 @@ fn records(lines: &[Line]) -> Vec<MergeRecord> {
             Event::Created
             | Event::Started { .. }
             | Event::PrOpened
-            | Event::Landed
+            | Event::Landed { .. }
+            | Event::ReviewEnded { .. }
+            | Event::Corrects { .. }
             | Event::MergeSeen { .. }
             | Event::EndTold
             | Event::OwnDecisions { .. } => {}
