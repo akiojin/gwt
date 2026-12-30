@@ -68,7 +68,7 @@ function Rule({ scope, item, state, actions }) {
   return <SettingsRow title={item.text} help={`${item.in_settings ? "Added" : "You approved it on"} ${day(item.added_at)}`} data-rule-id={item.id}
     details={<RuleStops words={(item.stops ?? []).map(stop => stop.words)} />}>
     <button type="button" className="text-button" disabled={busy} aria-label={`Change: ${item.text}`} onClick={() => setChanging(true)}>Change</button>
-    <button type="button" className="text-button" disabled={busy} aria-label={`Remove: ${item.text}`} onClick={() => actions.remove(scope, item.id)}>Remove</button>
+    <button type="button" className="text-button" disabled={busy} aria-label={`Remove: ${item.text}`} onClick={() => actions.removeRule(scope, item.id)}>Remove</button>
   </SettingsRow>;
 }
 

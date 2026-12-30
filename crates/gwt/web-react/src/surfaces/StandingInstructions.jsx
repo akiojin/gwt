@@ -72,7 +72,7 @@ export function StandingInstructions({ store, actions, project = false, openOthe
   const { add, withdraw, addRule, changeRule, startAnew } = actions;
   return <>
   <Rules state={state} scope={scope} items={all.filter(({ item }) => item.rule)} error={pressed === "rules" ? state.error : ""} openOther={openOther}
-    actions={{ addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), remove: from("rules", withdraw) }} />
+    actions={{ addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }} />
   <div data-standing-instructions={scope}>
     <h3 className="settings-card-title">Standing instructions</h3>
     <div className="settings-card">

@@ -16533,7 +16533,7 @@ function Rule({ scope, item, state, actions }) {
       details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: (item.stops ?? []).map((stop) => stop.words) }),
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", disabled: busy, "aria-label": `Change: ${item.text}`, onClick: () => setChanging(true), children: "Change" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", disabled: busy, "aria-label": `Remove: ${item.text}`, onClick: () => actions.remove(scope, item.id), children: "Remove" })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", disabled: busy, "aria-label": `Remove: ${item.text}`, onClick: () => actions.removeRule(scope, item.id), children: "Remove" })
       ]
     }
   );
@@ -18331,7 +18331,7 @@ function StandingInstructions({ store, actions, project = false, openOther }) {
         items: all.filter(({ item }) => item.rule),
         error: pressed === "rules" ? state.error : "",
         openOther,
-        actions: { addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), remove: from("rules", withdraw) }
+        actions: { addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-standing-instructions": scope, children: [
