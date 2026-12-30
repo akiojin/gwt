@@ -29463,6 +29463,11 @@ impl SchedulerState {
                 && record.attempts >= self.autonomous_tuning.max_attempts;
             record.pm_resumes.saturating_add(u32::from(spent))
         });
+        // FR-107: only a person puts a task back just to go on.
+        let reason = match reason.trim() {
+            PUT_BACK_TO_GO_ON => "put back by the PM",
+            _ => reason,
+        };
         let outcome = self.requeue_held_issue(issue_number, reason, now, false);
         if let (SchedulerRequeueOutcome::Requeued { .. }, Some(resumes)) = (&outcome, resumes) {
             self.autonomous_record_mut(issue_number).pm_resumes = resumes;
@@ -42325,6 +42330,9 @@ mod tests {
         let mut by_pm = waiting(true);
         by_pm.requeue_failed_issue_by_pm(42, "Look at it again", NOW);
         assert_eq!(reviews(by_pm, same()), 1);
+        let mut in_their_words = waiting(true);
+        in_their_words.requeue_failed_issue_by_pm(42, PUT_BACK_TO_GO_ON, NOW);
+        assert_eq!(reviews(in_their_words, same()), 1);
 
         for change in [
             |dispatch: &mut AutonomousReviewDispatch| dispatch.reviewed_sha = "sha-new".into(),
