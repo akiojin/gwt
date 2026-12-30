@@ -44,12 +44,30 @@ pub(crate) struct AccountToStart<'a> {
     /// Whether more is left than has to be kept there. One that does not say
     /// counts as having some.
     pub open: bool,
+    /// Whether new work takes it only where nothing else has room
+    /// ([`Store::is_last_resort`]).
+    pub last_resort: bool,
 }
 
-/// The account of `tool` new work with `model` starts with: the first open one
-/// of the pool after `last`, and where none is open the one with the most
-/// left. `kept` says how many percent new work leaves on an account.
+/// The account of `tool` that `model` starts with by the order of the list: the
+/// first open one, and where none is open the one with the most left. `kept`
+/// says how many percent stay on an account.
 pub(crate) fn account_to_start<'a>(
+    rows: &[ProviderUsage],
+    store: &'a Store,
+    tool: &'a str,
+    model: &str,
+    kept: impl Fn(&str) -> f32,
+    now: UtcTimestamp,
+) -> AccountToStart<'a> {
+    first_open(rows, store, tool, model, kept, pool(store, tool), now)
+}
+
+/// The same for new work of an agent, where the accounts take turns: the next
+/// one after `last` comes first. A key that was in use before gwt drew comes
+/// after all others: an update alone gives it no more to pay for
+/// (tools-and-accounts FR-053).
+pub(crate) fn account_for_work<'a>(
     rows: &[ProviderUsage],
     store: &'a Store,
     tool: &'a str,
@@ -58,6 +76,16 @@ pub(crate) fn account_to_start<'a>(
     last: Option<&str>,
     now: UtcTimestamp,
 ) -> AccountToStart<'a> {
+    let mut pool = pool(store, tool);
+    if let Some(at) = pool.iter().position(|id| Some(*id) == last) {
+        pool.rotate_left(at + 1);
+    }
+    pool.sort_by_key(|id| store.is_last_resort(id));
+    first_open(rows, store, tool, model, kept, pool, now)
+}
+
+/// What gwt may start `tool` with, in the order of the list.
+fn pool<'a>(store: &'a Store, tool: &'a str) -> Vec<&'a str> {
     let mut pool = store.accounts_without_extra_charge(tool);
     // Nothing starts on a sign-in its maker refused while another one is there.
     if pool.len() > 1 {
@@ -73,13 +101,26 @@ pub(crate) fn account_to_start<'a>(
     if pool.is_empty() {
         pool.push(tool);
     }
-    if let Some(at) = pool.iter().position(|id| Some(*id) == last) {
-        pool.rotate_left(at + 1);
-    }
+    pool
+}
+
+fn first_open<'a>(
+    rows: &[ProviderUsage],
+    store: &Store,
+    tool: &str,
+    model: &str,
+    kept: impl Fn(&str) -> f32,
+    pool: Vec<&'a str>,
+    now: UtcTimestamp,
+) -> AccountToStart<'a> {
     let accounts = pool.into_iter().map(|id| {
         let room = room_of(rows, tool, id, model, now);
-        let open = room.is_none_or(|room| room.left > kept(id));
-        AccountToStart { id, room, open }
+        AccountToStart {
+            id,
+            room,
+            open: room.is_none_or(|room| room.left > kept(id)),
+            last_resort: store.is_last_resort(id),
+        }
     });
     accounts
         .reduce(|best, other| {
@@ -162,7 +203,7 @@ mod tests {
         let mut store = Store::default();
         let after = |last: Option<&str>, rows: &[ProviderUsage], store: &Store| {
             let kept = |_: &str| 20.0;
-            let account = account_to_start(rows, store, "codex", "gpt-6.1-sol", kept, last, now());
+            let account = account_for_work(rows, store, "codex", "gpt-6.1-sol", kept, last, now());
             let left = account.room.map(|room| room.left);
             assert_eq!(account.open, left.is_none_or(|left| left > 20.0));
             (account.id.to_string(), left)

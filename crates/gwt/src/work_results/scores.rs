@@ -65,6 +65,10 @@ pub struct ToolStanding {
     /// How likely the draw takes it for the next work of this level, in
     /// percent. `None` while it takes no new work, as at its limit.
     pub chance: Option<u32>,
+    /// The draw takes it only when no other tool has room: it runs on a key
+    /// that was in use before gwt drew (tools-and-accounts FR-053).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_resort: bool,
     /// `None` until it has finished something.
     pub score: Option<ToolScore>,
 }

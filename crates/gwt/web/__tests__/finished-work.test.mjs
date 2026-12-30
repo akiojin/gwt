@@ -72,6 +72,7 @@ test("each tool stands with its chance now and why it has it", () => {
     row("grok", 13, score(10, { speed: 0.6 })),
     row("glm", 12, score(30)),
     row("copilot", null, null),
+    { ...row("codex", null, null), last_resort: true },
   ] });
   assert.deepEqual(tools.map(({ chance, why }) => [chance, why]), [
     ["50%", "Less of its work comes back and it is faster than usual"],
@@ -79,6 +80,7 @@ test("each tool stands with its chance now and why it has it", () => {
     ["13%", "It is slower than usual"],
     ["12%", "As good and as fast as usual"],
     ["—", "Takes no new work now"],
+    ["—", "Used only when no other tool has room"],
   ]);
   assert.deepEqual(tools[0].counts, [["Finished", 12], ["First try", 9], ["Came back", 3]]);
   assert.deepEqual([tools[0].level, tools[0].time, tools[4].time], ["Level 2", "25m", "—"]);

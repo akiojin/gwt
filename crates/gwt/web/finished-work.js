@@ -76,7 +76,8 @@ function measured({ tokens, verification } = {}) {
 const ENOUGH = 10;
 
 // Why the draw takes a tool as often as it does (launch-resolver FR-038).
-function whyChance({ chance, score }) {
+function whyChance({ chance, last_resort, score }) {
+  if (last_resort) return "Used only when no other tool has room";
   if (chance == null) return "Takes no new work now";
   if (!score || score.finished < ENOUGH) return `Its results count once it has finished ${ENOUGH}`;
   const than = (value, more, less) => value >= 1.1 ? more : value <= 0.9 ? less : "";
@@ -86,9 +87,9 @@ function whyChance({ chance, score }) {
   return `${text[0].toUpperCase()}${text.slice(1)} than usual`;
 }
 
-function toolRow({ tool, name, level, model, chance, score }) {
+function toolRow({ tool, name, level, model, chance, last_resort, score }) {
   const counts = score || { finished: 0, first_try: 0, returned: 0, corrected: 0 };
-  return { id: `${level}:${tool}`, tool: name || toolName(tool), level: LEVELS[level], model, chance: chance == null ? "—" : `${chance}%`, why: whyChance({ chance, score }),
+  return { id: `${level}:${tool}`, tool: name || toolName(tool), level: LEVELS[level], model, chance: chance == null ? "—" : `${chance}%`, why: whyChance({ chance, last_resort, score }),
     counts: [["Finished", counts.finished], ["First try", counts.first_try], ["Came back", counts.returned + counts.corrected]],
     time: workTime(score?.worked_minutes) || "—" };
 }

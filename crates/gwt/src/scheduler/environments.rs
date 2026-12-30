@@ -625,15 +625,15 @@ impl SchedulerPrefs {
                     && usable(tool)
             })
             .map(|tool| {
-                let (room, open) = match model_for(&tool, work.level) {
+                let (room, open, last_resort) = match model_for(&tool, work.level) {
                     RankedModel::Model(model) => {
                         let kept = crate::usage_reading::kept_for_project_managers(&tool);
-                        let account = crate::usage_reading::account_to_start(
+                        let account = crate::usage_reading::account_for_work(
                             &limits, store, &tool, &model, kept, None, now,
                         );
-                        (account.room, account.open)
+                        (account.room, account.open, account.last_resort)
                     }
-                    _ => (None, true),
+                    _ => (None, true, store.has_only_last_resorts(&tool)),
                 };
                 let weight = scores::weight(&scores, &tool, work.level);
                 Place {
@@ -641,6 +641,7 @@ impl SchedulerPrefs {
                     room,
                     open,
                     weight,
+                    last_resort,
                 }
             })
             .collect()
@@ -706,9 +707,9 @@ impl SchedulerPrefs {
         by_hand: bool,
     ) -> ToolChoice {
         let tools = self.tools_for_work(store).unwrap_or_default();
-        let mut places = self.places(store, tools, work, |_| true);
-        places.retain(|place| place.open);
-        let drawn = places.len() > 1 && places.iter().any(|place| place.tool == tool);
+        let places = self.places(store, tools, work, |_| true);
+        let chances = environment_choice::chances(&places);
+        let drawn = chances.len() > 1 && chances.contains_key(tool);
         let by = if by_hand {
             ChosenBy::Hand
         } else if work.tool.as_deref() == Some(tool) {
@@ -719,7 +720,7 @@ impl SchedulerPrefs {
             ChosenBy::OnlyOne
         };
         let chances = match by {
-            ChosenBy::Draw => environment_choice::chances(&places),
+            ChosenBy::Draw => chances,
             _ => BTreeMap::new(),
         };
         let reason = work.tool_reason.clone().filter(|_| by == ChosenBy::Named);
@@ -745,9 +746,12 @@ impl SchedulerPrefs {
                 level,
                 ..self.issue_work_settings(0)
             };
-            let mut places = self.places(store, tools.clone(), &work, |_| true);
-            places.retain(|place| place.open);
+            let places = self.places(store, tools.clone(), &work, |_| true);
             let chances = environment_choice::chances(&places);
+            let waits_for_the_others = |tool: &str| {
+                let place = places.iter().find(|place| place.tool == tool);
+                place.is_some_and(|place| place.open && !chances.contains_key(tool))
+            };
             standings.extend(tools.iter().filter_map(|tool| {
                 let RankedModel::Model(model) = model_for(tool, level) else {
                     return None;
@@ -758,6 +762,7 @@ impl SchedulerPrefs {
                     level,
                     model,
                     chance: chances.get(tool).copied(),
+                    last_resort: waits_for_the_others(tool),
                     score: scores
                         .iter()
                         .find(|score| score.tool == *tool && score.level == level)
@@ -811,11 +816,16 @@ impl SchedulerPrefs {
         let mut places = self.places_under(&BTreeMap::new(), store, tools, &work, |_| true);
         let now = gwt_core::timestamp::UtcTimestamp::now();
         let holds = self.holds_by_account(store);
-        let at_limit: Vec<bool> = places
+        let mut at_limit: Vec<bool> = places
             .iter()
             .map(|place| !place.open || hold_reset_after(&holds, &place.tool, now).is_some())
             .collect();
-        for place in &mut places {
+        let used = store.used_by(self);
+        for (place, at_limit) in places.iter_mut().zip(&mut at_limit) {
+            // On a last resort although it has a plan: that one is at its limit.
+            let plan = place.last_resort && !used.has_only_last_resorts(&place.tool);
+            *at_limit |= plan;
+            place.last_resort &= !plan;
             place.open = true;
         }
         let drawn = environment_choice::choose(&places, work.tool.as_deref(), work.ticket)?;
@@ -2300,6 +2310,92 @@ mod tests {
         assert_eq!(prefs.unavailable_tools_reason(1), "");
         used(10.0);
         assert_eq!(drawn(&prefs, 1), ["claude", "codex"]);
+
+        // AC-059: it was on before gwt drew, so the update alone gives it no
+        // more work than the plans leave.
+        let of_an_older_gwt = || {
+            let file = execution_environments::path();
+            let mut saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let list = saved.as_object_mut().unwrap();
+            assert!(list.remove("running_work_may_take").is_some());
+            std::fs::write(&file, saved.to_string()).unwrap();
+        };
+        of_an_older_gwt();
+        let standing = |tool: &str| {
+            let store = execution_environments::load().unwrap();
+            let all = prefs.tool_standings(&store, &[]);
+            let of_level = |it: &&ToolStanding| it.tool == tool && it.level == Proficiency::Level2;
+            let found = all.iter().find(of_level).unwrap();
+            (found.chance, found.last_resort)
+        };
+        assert_eq!(drawn(&prefs, 1), ["claude"]);
+        assert_eq!(standing("claude"), (Some(100), false));
+        assert_eq!(standing("codex"), (None, true));
+        assert_eq!(other_eyes(&prefs).as_deref(), Some("codex"));
+        used(100.0);
+        assert_eq!(drawn(&prefs, 1), ["codex"], "nothing else has room");
+        assert_eq!(standing("codex"), (Some(100), false));
+        // The person turns it off and on.
+        for on in [false, true] {
+            execution_environments::set_account_used("codex", on).unwrap();
+        }
+        used(10.0);
+        assert_eq!(drawn(&prefs, 1), ["claude", "codex"]);
+    }
+
+    /// The accounts of one tool: work goes to a key from before the update only
+    /// while no plan of it has room, and is not kept from another tool for it.
+    #[test]
+    fn a_plan_at_its_limit_leaves_the_draw_although_its_tool_has_a_key_from_before() {
+        use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState, UsageWindow, WindowKind};
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-8-astra", "gpt-8-sol"]);
+        execution_environments::mutate(|store| {
+            store.was_signed_in("claude");
+            store.was_signed_in("codex");
+            let key = store.add_pool_account("codex")?;
+            let folder = std::path::PathBuf::from(key.credential_home.unwrap());
+            let auth = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+            std::fs::write(folder.join("auth.json"), auth)?;
+            store.set_account_used(&key.id, true, &[])?;
+            Ok(())
+        })
+        .unwrap();
+        let file = execution_environments::path();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("running_work_may_take");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let used = |percent: f32| {
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(LATER);
+            let row = ProviderUsage {
+                windows: vec![UsageWindow::new(WindowKind::Weekly, percent, reset)],
+                pool_account_id: Some("codex".into()),
+                ..ProviderUsage::degraded(gwt_core::usage::UsageProvider::Codex, UsageState::Ok)
+            };
+            let path = snapshot_store::provider_usage_snapshot_path();
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            snapshot_store::write_provider_usage_snapshot(&path, &[row], now).unwrap();
+        };
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
+        decide(&mut prefs, 1, serde_json::json!({"level": "level_2"}));
+        used(10.0);
+        assert_eq!(drawn(&prefs, 1), ["claude", "codex"]);
+        let before: Vec<_> = (1..=40).map(|issue| pick(&prefs, issue).unwrap()).collect();
+        used(100.0);
+        assert_eq!(drawn(&prefs, 1), ["claude"]);
+        // What the limit moved is told so, and nothing else.
+        let store = execution_environments::load().unwrap();
+        for (issue, before) in (1..=40).zip(before) {
+            let selected = pick(&prefs, issue).unwrap();
+            let moved = (before != selected).then(|| (before, selected.clone()));
+            assert_eq!(prefs.environment_switch(&store, issue, &selected), moved);
+        }
     }
 
     /// tools-and-accounts FR-050 to FR-052: Google's models take the work of
