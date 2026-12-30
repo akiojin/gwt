@@ -6,7 +6,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { Attention, plural, Press, when } from "./TeamSettings.jsx";
 
 const selectState = state => state;
-const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches and PR numbers. Code, terminals and what you wrote to the PM stay on the computer.";
+const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches, PR numbers and what your PMs ask each other. Code, terminals and what you wrote to the PM stay on the computer.";
 
 function Connect({ pending, actions }) {
   const [address, setAddress] = useState("");
@@ -71,16 +71,21 @@ function Connected({ view, pending, actions }) {
       </>} />)}
     {unreadable.map(({ machine, reason }) => <SettingsRow key={machine} title="A computer that cannot be read" help={reason} />)}
     {computers.length + unreadable.length === 0
-      ? <SettingsRow title="No other computer yet" help="Enter the same address there, with this project open. It shows up here within some minutes." /> : null}
+      ? <SettingsRow title="No other computer yet" help={view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. Both addresses must name the same GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes."} /> : null}
   </>;
 }
 
 function View({ view, pending, actions }) {
   return view.address
     ? <Connected view={view} pending={pending} actions={actions} />
-    : <SettingsRow stacked title="Share between my computers"
-      help={`${WHAT} Use an empty git repository that only you can read, and the same one on every computer.`}>
-      <Connect pending={pending} actions={actions} />
+    : <SettingsRow title="Share between my computers"
+      help={`${WHAT} Press this on each of your computers. The first time, gwt creates the private repository gwt-my-computers in your GitHub account; the other computers find it there.`}
+      details={<details className="own-computers-contents">
+        <summary>Use another git repository</summary>
+        <Help>Take an empty one that only you can read, and the same one on every computer.</Help>
+        <Connect pending={pending} actions={actions} />
+      </details>}>
+      <Press disabled={!!pending} onClick={actions.connectMine}>{pending === "connect_mine" ? "Connecting…" : "Connect my computers"}</Press>
     </SettingsRow>;
 }
 

@@ -11868,7 +11868,7 @@ var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_TeamSettings = require("src/surfaces/TeamSettings.jsx");
 const selectState = (state) => state;
-const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches and PR numbers. Code, terminals and what you wrote to the PM stay on the computer.";
+const WHAT = "Requests and running work of your projects show up on each of your computers. Sent are titles, goals, how far the work is with a line about it, branches, PR numbers and what your PMs ask each other. Code, terminals and what you wrote to the PM stay on the computer.";
 function Connect({ pending, actions }) {
   const [address, setAddress] = (0, import_react.useState)("");
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "own-computers-connect", onSubmit: (event) => {
@@ -11960,17 +11960,21 @@ function Connected({ view, pending, actions }) {
       computer.name + computer.changed_at
     )),
     unreadable.map(({ machine, reason }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "A computer that cannot be read", help: reason }, machine)),
-    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
+    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. Both addresses must name the same GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
   ] });
 }
 function View({ view, pending, actions }) {
   return view.address ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connected, { view, pending, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     import_SettingsRow.SettingsRow,
     {
-      stacked: true,
       title: "Share between my computers",
-      help: `${WHAT} Use an empty git repository that only you can read, and the same one on every computer.`,
-      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connect, { pending, actions })
+      help: `${WHAT} Press this on each of your computers. The first time, gwt creates the private repository gwt-my-computers in your GitHub account; the other computers find it there.`,
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "own-computers-contents", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "Use another git repository" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Take an empty one that only you can read, and the same one on every computer." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connect, { pending, actions })
+      ] }),
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TeamSettings.Press, { disabled: !!pending, onClick: actions.connectMine, children: pending === "connect_mine" ? "Connecting…" : "Connect my computers" })
     }
   );
 }

@@ -299,6 +299,19 @@ test("an address is sent once it is entered, and a refused one stays in the fiel
   assert.match(text(), /No other computer yet/);
 });
 
+// SPEC request-task-sharing FR-040.
+test("one press connects, and says before it that a repository is created", async () => {
+  const { host, sent, text, answer } = ownComputers();
+  await answer({ this_computer: "desk", computers: [], unreadable: [] });
+  assert.match(text(), /The first time, gwt creates the private repository gwt-my-computers in your GitHub account/);
+  assert.equal(sent.length, 1, "nothing is created before the press");
+  assert.ok(!host.querySelector("details").hasAttribute("open"), "an address of one's own is the second way");
+  [...host.querySelectorAll("button")].find(button => button.textContent === "Connect my computers").click();
+  assert.equal(sent.at(-1).action, "connect_mine");
+  await answer({ ...ON, address: "https://github.com/octo/gwt-my-computers.git" });
+  assert.match(text(), /No other computer yetPress Connect my computers there too/);
+});
+
 test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
   const { host, sent, text, answer } = ownComputers();
   await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",

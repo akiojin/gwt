@@ -176,7 +176,7 @@ fn an_address_others_can_read_or_that_holds_a_secret_is_refused() {
             (Ok(false), "not private"),
             (Err("signed out".to_string()), "signed out"),
         ] {
-            let reply = answer_with(project, &connect, |_| answer);
+            let reply = answer_with(project, &connect, |_| answer.clone());
             assert!(reply.error.unwrap().contains(reason));
             assert_eq!(reply.address, None);
         }
@@ -193,4 +193,62 @@ fn a_secret_written_in_the_settings_file_is_not_shown() {
     );
     let ssh = "ssh://git@example.com/me/shared.git";
     assert_eq!(without_sign_in(ssh, ssh), ssh);
+}
+
+/// FR-040, AC-023: one press, the same on every computer, and the other way of
+/// reaching GitHub when the first does not work here.
+#[test]
+fn one_press_connects_through_the_persons_own_repository() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let api = |args: &[&str]| -> Result<serde_json::Value, own_repository::Refused> {
+        match args {
+            ["user"] => Ok(serde_json::json!({"login": "octo"})),
+            _ => Err(own_repository::Refused::Other("not now".into())),
+        }
+    };
+    let refused = connect_mine(project.path(), &api, |_| panic!("nothing to connect to"));
+    assert!(refused.unwrap_err().contains("not now"));
+
+    let found = |args: &[&str]| match args {
+        ["user"] => Ok(serde_json::json!({"login": "octo"})),
+        _ => Ok(
+            serde_json::json!({"name": "gwt-my-computers", "owner": {"login": "octo"},
+            "visibility": "private", "description":
+            "gwt uses this to share requests and work between your own computers. Keep it private."}),
+        ),
+    };
+    let tried = std::cell::RefCell::new(Vec::new());
+    let only_ssh = |address: &str| {
+        tried.borrow_mut().push(address.to_string());
+        let ssh = address.starts_with("git@");
+        ssh.then_some(())
+            .ok_or_else(|| "no way over https".to_string())
+    };
+    connect_mine(project.path(), &found, only_ssh).unwrap();
+    assert_eq!(tried.borrow().len(), 2);
+    let refused = connect_mine(project.path(), &found, |_| Err("no way".into()));
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.contains("octo/gwt-my-computers") && refused.contains("no way"),
+        "{refused}"
+    );
+}
+
+/// FR-040: an address the person chose is not replaced by a press on a screen
+/// that was open before.
+#[test]
+fn one_press_leaves_a_chosen_address() {
+    let fixture = Fixture::new();
+    fixture.on("desk", |project| {
+        let chosen = configured_remote();
+        assert!(chosen.is_some());
+        let unasked = |_: &[&str]| -> Result<serde_json::Value, own_repository::Refused> {
+            panic!("GitHub is not asked")
+        };
+        let refused = connect_mine(project, &unasked, |_| panic!("nothing is connected"));
+        assert!(refused.unwrap_err().contains("already connected"));
+        assert_eq!(configured_remote(), chosen);
+    });
 }

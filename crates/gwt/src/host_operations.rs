@@ -566,7 +566,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
-        "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
+        "Connect the user's own computers, or turn that off, in gwt's Settings, under Phone & system.",
     ),
     (
         "PmReview",
