@@ -219,17 +219,8 @@ pub fn check_code(signing_payload: &[u8]) -> String {
 /// Whether this PC sends to an address only because the phone named it. Not to
 /// loopback, to many at once, or to the ports of well-known services: a phone
 /// is at none of them, and one that sends first is answered anyway.
-fn worth_trying(ip: IpAddr, port: u16) -> bool {
-    let ip = match ip {
-        IpAddr::V6(ip) => match ip.segments() {
-            // An IPv4 address written as an IPv6 one, plain or for a translator.
-            [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
-                Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)).into()
-            }
-            _ => IpAddr::V6(ip),
-        },
-        ip => ip,
-    };
+pub(crate) fn worth_trying(ip: IpAddr, port: u16) -> bool {
+    let ip = as_reached(ip);
     let here_or_many = ip.is_loopback() || ip.is_unspecified() || ip.is_multicast();
     port >= 1024
         && !here_or_many
@@ -240,12 +231,35 @@ fn worth_trying(ip: IpAddr, port: u16) -> bool {
         }
 }
 
+/// The IPv4 address behind one written as an IPv6 one, plain or for a
+/// translator.
+pub(crate) fn as_reached(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ip) => match ip.segments() {
+            [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+                Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)).into()
+            }
+            _ => IpAddr::V6(ip),
+        },
+        ip => ip,
+    }
+}
+
 /// The phone's offer with only the addresses this PC tries by itself. Phones
 /// hide their local address behind an mDNS name this PC does not resolve, and
 /// one such line makes the whole SDP unreadable to str0m. The phone still
 /// reaches this PC, which learns its address from that.
 fn with_addresses_to_try(sdp: &str) -> String {
-    let mut left = MAX_PHONE_ADDRESSES;
+    only_addresses(sdp, MAX_PHONE_ADDRESSES, worth_trying)
+}
+
+/// `sdp` with at most `left` candidates, all of them UDP at an address that
+/// is `allowed`.
+pub(crate) fn only_addresses(
+    sdp: &str,
+    mut left: usize,
+    allowed: impl Fn(IpAddr, u16) -> bool,
+) -> String {
     sdp.split_inclusive('\n')
         .filter(|line| {
             if !line.starts_with("a=candidate:") {
@@ -257,7 +271,7 @@ fn with_addresses_to_try(sdp: &str) -> String {
                 return false;
             };
             let usable = protocol.eq_ignore_ascii_case("udp")
-                && matches!((ip.parse(), port.parse()), (Ok(ip), Ok(port)) if worth_trying(ip, port))
+                && matches!((ip.parse(), port.parse()), (Ok(ip), Ok(port)) if allowed(ip, port))
                 && left > 0;
             left -= usize::from(usable);
             usable

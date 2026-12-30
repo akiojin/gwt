@@ -9835,9 +9835,11 @@ impl AppRuntime {
         }
     }
 
-    /// Give every open project's Board its turn with GitHub Discussions.
+    /// Give every open project's Board its turn with GitHub Discussions, and
+    /// keep the PMs that talk directly connected.
     pub(crate) fn share_boards_of_open_projects(&self) {
         let roots = self.settled_project_roots();
+        gwt::direct_talk::host::serve(&roots);
         if roots.is_empty() {
             return;
         }

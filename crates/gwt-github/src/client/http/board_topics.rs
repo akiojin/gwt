@@ -29,9 +29,9 @@ pub(super) const TOPIC_DELTA: &str = r#"query($owner: String!, $repo: String!, $
             id
             fresh: comments(first: 50, after: $after) {
                 nodes {
-                    id body author { login __typename } createdAt authorAssociation
+                    id body author { login __typename } createdAt includesCreatedEdit lastEditedAt authorAssociation
                     replies(first: 50) {
-                        nodes { id body author { login __typename } createdAt authorAssociation }
+                        nodes { id body author { login __typename } createdAt includesCreatedEdit lastEditedAt authorAssociation }
                         pageInfo { endCursor hasNextPage }
                     }
                 }
@@ -50,9 +50,19 @@ const REPLIES: &str = r#"query($id: ID!, $after: String) {
     node(id: $id) {
         ... on DiscussionComment {
             replies(first: 100, after: $after) {
-                nodes { id body author { login __typename } createdAt authorAssociation }
+                nodes { id body author { login __typename } createdAt includesCreatedEdit lastEditedAt authorAssociation }
                 pageInfo { endCursor hasNextPage }
             }
+        }
+    }
+    rateLimit { cost remaining resetAt }
+}"#;
+
+pub(super) const COMMENT: &str = r#"query($id: ID!, $owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) { hasDiscussionsEnabled }
+    node(id: $id) {
+        ... on DiscussionComment {
+            id body author { login __typename } createdAt includesCreatedEdit lastEditedAt authorAssociation
         }
     }
     rateLimit { cost remaining resetAt }
@@ -279,6 +289,28 @@ impl<T: HttpTransport> HttpIssueClient<T> {
         replies(object(&value, "/data/node", operation)?, operation)
     }
 
+    /// Whether the comment is still there, as its author wrote it. An error
+    /// when this account cannot see the Discussions of the repository: that
+    /// looks the same as a comment that was removed.
+    pub fn is_as_written(&self, comment_id: &str) -> Result<bool, ApiError> {
+        let operation = "board comment";
+        let value = self.board_graphql(
+            COMMENT,
+            json!({"id": comment_id, "owner": self.owner, "repo": self.repo}),
+        )?;
+        let shown = value.pointer("/data/repository/hasDiscussionsEnabled");
+        if shown != Some(&Value::Bool(true)) {
+            return Err(invalid(operation, "the Discussions cannot be read"));
+        }
+        match value.pointer("/data/node") {
+            Some(Value::Null) => Ok(false),
+            Some(node) => {
+                Ok(comment(node, operation)?.is_some_and(|it| it.as_written && it.by_person))
+            }
+            None => Err(invalid(operation, "/data/node missing")),
+        }
+    }
+
     /// Category id by id or name. Question categories are skipped: their
     /// answer state would put a second ending next to the Board's own.
     pub fn board_category(&self, category: &str) -> Result<Option<String>, ApiError> {
@@ -399,6 +431,9 @@ fn comment(node: &Value, operation: &str) -> Result<Option<DiscussionComment>, A
             .to_string(),
         created_at: UtcTimestamp::parse_rfc3339(&created_at)
             .ok_or_else(|| invalid(operation, "createdAt invalid"))?,
+        as_written: node.get("includesCreatedEdit") == Some(&Value::Bool(false))
+            && node.get("lastEditedAt") == Some(&Value::Null),
+        by_person: node.pointer("/author/__typename") == Some(&json!("User")),
     }))
 }
 
@@ -444,6 +479,53 @@ mod tests {
             "id": id, "body": format!("body {id}"), "author": {"login": "someone"},
             "createdAt": "2026-12-24T00:00:00Z", "authorAssociation": association
         })
+    }
+
+    #[test]
+    fn a_comment_counts_as_written_only_when_github_says_that_nobody_edited_it() {
+        let marked = |edit: Value, at: Value| {
+            let mut node = post("C_1", "MEMBER");
+            node["includesCreatedEdit"] = edit;
+            node["lastEditedAt"] = at;
+            node["author"]["__typename"] = json!("User");
+            node
+        };
+        let seen = json!({"hasDiscussionsEnabled": true});
+        let mut app = marked(json!(false), json!(null));
+        app["author"]["__typename"] = json!("Bot");
+        let mut stranger = marked(json!(false), json!(null));
+        stranger["authorAssociation"] = json!("NONE");
+        for (node, as_written) in [
+            (marked(json!(false), json!(null)), true),
+            (marked(json!(true), json!(null)), false),
+            (marked(json!(false), json!("2026-12-24T00:00:00Z")), false),
+            (marked(json!(null), json!(null)), false),
+            (post("C_1", "MEMBER"), false),
+            (stranger, false),
+            (app, false),
+            // Removed.
+            (Value::Null, false),
+        ] {
+            let client = client(&[json!({"data": {"repository": seen, "node": node}})]);
+            assert_eq!(client.is_as_written("C_1").unwrap(), as_written);
+        }
+        let missing = |path: Value| {
+            json!({"data": {"repository": seen, "node": null},
+                "errors": [{"type": "NOT_FOUND", "path": path, "message": "gone"}]})
+        };
+        let client = client(&[
+            missing(json!(["node"])),
+            missing(json!(["node", "author"])),
+            json!({"data": {"repository": seen}}),
+            // Signed in as somebody who cannot see the repository, or its
+            // Discussions are off.
+            json!({"data": {"repository": null, "node": null}}),
+            json!({"data": {"repository": {"hasDiscussionsEnabled": false}, "node": null}}),
+        ]);
+        assert_eq!(client.is_as_written("C_1"), Ok(false));
+        for _ in 0..4 {
+            assert!(client.is_as_written("C_1").is_err());
+        }
     }
 
     fn page(nodes: Vec<Value>, cursor: Option<&str>, more: bool) -> Value {
