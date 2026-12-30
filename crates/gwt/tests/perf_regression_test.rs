@@ -35,7 +35,8 @@ use gwt_core::{paths::gwt_logs_dir, test_support::ScopedGwtHome};
 
 #[test]
 fn capability_pane_send_uses_the_instrumented_owner_writer() {
-    let dispatch = include_str!("../src/project_runtime/agent_dispatch.rs");
+    // A Windows checkout may end its lines with `\r\n`.
+    let dispatch = include_str!("../src/project_runtime/agent_dispatch.rs").replace("\r\n", "\n");
     let send_arm = dispatch
         .split_once("AgentFrontendRequest::SendInput { text, request_id } => {")
         .expect("production capability pane.send")

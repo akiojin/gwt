@@ -465,6 +465,8 @@ struct PtyInputState {
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// The screen asks to choose one of its numbered rows.
+    choice_open: bool,
     raw_framing: RawInputFraming,
 }
 
@@ -1311,6 +1313,12 @@ impl PtyHandle {
 
     pub(crate) fn set_transcript_overlay(&self, visible: bool) {
         self.transcript_overlay.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn set_choice_open(&self, open: bool) {
+        if let Ok(mut state) = self.input_state.lock() {
+            state.choice_open = open;
+        }
     }
 
     pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
@@ -2396,6 +2404,11 @@ impl PtyInputState {
     }
 
     fn note_user_input(&mut self, data: &[u8]) {
+        // The number of a row is the whole answer to a choice. No Enter follows
+        // it, and it leaves nothing in the composer.
+        if self.choice_open && matches!(data, [b'0'..=b'9']) {
+            return;
+        }
         self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, data);
     }
 }
@@ -4556,17 +4569,18 @@ mod tests {
         handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
         assert_eq!(handle.ordinary_input_revision(), seen);
         assert!(handle.has_unsent_user_input(), "the draft is still there");
-        // The terminal echoes what reached the program. `read_until_contains`
+        // A Unix terminal echoes what reached the program; the Windows console
+        // leaves that to the program, which sleeps. `read_until_contains`
         // leaves control sequences out, and these are nothing else.
         let mut echoed = Vec::new();
-        while !echoed.ends_with(b"[O") {
+        while cfg!(unix) && !echoed.ends_with(b"[O") {
             let mut byte = [0];
             reader
                 .read_exact(&mut byte)
                 .expect("the report was written");
             echoed.push(byte[0]);
         }
-        assert!(String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+        assert!(cfg!(windows) || String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
 
         handle.write_input(b"\x1b[<0;10;4M").unwrap();
         assert!(handle.ordinary_input_revision() > seen, "a click counts");

@@ -77,6 +77,8 @@ pub(crate) struct AgentIdleWakes {
     delivery_in_flight: Option<PmIdleWakeInFlight>,
     failed_delivery: Option<(PmWakeDelivery, u8)>,
     periodic_stall: Option<PmPeriodicWakeStall>,
+    /// The first of the ticks in a row that found an earlier wake in their way.
+    held_since: Option<String>,
     retry_backoff_steps: u8,
 }
 
@@ -301,12 +303,12 @@ impl PmIdleWakeInFlight {
 pub(crate) struct PmWakeDelivery {
     pub(super) context: super::ProjectContext,
     pub(super) decision: PmWakeDecision,
-    owner_pane_id: String,
-    incarnation: u64,
-    owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
+    pub(super) owner_pane_id: String,
+    pub(super) incarnation: u64,
+    pub(super) owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity,
     pub(super) result: Result<PmWakeWrite, String>,
     /// Issue #7694: what the owner observed when it did not commit the wake.
-    detail: Option<String>,
+    pub(super) detail: Option<String>,
 }
 
 impl std::fmt::Debug for PmWakeDelivery {
@@ -2567,12 +2569,21 @@ impl AppRuntime {
         {
             return events;
         }
-        let decision = match self.pm_periodic_wake_decision_for_monitor_with_tick_at(
+        let decision = self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
             tick,
-        ) {
+        );
+        self.give_up_a_wake_held_too_long(
+            project_root,
+            matches!(
+                decision,
+                Err(PmPeriodicWakeSkip::HeldWake | PmPeriodicWakeSkip::DeliveryInFlight)
+            ),
+            now,
+        );
+        let decision = match decision {
             Ok(decision) => decision,
             Err(PmPeriodicWakeSkip::NotOwed) => {
                 return self.clear_pm_periodic_wake_stall(project_root);
@@ -2617,6 +2628,42 @@ impl AppRuntime {
                 gwt::pm_quiet::missed(project_root);
                 self.note_pm_periodic_wake_stall(project_root, "delivery_failed", None, now)
             }
+        }
+    }
+
+    /// Whatever keeps a wake from its end, it does not keep the later ones
+    /// back for good: after several loop intervals it is given up. The next
+    /// one has as long, so that a wake that never ends is no stream of them.
+    fn give_up_a_wake_held_too_long(&mut self, project_root: &Path, held: bool, now: &str) {
+        let interval_secs =
+            pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
+                .map(|prefs| prefs.settings.loop_interval_secs_clamped())
+                .unwrap_or(pm_registry::PM_LOOP_INTERVAL_DEFAULT_SECS);
+        let Some(state) = self.project_state_for_root_mut(project_root) else {
+            return;
+        };
+        let wakes = &mut state.pm_agent_idle_wakes;
+        if !held {
+            wakes.held_since = None;
+            return;
+        }
+        let since = wakes.held_since.get_or_insert_with(|| now.to_string());
+        if !pm_registry::pm_wake_stall_is_reportable(since, now, interval_secs) {
+            return;
+        }
+        let since = wakes.held_since.take();
+        let failed = wakes.failed_delivery.take();
+        wakes.delivery_in_flight = None;
+        for (window_id, wake) in std::mem::take(&mut state.pending_pm_wakes) {
+            tracing::warn!(
+                window_id,
+                wake_id = ?wake.wake_id,
+                ?since,
+                unconfirmed = wake.unconfirmed,
+                error = ?failed.as_ref().and_then(|(failed, _)| failed.result.as_ref().err()),
+                "gave up a PM wake that kept the later ones back"
+            );
+            wake.was_dropped();
         }
     }
 
@@ -3094,6 +3141,8 @@ impl AppRuntime {
             .pm_agent_idle_wakes
             .delivery_in_flight = None;
         if !same_pane {
+            // The PM of the new pane was not told.
+            delivery.decision.was_dropped();
             return;
         }
         // Issue #7694: the owner's verdict is the other half of a missed tick.
@@ -4257,7 +4306,7 @@ mod delivery_tests {
 
     use super::*;
     use crate::app_runtime::tests::{
-        attach_live_pm_pane, pm_wake_fixture, seed_pm_session_escalation,
+        attach_live_pm_pane, pm_wake_fixture, replace_live_pm_pane, seed_pm_session_escalation,
     };
     use crate::app_runtime::{AppEventProxy, BlockingTaskSpawner, BlockingTestTaskQueue};
 
@@ -4976,6 +5025,69 @@ mod delivery_tests {
         assert_eq!(capture.prompts(), vec!["WORKER-WAKE\r"]);
     }
 
+    /// A wake was typed and the PM never said that it read it: the person wrote
+    /// right after it, or the PM went on with another account. It is given up,
+    /// and the next one comes.
+    #[test]
+    fn a_wake_that_nobody_read_does_not_keep_the_next_one_back() {
+        let _env_lock = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for moved in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(temp.path());
+            let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
+            let pane = attach_live_pm_pane(&mut runtime, &window_id);
+            let (proxy, recorded) = AppEventProxy::stub();
+            runtime.proxy = proxy;
+            let (spawner, tasks) = BlockingTaskSpawner::queued();
+            runtime.blocking_tasks = spawner;
+            let held = |runtime: &AppRuntime| {
+                let state = runtime.project_state_for_root(&repo).unwrap();
+                state.pending_pm_wakes.contains_key(&window_id)
+            };
+            let decision = normal_wake(repo.clone(), window_id.clone());
+            runtime.write_pm_wake_prompt(&decision).unwrap();
+            let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
+            assert_eq!(results, vec![Ok(PmWakeWrite::Unconfirmed)]);
+            assert!(held(&runtime));
+
+            let _pane = if moved {
+                replace_live_pm_pane(&mut runtime, &window_id, pane)
+            } else {
+                // Read again before anything else happened, it is still waited for.
+                runtime.flush_pending_pm_wake(&window_id);
+                let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
+                assert_eq!(results, vec![Ok(PmWakeWrite::Unconfirmed)]);
+                runtime.terminal_input_events(&window_id, "How is it going?\r");
+                finish_input_task(&mut runtime, &tasks, 0);
+                runtime.flush_pending_pm_wake(&window_id);
+                let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
+                assert_eq!(results, vec![Ok(PmWakeWrite::Unconfirmed)]);
+                // The turn of the person's words ends, and none was the wake's.
+                let path = gwt_agent::runtime_state_path(
+                    &runtime.sessions_dir,
+                    &runtime.active_agent_sessions[&window_id].session_id,
+                );
+                let mut state = gwt_agent::SessionRuntimeState::load(&path).unwrap();
+                state.updated_at = gwt_core::timestamp::UtcTimestamp::now();
+                state.last_completed_hook_event_at = Some(state.updated_at);
+                state.save(&path).unwrap();
+                pane
+            };
+            runtime.retry_held_pm_wake(&repo);
+            let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
+            assert_eq!(results, vec![Ok(PmWakeWrite::Discarded)], "moved: {moved}");
+            assert!(!held(&runtime), "moved: {moved}");
+
+            let capture = PromptCapture::begin(&repo);
+            let next = normal_wake(repo.clone(), window_id.clone());
+            runtime.write_pm_wake_prompt(&next).unwrap();
+            drain_wake_deliveries(&mut runtime, &tasks, &recorded);
+            assert_eq!(capture.prompts(), vec!["WORKER-WAKE\r"], "moved: {moved}");
+        }
+    }
+
     #[test]
     fn issue_6678_deferred_pm_wake_waits_for_next_event_after_composer_clears() {
         let _env_lock = env_lock()
@@ -5482,6 +5594,49 @@ mod delivery_tests {
             vec!["WORKER-WAKE\r"],
             "the held wake must reach the replacement pane: {results:?}"
         );
+    }
+
+    /// Whatever holds a wake, the later ones come through in the end, each
+    /// with the same time to be read.
+    #[test]
+    fn a_wake_held_for_several_intervals_is_given_up() {
+        let _env_lock = env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
+        );
+        // No pane takes it, and nothing tells why.
+        let stuck = normal_wake(repo.clone(), window_id.clone());
+        let hold = |runtime: &mut AppRuntime| {
+            let state = runtime.project_state_for_root_mut(&repo).unwrap();
+            state
+                .pending_pm_wakes
+                .insert(window_id.clone(), stuck.clone());
+        };
+        let holds = |runtime: &mut AppRuntime, at: &str| {
+            runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+                &repo,
+                &monitor,
+                at,
+                &Default::default(),
+            );
+            let state = runtime.project_state_for_root(&repo).unwrap();
+            !state.pending_pm_wakes.is_empty()
+        };
+        for hour in ["01", "02"] {
+            hold(&mut runtime);
+            for minute in ["00", "01", "04"] {
+                let at = format!("2026-10-10T{hour}:{minute}:00Z");
+                assert!(holds(&mut runtime, &at), "{at}");
+            }
+            let at = format!("2026-10-10T{hour}:05:00Z");
+            assert!(!holds(&mut runtime, &at), "{at}");
+        }
     }
 
     /// Issue #7694 AC-3/AC-4: ticks that keep missing a live PM are recorded
