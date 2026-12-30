@@ -5884,6 +5884,13 @@ impl RegistryWrite {
         {
             return Ok(Some(latest));
         }
+        if !self.mirrors_current {
+            // An earlier save of this transaction left its copy behind. A mirror
+            // may be one generation old and no older, so it follows first; until
+            // it does, nothing more is saved.
+            publish_verified(&registry.sources[key], path)?;
+            self.mirrors_current = true;
+        }
         if next.store.project_records
             && (next.project_assignments.get(key) != registry.project_assignments.get(key)
                 || next.pm_projects.get(key) != registry.pm_projects.get(key)
@@ -11591,6 +11598,46 @@ mod tests {
             assert_eq!(fs::read(&floor_path).unwrap(), fs::read(&path).unwrap());
             assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), saved);
         }
+    }
+
+    /// Two saves can stand in one transaction, as when a new host takes over.
+    /// While the first one's copy is still behind, the second must not commit:
+    /// the copy would then be a generation nobody knows, and no save after it
+    /// would be accepted.
+    #[test]
+    fn a_second_save_waits_for_the_copy_the_first_one_left_behind() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (path, ..) = two_active_sources();
+        let aside = path.with_extension("aside");
+        let result = crate::scheduler::with_scheduler_prefs_lock(&path, |registry| {
+            let mut prefs = registry.load(&path)?.unwrap();
+            // Nothing can replace the copy, as while another program holds it.
+            fs::rename(&path, &aside)?;
+            fs::create_dir(&path)?;
+            prefs.merged_issues.push(7486);
+            let mut prefs = registry.commit(&path, &prefs, true)?.unwrap();
+            prefs.merged_issues.push(7487);
+            let second = registry.commit(&path, &prefs, true);
+            fs::remove_dir(&path)?;
+            fs::rename(&aside, &path)?;
+            Ok(second.is_err())
+        });
+        let (saved, ()) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.merged_issues.push(7488);
+            Ok(())
+        })
+        .unwrap();
+        assert!(saved.merged_issues.contains(&7486) && saved.merged_issues.contains(&7488));
+        assert_eq!(crate::load_scheduler_prefs(&path).unwrap(), saved);
+        assert_eq!(
+            fs::read(path.with_extension("committed.json")).unwrap(),
+            fs::read(&path).unwrap()
+        );
+        assert!(result.unwrap(), "the second save is not half made either");
     }
 
     #[test]
