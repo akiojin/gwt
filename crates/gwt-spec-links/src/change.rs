@@ -8,6 +8,7 @@ use crate::{
     similar::Similar,
     source::{role, test_lines, Role},
     spec::{self, Spec},
+    spec_file::{id_of_path, spec_name, words},
     statement::Statement,
     Corpus,
 };
@@ -128,9 +129,17 @@ pub fn judge(
     };
     let mut candidates = BTreeMap::new();
     let changed: BTreeSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    // A specification that went from Markdown to JSON is one that changed.
+    let gone: BTreeMap<&str, &ChangedFile> = files
+        .iter()
+        .filter(|file| id_of_path(&file.path).is_some() && file.after.is_none())
+        .map(|file| (spec_name(&file.path), file))
+        .collect();
     for file in files {
-        if spec::id_of_path(&file.path).is_some() {
-            judge_spec(file, &changed, links, corpus, &mut report);
+        if id_of_path(&file.path).is_some() {
+            let other_form = gone.get(spec_name(&file.path)).copied();
+            let before = file.before.as_ref().map(|_| file).or(other_form);
+            judge_spec(file, before, &changed, links, corpus, &mut report);
             continue;
         }
         let new: BTreeSet<usize> = file.added.iter().copied().collect();
@@ -163,18 +172,20 @@ pub fn judge(
 
 fn judge_spec(
     file: &ChangedFile,
+    before: Option<&ChangedFile>,
     changed: &BTreeSet<&str>,
     links: &Links,
     corpus: &Corpus,
     report: &mut Report,
 ) {
     report.specs.push(file.path.clone());
-    let read = |text: &Option<String>| -> Option<Spec> { spec::parse(&file.path, text.as_ref()?) };
-    let Some(after) = read(&file.after) else {
+    let text = file.after.as_deref().unwrap_or_default();
+    let Some(after) = spec::parse(&file.path, text) else {
         return;
     };
-    let Some(before) = read(&file.before) else {
-        let similar = corpus.unexplained(file.after.as_deref().unwrap_or_default(), &after.id);
+    let before = before.and_then(|file| spec::parse(&file.path, file.before.as_deref()?));
+    let Some(before) = before else {
+        let similar = corpus.unexplained(&words(&file.path, text), &after.id);
         if !similar.is_empty() {
             report.similar.push((after.id, similar));
         }
