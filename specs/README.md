@@ -19,6 +19,7 @@
 
 - 仕様の変更はすべて PR 経由。main への直接 push は禁止。
 - 版（version）は意味のある変更で +1。誤字・表現のみの修正では版を上げず、改訂番号（revision）を +1 する。
+- 番号の付いた行は消さない。廃止は「廃止済み」と書いて残し、番号を捨てる時も `- **FR-012**: 欠番（理由）` を残す（FR-054）。push の前に `node scripts/validate-specs.mjs --base origin/develop` で、番号の消失・重なり・置き場所と、版の上げ忘れを確かめる（FR-053）。
 - 確定は PR のマージ。着地の条件などの開発運用のルールは、義務を [AGENTS.md](../AGENTS.md)、仕組みと解説を [docs/agent-operations.md](../docs/agent-operations.md) に置く。ここには書かない。
 - 仕様 PR がマージされたら、変わった基準 ID（FR／AC／NF）を PM が実装 Issue へ分解する（各基準 ID はちょうど1つの実装 Issue に属する）。作業単位は Issue のままで、SPEC は作業単位にしない。
 - 製品のコードを変える PR は、仕様も変えるか、本文に `Spec: specs/<領域>/<仕様ID>.md <基準ID>`（今の仕様に合わせる変更）か `Spec unchanged: <理由>`（動きが変わらない変更）を1行書く（FR-044）。
