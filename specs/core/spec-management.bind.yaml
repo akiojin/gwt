@@ -135,7 +135,7 @@ criteria:
       - crates/gwt-spec-links/src/convert.rs
   FR-061:
     impl:
-      - crates/gwt/src/cli/spec_file.rs
+      - crates/gwt/src/cli/spec_code/file.rs
   FR-062:
     impl:
       - crates/gwt-spec-links/src/edit.rs
@@ -144,7 +144,7 @@ criteria:
       - crates/gwt-spec-links/src/merge.rs
   FR-064:
     impl:
-      - crates/gwt/src/cli/spec_file.rs
+      - crates/gwt/src/cli/spec_code/file.rs
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -321,10 +321,10 @@ criteria:
   AC-048:
     verify:
       - crates/gwt-spec-links/tests/edit_test.rs
-      - crates/gwt/src/cli/spec_file.rs
+      - crates/gwt/src/cli/spec_code/file.rs
   AC-049:
     verify:
-      - crates/gwt/src/cli/spec_file.rs
+      - crates/gwt/src/cli/spec_code/file.rs
   AC-050:
     verify:
       - crates/gwt-spec-links/tests/merge_test.rs
@@ -333,4 +333,4 @@ criteria:
       - crates/gwt-spec-links/tests/merge_test.rs
   AC-052:
     verify:
-      - crates/gwt/src/cli/spec_file.rs
+      - crates/gwt/src/cli/spec_code/file.rs

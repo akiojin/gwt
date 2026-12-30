@@ -123,7 +123,8 @@ branch, then run it before the push:
 Start the merge or the rebase as usual, and where a spec file conflicts, run
 `spec.merge` instead of editing the conflict:
 
-1. Without parameters it writes every spec that both sides changed. What only
+1. Without parameters, and before any other edit of those specs, it writes
+   every spec that both sides changed. What only
    one side changed is taken, and the versions of this branch go above those
    of the shared one.
 2. An entry that both sides changed is in `left`, with both texts, and its file

@@ -11,7 +11,7 @@ use gwt_spec_links::{
 };
 use serde_json::{json, Value};
 
-use super::{hook::pm_source_guard::PM_SOURCE_EDIT_SUMMARY, CliEnv};
+use crate::cli::{hook::pm_source_guard::PM_SOURCE_EDIT_SUMMARY, CliEnv};
 
 /// How many entries `spec.find` answers with.
 const FOUND: usize = 40;
@@ -55,7 +55,7 @@ pub enum SpecFileCommand {
     },
 }
 
-pub(super) fn run<E: CliEnv>(
+pub(in crate::cli) fn run<E: CliEnv>(
     env: &mut E,
     command: SpecFileCommand,
     out: &mut String,
@@ -147,7 +147,10 @@ fn answer(root: &Path, command: SpecFileCommand) -> Result<Value, String> {
         } => {
             let name = path.strip_prefix("specs/").unwrap_or(&path);
             let path = format!("specs/{}.json", spec_name(name));
-            let id = id_of_path(&path).ok_or("give `spec` as `<area>/<id>`")?;
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_/".contains(c);
+            let id = id_of_path(&path)
+                .filter(|_| spec_name(name).chars().all(plain))
+                .ok_or("give `spec` as `<area>/<id>`, in letters, digits and hyphens")?;
             if let Some(there) = locate(root, id)? {
                 return Err(format!("{there} has the ID already"));
             }
@@ -670,6 +673,15 @@ mod tests {
         );
         let format = SpecFileCommand::Format { specs: Vec::new() };
         assert_eq!(answer(&root, format).unwrap()["changed"], json!([]));
+        for path in ["seat", "../seat", "core/a/b", "core/a b"] {
+            let command = SpecFileCommand::New {
+                path: path.to_string(),
+                header: HeaderChange::default(),
+                changes: Vec::new(),
+                note: "一。".to_string(),
+            };
+            assert!(answer(&root, command).unwrap_err().contains("<area>/<id>"));
+        }
         let missing = SpecFileCommand::Format {
             specs: vec!["nothing".to_string()],
         };
