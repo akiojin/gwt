@@ -1,4 +1,4 @@
-//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-053).
+//! The computer's own screens on a paired phone (Issue #6476, FR-048 to FR-055).
 //!
 //! The phone's page shows gwt's web pages in a frame that has no keys and no
 //! network. What a page there asks reaches this computer through the phone's
@@ -16,7 +16,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
-use gwt_core::repo_hash::ProjectKey;
+use gwt_core::{repo_hash::ProjectKey, user_rule::RuleKind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -29,6 +29,7 @@ use crate::{
     protocol::{BackendEvent, FrontendEvent},
     repository_screen::RepositoryRequest,
     scheduler::AgentScheduleAction,
+    standing_instructions::{StandingRequest, StandingScope},
 };
 
 /// One of the computer's screens that a phone shows.
@@ -43,7 +44,7 @@ pub struct PhoneScreen {
 
 /// The computer says which there are, so that the phone's page need not change
 /// with them. What they ask and show is decided below.
-pub const SCREENS: [PhoneScreen; 6] = [
+pub const SCREENS: [PhoneScreen; 7] = [
     PhoneScreen {
         id: "issues",
         name: None,
@@ -67,6 +68,10 @@ pub const SCREENS: [PhoneScreen; 6] = [
     PhoneScreen {
         id: "agents",
         name: Some("Agent history"),
+    },
+    PhoneScreen {
+        id: "settings",
+        name: Some("Project settings"),
     },
 ];
 
@@ -107,8 +112,8 @@ impl Reach {
 pub fn reach(event: &FrontendEvent) -> Reach {
     use FrontendEvent as F;
     match event {
-        // Opening the tasks makes their window, which holds no process.
-        F::CreateWindow { preset, .. } if preset.canonical_surface_preset() == WindowPreset::Issue => Reach::Read,
+        // Opening one of these makes its window, which holds no process.
+        F::CreateWindow { preset, .. } if matches!(preset.canonical_surface_preset(), WindowPreset::Issue | WindowPreset::Settings) => Reach::Read,
         F::CreateWindow { .. } => Reach::Later,
         // What changes these is not on the phone so far.
         F::Repository { request: RepositoryRequest::SetAutoCleanup { .. }, .. } => Reach::Later,
@@ -121,7 +126,10 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }
         | F::LoadTaskNotes { .. } | F::LoadTaskTokens { .. } | F::LoadStartByHand { .. }
         | F::LoadStartNote { .. } | F::LoadMergedChecks { .. } | F::GetRepositoryLabels { .. }
-        | F::ListScheduler => Reach::Read,
+        | F::ListScheduler | F::GetProjectBaseBranch
+        | F::ProjectMemory { change: None, .. } => Reach::Read,
+        F::StandingInstructions { request, .. } => standing(request),
+        F::SetSchedulerAutonomousMode { enabled: true } => Reach::Computer,
         // This Start would also let the agents work without asking.
         F::SetProjectAutonomy { automatic: true, .. } => Reach::Computer,
         F::StopWindow { .. } | F::AddTask { .. } | F::PaneSendInput { .. } | F::AnswerAgentQuestion { .. }
@@ -129,7 +137,9 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::ReportMergedCheck { .. } | F::AddFollowUpTask { .. } | F::StopTask { .. }
         | F::StageSessionFiles { .. } | F::ContinueSession { .. } | F::SetProjectAutonomy { .. } | F::ReorderSchedulerIssues { .. }
         | F::SchedulerQueuePush { .. } | F::SchedulerQueueRemove { .. } | F::SchedulerQueueMove { .. }
-        | F::SchedulerRequeue { .. } => Reach::Act,
+        | F::SchedulerRequeue { .. } | F::SetProjectBaseBranch { .. }
+        | F::SetSchedulerDeliveryLimits { .. } | F::SetSchedulerAutonomousMode { enabled: false }
+        | F::ProjectMemory { .. } => Reach::Act,
         F::AnswerDecision { .. } | F::DeferDecision { .. } => Reach::Question,
         F::RestartWedgedOwner { .. } | F::RepairProjectRecord { .. } | F::ReapOrphanDaemon { .. }
         | F::RestoreWorkspaceStateCopy { .. } | F::OpenProjectDialog | F::SelectCloneProjectParent
@@ -155,8 +165,8 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::UndockAgentWindow { .. } | F::DockAgentWindowToIssue { .. }
         | F::SetAgentKanbanCardCollapsed { .. } | F::CloseWindow { .. } | F::RestartWindow { .. }
         | F::TerminalInput { .. } | F::HomeMessageMove { .. } | F::HomeMessageCancel { .. }
-        | F::PmReview { .. } | F::StartOverallPm { .. } | F::StandingInstructions { .. }
-        | F::HomePmSend { .. } | F::ChangeContainer { .. } | F::ProjectMemory { .. }
+        | F::PmReview { .. } | F::StartOverallPm { .. }
+        | F::HomePmSend { .. } | F::ChangeContainer { .. }
         | F::DeleteTheme { .. } | F::ReopenPmRequestTask { .. }
         | F::CancelPmRequestTask { .. } | F::UpdatePmRequestTask { .. } | F::CompletePmRequestTask { .. }
         | F::ReopenDecision { .. } | F::PasteImage { .. } | F::PasteImageUploaded { .. }
@@ -169,10 +179,10 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::OpenAgentKanbanLaunchWizard { .. } | F::ResumeWorkspace { .. } | F::ResumeWorkspaceAgent { .. }
         | F::ContinueWork { .. } | F::ResumeBranchLatestAgent { .. }
         | F::OpenLaunchWizard { .. } | F::OpenActiveWorkLaunchWizard { .. } | F::LaunchWizardAction { .. }
-        | F::SetSchedulerEnabled { .. } | F::SetSchedulerAutonomousMode { .. } | F::UpdateUserHooks { .. }
+        | F::SetSchedulerEnabled { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
         | F::SetAutoApplyUpdates { .. } | F::SetUpdateHours { .. } | F::SetProjectMark { .. }
-        | F::SetProjectBaseBranch { .. } | F::ModelServer { .. } | F::MovePoolAccount { .. }
+        | F::ModelServer { .. } | F::MovePoolAccount { .. }
         | F::UsePoolAccount { .. } | F::SetAccountOrder { .. } | F::SetAccountUsed { .. }
         | F::RenamePoolAccount { .. } | F::DeletePoolAccount { .. } | F::ResumeNextPoolAccount { .. }
         | F::SetProjectEnvironmentSet { .. } | F::AddExecutionEnvironment { .. }
@@ -180,7 +190,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetProjectAccounts { .. } | F::SetProjectRunsOn { .. } | F::SetProjectEnvironmentDocker { .. }
         | F::SetPmExecutionEnvironments { .. } | F::SetAgentExecutionEnvironments { .. }
         | F::SchedulerProfilesSet { .. } | F::SetSchedulerMaxActiveAgents { .. }
-        | F::SetSchedulerDeliveryLimits { .. } | F::SchedulerQueueAdopt { .. }
+        | F::SchedulerQueueAdopt { .. }
         | F::SchedulerConfigureIssue { .. } | F::SchedulerConfigureProfile | F::MaintainSupportedAgent { .. }
         | F::KeepAgentVersion { .. } | F::UseOfficialAgent { .. }
         | F::SetAgentAutoUpdate { .. } | F::AddCustomAgentFromPreset { .. } | F::UpdateCustomAgent { .. }
@@ -204,13 +214,34 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadCommandOutput { .. } | F::ReportKnowledgeError { .. } | F::SearchProjectIndex { .. }
         | F::RequestWorkAdvisory { .. } | F::SyncBranchCleanup { .. } | F::RefreshIndexStatus { .. }
         | F::ListResumableAgents { .. } | F::GetUpdateSettings | F::GetHookDoctor { .. } | F::Team { .. }
-        | F::GetProjectBaseBranch | F::ListProjectPictures | F::GetSchedulerProfiles
+        | F::ListProjectPictures | F::GetSchedulerProfiles
         | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. } | F::GetExecutionEnvironments
         | F::GetProjectEnvironmentSet | F::OpenScheduler | F::GetUpdateRestartImpact { .. }
         | F::ListAgentVersions { .. } | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
         | F::ListAgentBackends { .. } | F::GetSystemSettings | F::GetBoardAuthStatus
         | F::GetProjectBoardConfig { .. } | F::GetMachineSettings | F::GetAutostartStatus
         | F::SaveUiTrace { .. } => Reach::Quiet,
+    }
+}
+
+/// Holding AI back is safe from a phone. Whatever lets it do more, or loses what
+/// held it back, is said at the computer. So is all that is for every project.
+fn standing(request: &StandingRequest) -> Reach {
+    use StandingRequest as S;
+    const HERE: StandingScope = StandingScope::Project;
+    match request {
+        S::Status => Reach::Read,
+        S::Add { scope: HERE, .. }
+        | S::AddRule {
+            scope: HERE,
+            rule: RuleKind::Never | RuleKind::AskFirst,
+            ..
+        } => Reach::Act,
+        S::Add { .. }
+        | S::AddRule { .. }
+        | S::ChangeRule { .. }
+        | S::Withdraw { .. }
+        | S::StartAnew { .. } => Reach::Computer,
     }
 }
 
@@ -284,6 +315,11 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
             workspace.recent_projects.clear();
             ForPhone::Own(Box::new(B::WorkspaceState { workspace }))
         }
+        B::StandingInstructions { request_id, lists, error } => ForPhone::Own(Box::new(B::StandingInstructions {
+            request_id: *request_id,
+            lists: lists.iter().filter(|list| list.scope == StandingScope::Project).cloned().collect(),
+            error: error.clone(),
+        })),
         B::WorkspaceStateNotice { .. } | B::ProjectExecutionStatus { .. } | B::ProjectOwnerHealth { .. }
         | B::ProjectAgentAggregate { .. } | B::LocalAgentActivity { .. } | B::ActiveWorkProjection { .. }
         | B::ActiveWorkProjectionPatch { .. } | B::TerminalStatus { .. } | B::PaneSendResult { .. }
@@ -296,7 +332,8 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::SessionHistory { .. } | B::SessionWork { .. } | B::TaskTokens { .. } | B::TaskNotes { .. }
         | B::TaskNoteReply { .. } | B::StartByHandChoices { .. } | B::StartNote { .. }
         | B::MergedChecks { .. } | B::FollowUpTaskResult { .. } | B::StopTaskResult { .. }
-        | B::SessionContinueResult { .. } | B::LaunchProgress { .. } | B::TaskNotesChanged {} | B::DecisionResult { .. } => ForPhone::AsIs,
+        | B::SessionContinueResult { .. } | B::LaunchProgress { .. } | B::TaskNotesChanged {} | B::DecisionResult { .. }
+        | B::ProjectBaseBranch { .. } | B::ProjectMemory { .. } => ForPhone::AsIs,
         // Which tools and models this computer has is for its settings.
         B::AgentRoster { roster, request_id } => {
             let mut roster = roster.clone();
@@ -330,13 +367,13 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::TerminalOutput { .. } | B::TerminalPreview { .. } | B::TerminalSnapshot { .. }
         | B::TerminalPhoneGrid { .. } | B::PmConversation { .. } | B::PmReports { .. }
         | B::HomeConversation { .. } | B::HomeMessageResult { .. } | B::Today { .. } | B::PmOverview { .. }
-        | B::PmReview { .. } | B::OverallPmStart { .. } | B::StandingInstructions { .. }
+        | B::PmReview { .. } | B::OverallPmStart { .. }
         | B::PmRequestTask { .. } | B::PaneSyncComplete { .. }
         | B::PaneNameResult { .. } | B::PmMessageSendResult { .. } | B::SchedulerScanRequestResult { .. }
         | B::PaneCloseAccepted { .. } | B::PaneCloseResult { .. } | B::PaneHuskRemoved { .. }
         | B::FleetPaneCloseResult { .. } | B::WorkCloseResult { .. } | B::PmRestartRejected { .. }
         | B::PmRepair { .. } | B::PmLaunchProfileResult { .. } | B::SchedulerProfiles { .. }
-        | B::Containers { .. } | B::ProjectMemory { .. } | B::FirstRunSetup { .. }
+        | B::Containers { .. } | B::FirstRunSetup { .. }
         | B::ProjectInspected { .. } | B::ProjectInspectionStep { .. } | B::ProjectFolders { .. }
         | B::SetupChecks { .. } | B::GithubApps { .. } | B::FirstRunSetupError { .. }
         | B::ExecutionEnvironments { .. } | B::PoolAccountLoginStarted { .. }
@@ -366,8 +403,8 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::MigrationDone { .. } | B::MigrationError { .. } | B::UpdateSettings { .. } | B::HookDoctor { .. }
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::UpdateRestartImpact { .. } | B::SystemSettings { .. } | B::MachineSettings { .. }
-        | B::ProjectsFolderLook { .. } | B::ProjectMark { .. } | B::ProjectPictures { .. }
-        | B::ProjectBaseBranch { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
+        | B::ProjectsFolderLook { .. }
+        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,
@@ -788,13 +825,13 @@ mod tests {
                 json!({"kind": "create_window", "preset": "issue"}),
                 Reach::Read,
             ),
-            // These would open a program or a screen that no phone has.
-            (
-                json!({"kind": "create_window", "preset": "shell"}),
-                Reach::Later,
-            ),
             (
                 json!({"kind": "create_window", "preset": "settings"}),
+                Reach::Read,
+            ),
+            // This would open a program.
+            (
+                json!({"kind": "create_window", "preset": "shell"}),
                 Reach::Later,
             ),
             (json!({"kind": "load_specs", "request_id": 1}), Reach::Read),
@@ -861,6 +898,81 @@ mod tests {
         ] {
             assert_eq!(asks(event.clone()), expected, "{event}");
         }
+    }
+
+    #[test]
+    fn a_phone_holds_ai_back_and_never_lets_it_do_more() {
+        let standing = |mut request: serde_json::Value| {
+            request["kind"] = "standing_instructions".into();
+            request["request_id"] = 1.into();
+            asks(request)
+        };
+        let rule = |scope: &str, rule: &str| {
+            standing(json!({"action": "add_rule", "scope": scope, "text": "a", "rule": rule}))
+        };
+        assert_eq!(standing(json!({"action": "status"})), Reach::Read);
+        assert_eq!(rule("project", "never"), Reach::Act);
+        assert_eq!(rule("project", "ask_first"), Reach::Act);
+        assert_eq!(rule("project", "go_ahead"), Reach::Computer);
+        assert_eq!(rule("every_project", "never"), Reach::Computer);
+        for (request, expected) in [
+            (
+                json!({"action": "add", "scope": "project", "text": "a"}),
+                Reach::Act,
+            ),
+            (
+                json!({"action": "add", "scope": "every_project", "text": "a"}),
+                Reach::Computer,
+            ),
+            (
+                json!({"action": "change_rule", "scope": "project", "id": "a", "text": "a", "rule": "never"}),
+                Reach::Computer,
+            ),
+            (
+                json!({"action": "withdraw", "scope": "project", "id": "a"}),
+                Reach::Computer,
+            ),
+            (
+                json!({"action": "start_anew", "scope": "project"}),
+                Reach::Computer,
+            ),
+        ] {
+            assert_eq!(standing(request.clone()), expected, "{request}");
+        }
+        for (enabled, expected) in [(true, Reach::Computer), (false, Reach::Act)] {
+            assert_eq!(
+                asks(json!({"kind": "set_issue_monitor_autonomous_mode", "enabled": enabled})),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn the_rules_of_every_project_stay_on_the_computer() {
+        let list = |scope| crate::standing_instructions::StandingList {
+            scope,
+            items: Vec::new(),
+            unreadable: false,
+            missing: false,
+            file: None,
+            put_aside: None,
+        };
+        let event = BackendEvent::StandingInstructions {
+            request_id: 1,
+            lists: vec![
+                list(StandingScope::EveryProject),
+                list(StandingScope::OverallPm),
+                list(StandingScope::Project),
+            ],
+            error: None,
+        };
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let ForPhone::Own(event) = for_phone(&event, &project) else {
+            panic!("it comes in a copy");
+        };
+        let event = serde_json::to_value(&event).unwrap();
+        assert_eq!(event["lists"].as_array().unwrap().len(), 1);
+        assert_eq!(event["lists"][0]["scope"], "project");
     }
 
     #[test]
