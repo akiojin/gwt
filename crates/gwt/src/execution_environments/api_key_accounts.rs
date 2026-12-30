@@ -240,7 +240,11 @@ mod tests {
         let folder = std::path::PathBuf::from(plan.credential_home.unwrap());
         let auth = r#"{"tokens":{"refresh_token":"fixture"}}"#;
         std::fs::write(folder.join("auth.json"), auth).unwrap();
-        mutate(|store| Ok(store.running_work_may_take.clear())).unwrap();
+        mutate(|store| {
+            store.running_work_may_take.clear();
+            Ok(())
+        })
+        .unwrap();
         let used = |percent: f32| {
             let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z");
             [ProviderUsage {
