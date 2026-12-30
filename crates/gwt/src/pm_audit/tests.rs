@@ -217,6 +217,61 @@ fn the_material_shows_what_the_pm_hands_on_as_the_users_word() {
     assert_eq!(having("An old one.") + having("Of an agent."), 0);
 }
 
+/// AC-013: what the user approved word for word is theirs, whatever message it
+/// was made from, and so is what they told the overall PM.
+#[test]
+fn a_rule_the_user_approved_stands_there_as_they_approved_it() {
+    use gwt_core::user_instruction::every_project_path;
+    use gwt_core::user_rule::{set_in_settings, Rule, RuleKind, RuleProposal, RuleScope};
+    let Fixture { repo, .. } = &fixture();
+    let merge = Rule::new(RuleKind::GoAhead, "Merge what passed", &[]).unwrap();
+    let proposal = RuleProposal::new(
+        repo,
+        RuleScope::Project,
+        Some(merge),
+        None,
+        "Do you remember?",
+    )
+    .unwrap();
+    let card = queue::register_rule_proposal(repo, proposal).unwrap();
+    let yes = format!("1. {}", card.options[0]);
+    queue::answer(repo, &card.id, &yes, AnsweredBy::User).unwrap();
+    let push = Rule::new(RuleKind::Never, "Force push", &[]).unwrap();
+    set_in_settings(&every_project_path(), &push, None).unwrap();
+
+    let own = crate::overall_pm::standing_instructions_path();
+    gwt_core::user_instruction::add_standing(&own, "Write in short sentences").unwrap();
+    let overall = |repo: &Path| {
+        let material = all_so_far(repo);
+        let mut rules = material.rules.iter();
+        rules.any(|entry| entry.text == "Write in short sentences")
+    };
+    assert!(!overall(repo), "there is no overall PM");
+    crate::overall_pm::set_enabled(true).unwrap();
+    assert!(overall(repo));
+
+    let material = all_so_far(repo);
+    let rules: Vec<_> = material.rules.iter().map(|entry| &entry.text).collect();
+    for approved in [
+        "Go ahead with this without asking: Merge what passed",
+        "Never do this: Force push",
+    ] {
+        assert!(
+            rules.iter().any(|text| text.contains(approved)),
+            "{rules:?}"
+        );
+    }
+    let told = |part: &str| {
+        material
+            .records
+            .iter()
+            .any(|entry| entry.text.contains(part))
+    };
+    assert!(told(
+        "approved, word for word: Go ahead with this without asking: Merge what passed"
+    ));
+}
+
 /// AC-008: a finding rests on numbers that gwt gave out.
 /// SPEC team-work-on-github FR-038.
 #[test]

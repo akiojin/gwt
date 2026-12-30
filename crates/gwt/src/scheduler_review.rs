@@ -499,9 +499,11 @@ pub fn build_review_prompt(
          Check too that the diff does only what the Issue asks for. A finding is\n\
          also a change that no criterion needs: an unrelated file or feature, removed\n\
          code, a weakened or skipped test, a changed check. Name the file and say why\n\
-         nothing in the Issue needs it. Tests, specs, docs, generated files and the\n\
-         repair of a cause that a criterion depends on belong to the work and are no\n\
-         finding. Where only an id is listed above, read the Issue before you judge.\n\n\
+         nothing in the Issue needs it. Tests, specs, docs, generated files, the\n\
+         repair of a cause that a criterion depends on, the same defect in another\n\
+         place and the repair of a failure you would list yourself or that a check of\n\
+         this pull request reported belong to the work and are no finding. Where only\n\
+         an id is listed above, read the Issue before you judge.\n\n\
          Emit ONLY a JSON object conforming to schema {REVIEW_VERDICT_SCHEMA:?}:\n\
          {{\"schema\":{REVIEW_VERDICT_SCHEMA:?},\"overall\":\"pass\"|\"fail\",\
          \"criteria\":[{{\"id\":\"AC-..\",\"verdict\":\"pass\"|\"fail\",\"evidence\":\"..\"}}],\"findings\":[]}}\n\

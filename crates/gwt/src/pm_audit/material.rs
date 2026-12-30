@@ -170,7 +170,7 @@ pub(super) fn collect(
         last.unwrap_or(until)
     };
 
-    let (mut rules, older_rules_left_out) = rules(&instructions, &decisions, from)?;
+    let (mut rules, older_rules_left_out) = rules(project_root, &instructions, &decisions, from)?;
     let mut facts = facts(project_root, &records)?;
     for (letter, entries) in [("S", &mut rules), ("R", &mut records), ("F", &mut facts)] {
         for (index, entry) in entries.iter_mut().enumerate() {
@@ -294,10 +294,13 @@ fn told(instruction: &UserInstruction) -> Option<Entry> {
     } else {
         instruction.actions.join(" / ")
     };
-    // Only this line of a standing one reaches the conversations after it. That
-    // of a rule the user approved on a card.
-    let kept = if instruction.kind == UserInstructionKind::Standing
-        && instruction.rule.is_none()
+    // Only this line of a standing one reaches the conversations after it.
+    let kept = if instruction.rule.is_some() {
+        format!(
+            "\nThe rule they then approved, word for word: {}",
+            instruction.summary
+        )
+    } else if instruction.kind == UserInstructionKind::Standing
         && instruction.summary.trim() != instruction.original.trim()
     {
         format!(
@@ -451,12 +454,18 @@ fn handed_on(project_root: &Path) -> io::Result<Vec<Entry>> {
 /// Standing instructions, when the user may be asked, and what the user
 /// decided lately; and how many of the older ones did not fit.
 fn rules(
+    project_root: &Path,
     instructions: &[UserInstruction],
     decisions: &[&DecisionItem],
     from: UtcTimestamp,
 ) -> io::Result<(Vec<Entry>, usize)> {
     let everywhere =
         instruction::load_from(&instruction::every_project_path()).map_err(io::Error::other)?;
+    // What the user told the overall Project Manager holds for this one too.
+    let overall = match crate::overall_pm::standing_instructions_for(project_root) {
+        Some(path) => instruction::load_from(&path).map_err(io::Error::other)?,
+        None => Vec::new(),
+    };
     let mut rules = vec![Entry::new(
         None,
         "When the Project Manager may ask the user",
@@ -467,14 +476,17 @@ fn rules(
         instructions
             .iter()
             .chain(&everywhere)
+            .chain(overall.iter().filter(|entry| entry.rule.is_none()))
             .filter(|entry| entry.is_active_standing())
             .map(|entry| {
-                Entry::new(
-                    Some(entry.created_at),
-                    "A standing instruction of the user",
-                    &entry.original,
-                    TEXT_CHARS,
-                )
+                // The user approved the words of a rule. The message it was
+                // made from says less, and not whether it allows or forbids.
+                let (label, text) = if entry.rule.is_some() {
+                    ("A rule the user approved", &entry.summary)
+                } else {
+                    ("A standing instruction of the user", &entry.original)
+                };
+                Entry::new(Some(entry.created_at), label, text, TEXT_CHARS)
             }),
     );
     let since = from - time::Duration::days(EARLIER_ANSWERS_DAYS);
