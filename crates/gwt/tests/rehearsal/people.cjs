@@ -69,7 +69,8 @@ async function part(api, text, takesOver = false) {
     api.say(words);
     return;
   }
-  api.asked = text; api.question = false;
+  // Not what gwt or the tool itself typed.
+  if (!/^\[gwt\]|^Your claude\.ai usage limit has reset/.test(text)) { api.asked = text; api.question = false; }
   if (/^Please make it say goodbye in three ways/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "Three ways to say goodbye", summary: "The program says goodbye in three ways.", done_when: ["Each way is there"] });
     await api.gwtd("issue.spec.list");
@@ -133,6 +134,8 @@ async function acknowledge(api, kind, text, next) {
 }
 async function pmStopping(api, reason) {
   if (/no successful Q&A report/.test(reason)) {
+    // The person may have asked while the Stop hook ran: that is what it means.
+    for (const more of api.heard()) await pm(api, more);
     const said = api.past.findLast(row => row.type === "assistant" && row.message.content[0]?.type === "text").message.content[0].text;
     await api.gwtd("pm.report.post", { kind: "qa", question: api.asked, body: said, instruction: { original: api.asked, kind: api.question ? "question" : "one_off", actions: [said], issue_numbers: api.question ? [] : [2] } });
   } else api.say("Noted.");

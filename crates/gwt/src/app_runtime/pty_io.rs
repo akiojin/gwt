@@ -391,6 +391,29 @@ impl AppRuntime {
         events
     }
 
+    /// What a person pressed in the terminal itself, out of the input that waits.
+    fn take_pending_keys(
+        &mut self,
+        id: &str,
+    ) -> Vec<(
+        gwt::project_runtime::events::OwnerCommand,
+        super::RemoteRuntimeCommandKind,
+    )> {
+        let Some(runtime) = self.runtimes.get_mut(id) else {
+            return Vec::new();
+        };
+        let (keys, texts): (Vec<_>, _) = std::mem::take(&mut runtime.pending_input_commands)
+            .into_iter()
+            .partition(|(command, _)| {
+                matches!(
+                    command,
+                    gwt::project_runtime::events::OwnerCommand::Input { .. }
+                )
+            });
+        runtime.pending_input_commands = texts;
+        keys
+    }
+
     pub(super) fn discard_pending_remote_input(
         &mut self,
         id: &str,
@@ -847,12 +870,24 @@ impl AppRuntime {
                 if approval_resolution_started {
                     self.cancel_runtime_approval_resolution(&id);
                 }
+                // The text of gwt met a question on the screen, and none of it was
+                // written. Keys pressed in the terminal answer that question.
+                let keys = if input_command_id.is_some()
+                    && error == gwt::project_runtime::events::QUESTION_ON_SCREEN
+                {
+                    self.take_pending_keys(&id)
+                } else {
+                    Vec::new()
+                };
                 let mut events = self.remote_command_refusal(&id, &kind, error);
                 if input_command_id.is_some() {
                     events.extend(self.discard_pending_remote_input(
                         &id,
                         "Queued input was discarded because earlier input failed. Retype it.",
                     ));
+                }
+                for (command, kind) in keys {
+                    events.extend(self.queue_remote_runtime_command(&id, command, kind));
                 }
                 return events;
             }

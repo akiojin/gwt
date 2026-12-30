@@ -28,6 +28,8 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
+/// How long the words of a person wait for what gwt itself types into the pane.
+const SEND_WAITS: std::time::Duration = std::time::Duration::from_secs(5);
 /// Budget for cleaning up and reporting a failed launch (Issue #7670).
 const FAILED_LAUNCH_SETTLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -4654,10 +4656,7 @@ impl OwnerState {
                 }
                 // Keys from the terminal itself answer the question.
                 Ok(_) if text.is_some() && self.choice_is_open(&id) => {
-                    let _ = reply.send(Err(
-                        "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first."
-                            .into(),
-                    ));
+                    let _ = reply.send(Err(super::events::QUESTION_ON_SCREEN.into()));
                 }
                 Ok(entry) => {
                     let started = std::time::Instant::now();
@@ -4680,7 +4679,7 @@ impl OwnerState {
                     let sender = self.sender.clone();
                     spawn_owner_worker(move || {
                         // Issue #7701: human input outranks an unconfirmed wake.
-                        if !reported {
+                        let release = || {
                             if let Err(error) = super::pm_delivery::release_retained_wake(
                                 &entry,
                                 None,
@@ -4689,20 +4688,35 @@ impl OwnerState {
                             ) {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
+                        };
+                        if !reported {
+                            release();
                         }
                         let began = std::cell::Cell::new(false);
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input_noting(
-                                &writers,
-                                &id,
-                                &entry,
-                                text.as_deref().expect("typed input"),
-                                None,
-                                &began,
-                            ),
+                            None => loop {
+                                let result = super::agent_dispatch::write_current_pane_input_noting(
+                                    &writers,
+                                    &id,
+                                    &entry,
+                                    text.as_deref().expect("typed input"),
+                                    None,
+                                    &began,
+                                );
+                                // gwt types something of its own: the words come
+                                // right after it.
+                                let taken = result.as_ref().is_err_and(|error| {
+                                    error.contains(gwt_terminal::pty::INPUT_IS_TAKEN)
+                                });
+                                if !taken || began.get() || started.elapsed() >= SEND_WAITS {
+                                    break result;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                release();
+                            },
                         };
                         let result = result
                             .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
