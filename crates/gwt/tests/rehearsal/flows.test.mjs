@@ -508,6 +508,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
       assert.equal(codex(isPm).length, 1);
+      const { hooks } = JSON.parse(readFileSync(`${codex(isPm)[0].cwd}/.codex/hooks.json`, "utf8"));
+      assert.deepEqual(Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap(group => group.hooks.filter(hook => hook.additionalContextLimit).map(hook => [event, hook.additionalContextLimit]))), [["SessionStart", 10000]], "what gwt says at the start arrives whole");
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 1], "nobody starts twice");

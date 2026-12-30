@@ -364,6 +364,8 @@ fn codex_calls_are_named_and_read_like_the_others() {
             codex(json!({"type": "message", "role": "user", "content": [
                 {"type": "input_text", "text": "<environment_context>…</environment_context>"},
                 {"type": "input_text", "text": "Fix it"}]})),
+            codex(json!({"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "<hook_prompt hook_run_id=\"run-1\">Go on.</hook_prompt>"}]})),
             codex(
                 json!({"type": "function_call", "name": "shell", "call_id": "c1",
                 "arguments": "{\"command\":[\"bash\",\"-lc\",\"cargo test\"]}"}),

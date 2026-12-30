@@ -323,6 +323,10 @@ pub(super) fn dispatch_input<E: CliEnv>(
                 note_soft_failure(env, input, &operation, &mut payload);
             }
             attach_project_store(&mut payload);
+            // An operation that runs another one reads that one's answer itself.
+            if captured.is_none() && repeats_its_data(&payload) && answers_the_resident_pm(env) {
+                payload["output"] = OUTPUT_IS_DATA.into();
+            }
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
             }
@@ -491,6 +495,24 @@ fn attach_error_metadata(payload: &mut Value, error: Option<&gwt_github::SpecOps
     if payload.get("error_code").is_none() {
         payload["error_code"] = code.into();
     }
+}
+
+/// What stands in `output` when it would only say `data` again
+/// (gwtd-envelope-structured-response FR-006).
+const OUTPUT_IS_DATA: &str = "Read `data`: it holds the whole answer.";
+
+fn repeats_its_data(payload: &Value) -> bool {
+    payload["output"]
+        .as_str()
+        .and_then(|output| serde_json::from_str::<Value>(output).ok())
+        .is_some_and(|output| {
+            (output.is_object() || output.is_array()) && output == payload["data"]
+        })
+}
+
+/// The Project Manager reads every answer into one long conversation.
+fn answers_the_resident_pm<E: CliEnv>(env: &E) -> bool {
+    super::hook::is_resident_pm_session(env.repo_path(), super::pm::ambient_session_id().as_deref())
 }
 
 fn write_dispatch_response<E: CliEnv>(
@@ -4939,6 +4961,47 @@ mod tests {
             assert!(legacy.is_object() || legacy.is_array(), "{operation}");
             assert_eq!(reply["data"], legacy, "{operation}");
         }
+    }
+
+    /// gwtd-envelope-structured-response FR-006: the resident PM reads an
+    /// answer once, everybody else gets both forms.
+    #[test]
+    fn the_resident_pm_gets_a_structured_answer_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
+        std::fs::create_dir_all(&worktree).unwrap();
+        crate::pm_registry::save_pm_prefs(
+            &worktree
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .join("project-state/agents.json"),
+            &serde_json::from_value(json!({"registration": {
+                "session_id": "the-pm", "agent_id": "claude", "worktree_path": worktree}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut env = TestEnv::new(worktree);
+        let mut ask = |session: &str| -> Value {
+            let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                gwt_agent::GWT_SESSION_ID_ENV,
+                session,
+            );
+            env.stdout.clear();
+            env.stdin = envelope("pr.list", json!({}));
+            assert_eq!(super::dispatch(&mut env, "gwtd"), 0);
+            serde_json::from_slice(&env.stdout).unwrap()
+        };
+        let other = ask("another-session");
+        let pm = ask("the-pm");
+        assert_eq!(pm["data"], other["data"]);
+        assert_eq!(pm["output"], super::OUTPUT_IS_DATA);
+        assert_eq!(
+            serde_json::from_str::<Value>(other["output"].as_str().unwrap()).unwrap(),
+            other["data"]
+        );
     }
 
     #[test]
