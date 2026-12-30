@@ -716,10 +716,27 @@ impl Pane {
                 .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
         }
         let numbered = |pointer| self.parser.screen().has_numbered_row(pointer);
-        if self.menu_open || numbered('❯') || numbered('›') {
+        if self.menu_open
+            || crate::submit::POINTERS
+                .into_iter()
+                .chain(['●'])
+                .any(numbered)
+        {
             self.menu_open = crate::submit::numbered_menu(&self.parser.screen().contents());
             self.pty.set_menu_open(self.menu_open);
         }
+        // A menu without numbers, for a text that is typed into it unseen. What
+        // Codex shows behind its pointer can be a hint in its input line.
+        let screen = self.parser.screen();
+        let pointed = screen
+            .lowest_marked_row(&['❯', '▸', '▶'])
+            .is_some_and(|at| {
+                let below: Vec<String> = (at..screen.size().0)
+                    .filter_map(|row| screen.row_contents(row))
+                    .collect();
+                crate::submit::points_at_a_choice(&below)
+            });
+        self.pty.set_points_at_a_choice(pointed);
         // Only while gwt has text on its way, as the whole screen is read.
         if self.pty.awaits_typed_text() {
             let screen = self.parser.screen();
@@ -1502,6 +1519,181 @@ mod tests {
             assert!(!pty.awaits_typed_text(), "no more screens are read");
             let _ = pane.kill();
         }
+    }
+
+    fn draw(screen: &str) -> String {
+        format!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"))
+    }
+
+    /// The end of the input line of Claude Code 2.1.358, as it was seen.
+    fn input_line(text: &str) -> String {
+        format!("                    ◐ medium · /effort\n{0}\n❯ {text}\n{0}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", "─".repeat(80))
+    }
+
+    /// agent-interruption-lifecycle FR-083: a menu that was there before gwt
+    /// typed counts too, whatever it looks like. Its screen may never change.
+    #[test]
+    fn enter_of_gwt_goes_to_no_menu_that_was_there_before() {
+        let _pty_guard = lock_pty_test();
+        // Claude Code 2.1.358 at its limit, as it was seen.
+        let limit = "❯ How is it going?\n  ⎿  You've hit your 5-hour limit · resets 1:18pm (UTC) · out of usage credits\n     /upgrade to increase your usage limit.\n\n▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at 1:18pm\n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel";
+        for menu in [
+            limit,
+            "Monthly limit\n\n❯ Remove limit\n  Adjust monthly spend limit: $20",
+            "Buy more?\n\n❯ Yes\n  No\n\nEnter to confirm · Esc to cancel",
+            "❯ 1. Buy\n  2. Wait",
+            "> Go on\n\nOut of quota\n▸ 1. Buy credits\n  2. Wait",
+            "Out of quota\n● 1. Buy credits\n  2. Wait",
+            "> Go on\n\nOut of quota\n● 1. Buy credits\n  2. Wait",
+        ] {
+            for redrawn in [false, true] {
+                let mut pane = test_pane("test-no-enter-into-an-open-menu", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(draw(menu).as_bytes());
+                let Ok(reservation) = pty.reserve_input_transaction() else {
+                    continue;
+                };
+                let typed = reservation.write_input(b"\x1b[200~Go on\x1b[201~");
+                if redrawn {
+                    pane.process_bytes(draw(menu).as_bytes());
+                }
+                let entered = reservation.write_input(b"\r");
+                assert!(typed.is_err() || entered.is_err(), "{redrawn}: {menu}");
+                drop(reservation);
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-083: what gwt sends in its usual ways
+    /// still goes. An agent that gets nothing any more stands still.
+    #[test]
+    fn enter_of_gwt_goes_to_its_text() {
+        let _pty_guard = lock_pty_test();
+        let long = "とても長い文です。画面の幅を何度も越えて折り返します。".repeat(2);
+        let wrapped = long.replacen(
+            "何度も越えて折り返します。とても",
+            "何度も越えて\n  折り返します。とても",
+            1,
+        );
+        let asks = "Press Enter to continue does nothing";
+        let claude = |text: &str| (input_line(""), input_line(text));
+        let codex = |text: &str| {
+            let screen = |text: &str| format!("› {text}\n\n  gpt-6 · 82% left");
+            (screen("Explain this codebase"), screen(text))
+        };
+        for (text, (before, after)) in [
+            ("👍", claude("👍")),
+            ("??", claude("??")),
+            ("見てください", claude("[Image #1] 見てください")),
+            ("fix the tests", claude("also fix the tests")),
+            (asks, claude(asks)),
+            ("OK", claude(&format!("{asks}OK"))),
+            (&long, claude(&wrapped)),
+            (&long, claude("a draft[Pasted text #1 +29 lines]")),
+            ("1. 一つ目\n2. 二つ目", claude("1. 一つ目\n  2. 二つ目")),
+            (
+                "一つ目です。\n\n二つ目です。",
+                claude("一つ目です。\n\n  二つ目です。"),
+            ),
+            (
+                "!echo hi",
+                (
+                    input_line(""),
+                    format!(
+                        "❯ before\n\n{0}\n! echo hi\n{0}\n  ! for shell mode",
+                        "─".repeat(80)
+                    ),
+                ),
+            ),
+            ("Go on", codex("Go on")),
+            ("Do it\n- a\n- b", codex("Do it\n  - a\n  - b")),
+        ] {
+            let mut pane = test_pane("test-enter-goes-to-the-text", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(draw(&before).as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            let typed = format!("\x1b[200~{text}\x1b[201~");
+            reservation.write_input(typed.as_bytes()).expect(text);
+            pane.process_bytes(draw(&after).as_bytes());
+            reservation.write_input(b"\r").expect(text);
+            drop(reservation);
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-083: a text whose Enter was refused does
+    /// not go out with the next one, and does not hold it back.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_text_makes_room_for_the_next() {
+        let _pty_guard = lock_pty_test();
+        let folder = tempfile::tempdir().unwrap();
+        let got = folder.path().join("got");
+        let command = TestCommand {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("stty raw -echo; exec cat > '{}'", got.display()),
+            ],
+        };
+        let mut pane = test_pane("test-room-for-the-next", command);
+        let pty = pane.shared_pty();
+        let until = |wanted: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let read = std::fs::read_to_string(&got).unwrap_or_default();
+                if read == wanted {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < end,
+                    "{read:?} is not {wanted:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        while !got.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut wanted = String::new();
+        let menu = draw("Monthly limit\n\n❯ Remove limit\n  Adjust");
+        // The menu opens over the first text, and closes again.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pane.process_bytes(draw(&input_line("前の文")).as_bytes());
+        wanted += "前の文";
+        until(&wanted);
+
+        // The same one is there already.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pane.process_bytes(draw(&input_line("前の文")).as_bytes());
+        // Another one takes its place.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("次".as_bytes()).unwrap();
+        wanted += "\x7f\x7f\x7f次";
+        until(&wanted);
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+
+        // Nothing goes away that a person typed beside it.
+        pane.process_bytes(draw(&input_line("次 の下書き")).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"last").unwrap();
+        pane.process_bytes(draw(&input_line("次 の下書きlast")).as_bytes());
+        reservation.write_input(b"\r").expect("it stands there");
+        wanted += "last\r";
+        until(&wanted);
+        drop(reservation);
+        let _ = pane.kill();
     }
 
     /// Claude Code takes the number of a row at once, with no Enter after it. Read

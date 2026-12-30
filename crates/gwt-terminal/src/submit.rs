@@ -6,7 +6,7 @@
 //! else.
 
 /// What a tool marks its input line with, and the row of a menu it is on.
-const POINTERS: [char; 2] = ['❯', '›'];
+pub(crate) const POINTERS: [char; 4] = ['❯', '›', '▸', '▶'];
 
 /// How much of a text and of the screen are held against each other.
 const ENOUGH: usize = 60;
@@ -19,6 +19,10 @@ pub const ENTER_IS_NOT_FOR_THE_TEXT: &str = "The text that gwt typed is not in t
 #[derive(Debug, Default)]
 pub(crate) struct TypedText {
     text: String,
+    /// How many keys take it away again.
+    length: usize,
+    /// Claude Code shows `!` in place of its pointer, and runs the rest.
+    is_command: bool,
     /// The screen was read since the text was typed.
     seen: bool,
     /// Which pointer stands at the text, counted from the lowest.
@@ -31,15 +35,42 @@ pub(crate) struct TypedText {
     /// The lowest pointer is on something that gwt did not type.
     elsewhere: bool,
     menu: bool,
+    /// The input line holds this text and nothing else.
+    alone: bool,
+}
+
+/// What a text that gwt could not submit means for the next one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LeftBehind {
+    Nothing,
+    /// The next one is the same, so it stands there already.
+    Same,
+    /// It goes first, with this many keys.
+    Other(usize),
 }
 
 impl TypedText {
     pub(crate) fn new(text: &[u8]) -> Self {
         let text = String::from_utf8_lossy(text);
         let text = text.trim_start_matches("\x1b[200~");
+        let text = text.trim_end_matches("\x1b[201~");
         Self {
-            text: letters(text.trim_end_matches("\x1b[201~")),
+            text: shape(text),
+            length: text.chars().count(),
+            is_command: text.starts_with('!'),
             ..Self::default()
+        }
+    }
+
+    /// What this text, which waits in the input line, means for `next`. Nothing
+    /// is taken away that a person may have typed.
+    pub(crate) fn left_behind(&self, next: &[u8]) -> LeftBehind {
+        if self.entered || !self.alone {
+            LeftBehind::Nothing
+        } else if self.text == Self::new(next).text {
+            LeftBehind::Same
+        } else {
+            LeftBehind::Other(self.length)
         }
     }
 
@@ -59,16 +90,24 @@ impl TypedText {
             (0..rows.len()).rev().filter(points).collect()
         };
         let mut pointers = marked(&POINTERS);
+        if self.is_command {
+            let command = marked(&['!']);
+            pointers.extend(command.iter().find(|at| is_input(&rows, **at)));
+            pointers.sort_unstable_by(|a, b| b.cmp(a));
+        }
         if pointers.is_empty() {
             pointers = marked(&['>']);
         }
-        let body = |at: usize| rows[at].trim_start_matches(|c| POINTERS.contains(&c) || c == '>');
+        let body = |at: usize| {
+            rows[at].trim_start_matches(|c| POINTERS.contains(&c) || matches!(c, '>' | '!'))
+        };
         let holds = |at: usize| {
             let row = body(at).trim();
             // A long paste is drawn as one mark.
-            if row.starts_with("[Pasted ") {
+            if row.contains("[Pasted ") {
                 return true;
             }
+            let letters = |row: &str| self.as_typed(row);
             let shown = letters(row);
             if shown.is_empty() || self.text.is_empty() {
                 return false;
@@ -76,10 +115,8 @@ impl TypedText {
             let below = shown.clone() + &letters(&rows[at + 1..].concat());
             let begins: String = self.text.chars().take(ENOUGH).collect();
             let ends: String = {
-                let letters: Vec<char> = self.text.chars().collect();
-                letters[letters.len().saturating_sub(TAIL)..]
-                    .iter()
-                    .collect()
+                let all: Vec<char> = self.text.chars().collect();
+                all[all.len().saturating_sub(TAIL)..].iter().collect()
             };
             // The whole of a short text, or a row that is full of a long one.
             let is_full = row.chars().count() * 2 >= usize::from(cols);
@@ -89,36 +126,90 @@ impl TypedText {
                 let Some(row) = rest.next() else { break };
                 whole += &letters(row);
             }
-            whole == self.text
+            // It stands behind a picture, or behind what a person left there.
+            let behind = at == pointers[0]
+                && !is_numbered(rows[at])
+                && (rows[at].starts_with('›') || is_input(&rows, at))
+                && letters(
+                    &rows[at..]
+                        .iter()
+                        .take_while(|row| !ends_the_input(row))
+                        .copied()
+                        .collect::<String>(),
+                )
+                .contains(&self.text);
+            behind
+                || whole == self.text
                 || (begins.chars().count() >= TAIL && below.starts_with(&begins))
                 || (is_full && self.text.starts_with(&shown))
                 // A line longer than its room shows its end.
                 || (is_full && at == pointers[0] && ends.chars().count() == TAIL && below.contains(&ends))
         };
-        // Only what a person has below the input line, such as a status line,
-        // has a pointer under it. The text in the conversation is no input.
-        let is_input = |at: usize| {
-            let mut below = rows[at + 1..].iter();
-            below
-                .find(|row| row.is_empty() || ends_the_input(row))
-                .is_some_and(|row| !row.is_empty())
-        };
         self.at = pointers
             .iter()
             .enumerate()
-            .position(|(nth, at)| holds(*at) && (nth == 0 || is_input(*at)));
+            .position(|(nth, at)| holds(*at) && (nth == 0 || is_input(&rows, *at)));
         // Codex draws its pointer alone, and keeps its input line at the bottom.
         self.closed = self.at.is_some_and(|nth| {
             let at = pointers[nth];
-            rows[at].starts_with('›') || is_input(at)
+            rows[at].starts_with('›') || is_input(&rows, at)
         });
         self.elsewhere = self.at != Some(0)
             && pointers
                 .first()
                 .is_some_and(|at| !body(*at).trim().is_empty());
-        self.menu = asks_for_enter(&rows)
+        // A tool that marks its input line and its menus differently.
+        let dotted = rows
+            .iter()
+            .rposition(|row| row.starts_with('●') && is_numbered(row))
+            .is_some_and(|dot| pointers.first().is_none_or(|at| *at < dot));
+        let is_there = self.at == Some(0) && self.closed;
+        self.menu = dotted
+            || self.asks_for_enter(&rows, is_there.then(|| pointers[0]))
             || (self.at != Some(0) && pointers.first().is_some_and(|at| is_numbered(rows[*at])));
+        self.alone = is_there && !self.menu && {
+            let at = pointers[0];
+            let input = rows[at + 1..].iter();
+            let input: String = input
+                .take_while(|row| !row.is_empty() && !ends_the_input(row))
+                .copied()
+                .collect();
+            let input = format!("{}{input}", body(at).trim());
+            let pasted = input
+                .strip_prefix("[Pasted ")
+                .and_then(|rest| rest.split_once(']'));
+            self.as_typed(&input) == self.text || pasted.is_some_and(|(_, rest)| rest.is_empty())
+        };
         self.seen = true;
+    }
+
+    /// The letters of `row`, or its signs where gwt typed nothing but signs.
+    fn as_typed(&self, row: &str) -> String {
+        if self.text.chars().any(char::is_alphanumeric) {
+            letters(row)
+        } else {
+            signs(row)
+        }
+    }
+
+    /// The last rows of a menu tell what Enter does there. Those of the input
+    /// line are words of a person, or of gwt, and can say the same.
+    fn asks_for_enter(&self, rows: &[&str], input: Option<usize>) -> bool {
+        let below = input.and_then(|at| {
+            let end = rows[at + 1..].iter().position(|row| ends_the_input(row))?;
+            Some(at + 1 + end)
+        });
+        let closing = rows[below.unwrap_or(0)..].iter().rev();
+        let mut closing = closing.filter(|row| !row.is_empty()).take(3);
+        closing.any(|row| {
+            let row = letters(row);
+            let says = row.to_lowercase();
+            let asks = |act| says.contains(&format!("enterto{act}"));
+            // A tool can say of its input line that Enter submits it.
+            !self.text.contains(&row)
+                && (["confirm", "select", "continue"].iter().any(asks)
+                    || (below.is_none() && asks(&"submit")))
+        })
     }
 
     fn waits_again(&self) -> bool {
@@ -155,8 +246,31 @@ pub(crate) fn numbered_menu(screen: &str) -> bool {
         .lines()
         .rev()
         .map(unboxed)
-        .find(|row| row.starts_with(POINTERS))
+        .find(|row| row.starts_with(POINTERS) || (row.starts_with('●') && is_numbered(row)))
         .is_some_and(is_numbered)
+}
+
+/// Whether the rows from the lowest pointer on show a menu, numbered or not, or
+/// anything else that is no input line. An input line has its end below it.
+pub(crate) fn points_at_a_choice(rows: &[String]) -> bool {
+    let mut rows = rows.iter().map(|row| unboxed(row));
+    let Some(first) = rows.next() else {
+        return false;
+    };
+    !first.trim_start_matches(POINTERS).trim().is_empty()
+        && (is_numbered(first)
+            || rows
+                .find(|row| row.is_empty() || ends_the_input(row))
+                .is_none_or(|row| row.is_empty()))
+}
+
+/// Only what a person has below the input line, such as a status line, has a
+/// pointer under it. The text in the conversation is no input.
+fn is_input(rows: &[&str], at: usize) -> bool {
+    rows[at + 1..]
+        .iter()
+        .find(|row| row.is_empty() || ends_the_input(row))
+        .is_some_and(|row| !row.is_empty())
 }
 
 fn ends_the_input(row: &str) -> bool {
@@ -173,21 +287,24 @@ fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+fn signs(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn shape(text: &str) -> String {
+    let letters = letters(text);
+    if letters.is_empty() {
+        signs(text)
+    } else {
+        letters
+    }
+}
+
 fn is_numbered(row: &str) -> bool {
-    let row = row.trim_start_matches(|c| POINTERS.contains(&c) || c == '>');
+    let row = row.trim_start_matches(|c| POINTERS.contains(&c) || matches!(c, '>' | '●'));
     let row = row.trim_start();
     let digits = row.len() - row.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     digits > 0 && row[digits..].starts_with('.')
-}
-
-/// The last rows of a menu tell what Enter does there.
-fn asks_for_enter(rows: &[&str]) -> bool {
-    let closing = rows.iter().rev().filter(|row| !row.is_empty()).take(3);
-    closing.map(|row| letters(row).to_lowercase()).any(|row| {
-        ["confirm", "select", "submit", "continue"]
-            .iter()
-            .any(|act| row.contains(&format!("enterto{act}")))
-    })
 }
 
 #[cfg(test)]

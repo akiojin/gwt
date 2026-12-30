@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use crate::{
     seat_host::SeatHostLaunch,
-    submit::{TypedText, ENTER_IS_NOT_FOR_THE_TEXT},
+    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT},
     TerminalError,
 };
 
@@ -786,6 +786,8 @@ pub struct PtyHandle {
     awaits_typed_text: AtomicBool,
     /// Apart from `input_state`, which a protected write may hold.
     menu_open: AtomicBool,
+    /// Whether the lowest pointer was last seen on something to choose.
+    points_at_a_choice: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -1298,6 +1300,7 @@ impl PtyHandle {
             typed_text: Mutex::default(),
             awaits_typed_text: AtomicBool::new(false),
             menu_open: AtomicBool::new(false),
+            points_at_a_choice: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1354,6 +1357,10 @@ impl PtyHandle {
         self.menu_open.store(open, Ordering::Release);
     }
 
+    pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
+        self.points_at_a_choice.store(choice, Ordering::Release);
+    }
+
     /// Whether what gwt types next is for the input line and not for a menu.
     /// A person may choose anything, also what costs money. gwt never does.
     pub fn ensure_not_for_a_menu(&self, data: &[u8]) -> Result<(), TerminalError> {
@@ -1378,11 +1385,49 @@ impl PtyHandle {
             .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
         let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
             != GrokPromptReadiness::Unknown as u8;
+        let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
         if typed.takes_enter(choice_is_open, rests) {
             Ok(())
         } else {
             Err(refused(ENTER_IS_NOT_FOR_THE_TEXT))
         }
+    }
+
+    /// A text whose Enter was refused can still stand in the input line, and
+    /// would go out with the next one. Take it away, but nothing of a person.
+    /// Returns whether `next` stands there already.
+    fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
+        let left_behind = || {
+            self.typed_text
+                .lock()
+                .map_or(LeftBehind::Nothing, |typed| typed.left_behind(next))
+        };
+        if next.is_empty() || is_submit(next) {
+            return Ok(false);
+        }
+        let length = match left_behind() {
+            LeftBehind::Nothing => return Ok(false),
+            LeftBehind::Same => return Ok(true),
+            LeftBehind::Other(length) => length,
+        };
+        self.ensure_not_for_a_menu(next)?;
+        {
+            let mut writer = self
+                .writer
+                .lock()
+                .map_err(|error| TerminalError::PtyIoError {
+                    details: format!("lock poisoned: {error}"),
+                })?;
+            let Some(writer) = writer.as_mut() else {
+                return Ok(false);
+            };
+            PtyHandle::write_with_locked_writer(&mut **writer, &vec![0x7f; length], 0)?;
+        }
+        let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
+        while left_behind() != LeftBehind::Nothing && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(false)
     }
 
     /// Note what gwt is about to type, at the moment it is typed.
@@ -2659,6 +2704,9 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
     Ok((command, components.collect()))
 }
 
+/// How long a tool may take to draw that a text is gone.
+const LEFT_TEXT_GOES_WITHIN: Duration = Duration::from_secs(1);
+
 /// Why gwt types nothing while the screen takes the keys for a choice.
 const A_CHOICE_IS_OPEN: &str =
     "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
@@ -2756,6 +2804,7 @@ impl PtyInputReservation {
 
     pub fn write_input(&self, data: &[u8]) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = self.handle.make_room_for(data)?;
         if !self.handle.generation_active.load(Ordering::Acquire) {
             return Err(TerminalError::PtyIoError {
                 details: "PTY input generation is no longer active".to_string(),
@@ -2778,6 +2827,9 @@ impl PtyInputReservation {
         })?;
         self.handle.ensure_prompt_input_ready()?;
         self.handle.ensure_not_for_a_menu(data)?;
+        if is_there {
+            return Ok(());
+        }
         self.handle.note_typed(data);
         PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
     }
@@ -2806,6 +2858,7 @@ impl PtyInputReservation {
         ) -> Result<(), TerminalError>,
     ) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = by_gwt && self.handle.make_room_for(data)?;
         let mut writer = self
             .handle
             .writer
@@ -2831,6 +2884,10 @@ impl PtyInputReservation {
             self.handle.ensure_prompt_input_ready()?;
             if by_gwt {
                 self.handle.ensure_not_for_a_menu(data)?;
+                if is_there {
+                    mark_attempted();
+                    return Ok(());
+                }
                 self.handle.note_typed(data);
             }
             mark_attempted();
