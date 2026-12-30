@@ -2017,6 +2017,143 @@ fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
     assert!(proof(&temp.path().join("none"), &config).is_none());
 }
 
+/// agent-management FR-253: Antigravity CLI is told about the folder that gwt
+/// made, for this start alone, and about no other.
+#[test]
+fn antigravity_trusts_only_the_folder_that_gwt_made_and_only_for_this_start() {
+    use super::super::{hand_started_codex_worktree as proof, trust_folder_for_this_start};
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, mut config) = hand_start(temp.path());
+    config.agent_id = gwt_agent::AgentId::Antigravity;
+    config.args = vec!["--no-server".into()];
+    let made = make_worktree(&main, &mut config);
+    let managed = proof(&main, &config).expect("the folder gwt made");
+
+    let mut started = config.clone();
+    trust_folder_for_this_start(&mut started, &managed).unwrap();
+    assert_eq!(started.args[0], "--settings");
+    let settings: serde_json::Value = serde_json::from_str(&started.args[1]).unwrap();
+    let folder = dunce::canonicalize(&made).unwrap();
+    assert_eq!(settings, serde_json::json!({"trustedWorkspaces": [folder]}));
+    assert_eq!(started.args[2..], ["--no-server"]);
+    assert!(!temp.path().join(".gemini").exists(), "nothing is saved");
+
+    // What the person passes themselves decides, and a container has its own.
+    let mut own = config.clone();
+    own.args.push("--settings=mine.json".into());
+    let mut docker = config.clone();
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    for mut other in [own, docker] {
+        let before = other.args.clone();
+        trust_folder_for_this_start(&mut other, &managed).unwrap();
+        assert_eq!(other.args, before);
+    }
+    for folder in [main.as_path(), temp.path()] {
+        let mut other = config.clone();
+        other.working_dir = Some(folder.to_path_buf());
+        assert!(proof(&main, &other).is_none(), "{}", folder.display());
+    }
+}
+
+/// agent-management FR-253: a task of Issues runs in its own folder only.
+#[test]
+fn antigravity_is_told_nothing_about_a_folder_that_is_not_the_one_of_the_issue() {
+    let home = tempdir().expect("home");
+    let (made, other) = (tempdir().expect("made"), tempdir().expect("other"));
+    let candidate = super::super::SchedulerTrustCandidate {
+        issue_number: 42,
+        project_root: home.path().to_path_buf(),
+        session_mode: gwt_agent::SessionMode::Normal,
+        review_dispatch: false,
+    };
+    let worktrees = vec![gwt_git::WorktreeInfo {
+        path: made.path().to_path_buf(),
+        branch: Some("work/issue-42".to_string()),
+        locked: false,
+        prunable: false,
+    }];
+    let proof = |folder: &Path, candidate| {
+        let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Antigravity)
+            .working_dir(folder)
+            .branch("work/issue-42")
+            .linked_issue_number(42)
+            .build();
+        super::super::validate_scheduler_managed_codex_worktree(
+            candidate,
+            home.path(),
+            &config,
+            &worktrees,
+        )
+    };
+    assert!(proof(made.path(), Some(&candidate)).unwrap().is_some());
+    assert!(
+        proof(made.path(), None).unwrap().is_none(),
+        "nobody asked for it"
+    );
+    for folder in [other.path(), home.path()] {
+        assert!(proof(folder, Some(&candidate)).is_err());
+    }
+}
+
+/// agent-management FR-254: a launch from Issues has only a folder at the
+/// place of gwt trusted, and goes on without it elsewhere.
+#[test]
+fn a_launch_from_issues_trusts_only_a_folder_at_the_place_of_gwt() {
+    let temp = tempdir().expect("tempdir");
+    let main = temp.path().join("project");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let candidate = super::super::SchedulerTrustCandidate {
+        issue_number: 42,
+        project_root: main.clone(),
+        session_mode: gwt_agent::SessionMode::Normal,
+        review_dispatch: false,
+    };
+    let trusted_by = |tool, folder: &Path| {
+        let config = gwt_agent::AgentLaunchBuilder::new(tool)
+            .working_dir(folder)
+            .branch("work/issue-42")
+            .linked_issue_number(42)
+            .build();
+        super::super::folder_of_issue_to_trust(Some(&candidate), &main, &config)
+            .expect("the launch goes on")
+            .is_some()
+    };
+    let trusted = |folder: &Path| {
+        let codex = trusted_by(gwt_agent::AgentId::Codex, folder);
+        let antigravity = trusted_by(gwt_agent::AgentId::Antigravity, folder);
+        assert_eq!(codex, antigravity, "one rule for both");
+        codex
+    };
+
+    git_in(&main, &["checkout", "-q", "-b", "work/issue-42"]);
+    assert!(!trusted(&main), "the project itself");
+    git_in(&main, &["checkout", "-q", "--detach"]);
+
+    let mut folder = temp.path().join("elsewhere");
+    let to = folder.to_str().unwrap();
+    git_in(&main, &["worktree", "add", to, "work/issue-42"]);
+    assert!(!trusted(&folder), "elsewhere");
+    fs::create_dir_all(temp.path().join("work")).unwrap();
+    for (name, expected) in [
+        ("work/issue-42", true),
+        ("work/issue-42-2", true),
+        ("work/issue-42-13", true),
+        ("work/issue-42-1", false),
+        ("work/issue-42-02", false),
+        ("work/issue-42-mine", false),
+        ("work/issue-421", false),
+        ("issue-42", false),
+    ] {
+        let next = temp.path().join(name);
+        let (from, to) = (folder.to_str().unwrap(), next.to_str().unwrap());
+        git_in(&main, &["worktree", "move", from, to]);
+        folder = next;
+        assert_eq!(trusted(&folder), expected, "{name}");
+    }
+}
+
 /// agent-management FR-252: the reservation stays, so a person can open the
 /// branch again later, when others may have added to it.
 #[test]
@@ -2399,7 +2536,7 @@ fn scheduler_codex_project_trust_precedes_runner_probe_and_session_creation() {
         .nth(1)
         .expect("launch worker source");
     let validate = worker
-        .find("validate_scheduler_managed_codex_worktree")
+        .find("folder_of_issue_to_trust(")
         .expect("managed provenance validation");
     let docker_prepare = worker
         .find("prepare_docker_runtime_for_launch")
