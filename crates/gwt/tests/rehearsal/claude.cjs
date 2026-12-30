@@ -15,11 +15,12 @@ const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.st
 // What goes wrong around the agents, written by the driver:
 // {"limit": "3:05pm", "until": <ms>}, {"signedOut": true}. Read before each model answer.
 // {"limits": {".claude": {"limit": "3:05pm", "until": <ms>}}}: the same for one account, by the folder of its sign-in.
+// With "in": ".intake" it meets only the agents in that folder.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
 // {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
 const account = path.relative(HOME, config);
 const weather = () => {
-  try { const all = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")), now = { ...all, ...all.limits?.[account] }; return now.until <= Date.now() ? {} : now; } catch { return {}; }
+  try { const all = JSON.parse(fs.readFileSync(path.join(HOME, "weather.json"), "utf8")), now = { ...all, ...all.limits?.[account] }; return now.until <= Date.now() || now.in && !cwd.endsWith(now.in) ? {} : now; } catch { return {}; }
 };
 
 if (argv.includes("--version") || argv.includes("-v")) { console.log("2.1.358 (Claude Code)"); process.exit(0); }
@@ -214,6 +215,9 @@ const api = {
   },
   // One gwtd operation, as an agent sends it.
   async gwtd(operation, params = {}, { allowFailure = false, timeout } = {}) {
+    // gwt closes some agents on their answer, so on a busy machine nothing after
+    // the operation is written any more.
+    log("asked.jsonl", { at: new Date().toISOString(), session, cwd, operation });
     const done = await api.bash("gwtd", { input: JSON.stringify({ schema_version: 1, operation, params }), allowFailure: true, timeout });
     let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
     log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });
@@ -246,6 +250,7 @@ async function turn(text) {
   const { answer, stopping } = require("./people.cjs");
   try {
     if (await accept(text)) {
+      api.began = text;
       guard();
       await answer(api, text);
       // The Stop hook may send the turn back to work, as in the real command.

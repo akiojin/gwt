@@ -63,8 +63,9 @@ async function part(api, text, takesOver = false) {
     const now = await api.gwtd("scheduler.status");
     const words = `${path.basename(await origin(api), ".git")}: ${now.queue?.length ? "work waits" : "nothing waits"}, and I changed nothing.`;
     if (api.reports) await api.gwtd("pm.summary.set", { text: words });
-    // Only a turn that the person's own words began may record them.
-    if (!takesOver) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
+    // Only a turn that the person's own words began may record them, and not one
+    // of gwt that they were typed into.
+    if (!takesOver && !/^(\[gwt|\$gwt-pm)/.test(api.began)) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A question about the state" });
     api.question = true;
     api.say(words);
     return;
@@ -170,7 +171,7 @@ async function turnOf(api, text, told) {
 
 // ---------------------------------------------------------- the second opinion
 async function review(api, text) {
-  const file = /`([^`]+initial-prompt[^`]*)`/.exec(api.past.map(row => row.message?.content).filter(c => typeof c === "string").join("\n"))?.[1];
+  const file = /`([^`]+initial-prompt[^`]*)`/.exec([...api.past.map(row => row.message?.content).filter(c => typeof c === "string"), ...api.context].join("\n"))?.[1];
   const task = file ? fs.readFileSync(file, "utf8") : text;
   await api.gwtd("pane.name");
   const pr = /gh pr checks (\d+)/.exec(task)[1], sha = /Reviewed commit SHA: (\w+)/.exec(task)[1], number = Number(/"issue_number": (\d+)/.exec(task)[1]);

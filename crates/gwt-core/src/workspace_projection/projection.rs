@@ -376,11 +376,17 @@ impl WorkspaceProjection {
         }
     }
 
-    pub fn apply_update(
-        &mut self,
-        update: WorkspaceProjectionUpdate,
-        updated_at: UtcTimestamp,
-    ) -> WorkspaceJournalEntry {
+    /// The projection is shared per repository, and every agent reports into it.
+    /// What an agent of another Work says is about that Work alone.
+    fn describes_another_work_than(&self, session_id: Option<&str>) -> bool {
+        session_id
+            .and_then(|session_id| self.latest_agent_for_session(session_id))
+            .filter(|agent| !agent.is_unassigned())
+            .and_then(|agent| agent.workspace_id.as_deref())
+            .is_some_and(|work_id| work_id != self.id)
+    }
+
+    fn apply_own_words(&mut self, update: &WorkspaceProjectionUpdate) {
         if let Some(title) = update
             .title
             .as_ref()
@@ -424,6 +430,16 @@ impl WorkspaceProjection {
         }
         if let Some(next_action) = update.next_action.as_ref() {
             self.next_action = (!next_action.trim().is_empty()).then_some(next_action.clone());
+        }
+    }
+
+    pub fn apply_update(
+        &mut self,
+        update: WorkspaceProjectionUpdate,
+        updated_at: UtcTimestamp,
+    ) -> WorkspaceJournalEntry {
+        if !self.describes_another_work_than(update.agent_session_id.as_deref()) {
+            self.apply_own_words(&update);
         }
         if let Some(session_id) = update.agent_session_id.as_deref() {
             let focus = update
@@ -680,6 +696,7 @@ impl WorkspaceProjection {
             format!("{title} Work")
         };
         self.summary = None;
+        self.progress_summary = None;
         self.owner = None;
         self.git_details = None;
         self.board_refs.clear();
@@ -739,6 +756,7 @@ impl WorkspaceProjection {
                 // is replayed into the new Work's event log on every resume.
                 self.owner = None;
                 self.summary = None;
+                self.progress_summary = None;
                 self.next_action = None;
                 // Session assignments are repository-wide authority, not part
                 // of the selected Work's display identity. Other live Works
@@ -793,6 +811,9 @@ impl WorkspaceProjection {
     /// newly started Work (the CLI `workspace create` / `ensure` paths).
     pub fn start_work(&mut self, start: WorkspaceStartUpdate, now: UtcTimestamp) {
         self.drop_foreign_git_details(&start.workspace_id, &[]);
+        if self.id != start.workspace_id {
+            self.progress_summary = None;
+        }
         self.id = start.workspace_id;
         self.title = start.title;
         self.status_category = WorkspaceStatusCategory::Active;
@@ -818,6 +839,7 @@ impl WorkspaceProjection {
             .or_else(|| item.intent.clone())
             .unwrap_or_else(|| "Workspace selected".to_string());
         self.summary = item.summary.clone().or_else(|| item.intent.clone());
+        self.progress_summary = item.progress_summary.clone();
         self.owner = item.owner.clone();
         self.updated_at = updated_at;
     }
@@ -2414,6 +2436,7 @@ mod tests {
         projection.id = "work-old-11111111".to_string();
         projection.owner = Some("SPEC-2359".to_string());
         projection.summary = Some("old summary".to_string());
+        projection.progress_summary = Some("old progress".to_string());
         projection.next_action = Some("old next action".to_string());
         let mut resident = us70_agent(
             "sess-old",
@@ -2454,6 +2477,10 @@ mod tests {
             "summary must not leak across work items"
         );
         assert_eq!(
+            projection.progress_summary, None,
+            "progress must not leak across work items"
+        );
+        assert_eq!(
             projection.next_action.as_deref(),
             Some("Check Board for latest updates"),
             "next action falls back to the default, not the previous work's"
@@ -2466,6 +2493,51 @@ mod tests {
             "launching another Work must preserve the existing Session's authority"
         );
         assert_eq!(projection.status_text, "Codex is running");
+    }
+
+    // The agents of the other Works go on reporting after a launch.
+    #[test]
+    fn what_another_works_agent_reports_stays_out_of_this_one() {
+        let now = UtcTimestamp::from_unix_seconds(8_040).unwrap();
+        let mut projection = WorkspaceProjection::default_for_project("/repo");
+        projection.id = "work-new-22222222".to_string();
+        for (session, work) in [
+            ("sess-new", "work-new-22222222"),
+            ("sess-old", "work-old-11111111"),
+        ] {
+            let mut agent = us70_agent(
+                session,
+                WorkspaceStatusCategory::Active,
+                WorkspaceAgentAffiliationStatus::Assigned,
+            );
+            agent.workspace_id = Some(work.to_string());
+            projection.agents.push(agent);
+        }
+        let report = |session: &str, words: &str| WorkspaceProjectionUpdate {
+            title: Some(words.to_string()),
+            status_category: None,
+            status_text: None,
+            owner: None,
+            next_action: Some(words.to_string()),
+            summary: None,
+            progress_summary: Some(words.to_string()),
+            agent_session_id: Some(session.to_string()),
+            agent_current_focus: Some(words.to_string()),
+            agent_title_summary: None,
+        };
+        projection.apply_update(report("sess-new", "mine"), now);
+        let entry = projection.apply_update(report("sess-old", "theirs"), now);
+        assert_eq!(projection.title, "mine");
+        assert_eq!(projection.progress_summary.as_deref(), Some("mine"));
+        assert_eq!(projection.next_action.as_deref(), Some("mine"));
+        assert_eq!(entry.progress_summary.as_deref(), Some("theirs"));
+        assert_eq!(
+            projection
+                .latest_agent_for_session("sess-old")
+                .and_then(|agent| agent.current_focus.as_deref()),
+            Some("theirs"),
+            "it stands on that agent alone"
+        );
     }
 
     // The branch and PR of the previous Work must not survive a switch to

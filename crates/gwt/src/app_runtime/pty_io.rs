@@ -333,7 +333,7 @@ impl AppRuntime {
                     *pane = runtime.owner_pane_id.clone();
                     *incarnation = runtime.incarnation;
                     ready.push(pending);
-                } else {
+                } else if !matches!(pending.kind, super::RemoteRuntimeCommandKind::Resize) {
                     failed.push((
                         pending,
                         waited,
@@ -441,6 +441,8 @@ impl AppRuntime {
             .unwrap_or_default();
         pending
             .into_iter()
+            // A pane that closed or changed has no size left to set.
+            .filter(|pending| !matches!(pending.kind, super::RemoteRuntimeCommandKind::Resize))
             .flat_map(|pending| {
                 self.remote_command_refusal(
                     id,

@@ -155,8 +155,15 @@ export function createToastStack({
       }
       return newestOnTop ? [row, ...retained] : [...retained, row];
     });
-    if (notice?.timeoutMs > 0) setTimer(() => leave(id), notice.timeoutMs);
+    if (notice?.timeoutMs > 0) leaveAfter(id, notice.timeoutMs);
     return nodes.get(id);
+  }
+
+  // A card waits behind an open dialog, so its time goes on only in sight.
+  function leaveAfter(id, left) {
+    if (left <= 0) return leave(id);
+    const from = Date.now(), waits = document.querySelector(".modal-backdrop.open");
+    setTimer(() => { if (nodes.has(id)) leaveAfter(id, waits ? left : left - (Date.now() - from)); }, Math.min(left, 1000));
   }
 
   function dismiss(id) {

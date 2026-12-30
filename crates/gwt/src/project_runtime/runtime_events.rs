@@ -1183,7 +1183,7 @@ pub fn observe_screen_policy(
     if credits_choice {
         return outcome;
     }
-    // agent-management FR-253: the tool that asks runs until it has an answer,
+    // agent-management FR-255: the tool that asks runs until it has an answer,
     // so its hooks alone say that the agent works.
     if let Some(screen) = input.screen {
         let asks = state.asked
