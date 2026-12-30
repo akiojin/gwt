@@ -1,0 +1,66 @@
+name: Windows release build trial
+
+# A measurement, not for develop: how long the Windows build of a formal
+# release takes, and how much memory, with three settings. It publishes
+# nothing and reads no secret. This branch is never merged.
+on:
+  push:
+    branches: [ci/windows-release-build-trial]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "A fat, no line tables", lto: fat, units: 1, debug: none, own: "false" }
+          - { name: "B fat, line tables of our crates", lto: fat, units: 1, debug: line-tables-only, own: "true" }
+          - { name: "C thin, line tables (as a candidate)", lto: thin, units: 16, debug: line-tables-only, own: "false" }
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.units }}
+      CARGO_PROFILE_RELEASE_DEBUG: ${{ matrix.debug }}
+      CARGO_PROFILE_RELEASE_STRIP: none
+    steps:
+      # What v9.187.0 is, and only the way of building it differs.
+      - uses: actions/checkout@v7
+        with:
+          ref: v9.187.0
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build
+        shell: pwsh
+        run: |
+          $watch = Start-Job {
+            $most = 0; $least = [long]::MaxValue
+            while ($true) {
+              $now = (Get-Process rustc -ErrorAction SilentlyContinue | Measure-Object PrivateMemorySize64 -Maximum).Maximum
+              if ($now -gt $most) { $most = $now }
+              $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
+              if ($free -lt $least) { $least = $free }
+              "{0:N1} GB in the largest rustc, {1:N1} GB free at the least" -f ($most / 1GB), ($least / 1GB)
+              Start-Sleep 5
+            }
+          }
+          $own = if ('${{ matrix.own }}' -eq 'true') { @('--config', 'profile.release.package."*".debug=false') } else { @() }
+          $sets = if ('${{ matrix.lto }}' -eq 'fat') { @('gwtd'), @('gwt') } else { , @('gwt', 'gwtd') }
+          foreach ($names in $sets) {
+            $began = Get-Date
+            $bins = $names | ForEach-Object { '--bin'; $_ }
+            cargo build --release -p gwt --target x86_64-pc-windows-msvc @own @bins
+            $code = $LASTEXITCODE
+            Write-Host ("RESULT {0}: {1:N1} minutes, exit {2}; {3}" -f ($names -join '+'), ((Get-Date) - $began).TotalMinutes, $code, (Receive-Job $watch | Select-Object -Last 1))
+            if ($code -ne 0) { exit $code }
+          }
+          Get-ChildItem target/x86_64-pc-windows-msvc/release/gwt*.exe, target/x86_64-pc-windows-msvc/release/gwt*.pdb | ForEach-Object { Write-Host ("RESULT {0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB)) }
+      - name: What the PDB names
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          for word in gwt_core gwt_agent tokio; do echo "RESULT $word $(grep -ac $word target/x86_64-pc-windows-msvc/release/gwtd.pdb)"; done
