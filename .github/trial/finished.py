@@ -66,6 +66,26 @@ s = s[:i] + r'''
         event(home.join("gwt.git/.claude/worktrees/done-n"), 9); pass("an event in the one below the repository");
         sh("cd home/gwt.git && git worktree remove --force ../done-002"); add("", "again-1");
         pass("one removed, one new that nobody names"); pass("five seconds later"); pass("nothing happened");
+        // What the notices cost gwt while others write. The writer is a process
+        // of its own.
+        let own = || { let mut u: libc::rusage = unsafe { std::mem::zeroed() }; unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+            let ms = |t: libc::timeval| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3; ms(u.ru_utime) + ms(u.ru_stime) };
+        for round in 1..=3 {
+            for (say, place) in [("nobody writes", None), ("writes in an open worktree", Some("work/open-001")), ("writes in a finished one beside the repository", Some("done-000")), ("writes in a finished one in work", Some("work/done-001"))] {
+                thread::sleep(Duration::from_secs(4));
+                let used = own();
+                match place {
+                    None => thread::sleep(Duration::from_secs(20)),
+                    Some(place) => sh(&format!("mkdir -p home/{place}/target/r{round} && cd home/{place}/target/r{round} && for i in $(seq 20); do for j in $(seq 200); do echo x > f$i-$j; done; sleep 1; done")),
+                }
+                thread::sleep(Duration::from_secs(3));
+                eprintln!("REAL load {round}: {say}: gwt used {:.0} ms of CPU for 4,000 files", own() - used);
+            }
+            let used = own();
+            add("work/", &format!("new-l{round}"));
+            thread::sleep(Duration::from_secs(5));
+            eprintln!("REAL load {round}: a new worktree: gwt used {:.0} ms of CPU", own() - used);
+        }
     }
 }
 '''
