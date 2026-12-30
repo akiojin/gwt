@@ -309,7 +309,10 @@ mod tests {
         .unwrap();
         let store = execution_environments::load().unwrap();
         assert!(store.tool_waits_for_a_yes("codex"), "nobody chose it");
-        let refusal = format!("{}.", execution_environments::paid_use_reason("codex"));
+        let refusal = format!(
+            "{}.",
+            execution_environments::waits_for_a_yes_reason("codex")
+        );
         let (mut monitor, due) = refused(temp.path(), &refusal);
         assert_waits(&mut monitor, &due, IssueStartWaitCode::RetryLater);
         execution_environments::mutate(|store| {
