@@ -334,14 +334,15 @@ impl AppRuntime {
     }
 
     /// Whether gwt goes on with this PM by itself, so that what is said
-    /// meanwhile has to be kept: no terminal takes it.
+    /// meanwhile has to be kept: no terminal takes it. On the way to another
+    /// account the terminal of the one before is gone already.
     fn pm_waits_to_resume(&self, window: &str) -> bool {
         use gwt::pm_hold::{of_waiting_window, PmHold};
         self.window_status(window) == Some(WindowProcessStatus::Waiting)
             && (self.window_quota_wait(window).is_some()
                 || matches!(
                     of_waiting_window(self.window_details.get(window).map(String::as_str)),
-                    PmHold::NoAccount { .. }
+                    PmHold::NoAccount { .. } | PmHold::Starting
                 ))
     }
 
@@ -488,9 +489,14 @@ impl AppRuntime {
         let Some(session_id) = session_id else {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
+        // On the way to another account the window has its next session already,
+        // and the agent of that session is not known yet.
+        let window = self
+            .live_pm_window_id(&session_id)
+            .or_else(|| self.project_window_of_session(&key, &session_id));
         // What waits already goes first, so that it all comes in its order.
         if self.keeps_words_for(key.as_str())
-            || self.live_pm_window_id(&session_id).is_some_and(|window| {
+            || window.is_some_and(|window| {
                 self.window_status(&window) == Some(WindowProcessStatus::Starting)
                     || self.pm_waits_to_resume(&window)
             })
