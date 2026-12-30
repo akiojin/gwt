@@ -20,7 +20,11 @@ use std::path::Path;
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use tracing::instrument;
 
-use crate::{seat_host::SeatHostLaunch, TerminalError};
+use crate::{
+    seat_host::SeatHostLaunch,
+    submit::{TypedText, ENTER_IS_NOT_FOR_THE_TEXT},
+    TerminalError,
+};
 
 #[cfg(target_os = "macos")]
 use std::sync::{atomic::AtomicUsize, TryLockError};
@@ -777,6 +781,11 @@ pub struct PtyHandle {
     /// Issue #9052: published by the parsed active screen. An automated
     /// prompt ends with Enter, which would accept the selected choice.
     usage_credits_choice: AtomicBool,
+    /// The text that gwt typed last, for the Enter after it.
+    typed_text: Mutex<TypedText>,
+    awaits_typed_text: AtomicBool,
+    /// Apart from `input_state`, which a protected write may hold.
+    menu_open: AtomicBool,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -1286,6 +1295,9 @@ impl PtyHandle {
             bracketed_paste: AtomicBool::new(false),
             transcript_overlay: AtomicBool::new(false),
             usage_credits_choice: AtomicBool::new(false),
+            typed_text: Mutex::default(),
+            awaits_typed_text: AtomicBool::new(false),
+            menu_open: AtomicBool::new(false),
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
@@ -1323,6 +1335,68 @@ impl PtyHandle {
 
     pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
         self.usage_credits_choice.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn awaits_typed_text(&self) -> bool {
+        self.awaits_typed_text.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn look_for_typed_text(&self, screen: &str, cols: u16) {
+        if let Ok(mut typed) = self.typed_text.lock() {
+            typed.look(screen, cols);
+            if typed.is_over() {
+                self.awaits_typed_text.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn set_menu_open(&self, open: bool) {
+        self.menu_open.store(open, Ordering::Release);
+    }
+
+    /// Whether what gwt types next is for the input line and not for a menu.
+    /// A person may choose anything, also what costs money. gwt never does.
+    pub fn ensure_not_for_a_menu(&self, data: &[u8]) -> Result<(), TerminalError> {
+        let refused = |details: &str| TerminalError::PtyIoError {
+            details: details.into(),
+        };
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.ensure_no_usage_credits_choice()?;
+        let choice_is_open = self.menu_open.load(Ordering::Acquire);
+        if !is_submit(data) {
+            return if choice_is_open {
+                Err(refused(A_CHOICE_IS_OPEN))
+            } else {
+                Ok(())
+            };
+        }
+        let typed = self
+            .typed_text
+            .lock()
+            .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
+        let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
+            != GrokPromptReadiness::Unknown as u8;
+        if typed.takes_enter(choice_is_open, rests) {
+            Ok(())
+        } else {
+            Err(refused(ENTER_IS_NOT_FOR_THE_TEXT))
+        }
+    }
+
+    /// Note what gwt is about to type, at the moment it is typed.
+    fn note_typed(&self, data: &[u8]) {
+        let Ok(mut typed) = self.typed_text.lock() else {
+            return;
+        };
+        if is_submit(data) {
+            typed.enter();
+        } else if !data.is_empty() {
+            *typed = TypedText::new(data);
+            self.awaits_typed_text
+                .store(!typed.is_empty(), Ordering::Release);
+        }
     }
 
     pub(crate) fn set_grok_prompt_readiness(&self, readiness: GrokPromptReadiness) {
@@ -2585,6 +2659,14 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
     Ok((command, components.collect()))
 }
 
+/// Why gwt types nothing while the screen takes the keys for a choice.
+const A_CHOICE_IS_OPEN: &str =
+    "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
+
+fn is_submit(data: &[u8]) -> bool {
+    matches!(data, b"\r" | b"\n" | b"\r\n")
+}
+
 /// Owned guard for a protected input sequence that may cross a worker delay.
 pub struct PtyInputReservation {
     handle: Arc<PtyHandle>,
@@ -2692,6 +2774,8 @@ impl PtyInputReservation {
             details: RELEASED_DESCRIPTORS.to_string(),
         })?;
         self.handle.ensure_prompt_input_ready()?;
+        self.handle.ensure_not_for_a_menu(data)?;
+        self.handle.note_typed(data);
         PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
     }
 
@@ -2701,6 +2785,19 @@ impl PtyInputReservation {
     pub fn write_input_authorized(
         &self,
         data: &[u8],
+        authorize_and_commit: impl FnOnce(
+            &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
+        ) -> Result<(), TerminalError>,
+    ) -> Result<(), TerminalError> {
+        self.write_authorized(data, true, authorize_and_commit)
+    }
+
+    /// `by_gwt` tells what gwt types from the keys of a person, which may
+    /// answer any menu.
+    fn write_authorized(
+        &self,
+        data: &[u8],
+        by_gwt: bool,
         authorize_and_commit: impl FnOnce(
             &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
         ) -> Result<(), TerminalError>,
@@ -2729,6 +2826,10 @@ impl PtyInputReservation {
                 details: RELEASED_DESCRIPTORS.to_string(),
             })?;
             self.handle.ensure_prompt_input_ready()?;
+            if by_gwt {
+                self.handle.ensure_not_for_a_menu(data)?;
+                self.handle.note_typed(data);
+            }
             mark_attempted();
             PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
         };
@@ -2746,7 +2847,7 @@ impl PtyInputReservation {
             &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
         ) -> Result<(), TerminalError>,
     ) -> Result<(), TerminalError> {
-        self.write_input_authorized(data, |commit| {
+        self.write_authorized(data, false, |commit| {
             authorize_and_commit(&mut |mark_attempted| {
                 let state =
                     self.handle
