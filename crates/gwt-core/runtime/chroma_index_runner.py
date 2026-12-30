@@ -7034,7 +7034,7 @@ def _parse_spec_json(content: str) -> Optional[tuple[Dict[str, Any], str]]:
         for section in spec["sections"]:
             lines += ["", f"## {section['heading']}"]
             write(lines, section["entries"])
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     return {key: value for key, value in spec.items() if key not in ("intro", "sections")}, "\n".join(lines) + "\n"
 

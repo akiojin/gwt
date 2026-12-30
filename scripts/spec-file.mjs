@@ -14,11 +14,13 @@ export const specName = (path) => path.replace(/\.(json|md)$/, "");
 
 const HEADER = ["id", "title", "area", "version", "revision", "status", "depends_on", "issues", "supersedes_issues"];
 const STRINGS = "a string or a list of strings";
-const TEXT = [(value) => typeof value === "string" || isStrings(value), STRINGS];
-const LINE = [(value) => typeof value === "string" && !value.includes("\n"), "a string of one line"];
-const LIST = [isStrings, "a list of strings"];
+// Half of a character pair stops every reader but this one.
+const isWhole = (value) => (Array.isArray(value) ? value.every(isWhole) : value.isWellFormed());
+const TEXT = [(value) => (typeof value === "string" || isStrings(value)) && isWhole(value), STRINGS];
+const LINE = [(value) => typeof value === "string" && !value.includes("\n") && isWhole(value), "a string of one line"];
+const LIST = [(value) => isStrings(value) && isWhole(value), "a list of strings"];
 const COUNT = [(value) => Number.isInteger(value) && value >= 0, "a whole number"];
-const COUNTS = [(value) => Array.isArray(value) && value.every(Number.isInteger), "a list of whole numbers"];
+const COUNTS = [(value) => Array.isArray(value) && value.every(COUNT[0]), "a list of whole numbers"];
 const RULE_ID = /^[A-Z][A-Za-z]*-[A-Za-z0-9.-]*[A-Za-z0-9]$/;
 // The keys of each kind of entry, in the order they are written. The first
 // says which kind it is.
@@ -83,6 +85,29 @@ const lineOf = (text, at) => {
   return `line ${before.length}, column ${before.at(-1).length + 1}`;
 };
 
+/**
+ * Where the text stops being JSON. `JSON.parse` names the place of some errors
+ * only, so it is where the start of the text goes from cut off to wrong.
+ */
+function brokenAt(text) {
+  const wrong = (end) => {
+    try {
+      JSON.parse(text.slice(0, end));
+    } catch ({ message }) {
+      const at = /position (\d+)/.exec(message)?.[1];
+      return at === undefined ? !message.startsWith("Unexpected end") : Number(at) < end;
+    }
+    return false;
+  };
+  let [low, high] = [0, text.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (wrong(middle)) high = middle;
+    else low = middle + 1;
+  }
+  return wrong(low) ? low - 1 : text.length;
+}
+
 /** A key given twice in one map. Most readers silently use the second. */
 function repeatedKey(text) {
   const open = [];
@@ -145,8 +170,7 @@ export function parseSpecJson(text) {
   try {
     spec = JSON.parse(text);
   } catch (error) {
-    const at = /position (\d+)/.exec(error.message)?.[1];
-    const place = at === undefined ? lineOf(text, text.length) : lineOf(text, Number(at));
+    const place = lineOf(text, Number(/position (\d+)/.exec(error.message)?.[1] ?? brokenAt(text)));
     return { problem: `${place}: ${error.message.replace(/ in JSON at position.*$/s, "")}` };
   }
   const shape = shapeProblems(spec);

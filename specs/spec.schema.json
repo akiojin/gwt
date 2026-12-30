@@ -29,7 +29,7 @@
     "line": { "type": "string", "pattern": "^[^\\n]*$" },
     "count": { "type": "integer", "minimum": 0 },
     "list": { "type": "array", "items": { "type": "string" } },
-    "numbers": { "type": "array", "items": { "type": "integer" } },
+    "numbers": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
     "text": {
       "description": "Markdown の文。並びは、間に何も足さずにつなぐ",
       "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/list" }]

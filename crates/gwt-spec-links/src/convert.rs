@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     spec::{front_matter, header_of},
-    spec_file::{format, id_of_path},
+    spec_file::{format, id_of_path, read_json},
 };
 
 /// The JSON file of a Markdown specification.
@@ -17,6 +17,20 @@ pub fn to_json(path: &str, text: &str) -> Result<String, String> {
     let header = header_of(&fields);
     if header.id != id {
         return Err(format!("the header says `{}`", header.id));
+    }
+    // A key JSON has no place for, or a number that is none, would be lost.
+    let kept = |key: &str| match key {
+        "id" | "title" | "area" | "status" | "depends_on" => usize::MAX,
+        "version" | "revision" => fields[key]
+            .iter()
+            .filter(|value| value.parse::<u64>().is_ok())
+            .count(),
+        "issues" => header.issues.len(),
+        "supersedes_issues" => header.supersedes_issues.len(),
+        _ => 0,
+    };
+    if let Some((key, _)) = fields.iter().find(|(key, values)| values.len() > kept(key)) {
+        return Err(format!("the header's `{key}` has no place in the JSON"));
     }
     let mut intro = Vec::new();
     let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
@@ -38,7 +52,7 @@ pub fn to_json(path: &str, text: &str) -> Result<String, String> {
             json!({ "heading": heading, "entries": entries(lines, history) })
         })
         .collect();
-    format(&json!({
+    let json = format(&json!({
         "id": header.id,
         "title": header.title,
         "area": header.area,
@@ -50,7 +64,17 @@ pub fn to_json(path: &str, text: &str) -> Result<String, String> {
         "supersedes_issues": header.supersedes_issues,
         "intro": entries(&intro, false),
         "sections": sections,
-    }))
+    }))?;
+    // The words are compared before anyone gives up the file they came from.
+    let words = |text: &str| -> String {
+        let marks = "-*:：（）()—";
+        let kept = |c: &char| !c.is_whitespace() && !marks.contains(*c);
+        text.chars().filter(kept).collect()
+    };
+    if words(&read_json(&json)?.1) != words(body) {
+        return Err("the JSON does not have the same words".to_string());
+    }
+    Ok(json)
 }
 
 /// Whether a line is part of a fenced block, its fences included.

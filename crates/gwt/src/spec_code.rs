@@ -25,8 +25,8 @@ const TOLD_SESSIONS: usize = 8;
 #[derive(Debug, Default)]
 pub struct SpecFiles {
     read: Vec<(Spec, String)>,
-    /// JSON that cannot be read, with the reason.
-    unreadable: Vec<(String, String)>,
+    /// Files that are not used, with the reason.
+    pub unreadable: Vec<(String, String)>,
 }
 
 impl SpecFiles {
@@ -35,6 +35,11 @@ impl SpecFiles {
         for name in paths(root)? {
             let text = std::fs::read_to_string(root.join(&name))?;
             match parse(&name, &text) {
+                // As on the Specs screen, the first by path is the one.
+                Some(spec) if files.read.iter().any(|(read, _)| read.id == spec.id) => {
+                    let reason = format!("another file already uses the ID {}", spec.id);
+                    files.unreadable.push((name, reason));
+                }
                 Some(spec) => files.read.push((spec, words(&name, &text).into_owned())),
                 None if is_json(&name) => {
                     let reason = read_json(&text)
@@ -49,7 +54,7 @@ impl SpecFiles {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.read.is_empty() && self.unreadable.is_empty()
+        self.read.is_empty()
     }
 
     /// Why nothing is known of a specification: its file cannot be read, or

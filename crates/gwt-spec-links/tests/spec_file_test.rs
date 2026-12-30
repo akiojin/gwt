@@ -104,6 +104,16 @@ fn markdown_goes_to_json_and_back() {
     assert!(of("FR-002").get("status").is_none());
     assert!(to_json("specs/core/other.md", &markdown(BODY)).is_err());
     assert!(to_json("specs/core/sample.md", BODY).is_err());
+    // What JSON has no place for is named, not left behind.
+    for (from, to, key) in [
+        ("status:", "owner: me\nstatus:", "owner"),
+        ("version: 3", "version: 1.2", "version"),
+        ("[8153]", "['#8153']", "issues"),
+    ] {
+        let text = markdown(BODY).replacen(from, to, 1);
+        let refused = to_json("specs/core/sample.md", &text).unwrap_err();
+        assert!(refused.contains(&format!("`{key}`")), "{refused}");
+    }
 }
 
 /// AC-047: every way the older files write a number is one rule.

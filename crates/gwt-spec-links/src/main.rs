@@ -10,7 +10,7 @@
 //! `check` only tells (spec-management FR-047): it ends with 0 whatever it
 //! finds, and with 2 when a commit cannot be read.
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use gwt_spec_links::{
     change::{judge, Report},
@@ -89,7 +89,9 @@ fn run(arguments: &[String]) -> Result<String, String> {
                     .map_err(|error| format!("{path}: {error}"))?;
                 let json = to_json(path, &text).map_err(|error| format!("{path}: {error}"))?;
                 let to = format!("{}.json", spec_name(path));
-                std::fs::write(root.join(&to), json).map_err(|error| format!("{to}: {error}"))?;
+                std::fs::File::create_new(root.join(&to))
+                    .and_then(|mut file| file.write_all(json.as_bytes()))
+                    .map_err(|error| format!("{to}: {error}"))?;
                 out.push_str(&format!("{to}\n"));
             }
             Ok(out)
