@@ -41,9 +41,3 @@ jobs:
           cargo test --release --locked -p gwt --bin gwt --no-run
           t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_the_real_reader --nocapture 2>&1 | grep -a "REAL\|dropped\|test result\|panicked"; }
           for i in 1 2; do t; SIEVE=1 t; QUEUE=1 t; SIEVE=1 QUEUE=1 t; done
-      - name: The tests of the watch
-        if: ${{ !cancelled() }}
-        working-directory: gwt
-        run: |
-          git checkout crates
-          for i in 1 2 3; do cargo test --release --locked -p gwt --bin gwt -- work_scans 2>&1 | grep -a "test result\|FAILED\|panicked"; done

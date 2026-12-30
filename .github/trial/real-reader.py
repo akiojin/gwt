@@ -35,6 +35,7 @@ put('''                if sieve.keeps(&notice) {
                     SEEN[1].fetch_add(from.elapsed().as_nanos() as u64, Ordering::SeqCst);
                 }
 ''')
+put('''            notify::recommended_watcher(move |notice| {''', '''            notify::recommended_watcher(move |notice: notify::Result<notify::Event>| {''')
 put('''        let reader = self.reader();
         let mut sieve''', '''        let reader = self.reader();
         let direct = self.reader();
