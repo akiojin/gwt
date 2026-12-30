@@ -11,6 +11,7 @@
 
 use std::{
     cell::OnceCell,
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
 };
@@ -345,6 +346,8 @@ pub(crate) fn holds(root: &Path) -> impl Fn(&BoardEntry) -> bool + '_ {
     let account = board_discussions::accounts(root);
     let me = people::me(root);
     let threads = OnceCell::new();
+    // Read once, not again for each reply: the whole Board can be long.
+    let named = OnceCell::new();
     move |entry| {
         // Most posts end here, and a prompt has no time to look further. No
         // session leaves its machine with a post.
@@ -359,7 +362,21 @@ pub(crate) fn holds(root: &Path) -> impl Fn(&BoardEntry) -> bool + '_ {
                 .map(|store| store.person_questions().cloned().collect())
                 .unwrap_or_default()
         });
-        let Some((question, to)) = thread_of(root, entry, threads) else {
+        let above = |id: &str| -> Result<Option<PersonQuestion>, Unread> {
+            let named: &Option<HashMap<String, PersonQuestion>> = named.get_or_init(|| {
+                coordination::load_entries_since(root, UtcTimestamp::MIN)
+                    .inspect_err(|error| tracing::warn!(%error, "the Board could not be read"))
+                    .ok()
+                    .map(|entries| {
+                        entries
+                            .into_iter()
+                            .filter_map(|entry| Some((entry.id, entry.person_question?)))
+                            .collect()
+                    })
+            });
+            Ok(named.as_ref().ok_or(Unread)?.get(id).cloned())
+        };
+        let Some((question, to)) = thread_of(entry, threads, &above) else {
             return false;
         };
         let by = account(&entry.id);
@@ -373,12 +390,15 @@ pub(crate) fn holds(root: &Path) -> impl Fn(&BoardEntry) -> bool + '_ {
     }
 }
 
+/// The Board could not be read, so nobody can say what a post stands under.
+struct Unread;
+
 /// The question to a person that `entry` stands in, and whom it is put to.
 /// Whoever types on GitHub names no question, only stands under one.
 fn thread_of(
-    root: &Path,
     entry: &BoardEntry,
     threads: &[BoardQuestion],
+    above: &dyn Fn(&str) -> Result<Option<PersonQuestion>, Unread>,
 ) -> Option<(String, Option<String>)> {
     let named = entry.person_question.as_ref().map(|part| &part.question_id);
     let known = threads.iter().find_map(|question| {
@@ -393,16 +413,12 @@ fn thread_of(
     });
     // A question that closed long ago is only on the Board itself.
     known.or_else(|| {
-        let above = load(root, named.or(entry.parent_id.as_ref())?)
-            .ok()
-            .flatten();
-        let part = above
-            .as_ref()
-            .and_then(|above| above.person_question.as_ref());
-        match (named, part) {
-            (Some(id), part) => Some((id.clone(), part.and_then(|part| part.to.clone()))),
-            (None, Some(part)) => Some((part.question_id.clone(), part.to.clone())),
-            (None, None) => None,
+        let parent = named.or(entry.parent_id.as_ref())?;
+        match (named, above(parent)) {
+            (Some(id), part) => Some((id.clone(), part.ok().flatten().and_then(|part| part.to))),
+            (None, Ok(part)) => part.map(|part| (part.question_id, part.to)),
+            // It may be under a question, so it is judged as if it were.
+            (None, Err(Unread)) => Some((parent.clone(), None)),
         }
     })
 }

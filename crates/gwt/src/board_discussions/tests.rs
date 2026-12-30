@@ -1377,3 +1377,31 @@ fn a_post_is_recorded_first_and_not_lost_in_between() {
     b.settle(&github);
     assert_eq!(b.bodies(), ["kept"], "once");
 }
+
+#[test]
+fn an_edited_comment_puts_no_second_post_on_the_board() {
+    let (github, b) = (GitHub::default(), Machine::new());
+    let a = Machine::new();
+    let first = a.post(BoardEntryKind::Decision, "kept", None);
+    a.settle(&github);
+    b.settle(&github);
+    let other = uuid::Uuid::new_v4().to_string();
+    {
+        let mut discussions = github.discussions.borrow_mut();
+        let comment = &mut discussions[0].as_mut().unwrap().comments[0];
+        comment.body = comment
+            .body
+            .replace(&first.id, &other)
+            .replace("kept", "swapped");
+    }
+    // The position is lost, so the comment is read again.
+    std::fs::remove_dir_all(store_dir(b.root(), &Machine::target()).join("topics")).unwrap();
+    b.settle(&github);
+    github.person(1, None, true, "more");
+    b.settle(&github);
+    assert!(
+        !b.bodies().contains(&"swapped".to_string()),
+        "{:?}",
+        b.bodies()
+    );
+}

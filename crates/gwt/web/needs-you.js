@@ -28,6 +28,9 @@ const recommendation = item => item.recommendation
 // What the asker holds against its own recommendation and does not know yet
 // (decision-queue FR-031). It stands on the card, not behind Details.
 const balanceOf = item => [
+  // Without a recommendation it is what the answer brings with it, so nobody
+  // may say yes without having seen it.
+  ["Good to know", item.recommendation || item.changed ? null : item.reason],
   ["Speaks against it", item.against],
   ["Still unknown", item.unknowns],
 ];

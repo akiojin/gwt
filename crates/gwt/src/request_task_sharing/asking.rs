@@ -218,7 +218,12 @@ fn press(cards: &[DecisionItem], one: &Waiting) -> Press {
 /// Send what the person said yes to, and forget what they said no to. Runs
 /// after each answer, and on a tick for a yes that gwt was closed after.
 pub fn send_agreed(root: &Path) -> io::Result<()> {
-    if !path(root).exists() || questions::is_stopped(root) {
+    // While the Board is not shared it would stay on this one, where nobody it
+    // is for reads it.
+    if !path(root).exists()
+        || questions::is_stopped(root)
+        || crate::board_discussions::sharing(root).is_none()
+    {
         return Ok(());
     }
     let _lock = lock(root)?;

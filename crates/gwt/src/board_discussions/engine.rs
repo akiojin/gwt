@@ -381,7 +381,7 @@ impl<R: Remote> Engine<'_, R> {
             if known.is_some_and(|known| known.account.is_none()) {
                 continue;
             }
-            let recorded = known.is_some();
+            let recorded = known.map(|known| known.entry.clone());
             let parent = (comment.id != thread)
                 .then(|| {
                     shared
@@ -395,10 +395,13 @@ impl<R: Remote> Engine<'_, R> {
             let Some(entry) = wire::decode(&comment, key, parent.as_deref(), now) else {
                 continue;
             };
-            if recorded {
+            if let Some(recorded) = recorded {
                 // A round that ended early may not have put it on the Board,
-                // which takes a post only once.
-                entries.push(entry);
+                // which takes a post only once. Edited since, it can name
+                // another post, whose author nobody has on record.
+                if entry.id == recorded {
+                    entries.push(entry);
+                }
                 continue;
             }
             shared.push(Shared {
