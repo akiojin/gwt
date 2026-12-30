@@ -1887,7 +1887,10 @@ mod tests {
         };
         let shared = [home.join("work")];
         assert_eq!(beside(&[], &[16, 4, 2]), shared);
-        assert_eq!(beside(&many("", 20), &[16, 4, 2]), [home.clone()]);
+        assert_eq!(
+            beside(&many("", 20), &[16, 4, 2]),
+            std::slice::from_ref(&home)
+        );
         // A few of them get no watch of their own.
         assert_eq!(beside(&many("other", 3), &[16, 4, 2]), shared);
         // Nor any where each watch costs, or where they would be too many.
