@@ -322,6 +322,13 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
+// launch-resolver FR-038: the order is the Project Manager's
+test("only the accounts the Project Manager uses are numbered", () => {
+  const numbers = extra => inOrder(extra).column.map(row => [row.place, row.number]);
+  assert.deepEqual(numbers({ pm_tools: ["claude"] }), [[1, 1], [2, null], [3, 2], [4, 3], [5, null]]);
+  assert.deepEqual(numbers({ pm_tools: ["claude", "codex"] }).map(([, number]) => number), [1, 2, 3, 4, null]);
+});
+
 // tools-and-accounts FR-043
 test("two sign-ins that look the same are told apart", () => {
   const { whole } = inOrder();
@@ -458,7 +465,8 @@ test("a key gwt found is off until it is turned on, and says which key it is", (
   assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
   assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
   assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
-  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Only new work uses it\./);
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Tasks start here only when nothing else has room/);
+  assert.equal(row({ accounts_only_new_work_takes: ["codex"] }).detail, "Tasks use it only when nothing else has room");
   assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
 });
 

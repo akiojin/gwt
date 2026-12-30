@@ -30,7 +30,7 @@ function Row({ row, several, saving, moved, handle, actions }) {
   return (
     <li className="gwt-account" data-account={row.id} data-off={row.on ? undefined : ""} data-moved={moved ? "" : undefined} data-state={row.state.kind}>
       {several ? <span className="gwt-account__grip" aria-hidden="true" title="Drag to move" {...handle} /> : null}
-      <span className="gwt-env__place">{row.place}</span>
+      <span className="gwt-env__place">{row.number}</span>
       <button type="button" className="gwt-env__open" aria-label={`Details for ${label}`} onClick={() => actions.onOpen(row.id)}>
         <span className="gwt-account__maker">{row.maker ? `${row.maker} ` : ""}<b>{row.product}</b></span>
         <span>{row.name}</span>
@@ -72,7 +72,10 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
   const move = (row, to, button = null) => {
     setLately({ id: row.id });
     moved.current = { id: row.id, button };
-    say(`${row.title} is number ${to + 1} now.`);
+    const after = column.filter(item => item.id !== row.id);
+    after.splice(to, 0, row);
+    const number = after.filter(item => item.number).indexOf(row) + 1;
+    say(number ? `${row.title} is number ${number} now.` : `${row.title} moved.`);
     onMove(row.id, to);
   };
   // After a press another row is under the pointer. A second press at the same
@@ -105,7 +108,7 @@ export function AccountColumn({ column, saving, onOpen, onSignIn, onMove, onUse 
   const several = column.length > 1;
   return (
     <>
-      <ol className="gwt-env__list" aria-label="Accounts in the order of use" data-several={several ? "" : undefined} ref={list}>
+      <ol className="gwt-env__list" aria-label="Accounts in the order the Project Manager uses them" data-several={several ? "" : undefined} ref={list}>
         {column.map(row => (
           <Row key={row.id} row={row} several={several} saving={saving} moved={lately?.id === row.id} actions={{ onOpen, onSignIn, onUse, onStep: step }}
             handle={{ onPointerDown: event => dragRow(event, list.current, row.id, to => move(row, to)) }} />
