@@ -158,6 +158,18 @@ test("timeoutMs auto-dismisses; absent timeout stays sticky", async () => {
   assert.equal(stack.count(), 1, "only the timed toast auto-dismissed");
 });
 
+test("a card's time stands still while a dialog covers the page", async () => {
+  const { document, stack } = setup();
+  const backdrop = document.body.appendChild(document.createElement("div"));
+  backdrop.className = "modal-backdrop open";
+  stack.push({ title: "Needs you", timeoutMs: 20 });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(stack.count(), 1, "it waits behind the dialog");
+  backdrop.classList.remove("open");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(stack.count(), 0, "it leaves once it was in sight");
+});
+
 test("dismiss(id) removes the toast carrying that id (sticky cleanup on target removal)", () => {
   const { document, stack } = setup();
   stack.push({ id: "attention-w1", title: "a" });
