@@ -43,6 +43,8 @@ await writeFile(
     focus() { this.focused = true; }
   }`,
 );
+globalThis.requestAnimationFrame = () => 0;
+globalThis.cancelAnimationFrame = () => {};
 // What the page listens to from its start.
 const page = {};
 globalThis.addEventListener = (kind, take) => (page[kind] = take);
@@ -534,4 +536,40 @@ test("a line sent or put away in the middle of a conversion ends it first, whole
   screen.show("a");
   assert.equal(line.value, "日本語", "what was not sent is kept");
   assert.equal(ended.length, 0);
+});
+
+test("the PM's terminal is called so, stands first, and those that ended stand apart", () => {
+  const { screen } = open();
+  const list = project("task", "old", "pm", "done");
+  const named = { pm: ["Start Work", "running"], old: ["Start Work", "stopped"], task: ["Rename it", "running"], done: ["Write it", "stopped"] };
+  for (const pane of list.workspace.tabs[0].workspace.windows) [pane.purpose_title, pane.status] = named[pane.id];
+  screen.receive(list);
+  screen.pmOf = () => ({ now: "pm", earlier: ["old"] });
+  screen.rename();
+  assert.deepEqual([...screen.choose.children].map(node => node.label ?? node.textContent), ["PM", "Rename it", "Not running"]);
+  assert.deepEqual([...screen.choose.querySelectorAll("optgroup option")].map(node => node.textContent), ["Write it"]);
+});
+
+test("a phone draws the signs of a terminal as text, also one that comes in two parts", () => {
+  const { screen } = open();
+  screen.receive(project("a"));
+  const bytes = Buffer.from("⏺ ✔ #1 ● 日本");
+  screen.receive({ ...snapshot("a", ""), data_base64: bytes.subarray(0, 2).toString("base64") });
+  screen.receive({ ...output("a", ""), data_base64: bytes.subarray(2).toString("base64") });
+  assert.equal(screen.terminal.text, "● ✔\uFE0E #1 ● 日本");
+});
+
+test("lines that the person reads stay when a new screen comes, until they go back", async () => {
+  const { screen } = open();
+  screen.receive(project("a"));
+  screen.receive(snapshot("a", "first"));
+  screen.terminal.buffer.active = { baseY: 40, viewportY: 12 };
+  screen.receive(snapshot("a", "second"));
+  assert.equal(screen.terminal.text, "first");
+  screen.moved();
+  assert.equal(screen.latest.hidden, false);
+  screen.terminal.scrollToBottom = () => (screen.terminal.buffer.active.viewportY = 40);
+  screen.latest.onclick();
+  assert.equal(screen.terminal.text, "second");
+  assert.equal(screen.latest.hidden, true);
 });

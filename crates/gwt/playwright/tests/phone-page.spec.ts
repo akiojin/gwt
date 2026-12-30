@@ -261,6 +261,45 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await expect.poll(async () => (await sizes()).length).toBe(4);
 });
 
+// mobile-remote-access FR-056, AC-057
+test("a finger reads the lines before, and the page stays where it is", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText("ready for you");
+  const receive = (text: string) => page.evaluate(text => (window as any).phone.receive({ kind: "terminal_output", id: "w1", data_base64: btoa(text) }), text);
+  await receive(Array.from({ length: 200 }, (_, line) => `\r\nline ${line + 1}.`).join(""));
+  await expect(rows).toContainText("line 200.");
+  const latest = page.getByRole("button", { name: "Latest" });
+  await expect(latest).toBeHidden();
+  const cdp = await page.context().newCDPSession(page);
+  const swipe = async (from: number, to: number) => {
+    const at = (y: number) => [{ x: 200, y }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(from + ((to - from) * step) / 8) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await swipe(150, 450);
+  await expect(latest).toBeVisible();
+  await expect(rows).not.toContainText("line 200.");
+  expect(await page.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight])).toEqual([0, 0]);
+  const shot = info.outputPath("phone-terminal-above-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-above-390", { path: shot, contentType: "image/png" });
+  // What comes meanwhile does not take the lines away.
+  await page.waitForTimeout(1_500);
+  const read = await rows.innerText();
+  await receive("\r\nline 201.");
+  await page.waitForTimeout(200);
+  expect(await rows.innerText()).toBe(read);
+  await latest.click();
+  await expect(rows).toContainText("line 201.");
+  await expect(latest).toBeHidden();
+});
+
 // mobile-remote-access FR-042, AC-042
 test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
   await serveKnown(page);
@@ -522,8 +561,12 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
-  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await expect(page.locator(".tasks > li > .task")).toHaveCount(2);
+  await expect(page.getByText("Problem · #398")).toBeHidden();
   await shoot("tasks");
+  await page.getByText("Not running: 3").click();
+  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await shoot("tasks-all");
 });
 
 // mobile-remote-access FR-043, AC-043
