@@ -1105,3 +1105,35 @@ test("a merged task that only the person can check needs them, and other checks 
   assert.deepEqual(page.rows(), [[4, "Needs you"], [5, "Stuck"]]);
   assert.match(page.body.querySelector('[data-issue-number="4"] small').textContent, /2 things are left for you to check/);
 });
+
+// operator-design-system FR-095.
+test("a task that is pressed goes to its new place after it is let go, whichever section that is in", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1, "launched"), issue(2, "queued", { queue_position: 1 }), issue(3)]);
+  const order = () => page.rows().map(([number]) => number), before = order();
+  const row = page.body.querySelector('[data-issue-number="3"] .knowledge-row-select');
+  row.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  page.show([issue(1, "launched"), issue(2, "queued", { queue_position: 1 }), issue(3, "agent_failed")]);
+  assert.deepEqual(order(), before);
+  window.dispatchEvent(new window.Event("pointerup"));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(order(), [3, 2, 1]);
+});
+
+test("what a press on a task does shows with the click, and does not wait for the rows", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1), issue(2)]);
+  page.filter("unqueued").click();
+  await new Promise(resolve => setImmediate(resolve));
+  const box = page.body.querySelector('[data-issue-number="1"] [data-action="queue-select"]');
+  box.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  window.dispatchEvent(new window.Event("pointerup"));
+  // The window hears a click first; linkedom has no way down from it.
+  window.dispatchEvent(new window.Event("click"));
+  box.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.body.querySelector('[data-issue-number="1"] [data-action="queue-select"]').checked, true);
+  assert.ok(page.body.querySelector('[data-action="bulk-clear"]'));
+});
