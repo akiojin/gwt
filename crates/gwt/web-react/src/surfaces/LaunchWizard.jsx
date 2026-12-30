@@ -126,7 +126,7 @@ const IssueTool = ({ plan, send }) => <>
   <Section title="Issue" copy="The work this launch starts.">
     <div className="launch-static-value issue-plan-issue">#{plan.issue_number}</div>
   </Section>
-  <Section title="Tool" copy="gwt picks the tool that has room, and the model for this work. Choose one yourself only when you need it.">
+  <Section title="Tool" copy="gwt picks the tool and the model for this work. Choose one yourself only when you need it.">
     <div className="start-method-list" role="group" aria-label="Tool">{(plan.tools || []).map(tool => (
       <button key={tool.tool || ""} type="button" className={`start-method-button issue-tool-option${tool.selected ? " selected" : ""}`}
         data-issue-tool={tool.tool || ""} disabled={tool.available !== true} aria-pressed={Boolean(tool.selected)}

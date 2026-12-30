@@ -93,7 +93,11 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
     for (index, line) in lines.iter().enumerate() {
         if matches!(
             line.event,
-            Event::ReviewStarted { .. } | Event::GatesPassed { .. } | Event::Merged { .. }
+            Event::ReviewStarted { .. }
+                | Event::ReviewEnded { .. }
+                | Event::Corrects { .. }
+                | Event::GatesPassed { .. }
+                | Event::Merged { .. }
         ) {
             continue;
         }
@@ -137,10 +141,12 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
             Event::PrOpened => {
                 times.pr_opened_at.get_or_insert_with(|| line.at.clone());
             }
-            Event::Landed => {
+            Event::Landed { .. } => {
                 times.landed_at.get_or_insert_with(|| line.at.clone());
             }
             Event::ReviewStarted { .. }
+            | Event::ReviewEnded { .. }
+            | Event::Corrects { .. }
             | Event::GatesPassed { .. }
             | Event::Merged { .. }
             | Event::MergeSeen { .. }
@@ -221,6 +227,7 @@ mod tests {
             sent_back: false,
             limited: Vec::new(),
             queued_at: queued.map(at),
+            chosen: None,
         }
     }
 
@@ -283,19 +290,19 @@ mod tests {
                 line(1, 10, started("claude", Some(4))),
                 line(1, 15, Event::PrOpened),
                 line(1, 18, Event::PrOpened),
-                line(1, 20, Event::Landed),
+                line(1, 20, Event::Landed { worked_secs: None }),
                 // Not added by gwt, and queued before queue times were kept.
                 line(2, 11, started("claude", None)),
                 line(2, 14, started("claude", Some(12))),
-                line(2, 31, Event::Landed),
+                line(2, 31, Event::Landed { worked_secs: None }),
                 // Still at work.
                 line(3, 1, Event::Created),
                 line(3, 12, started("codex", Some(2))),
                 line(4, 2, Event::Created),
                 line(4, 13, started("codex", Some(9))),
-                line(4, 43, Event::Landed),
+                line(4, 43, Event::Landed { worked_secs: None }),
                 // Landed before starts were kept.
-                line(5, 44, Event::Landed),
+                line(5, 44, Event::Landed { worked_secs: None }),
             ],
         );
         certify(&root, 1, 25, true);
@@ -335,11 +342,12 @@ mod tests {
             sent_back: false,
             limited: vec!["claude".into()],
             queued_at: Some(at(1)),
+            chosen: None,
         };
         let mut lines = vec![
             line(1, 2, started("claude", Some(1))),
             line(1, 5, limited),
-            line(1, 9, Event::Landed),
+            line(1, 9, Event::Landed { worked_secs: None }),
         ];
         let first = task_times(&lines);
         assert_eq!(first[0].retries, 0);

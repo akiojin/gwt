@@ -19130,7 +19130,6 @@ exit 0
             pending_effects: vec![attempting],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Implementing,
                 active_launch_id: None,
                 attempts: 1,
@@ -19260,7 +19259,6 @@ exit 0
             pending_effects: vec![attempting.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: Some("review-42".to_string()),
                 attempts: 1,
@@ -26172,7 +26170,6 @@ exit 0
                 launch_profile: Some(crate::SchedulerLaunchProfile::from(&launch_config)),
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Implementing,
                     active_launch_id: None,
                     attempts: 1,
@@ -26712,7 +26709,6 @@ exit 1
                 pending_effects: vec![arm],
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 42,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -31853,7 +31849,6 @@ exit 1
             pending_effects: vec![arm.clone(), disarm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -31941,7 +31936,6 @@ exit 1
             pending_effects: vec![release.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -32081,7 +32075,6 @@ exit 1
             autonomous_records: vec![
                 crate::AutonomousIssueRecord {
                     issue_number: 7,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -32122,7 +32115,6 @@ exit 1
                 },
                 crate::AutonomousIssueRecord {
                     issue_number: 8,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Reviewing,
                     active_launch_id: None,
                     attempts: 1,
@@ -32213,7 +32205,6 @@ exit 1
             autonomous_mode: true,
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 7,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33188,7 +33179,6 @@ exit 1
             pending_effects: vec![arm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33321,7 +33311,6 @@ exit 1
             pending_effects: vec![disarm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Delivering,
                 active_launch_id: None,
                 attempts: 1,
@@ -33481,7 +33470,6 @@ exit 1
             pending_effects: vec![arm.clone()],
             autonomous_records: vec![crate::AutonomousIssueRecord {
                 issue_number: 42,
-                left_at_limit: None,
                 phase: crate::AutonomousPhase::Reviewing,
                 active_launch_id: None,
                 attempts: 1,
@@ -33922,7 +33910,6 @@ exit 1
         let prefs_path = temp.path().join("issue-monitor.json");
         let record = |issue_number, phase, attempts| crate::AutonomousIssueRecord {
             issue_number,
-            left_at_limit: None,
             phase,
             active_launch_id: None,
             attempts,
@@ -34181,7 +34168,6 @@ exit 1
                 failed_issues: vec![competing_failure],
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::NeedsHuman,
                     active_launch_id: None,
                     attempts: 6,
@@ -35249,7 +35235,6 @@ exit 1
                 enabled: true,
                 autonomous_records: vec![crate::AutonomousIssueRecord {
                     issue_number: 43,
-                    left_at_limit: None,
                     phase: crate::AutonomousPhase::Implementing,
                     active_launch_id: None,
                     attempts: 1,
@@ -35565,7 +35550,6 @@ exit 1
         };
         let needs_human = crate::AutonomousIssueRecord {
             issue_number: 100,
-            left_at_limit: None,
             phase: crate::AutonomousPhase::NeedsHuman,
             active_launch_id: None,
             attempts: 6,

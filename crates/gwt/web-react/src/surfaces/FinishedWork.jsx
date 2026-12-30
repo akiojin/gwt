@@ -48,9 +48,32 @@ export function FinishedTasks({ view: { days, error, loading, searching }, selec
   ));
 }
 
-export function WorkResults({ view: { rows, error, loading, measured }, onReload }) {
+// How each tool does at each level, and how likely the draw takes it now
+// (launch-resolver FR-038).
+function ToolChances({ tools }) {
+  return (
+    <>
+      <p className="task-note">When work starts, gwt picks at random among the tools of its level. Good and fast work raises the chance of a tool at that level.</p>
+      <table aria-label="Tools and their chances">
+        <thead><tr><th scope="col">Tool</th><th scope="col">Chance now</th>
+          {tools[0].counts.map(([label]) => <th key={label} scope="col">{label}</th>)}<th scope="col">Working time</th></tr></thead>
+        <tbody>{tools.map(row => (
+          <tr key={row.id} data-tool-chance={row.id}>
+            <td><b>{row.tool}</b><small>{`${row.level} · ${row.model}`}</small></td>
+            <td data-label="Chance now"><b>{row.chance}</b><small>{row.why}</small></td>
+            {row.counts.map(([label, count]) => <td key={label} data-label={label}>{count}</td>)}
+            <td data-label="Working time">{row.time}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </>
+  );
+}
+
+export function WorkResults({ view: { rows, tools = [], error, loading, measured }, onReload }) {
   return (
     <section className="work-results" aria-label="Results">
+      {tools.length && !error ? <ToolChances tools={tools} /> : null}
       <p className="task-note">The Project Manager uses these to choose the level the next work starts at. Work starts low and goes up one level when it is returned. Design starts at Level 3.</p>
       {measured.map(line => <p key={line} className="task-note" data-measured="">{line}</p>)}
       {error ? <Failure text={error} onReload={onReload} />

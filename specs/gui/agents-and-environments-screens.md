@@ -2,7 +2,7 @@
 id: agents-and-environments-screens
 title: 担当と実行環境の画面
 area: gui
-version: 4
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -93,3 +93,4 @@ issues:
 - v2 r1（2026-12-25、#7007、#8149）：意味変更。担当の登録をなくすオーナー決定を反映し、エージェントの画面の要件を置き換えた。
 - v3 r1（2026-12-25、#7007、#8149）：意味変更。「ツール」と「アカウント」の 2 つに戻すオーナー決定を、FR-001・FR-004・AC-001 に反映した。
 - v4 r1（2026-12-25、#7007、#8149）：意味変更。アカウントの画面の新しい形を反映し、FR-001・FR-003・FR-004・AC-003・AC-004 の後継を示した。
+- v5 r1（2026-12-30、#9665）：意味変更。AC-008 で FR-013 の知らせが出るツールを、GitHub Copilot と Qwen Code に改めた（Antigravity CLI には出ない）。

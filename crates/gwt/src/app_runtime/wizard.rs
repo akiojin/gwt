@@ -9577,6 +9577,25 @@ mod execution_environment_choice_tests {
             self.temp.path().join("repo")
         }
 
+        /// The Project Manager of this project, which is open in gwt.
+        fn place_a_project_manager_on_claude_code(&self) {
+            let session =
+                gwt_agent::Session::new("/tmp/pm", "develop", gwt_agent::AgentId::ClaudeCode);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let running = serde_json::from_value(serde_json::json!({"registration": {
+                "session_id": session.id, "agent_id": "claude", "worktree_path": "",
+            }}))
+            .unwrap();
+            let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&self.root());
+            gwt::pm_registry::save_pm_prefs(&prefs, &running).unwrap();
+            let open = serde_json::from_value(serde_json::json!({"tabs": [{
+                "id": "tab", "title": "", "project_root": self.root(), "kind": "git",
+            }]}))
+            .unwrap();
+            let path = gwt_core::paths::gwt_session_state_path();
+            gwt::save_session_state(&path, &open).unwrap();
+        }
+
         fn prefs_path(&self) -> PathBuf {
             gwt::scheduler_prefs_path_for_repo_path(&self.root())
         }
@@ -9757,7 +9776,9 @@ mod execution_environment_choice_tests {
             let path = snapshot_store::provider_usage_snapshot_path();
             snapshot_store::write_provider_usage_snapshot(&path, &rows, now).unwrap();
         };
-        used(85.0, 85.0);
+        // Its share is kept on the tool the Project Manager is on, alone.
+        project.place_a_project_manager_on_claude_code();
+        used(85.0, 100.0);
         let refused = project.choose(signed_in).unwrap_err();
         assert!(
             refused.contains("kept for the Project Manager"),
@@ -9765,7 +9786,7 @@ mod execution_environment_choice_tests {
         );
         assert!(gwt::scheduler::waits_for_room(&refused), "{refused}");
 
-        used(85.0, 70.0);
+        used(85.0, 85.0);
         let started = project.choose(signed_in).unwrap();
         assert_eq!(started.selected_agent_id.as_deref(), Some("codex"));
         // One has room but is signed out, and the other keeps the rest: that

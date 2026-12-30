@@ -764,6 +764,20 @@ impl Store {
             && crate::account_homes::is_billed_by_api_key(account)
     }
 
+    /// Whether new work takes this account only where nothing else has room: a
+    /// key that was in use before gwt drew the tool of each work. The update
+    /// alone must not send more to it (tools-and-accounts FR-053).
+    pub(crate) fn is_last_resort(&self, account_id: &str) -> bool {
+        self.account(account_id)
+            .is_some_and(|account| self.running_work_stays_away(account))
+    }
+
+    /// Whether `tool` has nothing but such keys to start with.
+    pub(crate) fn has_only_last_resorts(&self, tool: &str) -> bool {
+        let usable = self.accounts_without_extra_charge(tool);
+        !usable.is_empty() && usable.into_iter().all(|id| self.is_last_resort(id))
+    }
+
     /// Those that are used, but not by running work.
     pub fn accounts_only_new_work_takes(&self) -> BTreeSet<String> {
         let off = self.accounts_not_used();

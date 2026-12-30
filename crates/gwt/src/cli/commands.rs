@@ -370,6 +370,11 @@ pub enum IssueCommand {
     MonitorTiming {
         project_root: Option<std::path::PathBuf>,
     },
+    /// launch-resolver FR-036: how each tool does, and how likely the draw
+    /// takes it now.
+    MonitorTools {
+        project_root: Option<std::path::PathBuf>,
+    },
     /// SPEC #3914 FR-011: replace the launch candidate pool whole (idempotent).
     MonitorProfilesSet {
         project_root: Option<std::path::PathBuf>,

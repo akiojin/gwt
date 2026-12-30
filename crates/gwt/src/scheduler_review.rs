@@ -326,6 +326,14 @@ pub(crate) fn failed_review_details(raw: &str) -> (Vec<FailedReviewCriterion>, V
     (criteria, verdict.findings)
 }
 
+/// Whether the reviewer itself says that the work is right. For the results of
+/// the tools alone: the gate reads the verdict with the criteria it requires.
+pub(crate) fn says_pass(raw: &str) -> bool {
+    serde_json::from_str::<IndependentReviewVerdict>(raw.trim()).is_ok_and(|verdict| {
+        verdict.overall == CriterionOutcome::Pass && verdict.findings.is_empty()
+    })
+}
+
 /// Result of strictly evaluating a review agent's raw output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewGateOutcome {
