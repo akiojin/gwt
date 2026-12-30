@@ -555,6 +555,11 @@ const RESPONSE_NOT_DELIVERED_EXIT: i32 = 3;
 /// Write the response envelope. The envelope is the operation's only answer,
 /// so a failed write is reported, never dropped.
 fn write_response(stdout: &mut dyn std::io::Write, payload: &Value) -> Result<(), String> {
+    // Most answers go to an AI, with text of an Issue, a comment or a file.
+    let mut payload = std::borrow::Cow::Borrowed(payload);
+    if gwt_core::hidden_text::is_hidden_in_json(&payload) {
+        gwt_core::hidden_text::clean_json(payload.to_mut());
+    }
     writeln!(stdout, "{payload}").map_err(|err| err.to_string())
 }
 
@@ -9827,6 +9832,25 @@ mod tests {
     /// Issue #4435 AC-1: the envelope is the operation's only answer, so a
     /// failed write must surface instead of leaving the caller with zero
     /// bytes on both streams and an exit code that reads as success.
+    /// autonomous-execution-auto-merge AC-024
+    #[test]
+    fn an_answer_shows_what_was_hidden_in_a_text() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let payload =
+            json!({"data": {"comments": [{"body": format!("Hello{order} ✅️")}]}, "ok": true});
+        let mut answer = Vec::new();
+        write_response(&mut answer, &payload).unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(
+            answer["data"]["comments"][0]["body"],
+            "Hello[hidden characters removed by gwt: 4] ✅️"
+        );
+        assert_eq!(answer["ok"], true);
+    }
+
     #[test]
     fn an_undelivered_response_is_reported_rather_than_dropped() {
         struct ClosedPipe;

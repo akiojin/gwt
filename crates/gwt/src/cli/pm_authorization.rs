@@ -324,6 +324,27 @@ fn reviewed_auto_merge_pr<E: CliEnv>(env: &mut E, p: &AutoMergeInput) -> io::Res
     } else if let Some(blocker) = pr.completion_blocker() {
         return Err(refuse(blocker));
     }
+    let hidden = env.hidden_in_change(&pr.base_ref_name, &p.reviewed_head_sha)?;
+    // Another repository's branch can carry the same name.
+    let branch = if pr.is_cross_repository == Some(true) {
+        format!("{} of pull request #{}", pr.head_ref_name, p.number)
+    } else {
+        pr.head_ref_name.clone()
+    };
+    if let Some(reason) = super::pr::hidden_characters::refusal(
+        env.repo_path(),
+        &super::pr::hidden_characters::Asked {
+            branch: &branch,
+            issue: pr.owner_issue,
+            session: None,
+        },
+        &hidden,
+    )? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("auto-merge refused: {reason}"),
+        ));
+    }
     Ok(
         json!({"number":p.number,"reviewed_head_sha":snapshot.head_sha,"is_cross_repository":pr.is_cross_repository,
         "state":"OPEN","ci_status":pr.ci_status,"review_status":pr.review_status,
@@ -540,6 +561,23 @@ mod tests {
                 "CodeRabbit {coderabbit:?} is not an auto-merge condition"
             );
         }
+        // autonomous-execution-auto-merge AC-022: what no review shows needs the user's word first.
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        env.hidden_in_change = gwt_core::hidden_text::HiddenInChange {
+            lines: vec![gwt_core::hidden_text::HiddenLine {
+                path: "x.js".into(),
+                line: 3,
+                hidden: vec!['\u{e0101}'; 40],
+            }],
+        };
+        env.completion_prs.insert(17, snapshot.clone());
+        let refused = super::reviewed_auto_merge_pr(&mut env, &input).unwrap_err();
+        assert!(
+            refused.to_string().contains("40 hidden characters"),
+            "{refused}"
+        );
+        env.hidden_in_change = Default::default();
         for blocker in ["draft", "head_changed", "ci_failing", "visual_failed"] {
             let mut invalid = snapshot.clone();
             match blocker {

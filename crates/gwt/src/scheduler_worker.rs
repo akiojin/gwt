@@ -109,6 +109,41 @@ fn read_review_diff<E: fmt::Display>(
     }
 }
 
+/// What each head hides. A commit never changes, so it is read once.
+static HIDDEN_CHARACTERS: RemoteReadCache<gwt_core::hidden_text::HiddenInChange> =
+    RemoteReadCache::new();
+
+/// Why this head may not go on to its review, or `None`
+/// (autonomous-execution-auto-merge FR-014).
+fn hidden_characters_refusal(
+    repo_path: &Path,
+    base_branch: &str,
+    branch: &str,
+    issue_number: u64,
+    head: &str,
+) -> std::io::Result<Option<String>> {
+    use crate::cli::pr::{head_check, hidden_characters};
+    let key = format!("{}@{base_branch}@{head}", repo_path.display());
+    let now = Instant::now();
+    let hidden = match HIDDEN_CHARACTERS.get(&key, now, Some(Duration::MAX)) {
+        Some(hidden) => hidden,
+        None => {
+            let hidden = head_check::hidden_in(repo_path, "origin", base_branch, head)?;
+            HIDDEN_CHARACTERS.insert(key, now, hidden.clone());
+            hidden
+        }
+    };
+    hidden_characters::refusal(
+        repo_path,
+        &hidden_characters::Asked {
+            branch,
+            issue: Some(issue_number),
+            session: None,
+        },
+        &hidden,
+    )
+}
+
 /// Issue #6877 AC-2: how long a Reviewing PR whose required CI is still
 /// running waits before a timer-driven scan reads its gate evidence again.
 const SCHEDULER_CI_WAIT_RECHECK: Duration = Duration::from_secs(60);
@@ -4582,7 +4617,6 @@ pub(crate) fn try_advance_autonomous_in_flight_with_inventory(
         &mut degradations,
         previously_read,
     );
-    let open_prs = open_prs.map(|inventory| inventory.numbers_by_branch);
     for issue_number in in_flight {
         if let Some(issue) = issues.iter().find(|issue| issue.number == issue_number) {
             let body = issue.body.as_deref().unwrap_or_default();
@@ -4870,7 +4904,7 @@ fn advance_one_autonomous_issue(
     repo_slug: &str,
     repo_path: &Path,
     base_branch: &str,
-    open_prs: Option<&std::collections::HashMap<String, u64>>,
+    open_prs: Option<&gwt_git::pr_status::OpenPrInventory>,
     _daemon_secret: &[u8],
     issue_number: u64,
     now: &str,
@@ -4891,13 +4925,41 @@ fn advance_one_autonomous_issue(
             // inventory (the readback degraded) and no row (no open PR) both
             // leave the phase where the last successful readback put it.
             let pr = open_prs
-                .and_then(|index| index.get(&branch).copied())
+                .and_then(|inventory| inventory.numbers_by_branch.get(&branch).copied())
                 .filter(|pr| {
                     record.phase != crate::AutonomousPhase::Idle || record.pr_number == Some(*pr)
                 });
             if let Some(pr) = pr {
                 if monitor.hold_paused_pull_request(issue_number, pr) {
                     return Ok(());
+                }
+                // autonomous-execution-auto-merge FR-014: before a review, and
+                // again below where the live head is another one.
+                let hides = |monitor: &mut SchedulerState, head: &str| {
+                    let why =
+                        run_budgeted_readback_stage(SchedulerScanStage::PrDiffReadback, || {
+                            hidden_characters_refusal(
+                                repo_path,
+                                base_branch,
+                                &branch,
+                                issue_number,
+                                head,
+                            )
+                        })?;
+                    let Some(why) = why else {
+                        return Ok(false);
+                    };
+                    let armed = open_prs.is_some_and(|prs| prs.auto_merge_requested.contains(&pr));
+                    monitor.hold_hidden_characters(issue_number, pr, head, armed, &why, now);
+                    Ok(true)
+                };
+                let listed = open_prs
+                    .and_then(|prs| prs.heads.iter().find(|head| head.number == pr))
+                    .map(|head| head.head_sha.as_str());
+                if let Some(head) = listed {
+                    if hides(monitor, head)? {
+                        return Ok(());
+                    }
                 }
                 // Issue #4117 AC-1/AC-2: admission before the readbacks. A PR
                 // whose review window is already live, or a full `max_active`,
@@ -4938,6 +5000,9 @@ fn advance_one_autonomous_issue(
                     }
                 };
                 if let Some(sha) = sha {
+                    if listed != Some(sha.as_str()) && hides(monitor, &sha)? {
+                        return Ok(());
+                    }
                     let issue =
                         autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?;
                     let issue_body = issue.body.as_deref().unwrap_or_default();
@@ -12330,6 +12395,23 @@ exit 0
         assert_eq!(monitor.queued_issue_numbers(), vec![42]);
     }
 
+    /// What the scan reads from git, for a head that is in no repository.
+    fn read_as_hiding(repo: &Path, head: &str, hidden: usize) {
+        let mut change = gwt_core::hidden_text::HiddenInChange::default();
+        if hidden > 0 {
+            change.lines.push(gwt_core::hidden_text::HiddenLine {
+                path: "x.js".into(),
+                line: 1,
+                hidden: vec!['\u{e0101}'; hidden],
+            });
+        }
+        HIDDEN_CHARACTERS.insert(
+            format!("{}@develop@{head}", repo.display()),
+            Instant::now(),
+            change,
+        );
+    }
+
     /// Issue #4815 AC-1: the scan step itself honours the review ladder. A
     /// review window that fails after the first dispatch is counted once for
     /// its SHA; the two scans inside the backoff re-detect the open PR and
@@ -12395,7 +12477,18 @@ exit 0
             .and_then(|item| item.launch_plan.as_ref())
             .map(|plan| plan.branch_name.clone())
             .expect("launch plan branch");
-        let open_prs = std::collections::HashMap::from([(branch, 7_u64)]);
+        let open_prs = gwt_git::pr_status::OpenPrInventory {
+            numbers_by_branch: [(branch.clone(), 7_u64)].into(),
+            heads: vec![gwt_git::pr_status::OpenPrHead {
+                number: 7,
+                head_ref: branch,
+                head_sha: "abc123".into(),
+            }],
+            ..Default::default()
+        };
+        // autonomous-execution-auto-merge AC-023: a head that hides characters
+        // gets no review until they are gone or the user agrees.
+        read_as_hiding(&container_root, "abc123", 40);
         let scan = |monitor: &mut SchedulerState, now: &str| {
             advance_one_autonomous_issue(
                 monitor,
@@ -12411,6 +12504,24 @@ exit 0
             .expect("scan step");
             monitor.take_pending_review_dispatches().len()
         };
+        assert_eq!(scan(&mut monitor, "2026-07-28T00:09:00Z"), 0);
+        let hold = monitor
+            .autonomous_record(42)
+            .and_then(|record| record.review_dispatch_hold.clone())
+            .expect("the review waits");
+        assert!(
+            hold.reason.contains("40 hidden characters"),
+            "{}",
+            hold.reason
+        );
+        assert_eq!(
+            gwt_core::decision_queue::list(&container_root, Some(42), false)
+                .unwrap()
+                .len(),
+            1
+        );
+        read_as_hiding(&container_root, "abc123", 0);
+        read_as_hiding(&container_root, "def456", 0);
 
         assert_eq!(
             scan(&mut monitor, "2026-07-28T00:10:00Z"),
@@ -12616,7 +12727,10 @@ exit 0
                 "owner/repo",
                 &container_root,
                 "develop",
-                Some(&std::collections::HashMap::from([(branch, 7_u64)])),
+                Some(&gwt_git::pr_status::OpenPrInventory {
+                    numbers_by_branch: [(branch, 7_u64)].into(),
+                    ..Default::default()
+                }),
                 b"secret",
                 42,
                 "2026-07-28T00:10:00Z",
@@ -12655,6 +12769,7 @@ exit 0
             (&["AC-1", "#43 AC-1", "#44"][..], true),
         ] {
             let mut monitor = start();
+            read_as_hiding(&container_root, "abc123", 0);
             scan(&mut monitor, &issues).expect("the review starts");
             let dispatches = monitor.take_pending_review_dispatches();
             assert_eq!(
@@ -12760,9 +12875,13 @@ exit 0
                 .and_then(|item| item.launch_plan.as_ref())
                 .map(|plan| plan.branch_name.clone())
                 .expect("launch plan branch");
-            let open_prs = std::collections::HashMap::from([(branch, 7_u64)]);
+            let open_prs = gwt_git::pr_status::OpenPrInventory {
+                numbers_by_branch: [(branch, 7_u64)].into(),
+                ..Default::default()
+            };
             let issues = CandidateSnapshot::default().loaded(&mut monitor).issues;
             assert!(issues.is_empty(), "the scan holds no row for the Issue");
+            read_as_hiding(&container_root, "abc123", 0);
             let scan = |monitor: &mut SchedulerState| {
                 advance_one_autonomous_issue(
                     monitor,
