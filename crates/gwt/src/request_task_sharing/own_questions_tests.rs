@@ -15,7 +15,11 @@ fn wakes(fixture: &Fixture, machine: &str) -> usize {
 
 fn act_on(fixture: &Fixture, machine: &str, action: &QuestionAction) -> Result<String, String> {
     fixture.on(machine, |project| {
-        questions::act(project, Default::default(), action, None)
+        match questions::act(project, Default::default(), action, None)? {
+            questions::Said::Sent(id) => Ok(id),
+            // Both sides are the same person, in a private place.
+            shown @ questions::Said::Shown(_) => panic!("{shown:?}"),
+        }
     })
 }
 

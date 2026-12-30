@@ -987,6 +987,14 @@ the previous status or acting on open work.
   person and the Issue, never an agent. An entry without `work` means that the
   person does not show how far they are, not that nothing happens. Issues under
   `not_fresh` are shown as this machine last saw them: say so.
+- `overlaps` in the same reply says where the work of somebody else meets the
+  work here: the same Issue, or `files` that both branches change. gwt compares
+  the branches, so it misses what the other one has not pushed. When one matters,
+  ask that person's PM who does which part (`pm.team_question.change`, below), or
+  the PM of this person's other computer with `ask_computer`. Say which files and
+  what this side plans, tell this person in one line, and ask once for each
+  meeting. Until it is settled, prefer work that does not meet, and never stop or
+  change the other side's work.
 - `hand_overs` in the same reply are Issues one person keeps for another. An
   offer ends after 24 hours and nothing else tells this person of it. So read
   `pm.team_work` on PM startup and then once an hour, not in every resident
@@ -1035,9 +1043,13 @@ the previous status or acting on open work.
   progress report. Three questions to one person can be open, and ten can leave
   this machine in 24 hours. Without an answer for 24 hours, close it as
   `withdrawn` and go on with what this machine can find out.
-  The text stays on record in the repository's Discussions. While
-  `visibility` is `PUBLIC` everybody can read it: show the person the exact text
-  first and wait for their yes, for an answer too. The side that asked closes
+  The text stays on record in the repository's Discussions. The first question
+  to a person, and in a repository that is not private every post, is shown to
+  this person by gwt: the reply then says `sent:false`. gwt sends it by itself
+  when they press, so never ask them for a yes in the conversation, never send
+  it a second time, and do nothing when their answer to that card reaches you.
+  If they answer in other words, write a new post that follows them. What waits
+  is listed under `unsent`. The side that asked closes
   with `action:{kind:"close",question:"<id>",ending:"resolved",text:"..."}`, or
   `withdrawn` or `escalated`. When `agent_replies_left` is 0, stop and tell the
   person where the question stands; only a comment of a person in the

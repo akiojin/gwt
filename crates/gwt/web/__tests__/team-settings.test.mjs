@@ -173,6 +173,17 @@ test("the PM of another person talks with yours after one press, and one press s
   assert.equal(labelled("Stop: mio"), null);
 });
 
+// SPEC team-work-on-github FR-043 and FR-046.
+test("work that meets here and a post that waits for a press are named", async () => {
+  const { text, answer } = setUp();
+  const meet = { issue: 7, title: "Relay", person: "mio", machine: "mio-mac", branch: "work/issue-7", branch_here: "work/issue-9", issue_here: 9, same_issue: false, files: ["src/a.rs", "src/b.rs"], more_files: 3 };
+  await answer({ team: { ...TEAM, overlaps: [meet, { ...meet, branch_here: "work/issue-7-b", issue_here: 7, same_issue: true, files: [], more_files: 0 }] },
+    unsent: [{ question: "u", to: "mio", issue: 7, text: "Who changes src/a.rs?" }] });
+  assert.match(text(), /#9 here, on work\/issue-9, changes the same files: src\/a\.rs, src\/b\.rs and 3 more files\./);
+  assert.match(text(), /work\/issue-7-b here works on the same task\./);
+  assert.match(text(), /Who changes src\/a\.rs\?Not sent yet\. Your PM wants to tell mio's PM this, about #7\. Answer under "Needs you"\./);
+});
+
 // SPEC request-task-sharing FR-033 and FR-036.
 test("a question between two own computers says so and needs no Discussion", async () => {
   const { host, text, answer } = setUp();

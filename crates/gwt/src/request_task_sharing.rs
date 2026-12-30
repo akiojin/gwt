@@ -13,8 +13,10 @@
 //! Off until `[task_sharing] remote` names a git remote. A GitHub repository is
 //! used only after GitHub confirms that it is private.
 
+pub mod asking;
 pub mod issue_work;
 mod on_github;
+pub mod overlap;
 pub mod own_machines;
 mod own_questions;
 pub mod panel;

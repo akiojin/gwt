@@ -721,6 +721,15 @@ pub(crate) fn turn_on_for_test(root: &Path) {
     std::fs::write(&config, "[board.discussions]\nenabled = true\n").unwrap();
 }
 
+/// Say who can read the repository, as a round would.
+#[cfg(test)]
+pub(crate) fn seen_by_for_test(root: &Path, visibility: &str) {
+    let store = store_for(root, &target(root).unwrap().unwrap());
+    let mut state = store.state();
+    state.visibility = Some(visibility.into());
+    store.save_state(&state).unwrap();
+}
+
 /// Take `entry` in as a round would, written by `account` on GitHub.
 #[cfg(test)]
 pub(crate) fn receive_for_test(
