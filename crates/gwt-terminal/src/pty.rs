@@ -1391,6 +1391,10 @@ impl PtyHandle {
         self.recalled_words.store(shown, Ordering::Release);
     }
 
+    pub(crate) fn points_at_a_choice(&self) -> bool {
+        self.points_at_a_choice.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
         self.points_at_a_choice.store(choice, Ordering::Release);
     }

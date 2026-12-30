@@ -349,8 +349,12 @@ pub struct Pane {
     choice_open: bool,
     /// Whether a numbered menu of any tool takes the keys.
     menu_open: bool,
-    /// What the tool itself showed last in its input line, not dim.
+    /// What the tool itself showed last in its input line, not dim, and when that
+    /// was read.
     own_hint: String,
+    hint_read: Option<std::time::Instant>,
+    /// A person pressed a key that can bring words back, before the last output.
+    may_have_recalled: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Parsed output that was not reported yet, oldest first. Each part ends at
@@ -518,6 +522,8 @@ impl Pane {
             choice_open: false,
             menu_open: false,
             own_hint: String::new(),
+            hint_read: None,
+            may_have_recalled: false,
             query_prefix: Vec::new(),
             held_output: Vec::new(),
             position_read: AtomicBool::new(false),
@@ -599,6 +605,7 @@ impl Pane {
     /// without bound on output that never reached a `\n`).
     pub fn process_bytes(&mut self, data: &[u8]) {
         self.snapshot_cache.take();
+        self.note_recall();
         self.parser.process(data);
         self.parser.callbacks_mut().reply.take();
         self.record_parsed_output(data);
@@ -610,6 +617,7 @@ impl Pane {
     /// The caller writes the typed replies after releasing the pane mutex.
     pub fn process_owner_output(&mut self, data: &[u8]) -> PaneOutput {
         self.snapshot_cache.take();
+        self.note_recall();
         let mut output = PaneOutput {
             data: Vec::with_capacity(data.len() + self.query_prefix.len()),
             replies: Vec::new(),
@@ -683,6 +691,26 @@ impl Pane {
         output
     }
 
+    /// The screen before the next output is the one that a key was pressed on.
+    fn note_recall(&mut self) {
+        let before = std::mem::replace(&mut self.may_have_recalled, self.pty.may_have_recalled());
+        if self.may_have_recalled && !before {
+            self.read_hint();
+        }
+    }
+
+    /// Some tools draw their hint like any words. It stands there before a key
+    /// brings anything back.
+    fn read_hint(&mut self) {
+        self.hint_read = Some(std::time::Instant::now());
+        if self.menu_open || self.pty.points_at_a_choice() || self.pty.awaits_typed_text() {
+            return;
+        }
+        if let Some(words) = crate::submit::words_in_input_line(self.parser.screen()) {
+            self.own_hint = words;
+        }
+    }
+
     fn record_parsed_output(&mut self, data: &[u8]) {
         // Issue #4909: publish the child's bracketed-paste mode on the shared
         // PTY handle, where prompt injection reads it without the pane lock.
@@ -740,22 +768,23 @@ impl Pane {
                 crate::submit::points_at_a_choice(&below)
             });
         self.pty.set_points_at_a_choice(pointed);
+        let recalled = if self.may_have_recalled {
+            let words = crate::submit::words_in_input_line(self.parser.screen());
+            if words.as_ref().is_some_and(String::is_empty) {
+                self.own_hint.clear();
+            }
+            words.is_some_and(|words| !words.is_empty() && words != self.own_hint)
+        } else {
+            // Every output of every agent comes here, and a hint stays.
+            const OFTEN_ENOUGH: std::time::Duration = std::time::Duration::from_millis(200);
+            if self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH) {
+                self.read_hint();
+            }
+            false
+        };
+        self.pty.set_recalled_words(recalled);
         // Only while gwt has text on its way, or a person brought words back, as
         // the whole screen is read.
-        let words = crate::submit::words_in_input_line(self.parser.screen());
-        let may_have_recalled = self.pty.may_have_recalled();
-        let recalled = may_have_recalled
-            && words
-                .as_ref()
-                .is_some_and(|words| !words.is_empty() && *words != self.own_hint);
-        // Some tools draw their hint like any words. It stands there before a key
-        // brings anything back.
-        let is_hint =
-            !may_have_recalled && !self.menu_open && !pointed && !self.pty.awaits_typed_text();
-        if let Some(words) = words.filter(|words| is_hint || words.is_empty()) {
-            self.own_hint = words;
-        }
-        self.pty.set_recalled_words(recalled);
         if recalled || self.pty.awaits_typed_text() {
             let screen = self.parser.screen();
             self.pty
