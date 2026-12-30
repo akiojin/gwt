@@ -15,8 +15,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     : (fn) => {
         setTimeout(fn, 0);
       };
-  let inKeydown = false;
-  let inPaste = false;
+  // xterm stops a key that it has sent, so nothing after it hears that key end.
+  // The event itself knows: it has a phase only while its listeners run.
+  let keydown = null;
+  let paste = null;
+  const under = (event) => event?.eventPhase > 0;
   let composing = false;
   let nextId = 1;
   /** @type {{ id: number, text: string, closed: boolean }[]} */
@@ -66,7 +69,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   function unsentPart(text) {
-    if (!sentByKey || !text || inKeydown || inPaste) return text;
+    if (!sentByKey || !text || under(keydown) || under(paste)) return text;
     const written = String(field?.value ?? "");
     const end = composing && unsent ? unsent.last : written.length;
     const from = end - text.length;
@@ -76,7 +79,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   function wholeCommit(text) {
     if (!unsent) return text;
     const written = String(field?.value ?? "");
-    if (!inKeydown) {
+    if (!under(keydown)) {
       // What the timer sends ends where a conversion begun since then starts.
       if (text && !composing && text === written.slice(unsent.from)) unsent = null;
       else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
@@ -100,36 +103,27 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // capture listener on the same node therefore runs after the synchronous
     // commit. Capture on the ancestor runs first and arms the commit in time.
     const keydownRoot = target.parentElement || target.parentNode || target;
-    const onKeydownCapture = () => {
-      inKeydown = true;
-    };
-    const onKeydownBubble = () => {
-      inKeydown = false;
-      // Enter empties the field.
+    const onKeydown = (event) => {
+      keydown = event;
+      // Enter has emptied the field.
       sentByKey = Math.min(sentByKey, (target.value ?? "").length);
     };
-    const onPasteCapture = () => {
-      inPaste = true;
-    };
-    const onPasteBubble = () => {
-      inPaste = false;
+    const onPaste = (event) => {
+      paste = event;
     };
     const onCompositionStart = () => {
       composing = true;
       const last = (target.value ?? "").length;
+      sentByKey = Math.min(sentByKey, last);
       unsent = { from: unsent?.from ?? last, last };
     };
-    keydownRoot.addEventListener("keydown", onKeydownCapture, true);
-    target.addEventListener("keydown", onKeydownBubble, false);
-    target.addEventListener("paste", onPasteCapture, true);
-    target.addEventListener("paste", onPasteBubble, false);
+    keydownRoot.addEventListener("keydown", onKeydown, true);
+    target.addEventListener("paste", onPaste, true);
     target.addEventListener("compositionstart", onCompositionStart, true);
     target.addEventListener("compositionend", onCompositionEnd, true);
     return () => {
-      keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
-      target.removeEventListener("keydown", onKeydownBubble, false);
-      target.removeEventListener("paste", onPasteCapture, true);
-      target.removeEventListener("paste", onPasteBubble, false);
+      keydownRoot.removeEventListener("keydown", onKeydown, true);
+      target.removeEventListener("paste", onPaste, true);
       target.removeEventListener("compositionstart", onCompositionStart, true);
       target.removeEventListener("compositionend", onCompositionEnd, true);
     };
@@ -137,15 +131,15 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
 
   function accept(data) {
     const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
-    if (inKeydown && composing && text.length > 0) {
+    if (under(keydown) && composing && text.length > 0) {
       pending.push({ id: nextId, text, closed: false });
       nextId += 1;
       return { forward: true, data: text };
     }
     const head = pending[0];
     if (
-      !inKeydown
-      && !inPaste
+      !under(keydown)
+      && !under(paste)
       && head?.closed
       && head.text.length > 0
       && text.startsWith(head.text)
