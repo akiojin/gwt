@@ -48,6 +48,7 @@ async function walk(options, body) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
     console.log([...passed, `STOPPED: ${error.message}`, `kept in ${rig.home}`, JSON.stringify(rig.latest("side_list")?.tasks), JSON.stringify(rig.latest("issue_monitor_inbox")?.items.map(({ issue, launch_plan, ...item }) => item)),
       JSON.stringify(open_notices(rig)), ...rig.lines("mistakes.jsonl").map(row => row.error), ...refused.slice(-5), ...standing(rig)].join("\n"));
+    rig.keepRecords("stopped");
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
@@ -417,7 +418,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const question = await step("the agent starts and asks", () => rig.question());
     const { window_id: id } = rig.tasks().find(row => row.issue_number === NUMBER);
     await step("it goes on with the second account, and waits there", async () => {
-      rig.sendPage({ kind: "resume_next_pool_account", id });
+      rig.sendPage({ kind: "resume_next_pool_account", id, account_id: basename(second.home) });
       await rig.until("the agent starts on the second account", () => second.starts(isAgent).length === 1, 60_000);
       await sleep(3000);
       assert.equal(second.works(isAgent), 0, "nobody has told it anything");

@@ -7,7 +7,7 @@
 use std::{sync::Arc, time::Instant};
 
 use str0m::{
-    change::SdpOffer,
+    change::{SdpAnswer, SdpOffer, SdpPendingOffer},
     channel::{ChannelId, Reliability},
     crypto::{self, Fingerprint},
     Candidate, Event, IceConnectionState, Input, Output, Rtc,
@@ -84,59 +84,66 @@ impl HostWebRtcPeer {
         if connection_id.is_nil() {
             return Err(HostWebRtcError::ConnectionId);
         }
-        if sdp.len() > MAX_PAYLOAD_BYTES || !has_one_data_channel(sdp) || !has_short_ice_names(sdp)
-        {
-            return Err(HostWebRtcError::Offer);
-        }
-        let offer = SdpOffer::from_sdp_string(sdp).map_err(|_| HostWebRtcError::Offer)?;
-        let [media] = offer.media_lines.as_slice() else {
-            return Err(HostWebRtcError::Offer);
-        };
-        // Negotiation can read the media ID before str0m checks consistency.
-        let remote_candidates = offer
-            .session
-            .ice_candidates()
-            .chain(media.ice_candidates())
-            .take(MAX_CANDIDATES + 1)
-            .count();
-        if media.check_consistent().is_some() || remote_candidates > MAX_CANDIDATES {
-            return Err(HostWebRtcError::Offer);
-        }
-        let offered_mid = media.mid().to_string();
-        let offered_fingerprint = media
-            .fingerprint()
-            .or_else(|| offer.session.fingerprint())
-            .filter(|fingerprint| sha256_fingerprint(fingerprint).is_some())
-            .ok_or(HostWebRtcError::Offer)?;
-
-        let mut rtc = Rtc::builder()
-            .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
-            .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
-            .build(now);
-        for candidate in local_candidates {
-            // None means that an equal candidate was already added.
-            rtc.add_local_candidate(candidate);
-        }
+        let (offer, offered) = described(sdp).ok_or(HostWebRtcError::Offer)?;
+        let mut rtc = reachable_at(local_candidates, now);
         let answer = rtc
             .sdp_api()
             .accept_offer(offer)
             .map_err(|_| HostWebRtcError::Offer)?;
         Ok((
-            Self {
-                rtc,
-                host,
-                connection_id,
-                offered_fingerprint,
-                offered_mid,
-                remote_candidates,
-                unstarted: Some(now),
-                dtls_connected: false,
-                fell_silent: false,
-                hung_up: false,
-                channel_id: None,
-            },
+            Self::new(rtc, host, connection_id, offered, now),
             answer.to_sdp_string(),
         ))
+    }
+
+    /// Ask for a connection, instead of accepting one. Its one channel is this
+    /// side's.
+    pub fn call(
+        host: HostBinding,
+        connection_id: Uuid,
+        local_candidates: Vec<Candidate>,
+        now: Instant,
+    ) -> Result<(Calling, String), HostWebRtcError> {
+        if local_candidates.is_empty() {
+            return Err(HostWebRtcError::Candidate);
+        }
+        if connection_id.is_nil() {
+            return Err(HostWebRtcError::ConnectionId);
+        }
+        let mut rtc = reachable_at(local_candidates, now);
+        let mut changes = rtc.sdp_api();
+        // Reliable and ordered.
+        changes.add_channel("gwt".into());
+        let (offer, pending) = changes.apply().ok_or(HostWebRtcError::Offer)?;
+        let calling = Calling {
+            rtc,
+            pending,
+            host,
+            connection_id,
+        };
+        Ok((calling, offer.to_sdp_string()))
+    }
+
+    fn new(
+        rtc: Rtc,
+        host: HostBinding,
+        connection_id: Uuid,
+        offered: Described,
+        now: Instant,
+    ) -> Self {
+        Self {
+            rtc,
+            host,
+            connection_id,
+            offered_fingerprint: offered.fingerprint,
+            offered_mid: offered.mid,
+            remote_candidates: offered.candidates,
+            unstarted: Some(now),
+            dtls_connected: false,
+            fell_silent: false,
+            hung_up: false,
+            channel_id: None,
+        }
     }
 
     /// Add one candidate the browser trickled after its offer. Only the
@@ -294,6 +301,84 @@ impl HostWebRtcPeer {
         self.channel_id = None;
         self.rtc.disconnect();
     }
+}
+
+/// A call that has no answer yet.
+pub struct Calling {
+    rtc: Rtc,
+    pending: SdpPendingOffer,
+    host: HostBinding,
+    connection_id: Uuid,
+}
+
+impl Calling {
+    /// Go on with the answer, held to the same rules as an offer.
+    pub fn answered(mut self, sdp: &str, now: Instant) -> Result<HostWebRtcPeer, HostWebRtcError> {
+        let (_, answered) = described(sdp).ok_or(HostWebRtcError::Offer)?;
+        let answer = SdpAnswer::from_sdp_string(sdp).map_err(|_| HostWebRtcError::Offer)?;
+        self.rtc
+            .sdp_api()
+            .accept_answer(self.pending, answer)
+            .map_err(|_| HostWebRtcError::Offer)?;
+        Ok(HostWebRtcPeer::new(
+            self.rtc,
+            self.host,
+            self.connection_id,
+            answered,
+            now,
+        ))
+    }
+}
+
+fn reachable_at(local_candidates: Vec<Candidate>, now: Instant) -> Rtc {
+    let mut rtc = Rtc::builder()
+        .set_crypto_provider(Arc::new(crypto::from_feature_flags()))
+        .set_sctp_max_message_size(MAX_FRAME_BYTES as u32)
+        .build(now);
+    for candidate in local_candidates {
+        // None means that an equal candidate was already added.
+        rtc.add_local_candidate(candidate);
+    }
+    rtc
+}
+
+/// What the other side said of itself.
+struct Described {
+    fingerprint: Fingerprint,
+    mid: String,
+    candidates: usize,
+}
+
+/// Read an offer of one data channel. An answer has the same form.
+fn described(sdp: &str) -> Option<(SdpOffer, Described)> {
+    if sdp.len() > MAX_PAYLOAD_BYTES || !has_one_data_channel(sdp) || !has_short_ice_names(sdp) {
+        return None;
+    }
+    let offer = SdpOffer::from_sdp_string(sdp).ok()?;
+    let [media] = offer.media_lines.as_slice() else {
+        return None;
+    };
+    // Negotiation can read the media ID before str0m checks consistency.
+    let candidates = offer
+        .session
+        .ice_candidates()
+        .chain(media.ice_candidates())
+        .take(MAX_CANDIDATES + 1)
+        .count();
+    if media.check_consistent().is_some() || candidates > MAX_CANDIDATES {
+        return None;
+    }
+    let mid = media.mid().to_string();
+    let fingerprint = media
+        .fingerprint()
+        .or_else(|| offer.session.fingerprint())
+        .filter(|fingerprint| sha256_fingerprint(fingerprint).is_some())?;
+    let described = Described {
+        fingerprint,
+        mid,
+        candidates,
+    };
+    Some((offer, described))
 }
 
 /// Wherever the offer names itself: for all of it or for its one media.
@@ -3335,5 +3420,145 @@ mod tests {
                 Err(HostWebRtcError::Offer)
             ));
         }
+    }
+
+    fn two_computers(now: Instant) -> (HostWebRtcPeer, HostWebRtcPeer) {
+        let id = Uuid::new_v4();
+        let (calling, offer) =
+            HostWebRtcPeer::call(host_identity(), id, vec![candidate(5000)], now).unwrap();
+        let (called, answer) = HostWebRtcPeer::accept_offer_at(
+            host_identity(),
+            id,
+            &offer,
+            vec![candidate(5001)],
+            now,
+        )
+        .unwrap();
+        (calling.answered(&answer, now).unwrap(), called)
+    }
+
+    /// Let both run until `done`, or for ten seconds of their clock.
+    fn run_both(
+        both: &mut [HostWebRtcPeer; 2],
+        mut now: Instant,
+        mut done: impl FnMut(&mut [HostWebRtcPeer; 2], usize, Event) -> bool,
+    ) -> Result<bool, HostWebRtcError> {
+        let end = now + Duration::from_secs(10);
+        while now < end {
+            let mut next = end;
+            for side in 0..2 {
+                loop {
+                    match both[side].poll_output()? {
+                        Output::Transmit(packet) => {
+                            both[1 - side].handle_input(receive(now, &packet))?;
+                        }
+                        Output::Event(event) => {
+                            if done(both, side, event) {
+                                return Ok(true);
+                            }
+                        }
+                        Output::Timeout(at) => {
+                            next = next.min(at);
+                            break;
+                        }
+                    }
+                }
+            }
+            // test-hygiene: allow-short-duration a step of the made-up clock
+            now = next.max(now + Duration::from_millis(1));
+            for peer in both.iter_mut() {
+                peer.handle_input(Input::Timeout(now))?;
+            }
+        }
+        Ok(false)
+    }
+
+    #[test]
+    fn a_computer_calls_another_one_and_both_can_speak() {
+        let now = Instant::now();
+        let mut both = two_computers(now).into();
+        let mut open = [false; 2];
+        let mut heard = [false; 2];
+        let spoke = run_both(&mut both, now, |both, side, event| {
+            match event {
+                Event::ChannelOpen(..) => {
+                    open[side] = true;
+                    assert_eq!(both[side].try_send_text(["call", "answer"][side]), Ok(true));
+                }
+                Event::ChannelData(data) => {
+                    assert_eq!(data.data, ["answer", "call"][side].as_bytes());
+                    heard[side] = true;
+                }
+                _ => {}
+            }
+            heard == [true; 2]
+        });
+        assert_eq!((spoke, open), (Ok(true), [true; 2]));
+        assert!(both.iter_mut().all(|peer| peer.peer_binding().is_some()));
+    }
+
+    #[test]
+    fn a_caller_talks_only_with_the_certificate_in_the_answer() {
+        let now = Instant::now();
+        let id = Uuid::new_v4();
+        let (calling, offer) =
+            HostWebRtcPeer::call(host_identity(), id, vec![candidate(5000)], now).unwrap();
+        let (called, answer) = HostWebRtcPeer::accept_offer_at(
+            host_identity(),
+            id,
+            &offer,
+            vec![candidate(5001)],
+            now,
+        )
+        .unwrap();
+        let shown = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("a=fingerprint:sha-256 "))
+            .unwrap();
+        let other = answer.replace(shown, &["AB"; 32].join(":"));
+        let mut both = [calling.answered(&other, now).unwrap(), called];
+
+        let opened = run_both(&mut both, now, |_, side, event| {
+            side == 0 && matches!(event, Event::ChannelOpen(..))
+        });
+        assert_ne!(opened, Ok(true));
+        assert!(both[0].peer_binding().is_none());
+    }
+
+    #[test]
+    fn a_call_takes_only_an_answer_of_one_data_channel() {
+        let now = Instant::now();
+        let call = || {
+            HostWebRtcPeer::call(host_identity(), Uuid::new_v4(), vec![candidate(5000)], now)
+                .unwrap()
+        };
+        let (_, offer) = call();
+        let (_, answer) = HostWebRtcPeer::accept_offer_at(
+            host_identity(),
+            Uuid::new_v4(),
+            &offer,
+            vec![candidate(5001)],
+            now,
+        )
+        .unwrap();
+        let without_certificate: String = answer
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("a=fingerprint:"))
+            .collect();
+        let many = "a=candidate:1 1 udp 1 192.0.2.7 5000 typ host\r\n".repeat(MAX_CANDIDATES);
+        for wrong in [
+            String::new(),
+            without_certificate,
+            answer.replace("webrtc-datachannel", "other"),
+            format!("{answer}{many}"),
+        ] {
+            let refused = call().0.answered(&wrong, now).err();
+            assert_eq!(refused, Some(HostWebRtcError::Offer));
+        }
+        let nobody = HostWebRtcPeer::call(host_identity(), Uuid::new_v4(), vec![], now).err();
+        assert_eq!(nobody, Some(HostWebRtcError::Candidate));
+        let nil =
+            HostWebRtcPeer::call(host_identity(), Uuid::nil(), vec![candidate(5000)], now).err();
+        assert_eq!(nil, Some(HostWebRtcError::ConnectionId));
     }
 }

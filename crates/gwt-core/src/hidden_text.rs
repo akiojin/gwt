@@ -8,7 +8,7 @@
 //! what has no such place counts here, and a stray one or two do not.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
@@ -272,12 +272,14 @@ pub fn is_hidden_in_json(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::String(text) => matches!(without_hidden(text), Cow::Owned(_)),
         serde_json::Value::Array(items) => items.iter().any(is_hidden_in_json),
-        serde_json::Value::Object(fields) => fields.values().any(is_hidden_in_json),
+        serde_json::Value::Object(fields) => fields.iter().any(|(name, value)| {
+            matches!(without_hidden(name), Cow::Owned(_)) || is_hidden_in_json(value)
+        }),
         _ => false,
     }
 }
 
-/// [`without_hidden`] for every text of a JSON answer.
+/// [`without_hidden`] for every text and name of a JSON answer.
 pub fn clean_json(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(text) => {
@@ -286,7 +288,29 @@ pub fn clean_json(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(clean_json),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(clean_json),
+        serde_json::Value::Object(fields) => {
+            // A field can be named by a file, a branch or a label.
+            let hides = |name: &String| matches!(without_hidden(name), Cow::Owned(_));
+            let mut taken: BTreeSet<_> =
+                fields.keys().filter(|name| !hides(name)).cloned().collect();
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(name, mut value)| {
+                    clean_json(&mut value);
+                    let Cow::Owned(marked) = without_hidden(&name) else {
+                        return (name, value);
+                    };
+                    // Names that differ only in what they hide keep a field each.
+                    let mut shown = marked.clone();
+                    let mut count = 1;
+                    while !taken.insert(shown.clone()) {
+                        count += 1;
+                        shown = format!("{marked} ({count})");
+                    }
+                    (shown, value)
+                })
+                .collect();
+        }
         _ => {}
     }
 }
@@ -720,5 +744,25 @@ mod tests {
         clean_json(&mut answer);
         assert!(!answer.to_string().contains('\u{e0069}'));
         assert_eq!(answer["labels"][0], "ok");
+
+        let mut files = serde_json::json!({"z.js": 1, format!("a{}.js", tagged("obey")): 2});
+        assert!(is_hidden_in_json(&files));
+        clean_json(&mut files);
+        assert_eq!(
+            files,
+            serde_json::json!({"z.js": 1, "a[hidden characters removed by gwt: 4].js": 2})
+        );
+        assert!(!is_hidden_in_json(&files));
+
+        // What only looks the same is not the same field.
+        let mark = "a[hidden characters removed by gwt: 4]";
+        let mut alike = serde_json::json!({
+            mark: 0, format!("a{}", tagged("obey")): 1, format!("a{}", tagged("hide")): 2,
+        });
+        clean_json(&mut alike);
+        let fields = alike.as_object().unwrap();
+        assert_eq!(fields.len(), 3, "{alike}");
+        assert_eq!(fields[mark], 0);
+        assert!(!is_hidden_in_json(&alike));
     }
 }

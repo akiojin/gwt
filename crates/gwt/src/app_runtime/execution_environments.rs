@@ -420,7 +420,7 @@ fn account_session_view(
             account_id: account.account_id,
         },
         account_switches: session.account_switches,
-        next_account_id: None,
+        other_account_ids: Vec::new(),
         issue_number: session.linked_issue_number.filter(|_| !is_pm),
         project_key: None,
     })
@@ -746,14 +746,15 @@ impl AppRuntime {
                             .and_then(|root| store.clone().for_project(root).ok());
                         let used = of_project.as_ref().unwrap_or(&store);
                         let waiting = used.accounts_that_wait_for_a_yes();
-                        row.next_account_id = used
-                            .account_after_asking(&row.execution_account.account_id, |account| {
+                        row.other_account_ids = used.accounts_to_go_on_with(
+                            &row.execution_account.account_id,
+                            |account| {
                                 !waiting.contains(&account.id)
                                     && sign_ins
                                         .get(account.id.as_str())
                                         .is_some_and(Option::is_some)
-                            })
-                            .map(str::to_owned);
+                            },
+                        );
                         Some((visible, row))
                     })
                     .collect();
@@ -1174,8 +1175,8 @@ impl AppRuntime {
                 }
                 return Vec::new();
             }
-            FrontendEvent::ResumeNextPoolAccount { id } => {
-                let mut events = self.resume_with_next_account_events(&id);
+            FrontendEvent::ResumeNextPoolAccount { id, account_id } => {
+                let mut events = self.resume_with_next_account_events(&id, account_id);
                 events.extend(self.refresh_execution_environments(client_id, context));
                 return events;
             }
@@ -1546,24 +1547,26 @@ impl AppRuntime {
         client_id: String,
         login_id: String,
     ) -> Vec<OutboundEvent> {
-        if self
+        let Some(login) = self
             .pool_account_logins
             .get(&client_id)
-            .is_none_or(|login| login.id != login_id)
-        {
+            .filter(|login| login.id == login_id)
+        else {
             return Vec::new();
-        }
+        };
         // The sign-ins without an account of gwt's carry the name of their tool.
-        let tool = self
-            .pool_account_logins
-            .get(&client_id)
-            .and_then(|login| login.active.as_ref())
+        let tool = login
+            .active
+            .as_ref()
             .map(|login| login.account_id.clone())
             .unwrap_or_default();
         self.close_pool_account_login(&client_id);
         let finished = OutboundEvent::reply(
             client_id,
-            BackendEvent::PoolAccountLoginFinished { login_id },
+            BackendEvent::PoolAccountLoginFinished {
+                login_id,
+                already_added: self.leave_out_a_second_sign_in(&tool),
+            },
         );
         // The CLI itself says whether this one is signed in, so the screen
         // hears that the sign-in is over only after the answer.
@@ -1580,6 +1583,19 @@ impl AppRuntime {
             return Vec::new();
         }
         vec![finished]
+    }
+
+    /// A new account whose sign-in is already in the list goes again, and the
+    /// answer names the one that stays.
+    fn leave_out_a_second_sign_in(&self, account_id: &str) -> Option<String> {
+        let store = environments::load().ok()?;
+        let kept = store.already_added(account_id)?.id.clone();
+        if let Err(error) = self.delete_pool_account(account_id) {
+            tracing::warn!(%error, "a second sign-in of the same account stays in the list");
+            return None;
+        }
+        self.schedule_sign_in_removal();
+        Some(kept)
     }
 
     fn delete_pool_account(&self, account_id: &str) -> Result<(), String> {
@@ -1796,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn a_person_sees_the_account_a_conversation_goes_on_with() {
+    fn a_person_sees_the_accounts_a_conversation_can_go_on_with() {
         let mut store = store();
         let mut add = |id: &str| {
             let mut account = store.accounts[1].clone();
@@ -1805,13 +1821,14 @@ mod tests {
         };
         add("codex-out");
         add("codex-2");
-        let after = |current: &str| {
-            store.account_after_asking(current, |account| account.id != "codex-out")
+        add("codex-3");
+        let others = |current: &str| {
+            store.accounts_to_go_on_with(current, |account| account.id != "codex-out")
         };
-        assert_eq!(after("codex"), Some("codex-2"));
-        assert_eq!(after("codex-2"), Some("codex"));
-        assert_eq!(after("claude"), None);
-        assert_eq!(after("deleted"), None);
+        assert_eq!(others("codex"), ["codex-2", "codex-3"]);
+        assert_eq!(others("codex-2"), ["codex", "codex-3"]);
+        assert!(others("claude").is_empty());
+        assert!(others("deleted").is_empty());
     }
 
     #[test]
@@ -1846,7 +1863,7 @@ mod tests {
                 account_id: "codex".into(),
             },
             account_switches: Vec::new(),
-            next_account_id: None,
+            other_account_ids: Vec::new(),
             issue_number: None,
             project_key: None,
         }];

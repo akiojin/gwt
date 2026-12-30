@@ -141,11 +141,16 @@ pub fn peek_connection(body: &str) -> Option<Uuid> {
 
 /// Connection IDs already acted on. An ID stays refused for as long as its
 /// signed time could still be accepted.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct SeenConnections(HashMap<Uuid, u64>);
 
 impl SeenConnections {
-    fn admit(&mut self, connection_id: Uuid, at: u64, now: u64) -> Result<(), MailboxError> {
+    pub(crate) fn admit(
+        &mut self,
+        connection_id: Uuid,
+        at: u64,
+        now: u64,
+    ) -> Result<(), MailboxError> {
         self.0
             .retain(|_, at| at.saturating_add(OFFER_WINDOW_SECS) >= now);
         if self.0.contains_key(&connection_id) {

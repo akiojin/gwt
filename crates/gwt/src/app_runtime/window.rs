@@ -813,8 +813,12 @@ impl AppRuntime {
         all
     }
 
-    pub(crate) fn resume_with_next_account_events(&mut self, id: &str) -> Vec<OutboundEvent> {
-        self.switch_window_account(id, None)
+    pub(crate) fn resume_with_next_account_events(
+        &mut self,
+        id: &str,
+        to_account_id: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        self.switch_window_account(id, None, to_account_id)
     }
 
     pub(super) fn resume_after_account_deletion(&mut self, account_id: &str) -> Vec<OutboundEvent> {
@@ -833,11 +837,16 @@ impl AppRuntime {
             .collect();
         affected
             .into_iter()
-            .flat_map(|id| self.switch_window_account(&id, Some(account_id)))
+            .flat_map(|id| self.switch_window_account(&id, Some(account_id), None))
             .collect()
     }
 
-    fn switch_window_account(&mut self, id: &str, deleted: Option<&str>) -> Vec<OutboundEvent> {
+    fn switch_window_account(
+        &mut self,
+        id: &str,
+        deleted: Option<&str>,
+        to_account_id: Option<String>,
+    ) -> Vec<OutboundEvent> {
         let Some(runtime) = self.runtimes.get(id) else {
             return Vec::new();
         };
@@ -845,6 +854,7 @@ impl AppRuntime {
             id: runtime.owner_pane_id.clone(),
             incarnation: runtime.incarnation,
             deleted_account_id: deleted.map(str::to_owned),
+            to_account_id,
         };
         self.queue_remote_runtime_command(
             id,

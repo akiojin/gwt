@@ -312,7 +312,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const deferredTerminalSessions = new Map();
       let terminalFitScheduler = null;
       let terminalViewportRefreshScheduler = null;
-      let staleSnapshotRequested = false;
       const terminalOutputBatcher = createTerminalOutputBatcher({
         // The queue retains encoded strings; limits count their decoded RAW
         // bytes, including writes awaiting xterm's completion callback.
@@ -359,14 +358,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         isShown: (windowId) => terminalMap.get(windowId)?.isReady === true
           && (workspaceWindowById(windowId)?.is_pm || canRefreshTerminalViewport(windowId)),
         onStale: (windowId) => pendingSnapshotMap.delete(windowId),
-        onNeedsSnapshot: () => {
-          if (staleSnapshotRequested) return;
-          staleSnapshotRequested = true;
-          queueMicrotask(() => {
-            staleSnapshotRequested = false;
-            requestSocketSnapshots();
-          });
-        },
+        onNeedsSnapshot: (windowId) => requestTerminalSnapshots([windowId]),
         // Reports hides the PM renderer, but its VT buffer must keep consuming
         // output at the current grid. Replaying it only after reveal can apply
         // old-width wraps and relative erases to an already resized terminal.
@@ -1333,6 +1325,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         releaseNotesWindow.reconnect();
         resyncSocketSurfaces();
         if (socketProjectKey) requestVisiblePmReports(true);
+      }
+
+      const terminalsWithoutScreen = new Set();
+      // One terminal that shows another session, or that gave up its backlog,
+      // asks for its own screen. Every open page does so at each start of an
+      // agent, so asking for the whole project here costs all of it each time.
+      function requestTerminalSnapshots(windowIds) {
+        if (terminalsWithoutScreen.size === 0) queueMicrotask(() => {
+          const ids = [...terminalsWithoutScreen];
+          terminalsWithoutScreen.clear();
+          // A connection that opens brings every screen.
+          if (socket?.readyState !== WebSocket.OPEN) return;
+          send({ kind: "load_terminal_snapshots", ids });
+          for (const id of ids) requestVisiblePmReports(true, id);
+        });
+        for (const id of windowIds) terminalsWithoutScreen.add(id);
       }
 
       function closeSocketInputHandoff() {
@@ -3516,7 +3524,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // handshake then completes on the next hidden → visible
         // transition via scheduleTerminalFocusActivation.
         scheduleInitialFitHandshake(windowId);
-        if (replacedSession) requestSocketSnapshots();
+        if (replacedSession) requestTerminalSnapshots([windowId]);
 
         return runtime;
       }
@@ -4733,11 +4741,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function renderWorkspace(workspace) {
-        let replacedSession = false;
+        const replacedSessions = [];
         for (const [id, runtime] of terminalMap) {
           const incoming = currentNativeWindow(id);
           if (incoming && runtime.nativeIdentity?.session_id !== incoming.session_id) {
-            replacedSession = disposeTerminalRuntime(id, runtime, runtime.terminalContainer) || replacedSession;
+            if (disposeTerminalRuntime(id, runtime, runtime.terminalContainer)) replacedSessions.push(id);
           }
         }
         // A deferred terminal holds the stream its unopened xterm would have.
@@ -4750,9 +4758,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           terminalOutputBatcher.clear(id);
           renderedTerminalPackets.delete(id);
           removePmWindowState(id);
-          replacedSession = true;
+          replacedSessions.push(id);
         }
-        if (replacedSession) requestSocketSnapshots();
+        if (replacedSessions.length) requestTerminalSnapshots(replacedSessions);
         const wasReconciling = reconcilingWindowCatalog;
         reconcilingWindowCatalog = true;
         let result;

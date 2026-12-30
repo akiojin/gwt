@@ -2,7 +2,7 @@
 // and a stand-in `claude`, and talks to it as the browser does.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -92,6 +92,22 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   const mine = () => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
     .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
 
+  const ends = async () => { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; };
+  // What gwt had written down by now. The next gwt writes over it, and only this
+  // shows between which two records the last one ended.
+  let kept = 0;
+  const keepRecords = when => {
+    const projects = at(".gwt/projects"), to = at(`records/${String(++kept).padStart(2, "0")}-${when}`);
+    for (const project of existsSync(projects) ? readdirSync(projects) : []) for (const part of ["", "project-state"]) {
+      const from = join(projects, project, part);
+      for (const file of existsSync(from) ? readdirSync(from, { withFileTypes: true }) : []) {
+        if (!file.isFile() || !file.name.endsWith(".json")) continue;
+        mkdirSync(join(to, project, part), { recursive: true });
+        try { copyFileSync(join(from, file.name), join(to, project, part, file.name)); } catch { /* gwt was replacing it */ }
+      }
+    }
+  };
+
   const rig = {
     home, project, env, at, until, lines: name => lines(at(name)),
     github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
@@ -177,9 +193,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     // The person quits gwt.
     quit() { for (const { pid } of rig.processes().filter(({ args }) => args.startsWith(`${join(bin, "gwt")} `))) process.kill(pid, "SIGTERM"); },
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
-    async kill() { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
+    async kill() { await ends(); keepRecords("killed"); },
     // The machine goes down: nothing of gwt or of the tools lives on.
-    async powerCut() { await rig.kill(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } },
+    async powerCut() { await ends(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } keepRecords("power-cut"); },
+    keepRecords,
     async close() {
       rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close();
       for (const row of owned.toReversed()) if (row.code === undefined) row.child.kill("SIGTERM");

@@ -232,3 +232,91 @@ fn a_third_pm_does_not_answer_a_question_between_two() {
     mio.receive(&said, "SOTA");
     assert_eq!(mio.open()[0].replies.len(), 1);
 }
+
+/// request-task: what goes from computer to computer is never on GitHub, not
+/// even when it cannot arrive.
+#[test]
+fn a_question_goes_directly_once_the_two_people_agreed() {
+    use crate::direct_talk::{exchange::Post, seal::ComputerKey, store::Other};
+    use gwt_core::{coordination::Introduction, test_support::ScopedGwtHome};
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    board_discussions::turn_on_for_test(root);
+    board_discussions::seen_by_for_test(root, "PUBLIC");
+    set_person(root, "mio", true).unwrap();
+    let act = |action| act(root, Writer::default(), &action, Some("sota"));
+    let on_github = || {
+        let waiting = board_discussions::sharing(root).unwrap().waiting;
+        waiting.len() + asking::unsent(root).unwrap().len()
+    };
+
+    // Before that, a public repository shows it to the person first.
+    assert!(matches!(act(ask("mio")), Ok(Said::Shown(_))));
+    assert_eq!(on_github(), 1);
+
+    let now = UtcTimestamp::now();
+    agreement::set_wanted(root, "mio", true, now).unwrap();
+    let mio = Other {
+        account: "mio".into(),
+        computer: ComputerKey::generate().unwrap().0.id(),
+    };
+    let introduction = Introduction {
+        version: Introduction::VERSION,
+        repository: "R_7".into(),
+        account: "mio".into(),
+        computer: mio.computer.into(),
+        name: String::new(),
+        gone: false,
+    };
+    agreement::introduced(root, "R_7", "mio", &introduction, "DC_1", now).unwrap();
+    let Ok(Said::Sent(question)) = act(ask("mio")) else {
+        panic!("it needs no press");
+    };
+    assert_eq!(on_github(), 1);
+    let waiting = direct_talk::next(root, &mio).unwrap().unwrap();
+    assert_eq!(waiting.id.to_string(), question);
+    let turns = || waiting_for_the_pm(root).len();
+    assert_eq!(turns(), 0);
+    direct_talk::arrived(root, &mio, waiting.id).unwrap();
+
+    let theirs = Post {
+        id: uuid::Uuid::new_v4(),
+        question: waiting.id,
+        issue: None,
+        text: "8080, or 9090?".into(),
+        ending: None,
+    };
+    direct_talk::hear(root, "sota", &mio, &theirs, now).unwrap();
+    let shown = &read(root, || Some("sota".into())).unwrap().questions[0];
+    assert_eq!(
+        (shown.direct, shown.waits_for_this_side),
+        (Some(Way::Arrived), true)
+    );
+    assert_eq!(shown.replies[0].direct, Some(Way::Received));
+    assert_eq!(shown.replies[0].from.as_deref(), Some("mio"));
+    assert_eq!(waiting_for_the_pm(root).len(), 1);
+
+    assert!(matches!(act(answer(&question, "8080")), Ok(Said::Sent(_))));
+    let shown = &read(root, || Some("sota".into())).unwrap().questions[0];
+    assert_eq!(shown.replies[1].direct, Some(Way::Waiting));
+
+    // The PM hears that nobody there answers what was not taken.
+    let Ok(Said::Sent(another)) = act(ask("mio")) else {
+        panic!("it needs no press");
+    };
+    assert_eq!(turns(), 0);
+    let another = uuid::Uuid::parse_str(&another).unwrap();
+    direct_talk::refused(root, &mio, another).unwrap();
+    assert_eq!(turns(), 1);
+
+    // It ends where it began, also when nobody can be reached there.
+    agreement::take_back(root, "mio", &mio.computer).unwrap();
+    let refused = act(answer(&question, "9090")).unwrap_err();
+    assert!(refused.contains("cannot be reached directly"), "{refused}");
+    let shown = &read(root, || Some("sota".into())).unwrap().questions[0];
+    assert_eq!(shown.replies[1].direct, Some(Way::Dropped));
+    assert_eq!(on_github(), 1);
+}
