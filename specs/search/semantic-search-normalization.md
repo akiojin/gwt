@@ -2,7 +2,7 @@
 id: semantic-search-normalization
 title: セマンティック検索の正常化 — 全スコープが実際に検索でき、実機で end-to-end に検証される
 area: search
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -75,8 +75,8 @@ supersedes_issues:
 
 Windows の全スコープ実モデル E2E（子 Issue #5437）:
 
-- **FR-006**: Windows nightly で checkout の実 runner と実 E5 model を使い、specs / issues / files / files_docs / memory / board / discussions / works を build して検索する。各scopeに関連文書と無関係文書を用意し、関連文書が上位3件に入り、warm検索が5秒以内であることを検証する。cold初期化時間は別記録する（原典 FR-5437-1）。
-- **FR-007**: 既存の実モデル背景 build・lease 譲渡・再開テストを同じ Windows nightly で必須実行する。失敗は既存 nightly 通知経路へ流す（原典 FR-5437-2）。
+- **FR-006**: 先行版の公開の前と main 向けの PR の Windows の検査で checkout の実 runner と実 E5 model を使い、specs / issues / files / files_docs / memory / board / discussions / works を build して検索する。各scopeに関連文書と無関係文書を用意し、関連文書が上位3件に入り、warm検索が5秒以内であることを検証する。cold初期化時間は別記録する（原典 FR-5437-1）。
+- **FR-007**: 既存の実モデル背景 build・lease 譲渡・再開テストを同じ検査で必須実行する。失敗は先行版の公開を止める（原典 FR-5437-2。2026-12-30 に置き場所を改訂）。
 
 runner 資源の計測境界（子 Issue #5435）:
 
@@ -123,8 +123,8 @@ ready 表示と検索可用性の再発修正（Issue #7493。原典の追補節
 ## 受け入れ基準
 
 - **AC-001**: 子 Issue がすべて close している（検証方法：GitHub 上で子 Issue #5430〜#5437・#5485・#5562・#5782 の全 CLOSED を確認。2026-11-14 に確認済み）。
-- **AC-002**: Windows 実機で、全スコープ（specs / issues / files / files_docs / memory / board / discussions / works）の検索が、それぞれ 1 件以上の妥当な結果を 5 秒以内に返す（検証方法：Windows nightly の実 E5 E2E。PM 裁定により 5 秒契約は query/current background 両モデルが ready の場合とし、cold の所要時間は別記録する）。
-- **AC-003**: 上記を検証する end-to-end テストが CI（Windows）で継続して走る（検証方法：nightly の継続実行と失敗通知経路の接続）。
+- **AC-002**: Windows 実機で、全スコープ（specs / issues / files / files_docs / memory / board / discussions / works）の検索が、それぞれ 1 件以上の妥当な結果を 5 秒以内に返す（検証方法：先行版の前の Windows の実 E5 E2E。PM 裁定により 5 秒契約は query/current background 両モデルが ready の場合とし、cold の所要時間は別記録する）。
+- **AC-003**: 上記を検証する end-to-end テストが CI（Windows）で継続して走る（検証方法：先行版ごとの実行と、失敗で公開が止まること）。
 - **AC-004**: PM の Reports（`pm.report.post` で投稿された digest・Q&A・指示の記録）を新しい検索スコープ `reports` として索引する。投稿されたら自動で索引に入り、`search` / `gwt-search` から他のスコープと同じ形で引ける。結果には投稿日時・種別（digest / qa）・関係する Issue 番号を出す。他プロジェクトの Reports は混ざらない。AC-002 の全スコープ検証に `reports` を加え、「過去に PM がユーザーに何と答えたか」を自然文で引けることを実機で確かめる。Windows / macOS の両方で、投稿から 1 分以内に検索結果へ出ること（検証方法：両 platform の実 E5 測定。原典の実測は macOS 40,342ms・Windows 44,007ms、いずれも上限 60,000ms 以内）。
 - **AC-005**: ready のスコープを Windows 実機で連続検索し、同一 worker PID、warm model_load_ms=0、2 回目以降の応答 2 秒以内を記録する（検証方法：原典 Issue #5434 節の受け入れシナリオ。元は ID なし、転記時に付番）。
 - **AC-006**: GUI が lease を取得して runner を起動していない状態は idle。runner とその子が存在する状態はそのツリーだけを集計する（検証方法：原典 Issue #5435 節の受け入れシナリオ。元は ID なし、転記時に付番）。
@@ -154,3 +154,4 @@ ready 表示と検索可用性の再発修正（Issue #7493。原典の追補節
 - v1 r1（2026-12-04）: 初版。Issue #5429（コメント格納型 SPEC）から転記。原典の子番号付き FR（FR-5434-1 等）を FR-001〜FR-017 へ付け替え、FR 番号のなかった #5430／#5431／#5432／#7493 の規範内容に FR-018〜FR-021 を付番した。原典 AC-1〜AC-4 を AC-001〜AC-004 へ対応づけた。
 - v2 r1（2026-12-08、#8149）：原典（Issue #5429 のコメント 6224049338）と箇条単位で照合した。切り詰められていた FR-006（対象スコープの列挙が「全スコープ」に置き換わっていた）を原典の全文へ差し替え、原典にあって本ファイルに無かった子 Issue の受け入れシナリオ・成功基準 6 件を AC-005〜AC-010 として原文のまま追加し、対象外に子 Issue ごとの境界 7 項目を原文で追加した。差し替え 1 件、追加 6 件。
 - v3 r1（2026-12-29）：FR-022 と AC-011 を追加した。ラベルや開閉だけの変更でもレコードの番地が変わり、同じ文を計算し直していたため、文が同じなら計算済みの値を写す。変えた基準は無い。
+- v4 r1（2026-12-30、#5170）：意味変更。実 E5 モデルの Windows の確認を、毎晩の検査から、先行版の公開を止める検査へ移した（FR-006・FR-007、AC-002・AC-003 の該当の語）。確かめる中身と 5 秒の基準は変えていない。
