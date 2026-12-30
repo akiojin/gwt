@@ -293,12 +293,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           ...Object.fromEntries(["index", "logs"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
-      // On a phone the page around gwt has the navigation.
-      window.gwtPhone?.onOpen(screen => {
-        if (screen === "issues") return openTasks();
-        if (screen === "specs") projectSpecs.forgetIssue();
-        openSurface(screen);
-      });
       // The navigation takes each change whole; its own store draws the rows.
       const sideListEvents = createUiStateStore(null);
       sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
@@ -6052,6 +6046,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else openSurface(target);
         }
       }
+      // On a phone the page around gwt has the navigation. What the
+      // person chose there meanwhile opens now, over what the address names.
+      window.gwtPhone?.onOpen(screen => {
+        if (screen === "issues") return openTasks();
+        if (screen === "specs") projectSpecs.forgetIssue();
+        openSurface(screen);
+      });
       // A session opened from Home or from another project's Agents names its
       // window or its Session, and its Issue: the window when it is here, else
       // the Issue. All leave the address once used.
