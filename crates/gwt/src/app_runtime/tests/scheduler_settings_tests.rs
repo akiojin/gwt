@@ -99,7 +99,6 @@ fn app_runtime_scheduler_profiles_choices_reuse_wizard_sources_without_rewriting
     for gone in ["opencode", "openclaw", "hermes"] {
         assert!(!agents.iter().any(|agent| agent["id"] == gone), "{gone}");
     }
-    assert_eq!(codex["model_suggestions"], serde_json::json!([]));
     assert_eq!(
         choices["docker_services"],
         serde_json::json!(["app", "worker"])

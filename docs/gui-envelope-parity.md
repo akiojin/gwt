@@ -42,6 +42,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `RefreshOrphanDaemons` | 一部対応 | `fleet.orphans` | orphan 情報を取得できる。GUI は Daemon の復旧画面向けに観測を更新する。 |
 | `ReapOrphanDaemon` | 一部対応 | `fleet.orphan.terminate` | orphan の停止に対応する。GUI の観測トークンと envelope のプロセス識別情報は別の契約を持つ。 |
 | `FrontendReady` | GUI 内部 | — | ブラウザ接続ごとに初期スナップショットの配信を開始する。 |
+| `LoadTerminalSnapshots` | 読み取り | — | 名前で挙げた端末の画面だけを読む。エージェントが始まって端末の中身が別のセッションに替わった時、開いているページが、その端末の分だけを頼む。 |
 | `ProjectClientAttention` | GUI 内部 | — | 可視性・フォーカス・通知許可を現在のブラウザ接続に記録する。 |
 | `NativeNotificationPermission` | GUI 内部 | — | このパソコンの通知の許可の状態を読む。利用者がボタンを押した時だけ、OS に許可を求める。 |
 | `MarkNotices` | GUI 内部 | — | 利用者が読んだ知らせ、消した知らせを、全部のページの一覧に反映する。タスクにもプロジェクトにも作用しない。 |

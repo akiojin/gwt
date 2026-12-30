@@ -101,8 +101,11 @@ function record(type, body) {
   last = row.uuid; past.push(row);
   const { role, content } = row.message ?? {}, kind = role === "user" ? "input_text" : "output_text";
   const text = typeof content === "string" ? content : (content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
+  const message = (role, type, text) => fs.appendFileSync(file, `${JSON.stringify({ timestamp: row.timestamp, type: "response_item", payload: { type: "message", id: row.uuid, role, content: [{ type, text }] } })}\n`);
   if (!codex) fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
-  else if (text) fs.appendFileSync(file, `${JSON.stringify({ timestamp: row.timestamp, type: "response_item", payload: { type: "message", id: row.uuid, role, content: [{ type: kind, text }] } })}\n`);
+  else if (text) message(role, kind, text);
+  // Codex writes what was typed while it was busy as any other words of the person.
+  else if (body.attachment?.type === "queued_command") message("user", "input_text", body.attachment.prompt);
   return row;
 }
 const model = option("--model") ?? "claude-opus";
@@ -119,10 +122,12 @@ const menu = () => ["What do you want to do?", "", "❯ 1. Stop and wait for lim
 function draw() {
   clear();
   if (limited && weather().menu) { process.stdout.write(menu().join("\r\n") + "\r\n"); drawn = menu().length; return; }
-  const line = "─".repeat(Math.max(10, width() - 1)), shown = typed.replace(/\n/g, " ").slice(0, width() - 4);
+  // The whole text, with as many lines as it takes, up to the room there is.
+  const line = "─".repeat(Math.max(10, width() - 1)), room = Math.max(1, (process.stdout.rows || 30) - 8);
+  const shown = typed.split("\n").flatMap(row => row.match(new RegExp(`.{1,${Math.max(10, width() - 4)}}`, "gu")) ?? [""]).slice(-room).join("\r\n  ");
   const rows = [...(busy ? ["✻ Working… (esc to interrupt)", ""] : [""]), line, `❯ ${shown}`, line, argv.includes("--dangerously-skip-permissions") ? "  ⏵⏵ bypass permissions on (shift+tab to cycle)" : "  ? for shortcuts"];
   if (limited) rows.splice(-1, 0, `  ⚠ Usage limit reached · limit resets ${limited}`, `    Continuing automatically at ${limited} · esc to cancel`);
-  process.stdout.write(rows.join("\r\n") + "\r\n"); drawn = rows.length;
+  const all = rows.join("\r\n"); process.stdout.write(`${all}\r\n`); drawn = all.split("\r\n").length;
 }
 function print(text) { clear(); process.stdout.write(`${text.replace(/\n/g, "\r\n")}\r\n`); draw(); }
 
@@ -299,12 +304,14 @@ function goOn() {
 }
 
 // ----------------------------------------------------------------------- typing
+// What it was started with comes first, and nothing that is typed gets ahead of it.
+let starting = words.length > 0;
 function submit() {
   const text = typed.trim(); typed = "";
   if (!text) { draw(); return; }
   if (text === "/exit" || text === "/quit") return leave(0);
   log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, text: text.slice(0, 6000) });
-  if (busy) { queue.push(text); draw(); } else void turn(text);
+  if (busy || starting) { queue.push(text); draw(); } else void turn(text);
 }
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
@@ -350,5 +357,5 @@ function input(chunk) {
   const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
   api.context.push(...start.context);
   draw();
-  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); await turn(words[0]); }
+  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); starting = false; await turn(words[0]); }
 })();

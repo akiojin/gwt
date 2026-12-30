@@ -2641,6 +2641,54 @@ fn app_runtime_frontend_ready_replays_terminal_snapshot_only_to_requesting_clien
     assert!(String::from_utf8_lossy(&decoded).contains("hello from frontend ready"));
 }
 
+/// Issue #8631: an agent that starts gives its window a session, and every open
+/// page asks for the screen of that window. The rest of the project stays out.
+#[test]
+fn load_terminal_snapshots_replies_with_the_named_screens_and_nothing_else() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, window_id) = owner_browser_input_fixture(temp.path());
+    process_test_owner_output(&mut runtime, &window_id, b"its own screen\n");
+    let screens = |runtime: &mut AppRuntime, ids: &[&str]| {
+        let ids = ids.iter().map(ToString::to_string).collect();
+        let ask = FrontendEvent::LoadTerminalSnapshots { ids };
+        let mut events = runtime.handle_frontend_event("client-1".to_string(), ask);
+        let is_screen =
+            |event: &OutboundEvent| matches!(event.event, BackendEvent::TerminalSnapshot { .. });
+        assert!(events.iter().all(is_screen), "only screens: {events:?}");
+        // The process of the window answers on its own, beside its state.
+        events.extend(drain_owner_snapshot_completions(runtime));
+        events.retain(is_screen);
+        let screens = events.into_iter().map(|event| {
+            assert_eq!(event.target, DispatchTarget::Client("client-1".into()));
+            let BackendEvent::TerminalSnapshot { id, data_base64 } = event.event else {
+                unreachable!();
+            };
+            let screen = base64::engine::general_purpose::STANDARD.decode(data_base64);
+            (id, String::from_utf8_lossy(&screen.unwrap()).into_owned())
+        });
+        screens.collect::<Vec<_>>()
+    };
+
+    let twice = screens(&mut runtime, &[&window_id, &window_id]);
+    assert_eq!(twice.len(), 1, "one screen for one window");
+    assert_eq!(twice[0].0, window_id);
+    assert!(twice[0].1.contains("its own screen"));
+
+    assert!(screens(&mut runtime, &[]).is_empty());
+    assert!(screens(&mut runtime, &["another-project::agent-1"]).is_empty());
+
+    // An agent that never started has no process, only what it says about that.
+    runtime.runtimes.remove(&window_id);
+    let detail = "the tool is not installed".to_string();
+    (runtime.launch_error_terminal_details).insert(window_id.clone(), detail);
+    let address = runtime.window_lookup[&window_id].clone();
+    runtime.set_window_status(&address.tab_id, &address.raw_id, WindowProcessStatus::Error);
+    let failed = screens(&mut runtime, &[&window_id]);
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].1.contains("the tool is not installed"));
+}
+
 #[test]
 fn app_runtime_frontend_ready_replays_terminal_snapshot_with_sgr_attributes() {
     let temp = tempdir().expect("tempdir");

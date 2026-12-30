@@ -35,7 +35,8 @@ jobs:
         timeout-minutes: 5
       - name: Cache Linux GTK dependency packages
         if: runner.os == 'Linux'
-        uses: actions/cache@v6
+        # Restored only: a run by hand must not add an archive of its own.
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/gwt-apt-archives
           key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}

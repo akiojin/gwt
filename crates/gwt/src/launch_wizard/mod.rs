@@ -152,7 +152,6 @@ pub struct SchedulerAgentChoices {
     pub models: Vec<SchedulerModelChoices>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
-    pub model_suggestions: Vec<String>,
     pub default_model: String,
     pub reasoning_options: Vec<LaunchWizardOptionView>,
     pub default_reasoning: Option<String>,
@@ -536,17 +535,6 @@ pub struct LaunchWizardView {
     pub show_codex_speed: bool,
     /// Why the selected Codex model has no Ultrafast; `null` when it does.
     pub codex_ultrafast_unavailable_reason: Option<String>,
-    /// SPEC-3152: render the Hermes launch-options section (provider / model /
-    /// profile / advanced) in the Settings form.
-    pub show_hermes_options: bool,
-    pub hermes_needs_setup: bool,
-    /// SPEC-3151 FR-008: render the OpenCode launch-options section (free-text
-    /// `provider/model`) in the Settings form.
-    pub show_opencode_options: bool,
-    /// SPEC-3151 FR-009: `true` when OpenCode has no AI provider configured, so
-    /// the wizard shows a non-blocking "OpenCode is not set up" hint with an
-    /// in-pane setup launcher. Only meaningful for the OpenCode agent.
-    pub opencode_needs_setup: bool,
     /// SPEC-3864 FR-005..FR-007: agent-independent setup affordance for the
     /// selected built-in (install when no `Installed` / `latest` route exists,
     /// configure when first-time setup is missing). `None` when launchable.
@@ -574,22 +562,6 @@ pub struct LaunchWizardView {
     /// stages. Absent for every other launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_plan: Option<LaunchWizardIssuePlanView>,
-    pub hermes_provider: String,
-    pub hermes_provider_options: Vec<String>,
-    /// Issue #3863: model candidates for the selected provider (blank
-    /// provider = config default provider), from `providers.<id>.models`.
-    pub hermes_model_options: Vec<String>,
-    pub hermes_profile: String,
-    /// Issue #3863: `agent.personalities` keys.
-    pub hermes_profile_options: Vec<String>,
-    pub hermes_toolsets: String,
-    /// Issue #3863: toolset names known to the user's Hermes config.
-    pub hermes_toolset_options: Vec<String>,
-    pub hermes_skills: String,
-    /// Issue #3863: installed skill names under the user's Hermes home.
-    pub hermes_skill_options: Vec<String>,
-    pub hermes_max_turns: String,
-    pub hermes_safe_mode: bool,
     pub show_branch_controls: bool,
     pub show_start_methods: bool,
     pub show_back_button: bool,
@@ -672,21 +644,6 @@ pub struct LaunchWizardPreviousProfile {
     pub docker_service: Option<String>,
     pub docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent,
     pub windows_shell: Option<gwt_agent::WindowsShellKind>,
-    /// Issue #3863 AC-7: Hermes-specific values from the previous Hermes
-    /// launch. Always default for other agents.
-    pub hermes: HermesLaunchPreferences,
-}
-
-/// Issue #3863 AC-7: the Hermes launch options worth restoring across
-/// launches. Safe mode is deliberately excluded — it disables gwt hooks, so
-/// it must be re-chosen per launch.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HermesLaunchPreferences {
-    pub provider: Option<String>,
-    pub profile: Option<String>,
-    pub toolsets: Option<String>,
-    pub skills: Option<String>,
-    pub max_turns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1313,16 +1270,6 @@ pub enum LaunchWizardAction {
         #[serde(default)]
         account_id: String,
     },
-    /// SPEC-3152: set a Hermes free-text launch option by field key
-    /// (`provider` | `profile` | `toolsets` | `skills` | `max_turns`).
-    SetHermesOption {
-        field: String,
-        value: String,
-    },
-    /// SPEC-3152: toggle Hermes `--safe-mode`.
-    SetHermesSafeMode {
-        enabled: bool,
-    },
     /// SPEC-3864 FR-006 / FR-007: run the selected agent's setup affordance
     /// in an in-pane host shell — the descriptor's install command when the
     /// agent is missing, or `<runner> <setup_args>` (e.g. `opencode auth
@@ -1388,29 +1335,12 @@ pub struct LaunchWizardState {
     pub skip_permissions: bool,
     pub codex_fast_mode: bool,
     pub codex_speed: gwt_agent::CodexSpeed,
-    /// SPEC-3152: Hermes-specific launch options. Free-text fields map to
-    /// `--provider` / `--profile` / `--toolsets` / `--skills` / `--max-turns`;
-    /// `hermes_safe_mode` maps to `--safe-mode`. Only consumed for the Hermes
-    /// agent; ignored otherwise.
-    pub hermes_provider: String,
-    pub hermes_profile: String,
-    pub hermes_toolsets: String,
-    pub hermes_skills: String,
-    pub hermes_max_turns: String,
-    pub hermes_safe_mode: bool,
-    /// SPEC-3152 / Issue #3863: launch-option candidates enumerated from the
-    /// user's `~/.hermes` (providers, models per provider, profiles,
-    /// toolsets, skills), populated at wizard open. Empty in tests / when no
-    /// config exists; the wizard then offers only the "use config default"
-    /// and free-text "Other" entries.
-    pub hermes_choices: gwt_skills::HermesLaunchChoices,
     /// Local models and keys of other companies, populated by the app runtime
     /// at wizard open (tools-and-accounts FR-035).
     pub(crate) accounts: Vec<LaunchWizardAccount>,
     pub(crate) account_id: String,
     /// SPEC-3864 FR-006: built-in agent ids (command keys) whose first-time
-    /// configuration is missing, populated by the app runtime at wizard open
-    /// (Hermes credentials, OpenCode provider auth, ...). Drives the
+    /// configuration is missing, as a probe for that tool reports it. Drives the
     /// `configure` setup affordance; never blocks launch.
     pub needs_configuration: std::collections::BTreeSet<String>,
     agent_update: Option<AgentUpdateState>,

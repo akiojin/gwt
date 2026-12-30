@@ -202,3 +202,74 @@ fn one_person_is_stopped_from_the_screen() {
 fn record_acts(reply: &Reply) -> Vec<Act> {
     reply.record.iter().map(|entry| entry.act).collect()
 }
+
+#[test]
+fn the_person_lets_the_pms_talk_directly_and_ends_it_here() {
+    use gwt_core::coordination::Introduction;
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let press = |request| ask(root, request, Err("GitHub must not be asked".to_string()));
+    let talk = |enabled| Request::TalkDirectly {
+        account: "mio".into(),
+        enabled,
+    };
+    questions::set_person(root, "mio", true).unwrap();
+    assert!(press(Request::StopQuestions { stopped: false })
+        .direct
+        .people
+        .is_empty());
+
+    let wanted = press(talk(true));
+    assert_eq!(wanted.error, None);
+    let mio = &wanted.direct.people[0];
+    assert!(mio.wanted && !mio.told && mio.computers.is_empty());
+
+    let key = || {
+        crate::direct_talk::seal::ComputerKey::generate()
+            .unwrap()
+            .0
+            .id()
+    };
+    let offers = |computer: ComputerId| {
+        let introduction = Introduction {
+            version: Introduction::VERSION,
+            repository: "R_7".into(),
+            account: "mio".into(),
+            computer: computer.into(),
+            name: agreement::KINDS[1].into(),
+            gone: false,
+        };
+        let now = UtcTimestamp::now();
+        agreement::introduced(root, "R_7", "mio", &introduction, "DC_1", now).unwrap();
+    };
+    let (first, second) = (key(), key());
+    offers(first);
+    offers(second);
+    let agree = Request::AgreeToComputer {
+        account: "mio".into(),
+        computer: second,
+    };
+    let both = press(agree);
+    let mio = &both.direct.people[0];
+    assert_eq!((mio.computers.len(), mio.offered.len()), (2, 0));
+    assert_eq!(mio.computers[0].name, "a Windows PC");
+    assert_eq!(mio.computers[0].number.len(), 23);
+
+    let ended = press(talk(false));
+    let mio = &ended.direct.people[0];
+    assert!(!mio.wanted);
+    assert_eq!((mio.computers.len(), mio.offered.len()), (0, 2));
+    assert_eq!(
+        record_acts(&ended),
+        [Act::DirectStopped, Act::DirectAgreed, Act::DirectAgreed]
+    );
+
+    let nobody = press(Request::TalkDirectly {
+        account: "not a name".into(),
+        enabled: true,
+    });
+    assert!(nobody.error.unwrap().contains("not a GitHub account"));
+}

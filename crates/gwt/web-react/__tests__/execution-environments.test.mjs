@@ -78,17 +78,11 @@ const definitionsOf = (...environments) => ({
     { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
     { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." },
   ],
-  via_options: [
-    { account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "openclaw", via_tool_name: "OpenClaw", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "opencode", via_tool_name: "OpenCode", blocked_reason: "OpenCode is not installed. Install it in Tool management." },
-    { account_id: "codex", via_tool: "openclaw", via_tool_name: "OpenClaw" },
-  ],
 });
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
 async function mount(reported, {
-  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null,
+  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null, onMountLoginTerminal,
 } = {}) {
   const snapshot = { providers: PROVIDERS, ...reported };
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
@@ -105,7 +99,7 @@ async function mount(reported, {
     error: null, saving: false, saved: false, ...extra,
   });
   const model = createUiStateStore({ ...state(), view }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], server: [] };
+  const calls = { tools: [], collection: [], rendered: [], updated: [], deleted: [], pool: [], server: [] };
   const navigate = (name, key = null) => model.update(current => ({ ...current, view: { name, key } }));
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
@@ -114,7 +108,7 @@ async function mount(reported, {
       calls.rendered.push(`${provider}:${poolAccountId}`);
       return { account: { provider }, consumption, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
-    onNavigate: navigate,
+    onNavigate: navigate, onMountLoginTerminal,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
     onVersions: id => calls.tools.push(["versions", id]),
@@ -123,7 +117,6 @@ async function mount(reported, {
     onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
-    onAdd: input => calls.added.push(input),
     onUpdate: (id, change) => calls.updated.push([id, change]),
     onDelete: id => calls.deleted.push(id),
     onAddPoolAccount: tool => calls.pool.push(["add", tool]),
@@ -139,7 +132,7 @@ async function mount(reported, {
     onRename: (id, name) => calls.pool.push(["rename", id, name]),
     onUseForPm: (id, used) => calls.pool.push(["pm", id, used]),
     onDeletePoolAccount: id => calls.pool.push(["delete", id]),
-    onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
+    onResumeNextPoolAccount: (id, account) => calls.pool.push(["resume", id, account]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
   const change = async (select, value) => {
@@ -336,10 +329,9 @@ test("Claude usage collection is switched from the detail", async () => {
   assert.deepEqual(calls.collection, [["claude_code", true]]);
 });
 
-test("an environment that shares a plan says so, and one the Project Manager leaves out can be added", async () => {
+test("the Project Manager's last tool stays, and one it leaves out can be added", async () => {
   const definitions = definitionsOf(definition("claude"), hermes());
   const own = await mount({ accounts: [claude()] }, { definitions, view: detail("claude") });
-  assert.match(own.document.body.textContent, /Hermes Agent uses the same plan/);
   const only = own.document.querySelector('[aria-label="Tool and connection"] input[type=checkbox]');
   assert.deepEqual([only.checked, only.disabled], [true, true], "the last one stays");
   const via = await mount({ accounts: [claude()] }, { definitions, view: detail("claude:hermes") });
@@ -365,6 +357,25 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.equal(document.querySelector('[aria-label="How to use it"]'), null, "there is only one way");
   await submit(document);
   assert.deepEqual(calls.pool, [["add", "claude"]]);
+});
+
+// The sign-in opens together with the list it returns to. The person types into
+// its terminal, so the heading of the list must not take the keyboard from it.
+test("the terminal of a sign-in keeps the keyboard when the view behind it changes", async () => {
+  const { document, model, click, button, focused } = await mount({ accounts: [claude()] }, {
+    onMountLoginTerminal: element => {
+      const input = element.ownerDocument.createElement("textarea");
+      input.className = "typed-into";
+      element.append(input);
+      input.focus();
+    },
+  });
+  await click(button("Add account"));
+  await act(async () => model.update(state => ({
+    ...state, view: { name: "environments", key: null }, login: { id: "l1", accountId: "claude", finished: false },
+  })));
+  assert.equal(focused.at(-1)?.className, "typed-into");
+  assert.ok(focused.includes(document.querySelector("h1")), "the list has the keyboard once the sign-in closes");
 });
 
 // tools-and-accounts FR-023: choosing the key is the person's choice, and that
@@ -464,19 +475,6 @@ test("a local model's key, model and name change on its own page", async () => {
   await click(button("Delete"));
   assert.deepEqual(calls.server, ["choose_model", "refresh", "set_key", "delete"].map(kind =>
     ["change", { kind, id: "model-server-1", ...(kind === "choose_model" && { model: "two" }) }]));
-});
-
-test("another tool takes the plan of an account from its details", async () => {
-  const own = await mount({ accounts: [claude()] }, { view: detail("claude") });
-  const section = own.document.querySelector('[aria-label="Other tools on this plan"]');
-  assert.match(section.textContent, /Hermes Agent.*only in its own apps/);
-  assert.equal(section.querySelector("button"), null);
-  const { click, button, calls } = await mount({ accounts: [codex()] }, { view: detail("codex") });
-  await click(button("Use this plan in OpenClaw"));
-  assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
-  const shared = await mount({ accounts: [claude()] }, { definitions: definitionsOf(definition("claude"), hermes()), view: detail("claude") });
-  assert.deepEqual([...shared.document.querySelectorAll('[aria-label="Other tools on this plan"] button')].map(item => item.getAttribute("aria-label")),
-    ["Details for Hermes Agent"], "the account's own tool is not among the others");
 });
 
 // launch-profile-candidate-pool FR-4153
@@ -654,14 +652,15 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("a task can go on with the next account", async () => {
+test("a task can go on with each other account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, other_account_ids: ["claude-2", "claude-3"], account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
   await click(button("Go on with Claude Code 2"));
-  assert.deepEqual(calls.pool, [["resume", "w1"]]);
+  await click(button("Go on with claude-3"));
+  assert.deepEqual(calls.pool, [["resume", "w1", "claude-2"], ["resume", "w1", "claude-3"]]);
 });
 
 // SPEC #7347 AC-1 / AC-2: every provider with a label and its usage, or n/a
@@ -788,6 +787,19 @@ test("FR-041: what goes is named before the switch to the official copy, and not
   const list = await mountTools({}, undefined, { agents: [{ ...agents[0], copies: [npm] }, { ...agents[1], copies: [npm, official] }] });
   const facts = [...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent);
   assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
+});
+
+test("an update that failed while gwt started keeps its reason on the page", async () => {
+  const failed = { ...agents[1], available_version: "0.180.0", update_failure: "gwt could not update it by itself. npm stopped with status 7." };
+  const at = async more => (await mountTools({}, { name: "tool", key: "codex" }, { autoUpdate: true, agents: [{ ...failed, ...more }] })).document;
+  const document = await at({});
+  assert.equal(document.querySelector('[aria-label="Version"] [role="alert"]').textContent, failed.update_failure);
+  assert.ok([...document.querySelectorAll('[aria-label="Version"] button')].some(button => button.textContent === "Update" && !button.disabled));
+  // There the person decides first, or has turned automatic updates off.
+  const copy = path => ({ path, official: false, version: "0.164.0", by: "npm" });
+  for (const more of [{ kept_version: "0.164.0" }, { copies: [copy("/a/codex"), copy("/b/codex")] }, { auto_update: false }]) {
+    assert.doesNotMatch((await at(more)).body.textContent, /could not update it by itself/);
+  }
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

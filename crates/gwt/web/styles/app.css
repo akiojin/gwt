@@ -5688,31 +5688,6 @@ summary.profile-group-title:focus-visible {
   }
 }
 
-.launch-inline-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  color: var(--color-text);
-}
-
-.launch-inline-check input {
-  margin: 0;
-}
-
-/* Issue #3863 — Hermes Toolsets / Skills multi-choice group. */
-.launch-select + .launch-other,
-.launch-multi-choice + .launch-other {
-  margin-top: 6px;
-}
-
-.launch-multi-choice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-3);
-}
-
 /* SPEC-2014 2026-05-29 amendment — operation-appropriate launch controls.
    All styling consumes SPEC-2356 design tokens so the new slider / segmented
    / toggle controls follow both dark and light themes automatically. */

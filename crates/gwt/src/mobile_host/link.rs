@@ -396,10 +396,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Create the private directories this feature owns. An existing one is only
-/// checked, never repaired.
+/// Create the private directories `names` of one feature, one in the other.
+/// An existing one is only checked, never repaired.
 #[cfg(any(unix, windows))]
-fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
+pub(crate) fn private_directory(
+    home: &Path,
+    names: &[&str],
+) -> Result<std::path::PathBuf, StoreError> {
     #[cfg(unix)]
     fn create(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -410,7 +413,7 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
 
     let mut path = home.join(".gwt");
     std::fs::create_dir_all(&path)?;
-    for name in ["mobile", "host"] {
+    for name in names {
         path.push(name);
         match create(&path) {
             Ok(()) => {}
@@ -423,11 +426,15 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn private_directory(_: &Path) -> Result<std::path::PathBuf, StoreError> {
+pub(crate) fn private_directory(_: &Path, _: &[&str]) -> Result<std::path::PathBuf, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 
-fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_private(
+    store: &LockedDirectory,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
     let directory = store.checked_path()?;
     // Created with mode 0600 on Unix and with the access list of the private
     // directory on Windows, before any data is written.
@@ -441,7 +448,7 @@ fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<()
     Ok(())
 }
 
-fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -457,7 +464,7 @@ pub(super) fn was_used(home: &Path) -> bool {
 impl Link {
     /// Load or first create this PC's identity. Makes no network call.
     pub(super) fn open(home: &Path, setup: LinkSetup) -> Result<Opened, LinkError> {
-        let directory = private_directory(home)?;
+        let directory = private_directory(home, &["mobile", "host"])?;
         if has_repository_marker(&directory)? {
             return Err(StoreError::UnsafeStorage.into());
         }

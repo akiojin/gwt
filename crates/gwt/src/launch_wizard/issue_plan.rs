@@ -330,7 +330,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: Default::default(),
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 
