@@ -3336,7 +3336,9 @@ They work only from the registered PM session. Read `status` in the reply:
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
   `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
-  `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
+  `agent.tool.auto_update.set {enabled, agent_id?}` (with `agent_id`, for that
+  tool alone; `enabled: null` makes it follow the choice for all tools again),
+  `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
   `container.change {folder, service, action}` (`start`, `stop`, `restart` or
   `recreate`; take folder and service from `container.list`),

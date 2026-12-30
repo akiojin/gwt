@@ -93,7 +93,7 @@ pub fn add_external_agent(
         }) => {
             return Err(CustomAgentsServiceError::InvalidInput(format!(
                 "command `{command}` impersonates the built-in {builtin_display_name} \
-                 package; use the Agent Backends Settings tab to redirect that \
+                 package; use Agent Backends in Tools and accounts to redirect that \
                  agent's LLM traffic instead",
             )));
         }

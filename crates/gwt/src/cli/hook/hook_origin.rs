@@ -77,8 +77,7 @@ fn agent_of(argv: &[String]) -> Option<&'static str> {
     let script = argv[1..].iter().find(|arg| !arg.starts_with('-'))?;
     agent_named(stem(script)).or_else(|| {
         let script = script.replace('\\', "/");
-        gwt_agent::builtin_agent_descriptors()
-            .iter()
+        gwt_agent::known_agent_descriptors()
             .find(|descriptor| {
                 descriptor
                     .distribution
@@ -90,8 +89,7 @@ fn agent_of(argv: &[String]) -> Option<&'static str> {
 }
 
 fn agent_named(name: &str) -> Option<&'static str> {
-    gwt_agent::builtin_agent_descriptors()
-        .iter()
+    gwt_agent::known_agent_descriptors()
         .map(|descriptor| descriptor.command)
         .find(|command| command.eq_ignore_ascii_case(name))
 }

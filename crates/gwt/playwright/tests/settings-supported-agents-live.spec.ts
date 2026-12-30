@@ -4,7 +4,6 @@ import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   acquireLiveGwtBackendLock,
-  clearLiveLaunchWizard,
   gotoLiveGwt,
   openLiveGwtProject,
   sendLiveGwtEvent,
@@ -124,8 +123,6 @@ test.describe.serial("Tools (isolated live backend)", () => {
     await expect(rowOf(tools, "claude").getByRole("button", { name: /^Update/ })).toHaveCount(0);
     expect(await versions(tools, "Claude Code")).toEqual({ version: "2.1.0",
       updates: expect.stringMatching(/native release channel cannot be verified/i) });
-    await expect(rowOf(tools, "hermes").getByRole("button", { name: /^Update/ })).toHaveCount(0);
-    expect((await versions(tools, "Hermes Agent")).updates).toMatch(/update channel and commit cannot be matched/i);
     const copilot = await versions(tools, "GitHub Copilot");
     expect(copilot.version).toBe("1.0.0");
     expect(copilot.updates).toMatch(/distribution cannot be verified.*built-in CLI or an extension/i);
@@ -135,15 +132,15 @@ test.describe.serial("Tools (isolated live backend)", () => {
     await expect(rowOf(tools, MISSING_AGENT)).toHaveAttribute("data-state", "missing");
     await expect(rowOf(tools, MISSING_AGENT).getByRole("button", { name: /^Details for/ })).toHaveCount(0);
     const state = await catalog(page);
-    expect(state.agents.map((agent: any) => agent.id)).toEqual(expect.arrayContaining([
-      "claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh",
-    ]));
+    expect(state.agents.map((agent: any) => agent.id).sort()).toEqual([
+      "agy", "claude", "codex", "gh", "grok", "muse",
+    ]);
     if (process.env.GWT_L3_BACKENDS) {
       const metadata = await lines<{ id: string; stage: string }>(join(backendFor(info).home, "metadata-events.jsonl"));
       const codexStarted = metadata.findIndex(event => event.id === "codex" && event.stage === "started");
-      const openclawFinished = metadata.findIndex(event => event.id === "openclaw" && event.stage === "finished");
+      const grokFinished = metadata.findIndex(event => event.id === "grok" && event.stage === "finished");
       expect(codexStarted, "Codex metadata begins in the concurrent catalog batch").toBeGreaterThanOrEqual(0);
-      expect(openclawFinished, "OpenClaw completes after observing Codex start").toBeGreaterThan(codexStarted);
+      expect(grokFinished, "Grok Build completes after observing Codex start").toBeGreaterThan(codexStarted);
       expect(state.agents.find((agent: any) => agent.id === "claude").available_version).toBeNull();
       expect(state.agents.find((agent: any) => agent.id === "codex").update_check_error)
         .toContain("Fixture Codex metadata unavailable");
@@ -202,63 +199,6 @@ test.describe.serial("Tools (isolated live backend)", () => {
       .filter(operation => operation.command !== "gh" || distribution(operation.args)),
     "no installer, updater or metadata route outside the verified ones").toEqual([]);
     await screenshot(tools, info, "supported-agents-native-updated");
-  });
-
-  test("reports an actionable install failure, retries and immediately detects the installed CLI", async ({ page }, info) => {
-    test.skip(!process.env.GWT_L3_BACKENDS, "requires the bounded Issue #5017 installer fixture");
-    const backend = backendFor(info), row = rowOf(tools, "opencode");
-    const installs = async () => (await lines<string[]>(join(backend.home, "npm-argv.jsonl")))
-      .filter(args => args[0] === "install" && args[2].startsWith("opencode-ai"));
-    expect(await installs()).toHaveLength(0);
-    let after = await cursor(page);
-    await row.getByRole("button", { name: "Install: OpenCode", exact: true }).click();
-    await row.getByRole("button", { name: "Install now: OpenCode", exact: true }).click();
-    const failure = await maintenance(page, after, "opencode", false);
-    expect(failure.message).toMatch(/permission denied/i);
-    await expect(row.getByRole("alert")).toContainText(/permissions.*retry/i);
-    await expect(row).toHaveAttribute("data-state", "missing");
-    expect(await installs()).toHaveLength(1);
-    after = await cursor(page);
-    const installNow = row.getByRole("button", { name: "Install now: OpenCode", exact: true });
-    if (!await installNow.isVisible()) await row.getByRole("button", { name: "Try again: OpenCode", exact: true }).click();
-    await installNow.click();
-    const success = await maintenance(page, after, "opencode", true);
-    expect(success.before_version).toBeNull();
-    expect(success.after_version).toContain("1.0.0");
-    await expect(row).toHaveAttribute("data-state", "ready");
-    expect((await versions(tools, "OpenCode")).version).toBe("1.0.0");
-    expect(await installs()).toHaveLength(2);
-    await screenshot(tools, info, "supported-agents-installed");
-    // AC-8: maintenance invalidates detection for the existing launch path;
-    // no app restart and no fallback to offering still-missing built-ins.
-    // Issues windows no longer open the wizard; the window-less route does.
-    await sendLiveGwtEvent(page, { kind: "open_active_work_launch_wizard",
-      branch_name: "fixture-main", linked_issue_number: null });
-    try {
-      const wizard = page.locator("#wizard-modal");
-      const configure = wizard.getByRole("button", { name: /^Configure and start/ });
-      const agents = wizard.getByLabel("Agent", { exact: true });
-      if (!await agents.isVisible()) {
-        await expect(configure).toBeVisible({ timeout: 60_000 });
-        await configure.click();
-      }
-      await expect(agents).toBeVisible();
-      await expect(agents.locator('option[value="openclaw"], .launch-segmented__option[data-value="openclaw"]')).toHaveCount(0);
-      if (await agents.evaluate(node => node.tagName.toLowerCase()) === "select") {
-        await agents.selectOption("opencode");
-        await expect(agents).toHaveValue("opencode");
-      } else {
-        const option = agents.locator('.launch-segmented__option[data-value="opencode"]');
-        await option.click();
-        await expect(option).toHaveAttribute("aria-checked", "true");
-      }
-      await expect(wizard.getByLabel("Version", { exact: true })).toHaveCount(0);
-      const summary = page.locator("#wizard-summary .wizard-summary-item");
-      await expect(summary.filter({ has: page.locator(".wizard-summary-label", { hasText: /^Agent$/ }) })
-        .locator(".wizard-summary-value")).toHaveText("OpenCode");
-      await expect(summary.filter({ has: page.locator(".wizard-summary-label", { hasText: /^Version$/ }) })
-        .locator(".wizard-summary-value")).toContainText("1.0.0");
-    } finally { await clearLiveLaunchWizard(page); }
   });
 
   // Issue #7744: a live agent holds back maintenance of its own tool only.
@@ -338,6 +278,17 @@ test.describe.serial("Tools (isolated live backend)", () => {
     const persisted = await catalog(page, persistedAfter);
     await expect(automatic).toBeChecked();
     expect(persisted.auto_update).toBe(true);
+    // FR-039: one tool is chosen apart from the others, and given back.
+    await tools.getByRole("button", { name: "Details for Grok Build", exact: true }).click();
+    const own = tools.getByRole("radiogroup", { name: "Automatic updates", exact: true });
+    const config = () => readFile(join(backend.home, ".gwt/config.toml"), "utf8");
+    await expect(own.getByRole("radio", { name: /^Same as all tools/ })).toBeChecked();
+    await own.getByRole("radio", { name: /^Do not update by itself/ }).check();
+    await expect.poll(config).toMatch(/auto_update_tools\]\s*grok\s*=\s*false/);
+    await screenshot(tools, info, "supported-agents-own-automatic-update");
+    await own.getByRole("radio", { name: /^Same as all tools/ }).check();
+    await expect.poll(config).not.toContain("auto_update_tools");
+    await tools.getByRole("button", { name: "← Tools", exact: true }).click();
     await screenshot(tools, info, "supported-agents-updated");
   });
 });
