@@ -117,7 +117,10 @@ export function changeProblems(before, after) {
   const [old, current] = [was ? criteriaOf(was.body) : [], criteriaOf(now.body)];
   const [oldCount, count] = [countBy(old.map(({ id }) => id)), countBy(current.map(({ id }) => id))];
   for (const id of oldCount.keys()) {
-    if (!count.has(id)) problems.push(["criterion-gone", `${id} is no longer defined; keep the rule and mark it 廃止済み, or leave "- **${id}**: 欠番（reason）" in its place`]);
+    if (count.has(id)) continue;
+    const line = withoutFences(now.body).find((text) => new RegExp(`^\\s*[-*]\\s+[*~]*${id}(?![A-Za-z0-9-])`).test(text));
+    if (line) problems.push(["criterion-form", `${id} is no longer read as a rule; write it as "- **${id}**: " or "- **${id}（title）**: ": "${line.trim().slice(0, 60)}"`]);
+    else problems.push(["criterion-gone", `${id} is no longer defined; keep the rule and mark it 廃止済み, or leave "- **${id}**: 欠番（reason）" in its place`]);
   }
   for (const [id, times] of count) {
     if (times > Math.max(1, oldCount.get(id) ?? 0)) problems.push(["criterion-twice", `${id} is defined ${times} times; a new rule takes the next unused number`]);
@@ -131,7 +134,7 @@ export function changeProblems(before, after) {
   const stamp = ({ fields }) => [Number(fields.version), Number(fields.revision)];
   const [[oldVersion, oldRevision], [version, revision]] = [stamp(was), stamp(now)];
   if (version < oldVersion || (version === oldVersion && revision <= oldRevision)) {
-    problems.push(["version-raise", `the file changed and is still v${version} r${revision} (it was v${oldVersion} r${oldRevision}); raise version for a change in meaning, revision for wording`]);
+    problems.push(["version-raise", `the file changed and is still v${version} r${revision} (it was v${oldVersion} r${oldRevision}); take in the target branch first, then go above its version for a change in meaning, or its revision for wording`]);
   }
   return problems;
 }
@@ -223,7 +226,8 @@ export function validateSpecs(root, only = [], base = null) {
       const section = (end < 0 ? rest : rest.slice(0, end)).join("").trim();
       if (!section) report("non-functional", "the section is empty; write the targets or なし");
     }
-    const mark = lines.find((line) => CONFLICT_MARK.test(line));
+    // The version is where two pull requests meet most, so the front matter is read too.
+    const mark = withoutFences(readFileSync(file, "utf8")).find((line) => CONFLICT_MARK.test(line));
     if (mark) report("conflict-mark", `a merge conflict is left: "${mark}"`);
     for (const line of lines.filter((text) => HALF_BOLD.test(text))) {
       report("criterion-form", `write the number as "- **FR-001**: ": "${line.trim().slice(0, 60)}"`);

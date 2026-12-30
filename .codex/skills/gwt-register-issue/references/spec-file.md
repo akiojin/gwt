@@ -74,7 +74,7 @@ For a number that was given by mistake, or that moved to another spec, leave
 `- **FR-012**: 欠番（<reason>）` in its place. In `akiojin/gwt` the required
 spec check compares a pull request with its target branch and refuses a lost,
 repeated or misplaced number, a version that did not go up and a deleted file.
-Run it before the push: `node scripts/validate-specs.mjs --base origin/develop`.
+Take in the target branch, then run it before the push: `node scripts/validate-specs.mjs --base origin/develop`.
 
 ## Template
 

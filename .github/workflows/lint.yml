@@ -249,11 +249,11 @@ jobs:
       - name: Test spec validation
         run: node --test scripts/validate-specs.test.mjs
       # FR-053: against the target branch, a pull request may not lose, repeat or
-      # misplace a numbered rule or forget the version. A push compares nothing:
+      # misplace a numbered rule or forget the version. A release run compares nothing:
       # two merges can meet on one version, which must not stop a candidate.
       - name: Validate specs (spec-validate)
         run: |
-          if [ "$GITHUB_EVENT_NAME" != push ] && git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+          if [[ "$GITHUB_EVENT_NAME" == @(pull_request|merge_group) ]] && git rev-parse --verify --quiet HEAD^1 >/dev/null; then
             node scripts/validate-specs.mjs --base HEAD^1
           else
             node scripts/validate-specs.mjs

@@ -50,6 +50,7 @@ const cases = [
   ["headings", { "specs/core/alpha.md": spec({ headings: [...HEADINGS.slice(1), HEADINGS[0]] }) }],
   ["checkbox", { "specs/core/alpha.md": spec({ sections: { 受け入れ基準: "- [ ] AC-001: x" } }) }],
   ["conflict-mark", { "specs/core/alpha.md": spec({ sections: { 振る舞い: "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> develop" } }) }],
+  ["conflict-mark", { "specs/core/alpha.md": spec().replace("version: 1", "<<<<<<< HEAD\nversion: 1\n=======\nversion: 2\n>>>>>>> develop") }],
   ["criterion-form", { "specs/core/alpha.md": spec({ sections: { 機能要件: "- **FR-001: x" } }) }],
   ["criterion-form", { "specs/core/alpha.md": spec({ sections: { 機能要件: "- FR-001**: x" } }) }],
   ["non-functional", { "specs/core/alpha.md": spec({ sections: { 非機能要件: "" } }) }],
@@ -100,6 +101,12 @@ test("a rule may move, change, retire or become a kept 欠番 line", () => {
   assert.deepEqual(rulesOf(before(), after({ 機能要件: kept })), []);
   assert.deepEqual(rulesOf(before(), after({ 用語: "wording" }, { version: 1, revision: 2 })), []);
   assert.deepEqual(rulesOf(null, before()), []);
+});
+
+test("a rule that is still there in a form nobody reads is told to be rewritten", () => {
+  for (const line of ["- FR-002（replaced in v2）: b", "- **FR-002: 欠番**", "- FR-002 は欠番", "- ~~**FR-002**: b~~"]) {
+    assert.deepEqual(rulesOf(before(), after({ 機能要件: `- **FR-001**: a\n${line}` })), ["criterion-form"], line);
+  }
 });
 
 test("a repeated or misplaced number from before is not reported again", () => {
