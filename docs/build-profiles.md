@@ -80,11 +80,17 @@ the separate profile and native linker comparisons above determine adoption.
 
 ## Release profile
 
-The formal release uses `[profile.release]` as it is in `Cargo.toml`: fat LTO
-with one codegen unit, which keeps rustc on one core for most of the build. A
-release candidate is built with thin LTO and 16 units, set in `release.yml`, so
-that a candidate does not hold a macOS runner for an hour. The comparison below
-built `gwt-core` and the other libraries, then
+Release candidates and the formal release are built with the same settings,
+`[profile.release]` in `Cargo.toml`: thin LTO with 16 codegen units. What ships
+is then built as the candidate that was tried.
+
+Until v9.187.0 the formal release had fat LTO with one unit. No candidate could
+show what that did: on 2026-12-30 its Windows build took 48:41 for `gwtd` and
+ended after 63 more minutes with `rustc-LLVM ERROR: out of memory` on a runner
+with 16 GB, while the candidate of the same source took 36 minutes and at
+most 9.5 GB in one rustc. On macOS it
+took 72 to 77 minutes instead of 24 to 31. The program did not get faster for it.
+The comparison below built `gwt-core` and the other libraries, then
 `gwtd`, then `gwt`, without a cache, on two GitHub-hosted macOS arm64 runners
 (3 cores, 7 GB) on 2026-12-25.
 
@@ -105,8 +111,7 @@ machine was shared.
 | Parse 60,000 colored terminal lines (`vt100`) | 1,965 M | 1,952 M | -0.7% | 487 / 503 ms |
 
 A CPU share of 5% would move by at most 0.2 points if all of it were the first
-workload. These workloads give no reason to expect a different result on a
-candidate than on the formal release.
+workload.
 Compressed, `gwtd` is 23.6 MB instead of 22.3 MB on Linux.
 
 ### Unwinding instead of aborting on a panic
@@ -160,9 +165,7 @@ the runner was shut down.
 
 A build without line tables still names every function on macOS and Linux, so
 `release.yml` leaves them out there. A PDB names our functions only with them.
-The formal release builds one binary after the other: each takes 7 GB or more
-to link, and both at once leave a runner no room. What ships is stripped and
-has the same size either way.
+What ships is stripped and has the same size either way.
 
 ## CI observation and reproduction
 
