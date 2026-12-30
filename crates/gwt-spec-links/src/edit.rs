@@ -234,10 +234,18 @@ fn change_rule(spec: &mut Value, id: &str, change: &Change) -> Result<(), String
         .flatten()
         .filter(|entry| entry["id"] == id)
         .collect();
+    // Some of the older files have a number twice; the words tell them apart.
+    if let Some(find) = change.find.as_deref().filter(|_| found.len() > 1) {
+        found.retain(|rule| joined(rule.get("text")).is_some_and(|text| text.contains(find)));
+    }
     let rule = match found.as_mut_slice() {
         [rule] => rule,
         [] => return Err(format!("there is no {id}; leave `id` out to add a rule")),
-        _ => return Err(format!("{id} is there more than once")),
+        _ => {
+            return Err(format!(
+                "{id} is there more than once; name the one with `find` and `replace`"
+            ))
+        }
     };
     write_text(rule, "text", id, change)?;
     write_keys(rule, change)

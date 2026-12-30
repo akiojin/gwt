@@ -139,6 +139,22 @@ fn what_would_lose_a_rule_is_refused() {
     .is_err());
 }
 
+/// A number that an older file has twice is told apart by its words.
+#[test]
+fn one_of_two_with_a_number_is_named_by_its_words() {
+    let mut spec = seat();
+    let rules = spec["sections"][4]["entries"].as_array_mut().unwrap();
+    rules[1]["id"] = json!("FR-001");
+    let whole = json!([{ "id": "FR-001", "text": "一。" }]);
+    let error = edited(&spec, whole, &note("直す。")).unwrap_err();
+    assert!(error.contains("more than once"), "{error}");
+    let part = json!([{ "id": "FR-001", "find": "十", "replace": "九" }]);
+    let done = edited(&spec, part, &note("直す。")).unwrap();
+    let rules = &done["sections"][4]["entries"];
+    assert_eq!(rules[0]["text"], "席は1つ。");
+    assert_eq!(rules[1]["text"], json!(["席は消えない。", "上限は九。"]));
+}
+
 /// AC-048: a branch goes above the shared version once, and a change of words
 /// raises the revision alone.
 #[test]
