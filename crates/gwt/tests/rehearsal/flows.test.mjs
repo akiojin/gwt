@@ -48,6 +48,7 @@ async function walk(options, body) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
     console.log([...passed, `STOPPED: ${error.message}`, `kept in ${rig.home}`, JSON.stringify(rig.latest("side_list")?.tasks), JSON.stringify(rig.latest("issue_monitor_inbox")?.items.map(({ issue, launch_plan, ...item }) => item)),
       JSON.stringify(open_notices(rig)), ...rig.lines("mistakes.jsonl").map(row => row.error), ...refused.slice(-5), ...standing(rig)].join("\n"));
+    rig.keepRecords("stopped");
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }

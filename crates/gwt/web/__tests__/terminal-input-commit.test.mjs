@@ -293,20 +293,33 @@ function createField() {
   const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
   const gate = createTerminalInputCommitGate();
   const emit = data => {
+    api.typed?.();
     const settled = gate.accept(data);
     if (settled.forward && settled.data) sent.push(settled.data);
   };
   const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
   helper.updateCompositionElements = () => {};
   gate.attach(field);
-  return {
-    sent,
+  const api = {
+    sent, gate, parent,
     idle: () => new Promise(done => setTimeout(done, 5)),
     start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
     write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
     end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
+    // A Space and a capital: xterm sends them in the keypress, and then the field has them.
+    press(letter) {
+      const down = { eventPhase: 1, key: letter }, press = { eventPhase: 1, key: letter };
+      parent.dispatch("keydown", "capture", down);
+      helper.keydown({ keyCode: 32 });
+      field.dispatch("keydown", "bubble", down);
+      down.eventPhase = 0;
+      parent.dispatch("keypress", "capture", press);
+      emit(letter);
+      press.eventPhase = 0;
+      field.value += letter;
+    },
     key(data, keyCode = 13) {
-      const event = { eventPhase: 1 };
+      const event = { eventPhase: 1, key: data };
       parent.dispatch("keydown", "capture", event);
       // xterm stops the event of a key it takes: nobody hears of it after that.
       if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
@@ -314,6 +327,7 @@ function createField() {
       event.eventPhase = 0;
     },
   };
+  return api;
 }
 
 // `busy` runs a whole step with no turn for a timer in it, as a page does that
@@ -388,6 +402,27 @@ test("a key right after a conversion on a busy page does not send the conversion
   }
 });
 
+// Between the timer of xterm and that of the gate behind it.
+test("a letter like the last one converted is not taken for it, whichever timers ran between", () => {
+  const { setTimeout: later } = globalThis;
+  const timers = [];
+  globalThis.setTimeout = run => timers.push(run);
+  const run = count => { while (count-- && timers.length) timers.shift()(); };
+  try {
+    for (let ran = 0; ran < 9; ran += 1) for (const [line, letter] of [["OK", "K"], ["a ", " "]]) {
+      timers.length = 0;
+      const field = createField();
+      field.start(); field.write(line); field.end(); run(ran);
+      field.press(letter); field.press(letter); run(99);
+      assert.equal(field.sent.join(""), line + letter + letter, `${line} ${ran}`);
+      // And one after a conversion that was taken back.
+      field.start(); field.write("に"); field.write(""); field.end(); run(ran);
+      field.key("a", 65); run(99);
+      assert.equal(field.sent.join(""), `${line}${letter}${letter}a`, `${line} back ${ran}`);
+    }
+  } finally { globalThis.setTimeout = later; }
+});
+
 test("a conversion begun again after one taken back is whole, whichever timers ran between", () => {
   const { setTimeout: later } = globalThis;
   const timers = [];
@@ -416,4 +451,19 @@ test("the next line is whole after a key that xterm took, whatever the timers do
   field.start(); field.write("はは"); field.end();
   await field.idle();
   assert.equal(field.sent.join(""), "日本語\r日本語\rはは\rはは");
+});
+
+test("only a key that went down in the terminal is typed into it", () => {
+  const field = createField(), typed = [];
+  field.typed = () => typed.push(field.gate.typing());
+  field.typed();
+  field.key("a", 65);
+  field.press("K");
+  // A key that went down elsewhere moved the focus here: only its keypress comes.
+  const press = { eventPhase: 1, key: "c" };
+  field.parent.dispatch("keypress", "capture", press);
+  field.typed();
+  press.eventPhase = 0;
+  field.typed();
+  assert.deepEqual(typed, [false, true, true, false, false]);
 });
