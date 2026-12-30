@@ -430,6 +430,10 @@ uncertain outcome. Use the Board separately for local blockers/coordination.
 
 ## Work (current state)
 
+Work that a person started without an Issue has no record here. gwt names it,
+and refuses `pane.name`, `workspace.ensure` and `workspace.update` each time:
+skip this section, run none of them, and do not report that as a problem.
+
 The Board is history; Work is current state. Update Work with a JSON
 envelope when the current task, summary, next action, or focus changes:
 
@@ -1062,6 +1066,10 @@ failed/withheld だけ `feedback.retry` で再試行し、uncertain は自動再
 別途 Board を使ってください。
 
 ## Work (current state)
+
+人が課題なしで始めた作業には、この記録がありません。題名は gwt が付け、
+`pane.name`、`workspace.ensure`、`workspace.update` はいつも断られます。
+この節は飛ばし、どれも実行せず、断られることを報告に書かないでください。
 
 Board が history なら Work は current state です。現在の task、
 summary、next action、focus が変わったら JSON envelope で必ず更新します:
