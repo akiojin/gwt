@@ -906,3 +906,54 @@ fn a_notice_about_a_task_ends_with_what_it_asked_for() {
     observe(&mut again, tasks(&[], &[7, 8]), 200);
     assert!(resolved(&again, 7) && !resolved(&again, 8));
 }
+
+/// notification-toast-center FR-036: the file is written once a second at most,
+/// and gwt can close before the next time.
+#[test]
+fn what_came_in_the_last_second_is_kept_when_gwt_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    let mut list = NoticeList::open(path.clone());
+    // As many rows as gwt keeps for a project.
+    for number in 1..MAX_ROWS as u64 {
+        observe(&mut list, issues("info", "Merged.", Some(number)), 1);
+    }
+    list.change(open());
+    // The first of these the thread writes at once. The next has to wait.
+    std::thread::sleep(Duration::from_millis(100));
+    let first = list.rows()[0].id.clone();
+    list.apply(std::slice::from_ref(&first), NoticeAction::Read);
+    list.change(open());
+    // This one no page got yet.
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        2,
+    );
+
+    let started = std::time::Instant::now();
+    list.keep_now();
+    let took = started.elapsed();
+
+    let kept = NoticeList::open(path.clone());
+    assert_eq!(kept.rows(), list.rows());
+    let kept = kept.rows().iter().find(|row| row.id == first);
+    assert!(!kept.unwrap().unread);
+    assert!(
+        took < SAVE_INTERVAL / 2,
+        "closing waited for the pause: {took:?}"
+    );
+    // The thread has nothing left to write over it.
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(SAVE_INTERVAL + Duration::from_millis(200));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_gwt_that_closes_with_nothing_new_leaves_the_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    std::fs::write(&path, "not a list").unwrap();
+    NoticeList::open(path.clone()).keep_now();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
