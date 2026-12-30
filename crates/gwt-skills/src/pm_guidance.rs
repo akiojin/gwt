@@ -842,8 +842,9 @@ Use this wire through the existing operation; do not attach legacy `body`,
 
 - Every human turn of the conversation on Home ends with one theme decision,
   recorded with `pm.theme.record` in the same turn, with no extra step by the
-  user. Pass the user's message unchanged as `original`; it must match the
-  latest human message, and the theme links back to that message.
+  user. Pass the user's message unchanged as `original`; the theme links back
+  to that message. When more words of the user or a notice of gwt joined the
+  turn, record one decision for each message of the user.
 - `decision:"create"` with `title` and `summary` records a new theme as a
   GitHub Issue labelled `gwt-theme`, when the user asked for something or
   decided something that no current theme covers. Write the title and summary

@@ -33,6 +33,46 @@ struct TurnReceipt {
     theme_recorded: bool,
     #[serde(default)]
     theme_reminder_sent: bool,
+    /// What the user wrote before this prompt and the PM has not decided on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    themes_to_decide: Vec<ThemeToDecide>,
+}
+
+/// A message of the user whose turn went on with another prompt, of gwt or of
+/// the user, before the PM recorded its theme decision. It keeps the theme
+/// record open and nothing else: an instruction rests on the current turn alone.
+#[derive(Clone, Serialize, Deserialize)]
+struct ThemeToDecide {
+    turn_id: String,
+    prompt_sha256: String,
+    #[serde(default)]
+    recorded: bool,
+    #[serde(default)]
+    reminder_sent: bool,
+}
+
+/// More than a turn takes up; the oldest give way.
+const MAX_THEMES_TO_DECIDE: usize = 20;
+
+impl TurnReceipt {
+    /// What stays to decide once `next` replaces this turn. The same words
+    /// again, as when a hook is replayed, need one decision.
+    fn themes_left_for(self, next: Option<&str>) -> Vec<ThemeToDecide> {
+        let mut left = self.themes_to_decide;
+        // An answer to a decision is kept by the decision queue.
+        let asked = self.requires_qa && self.unverified_intake_candidate_id.is_some();
+        if let Some(prompt_sha256) = self.prompt_sha256.filter(|_| asked && !self.theme_recorded) {
+            left.push(ThemeToDecide {
+                turn_id: self.identity.turn_id,
+                prompt_sha256,
+                recorded: false,
+                reminder_sent: self.theme_reminder_sent,
+            });
+        }
+        left.retain(|theme| Some(theme.prompt_sha256.as_str()) != next);
+        let extra = left.len().saturating_sub(MAX_THEMES_TO_DECIDE);
+        left.split_off(extra)
+    }
 }
 
 pub(super) fn project_store(repo: &Path) -> PathBuf {
@@ -497,11 +537,21 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             gwt_core::decision_queue::is_answer_to_the_pm(&project_store(worktree), text)
                 .unwrap_or(false)
         });
+    let prompt_sha256 = prompt
+        .as_deref()
+        .filter(|_| requires_qa)
+        .map(|text| gwt_core::pm_authorization::digest(text.as_bytes()));
     with_receipt_lock(worktree, &session_id, || {
         let identity = QaTurn {
             session_id: session_id.clone(),
             turn_id: uuid::Uuid::new_v4().to_string(),
         };
+        // An unreadable receipt names nothing to go on with.
+        let themes_to_decide = read_receipt(worktree, &session_id)
+            .ok()
+            .flatten()
+            .map(|before| before.themes_left_for(prompt_sha256.as_deref()))
+            .unwrap_or_default();
         let receipt = TurnReceipt {
             unverified_intake_candidate_id: (requires_qa && !recorded_answer)
                 .then(|| identity.turn_id.clone()),
@@ -511,10 +561,8 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             stop_reminder_sent: recorded_answer,
             theme_recorded: false,
             theme_reminder_sent: recorded_answer,
-            prompt_sha256: prompt
-                .as_deref()
-                .filter(|_| requires_qa)
-                .map(|text| gwt_core::pm_authorization::digest(text.as_bytes())),
+            prompt_sha256,
+            themes_to_decide,
         };
         if let Some(original) = prompt
             .as_deref()
@@ -555,6 +603,7 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
                         unverified_intake_candidate_id: None,
                         theme_recorded: false,
                         theme_reminder_sent: false,
+                        themes_to_decide: Vec::new(),
                     };
                     write_receipt(repo, &receipt)?;
                     receipt
@@ -595,15 +644,7 @@ pub(crate) fn instruction_prompt_identity(
 
 /// Stop must not demand a report that instruction capture cannot authorize.
 fn native_prompt_identity(receipt: &TurnReceipt) -> io::Result<(String, String)> {
-    // Hook stdin is callable by agents. It is an obligation boundary, not a
-    // human-authorship proof. Read the registered Session's native source too.
-    gwt_agent::validate_session_id_path_component(&receipt.identity.session_id)
-        .map_err(io::Error::other)?;
-    let session = gwt_agent::Session::load_and_migrate(
-        &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", receipt.identity.session_id)),
-    )
-    .map_err(io::Error::other)?;
-    let conversation = crate::pm_conversation::read_for_session(&session);
+    let conversation = native_conversation(&receipt.identity.session_id)?;
     let message = conversation.messages.iter().rev()
         .find(|message| message.role == crate::pm_conversation::PmConversationRole::User)
         .filter(|message| !crate::pm_conversation::internal_prompt(&message.text)
@@ -612,6 +653,74 @@ fn native_prompt_identity(receipt: &TurnReceipt) -> io::Result<(String, String)>
             "permission_stage=instruction: the latest native human message must match instruction.original; omit instruction_id to run the operation under audited autonomous PM authority"))?;
     // Native message identity stays stable even if a hook is replayed.
     Ok((receipt.identity.session_id.clone(), message.id.clone()))
+}
+
+/// Hook stdin is callable by agents. It is an obligation boundary, not a
+/// human-authorship proof. Read the registered Session's native source too.
+fn native_conversation(
+    session_id: &str,
+) -> io::Result<crate::pm_conversation::PmConversationSnapshot> {
+    gwt_agent::validate_session_id_path_component(session_id).map_err(io::Error::other)?;
+    let session = gwt_agent::Session::load_and_migrate(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    )
+    .map_err(io::Error::other)?;
+    Ok(crate::pm_conversation::read_for_session(&session))
+}
+
+/// The newest message a person wrote with exactly these words.
+fn native_message<'a>(
+    conversation: &'a crate::pm_conversation::PmConversationSnapshot,
+    prompt_sha256: &str,
+) -> Option<&'a crate::pm_conversation::PmConversationMessage> {
+    conversation.messages.iter().rev().find(|message| {
+        message.role == crate::pm_conversation::PmConversationRole::User
+            && gwt_core::pm_authorization::digest(message.text.as_bytes()) == prompt_sha256
+            && !crate::pm_conversation::internal_prompt(&message.text)
+    })
+}
+
+/// The message a theme decision is about: the user's words of this turn, or
+/// words before them that the PM has not decided on. `None` when no words of
+/// the user wait for a decision.
+pub(crate) fn theme_message(
+    repo: &Path,
+    original: &str,
+) -> io::Result<Option<(QaTurn, String, String)>> {
+    let current = capture_qa_turn(repo)?;
+    if let Some(turn) = &current {
+        if let Ok((session_id, message_id)) = instruction_prompt_identity(repo, turn, original) {
+            return Ok(Some((turn.clone(), session_id, message_id)));
+        }
+    }
+    let Some(session_id) = crate::cli::pm::ambient_session_id() else {
+        return Ok(None);
+    };
+    let waiting = with_receipt_lock(repo, &session_id, || read_receipt(repo, &session_id))?
+        .filter(|receipt| receipt.identity.session_id == session_id)
+        .map(|receipt| receipt.themes_to_decide)
+        .unwrap_or_default();
+    if current.is_none() && waiting.is_empty() {
+        return Ok(None);
+    }
+    let digest = gwt_core::pm_authorization::digest(original.as_bytes());
+    let unknown = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the message is no message of the user that waits for a theme decision",
+        )
+    };
+    let theme = waiting
+        .into_iter()
+        .rfind(|theme| theme.prompt_sha256 == digest)
+        .ok_or_else(unknown)?;
+    let conversation = native_conversation(&session_id)?;
+    let message = native_message(&conversation, &digest).ok_or_else(unknown)?;
+    let turn = QaTurn {
+        session_id: session_id.clone(),
+        turn_id: theme.turn_id,
+    };
+    Ok(Some((turn, session_id, message.id.clone())))
 }
 
 /// Called only after the joined report/instruction persistence path succeeds.
@@ -715,6 +824,13 @@ pub(crate) fn record_theme_decision(
             if receipt.identity == *turn {
                 receipt.theme_recorded = true;
                 write_receipt(repo, &receipt)?;
+            } else if let Some(theme) = receipt
+                .themes_to_decide
+                .iter_mut()
+                .find(|theme| theme.turn_id == turn.turn_id)
+            {
+                theme.recorded = true;
+                write_receipt(repo, &receipt)?;
             }
         }
         Ok(())
@@ -723,8 +839,8 @@ pub(crate) fn record_theme_decision(
 }
 
 /// Issue #7644: every human PM turn ends with a theme decision, so what was
-/// asked or decided is never left unrecorded. Once per turn, like the Q&A
-/// reminder; a turn the PM cannot bind to its native message is not gated.
+/// asked or decided is never left unrecorded. Once for each message, like the
+/// Q&A reminder; one the PM cannot bind to its native message is not gated.
 pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
     let Some(session) = registered_pm_session(worktree, session) else {
         return HookOutput::Silent;
@@ -733,22 +849,61 @@ pub(crate) fn handle_theme_stop(worktree: &Path, session: Option<&str>) -> HookO
         let Some(mut receipt) = read_receipt(worktree, &session)? else {
             return Ok(HookOutput::Silent);
         };
-        if receipt.identity.session_id != session
-            || !receipt.requires_qa
-            || receipt.theme_recorded
-            || receipt.theme_reminder_sent
-            || native_prompt_identity(&receipt).is_err()
-        {
+        if receipt.identity.session_id != session {
             return Ok(HookOutput::Silent);
         }
-        receipt.theme_reminder_sent = true;
-        write_receipt(worktree, &receipt)?;
-        Ok(HookOutput::stop_block("This human PM turn has no theme decision. Record it with JSON operation `pm.theme.record`, passing the user's message as `original` and one `decision`: `create` (title, summary) for a new request or decision, `update` (number, note) when it belongs to an existing theme from `pm.theme.list`, `declined` (reason) when the user said not to make it a theme, or `none` (reason) when nothing was asked or decided. This reminder is issued once per turn."))
+        let current = receipt.requires_qa
+            && !receipt.theme_recorded
+            && !receipt.theme_reminder_sent
+            && native_prompt_identity(&receipt).is_ok();
+        receipt.theme_reminder_sent |= current;
+        let before = receipt.themes_to_decide.len();
+        receipt
+            .themes_to_decide
+            .retain(|theme| !theme.recorded && !theme.reminder_sent);
+        let mut changed = current || receipt.themes_to_decide.len() != before;
+        let mut earlier = Vec::new();
+        if !receipt.themes_to_decide.is_empty() {
+            let conversation = native_conversation(&session)?;
+            for theme in &mut receipt.themes_to_decide {
+                if let Some(message) = native_message(&conversation, &theme.prompt_sha256) {
+                    theme.reminder_sent = true;
+                    changed = true;
+                    earlier.push(beginning_of(&message.text));
+                }
+            }
+        }
+        if changed {
+            write_receipt(worktree, &receipt)?;
+        }
+        let which = match (current, earlier.is_empty()) {
+            (false, true) => return Ok(HookOutput::Silent),
+            (true, true) => "This human PM turn has no theme decision. Record it".to_owned(),
+            (current, false) => format!(
+                "{} no theme decision: {}. Record one for each",
+                if current {
+                    "This human PM turn and earlier messages of the user have"
+                } else {
+                    "Earlier messages of the user have"
+                },
+                earlier.join(", "),
+            ),
+        };
+        Ok(HookOutput::stop_block(format!("{which} with JSON operation `pm.theme.record`, passing the user's message as `original` and one `decision`: `create` (title, summary) for a new request or decision, `update` (number, note) when it belongs to an existing theme from `pm.theme.list`, `declined` (reason) when the user said not to make it a theme, or `none` (reason) when nothing was asked or decided. This reminder is issued once per turn.")))
     });
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM theme Stop reminder failed open");
         HookOutput::Silent
     })
+}
+
+/// Enough of a message to tell which one is meant.
+fn beginning_of(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(80) {
+        Some((end, _)) => format!("\"{}…\"", &line[..end]),
+        None => format!("\"{line}\""),
+    }
 }
 
 pub(crate) fn reporting_diagnostic(repo: &Path, session_id: &str) -> serde_json::Value {
@@ -1154,6 +1309,112 @@ mod tests {
             HookOutput::Silent
         ));
         assert!(!theme_decisions_path(&worktree).exists());
+    }
+
+    /// A turn of the user can go on with a notice of gwt or with more words of
+    /// the user before the PM recorded what was asked.
+    #[test]
+    fn a_request_keeps_its_theme_when_another_prompt_joins_its_turn() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let (first, second, notice) = ("ログ画面に検索を付けて", "色も選びたい", "$gwt-pm");
+        let _native = native_human_fixture(home.path(), &worktree, first);
+        let native = home
+            .path()
+            .join("qa-native/projects/project/qa-conversation.jsonl");
+        let write_native = |texts: &[&str]| {
+            let rows: String = texts
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    let row = serde_json::json!({"type":"user","uuid":format!("native-{index}"),
+                        "sessionId":"qa-conversation","cwd":worktree,
+                        "message":{"role":"user","content":text}});
+                    format!("{row}\n")
+                })
+                .collect();
+            fs::write(&native, rows).unwrap();
+        };
+        let submit = |text: &str| {
+            let input = serde_json::json!({ "prompt": text }).to_string();
+            handle_user_prompt_submit(&worktree, &input).unwrap();
+        };
+        let mut env = crate::cli::TestEnv::new(home.path().join("repo"));
+        let mut record = |original: &str| {
+            let decision = crate::themes::ThemeDecision::Create {
+                title: format!("Theme of {original}"),
+                summary: "What was asked.".into(),
+                done_when: Vec::new(),
+            };
+            let mut output = String::new();
+            crate::cli::pm::run(&mut env, theme_record(original, decision), &mut output)
+                .map(|_| serde_json::from_str::<serde_json::Value>(&output).unwrap())
+        };
+        let stop = || match handle_theme_stop(&worktree, Some("pm-session")) {
+            HookOutput::StopBlock { reason } => reason,
+            _ => String::new(),
+        };
+
+        // Two requests and a notice of gwt in one turn: Stop names both once.
+        submit(first);
+        submit(second);
+        submit(notice);
+        write_native(&[first, second, notice]);
+        let reason = stop();
+        assert!(
+            reason.contains(first) && reason.contains(second),
+            "{reason}"
+        );
+        // The notice gives the PM no authority of the user.
+        assert!(!owner_started_this_turn(&worktree));
+        let turn = capture_qa_turn(&worktree).unwrap();
+        assert!(turn.is_none(), "an instruction rests on the current turn");
+
+        // Each is recorded with the message it came from, and nothing else is.
+        assert!(record("別の依頼").is_err());
+        assert!(record(notice).is_err());
+        for (index, original) in [first, second].into_iter().enumerate() {
+            let saved = record(original).unwrap();
+            assert_eq!(
+                saved["theme"]["source"]["message_id"],
+                format!("native-{index}")
+            );
+        }
+        assert_eq!(stop(), "");
+        assert!(record(first).is_err(), "it has its decision");
+
+        // One recorded before the notice, and one whose reminder went by, hold
+        // no later Stop.
+        write_native(&[first]);
+        submit(first);
+        record(first).unwrap();
+        submit(notice);
+        write_native(&[first, notice, second]);
+        assert_eq!(stop(), "");
+        submit(second);
+        submit(notice);
+        assert!(stop().contains(second));
+        submit(notice);
+        assert_eq!(stop(), "");
+        assert!(record(second).is_err());
+
+        // The same words again need one decision.
+        write_native(&[first, notice, first]);
+        submit(first);
+        submit(first);
+        let reason = stop();
+        assert!(!reason.contains(first), "only the current turn: {reason}");
+        record(first).unwrap();
+        submit(notice);
+        assert_eq!(stop(), "");
     }
 
     #[test]
