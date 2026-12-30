@@ -336,7 +336,7 @@ export function connectionRows(view, pools, environments) {
       }];
     }
     return pool.accounts.map(account => ({
-      ...base, id: account.id, account, shares: shareChoices(view, account),
+      ...base, id: account.id, account,
       name: pool.accounts.length === 1 ? environment.name : account.name,
       connection: view?.accounts_found_on_a_key?.[account.id] != null ? pool.toolName : `${services.get(account.id) || pool.toolName} sign-in`,
       signIn: account.signIn, usage: account.usage,
@@ -498,16 +498,6 @@ export function addChoices(view) {
   return view ? [...choices, ...companies, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
 }
 
-// The other tools that can use the plan of one account, for its details.
-function shareChoices(view, { id }) {
-  const account = view.accounts.find(item => item.id === id);
-  const used = new Set((view?.environments || []).filter(item => item.account_id === account.id).map(item => item.via_tool));
-  return (view?.via_options || []).filter(option => option.account_id === account.id && !used.has(option.via_tool)).map(option => ({
-    tool: option.via_tool, toolName: option.via_tool_name, name: `${account.service_name || account.tool_name} (${option.via_tool_name})`,
-    blockedReason: option.blocked_reason || null, note: hookNote(view, option.via_tool),
-  }));
-}
-
 // The version alone, without the name and the build a tool prints with it
 // (Issue #5594).
 export function toolVersion(value) {
@@ -550,6 +540,13 @@ function copiesOf(agent) {
   };
 }
 
+// Why the update at the start of gwt failed (FR-039). Where the person decides
+// before the next one, that is what the details say, and where gwt updates
+// nothing by itself, there is nothing to put right.
+function updateFailureOf(tools, agent) {
+  return agent.kept_version || (agent.copies || []).length > 1 || !autoUpdateOf(tools, agent).on ? null : agent.update_failure;
+}
+
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
   const busy = Object.values(tools?.maintenanceByAgent || {}).some(result => result.pending);
   return (tools?.agents || []).map(agent => {
@@ -562,7 +559,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
       error: result && !result.pending && result.success === false ? result.message
-        : agent.installed && !result?.pending ? problems[agent.id] || "" : "",
+        : agent.installed && !result?.pending ? problems[agent.id] || (!result && updateFailureOf(tools, agent)) || "" : "",
       left: (agent.installed && left[agent.id]) || null,
       autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };
@@ -729,7 +726,7 @@ export function createExecutionEnvironments({
       if (login.terminal) login.terminal.appendOutput(event.data_base64);
       else login.chunks.push(event.data_base64);
     } else if (event.kind === "pool_account_login_finished") {
-      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true } }));
+      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true, alreadyAdded: event.already_added } }));
       reload();
     }
   }
@@ -785,7 +782,6 @@ export function createExecutionEnvironments({
     onUseOfficial: id => supportedAgents.send({ kind: "use_official_agent", agent_id: id }),
     onKeep: (id, version) => supportedAgents.send({ kind: "keep_agent_version", agent_id: id, version }),
     onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
-    onAdd: input => request({ kind: "add_execution_environment", ...input }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
     onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
@@ -826,7 +822,7 @@ export function createExecutionEnvironments({
     onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
     onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }, { name: "environments", key: null }),
-    onResumeNextPoolAccount: id => request({ kind: "resume_next_pool_account", id }),
+    onResumeNextPoolAccount: (id, account_id) => request({ kind: "resume_next_pool_account", id, account_id }),
     onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
   });
   function dispose() {

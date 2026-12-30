@@ -47,6 +47,7 @@ if (!home || home === path.join(process.env.HOME, ".codex")) process.exit(2);
 console.log("GWT_FIXTURE_LOGIN_READY");
 readline.createInterface({input: process.stdin}).once("line", line => {
   if (line === "fixture-confirm") fs.writeFileSync(path.join(home, "auth.json"), ${JSON.stringify(authFixture("added"))});
+  if (line === "fixture-same") fs.writeFileSync(path.join(home, "auth.json"), ${JSON.stringify(authFixture("default"))});
   process.exit(0);
 });
 `);
@@ -133,6 +134,20 @@ exit 1
     await expect(terminal.getByRole("status")).toHaveText("Signed in");
     await terminal.getByRole("button", { name: "Done" }).click();
     await expect(addedRow).not.toContainText("Sign-in needed");
+
+    // The same account once more shares the limits of the one that is there.
+    await surface.getByRole("button", { name: "Add account" }).click();
+    await maker("codex").click();
+    await surface.getByRole("button", { name: "Start sign-in" }).click();
+    await expect(input).toBeFocused();
+    await expect.poll(() => loginOutput(page)).toContain("GWT_FIXTURE_LOGIN_READY");
+    await page.keyboard.type("fixture-same");
+    await input.press("Enter");
+    const signIn = page.getByRole("dialog", { name: /^Sign in/ });
+    await expect(signIn.getByRole("status")).toHaveText(/^You already have this account: .*Codex.*\. Nothing was added\.$/);
+    await info.attach("the same account again", { body: await signIn.screenshot(), contentType: "image/png" });
+    await signIn.getByRole("button", { name: "Done" }).click();
+    await expect.poll(order).toEqual(["codex", "codex-2"]);
 
     await addedRow.getByRole("button", { name: "Use Codex 2 earlier" }).click();
     await expect.poll(order).toEqual(["codex-2", "codex"]);

@@ -2,8 +2,8 @@
 id: frontend-protocol
 title: フロントエンドプロトコル — WebSocket イベント契約・トランスポート・状態同期
 area: core
-version: 4
-revision: 3
+version: 5
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -238,7 +238,7 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 
 - **FR-018**: `WorkspaceState` — ペイロード：`workspace: AppStateView`。`AppStateView` は `{tabs: ProjectTabView[], active_tab_id: Option<String>, recent_projects: RecentProjectView[]}`。各 `ProjectTabView` は `{id, title, project_root, kind, workspace: WorkspaceView}`。`WorkspaceView` は `{viewport: CanvasViewport, windows: PersistedWindowState[]}`。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-019**: `TerminalOutput` — ペイロード：`id: String`, `data_base64: String`。PTY プロセスからの差分出力を base64（standard alphabet、パディングあり）でエンコードした文字列。リアルタイムストリーミング用。
-- **FR-020**: `TerminalSnapshot` — ペイロード：`id: String`, `data_base64: String`。vt100 スクリーンバッファの全内容を base64 エンコードした文字列。`FrontendReady` 時の初期同期専用で、接続要求元クライアントのみに送信する。snapshot 生成は直前の geometry shrink で right-edge wide glyph が収まらなくなった場合でも panic してはならず、収まらない glyph は省略されてもよい。
+- **FR-020**: `TerminalSnapshot` — ペイロード：`id: String`, `data_base64: String`。vt100 スクリーンバッファの全内容を base64 エンコードした文字列。`FrontendReady` 時の初期同期と、`LoadTerminalSnapshots`（FR-089）への返事で使い、頼んだクライアントのみに送信する。snapshot 生成は直前の geometry shrink で right-edge wide glyph が収まらなくなった場合でも panic してはならず、収まらない glyph は省略されてもよい。
 - **FR-021**: `TerminalStatus` — ペイロード：`id: String`, `status: WindowProcessStatus`, `detail: Option<String>`。`status` は `starting`, `running`, `ready`, `exited`, `error` のいずれか。`detail` はプロセスのコマンドライン情報や終了理由。
 - **FR-022**: `FileTreeEntries` — ペイロード：`id: String`, `path: String`, `entries: Vec<FileTreeEntry>`。`FileTreeEntry` は `{name: String, path: String, kind: "directory" | "file"}`。ディレクトリ優先・アルファベット順にソート済み。（廃止済み、2026-12-25 に明記：File Tree の窓は撤去し、このイベントも通信から外した（specs/gui/file-tree-console-surface-removal.md FR-005）。ブランチ画面でファイルを読むための通信は、作るときに定める（gui/repository-browser-window FR-075・FR-076）。削除せず明記して残す）
 - **FR-023**: `FileTreeError` — ペイロード：`id: String`, `path: String`, `message: String`。ファイルツリーの読み込みに失敗した場合のエラー。（廃止済み、2026-12-25 に明記：File Tree の窓は撤去し、このイベントも通信から外した（specs/gui/file-tree-console-surface-removal.md FR-005）。ブランチ画面でファイルを読むための通信は、作るときに定める（gui/repository-browser-window FR-075・FR-076）。削除せず明記して残す）
@@ -347,6 +347,10 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 - **FR-087**: ユーザーの固定指定の保護は残す。PM がユーザーの固定指定に触れる変更を行うときは、直接は変えず判断待ちへ回す（#7007 項目159）
 - **FR-088**: 例外として、プロジェクトの開始・停止は人の操作のみとし、PM は提案までとする（#7007 項目62(4)・Issue #7663）。起動・立て直しについては、PM の権限は型つき操作で Monitor へ依頼できる形で持つ（#7007 項目219の読み替え）（#7007 項目159）
 
+### 端末の画面だけの取り直し（2026-12-30、#8631）
+
+- **FR-089**: `LoadTerminalSnapshots` — ペイロード：`ids: Vec<String>`。名前を挙げた端末のうち、頼んだ接続のプロジェクトにある物の `TerminalSnapshot` だけを、頼んだクライアントに返す。起動できなかった担当の端末には、失敗の説明の画面を返す。ほかのプロジェクトの端末と、画面の無い端末には、何も返さない。画面は、端末のセッションが替わった時と、捨てた出力の後の画面が要る時（terminal-emulation FR-036）に、これを使う。プロジェクト全体の取り直し（`FrontendReady`）は、接続が新しい時と、接続を作り直す時だけにする。担当が1人始まるたびに、開いている画面の全部が、設定まで読み直していたため。
+
 ## 受け入れ基準
 
 - **AC-001**: protocol.rs で定義された全 17 種の FrontendEvent と全 10 種の BackendEvent が本 SPEC に文書化されている（原典 SC-001）。（廃止、2026-12-27 に明記：本仕様の一覧は初めの 27 種のままで、全件ではない。イベントの全件は `crates/gwt/src/protocol.rs` を正とする。機能要件の「FrontendEvent」の節の 2026-12-25 の補足）
@@ -387,6 +391,7 @@ As a developer, I want to drop text, image, archive, and binary files onto a Cod
 - **AC-036**: Manual smoke against a live checkout records backend and frontend trace evidence for an Agent window under output load（原典 SC-036、2026-07-06 Amendment）。
 - **AC-037**: Existing US-9 fast-path tests and attachment progress behavior remain green（原典 SC-037、2026-07-06 Amendment）。
 - **AC-038**: 画面から行える全ての操作に対応する gwtd の型つき操作が存在し、PM が型つき操作でそれらを実行できる。ユーザーの固定指定に触れる変更は PM から直接行われず判断待ちへ回り、プロジェクトの開始・停止は PM から実行できない（提案のみ）（検証方法：操作一覧と型つき操作の対応確認）（#7007 項目159）。
+- **AC-039**: 担当が始まり、窓にセッションが付いた時、開いている各画面は、その端末の `load_terminal_snapshots` を1回だけ送り、`frontend_ready` も、設定の問い合わせも送らない。端末には、始まりからの出力が欠けずに出る。（検証方法：自動テスト。FR-089）
 
 ## 非機能要件
 
@@ -459,3 +464,4 @@ BackendEvent の例：
 - v4 r1（2026-12-26、#8149）：意味変更。廃止した画面の操作のシナリオ（US-5・US-7）に、廃止を明記した。文面は変えていない。
 - v4 r2（2026-12-26、#7518）：意味を変えない明確化。FR-086 に、コンテナの設定を変える操作と、PM のモデルを変える操作を持たない理由を書いた。
 - v4 r3（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 3 件に、置き換えの印を付けた（AC-001、AC-002、AC-006）。元の文面は変えていない。
+- v5 r1（2026-12-30、#8631）：意味変更。端末の画面だけを取り直す `LoadTerminalSnapshots`（FR-089、AC-039）を足し、FR-020 の「`FrontendReady` 専用」を改めた。

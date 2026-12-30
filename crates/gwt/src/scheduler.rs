@@ -2782,6 +2782,10 @@ pub struct SchedulerReleasedFailure {
     pub retry_record: Option<AutonomousIssueRecord>,
 }
 
+/// The reason of a task that a person put back on the screen, where no other
+/// reason can be given.
+pub const PUT_BACK_TO_GO_ON: &str = "operator requeue from Issues surface";
+
 /// Issue #3734 FR-113: operator reset evidence is durable but cannot grow
 /// without bound while the Monitor runs unattended.
 const REQUEUE_AUDIT_CAP: usize = 100;
@@ -2980,7 +2984,6 @@ impl From<SchedulerLaunchProfile> for LaunchWizardPreviousProfile {
             docker_service: profile.docker_service,
             docker_lifecycle_intent: profile.docker_lifecycle_intent,
             windows_shell: profile.windows_shell,
-            hermes: Default::default(),
         }
     }
 }
@@ -7235,6 +7238,13 @@ pub struct AutonomousIssueRecord {
     /// `None` while review is in flight; `Some(true/false)` once it returns.
     #[serde(default)]
     pub review_passed: Option<bool>,
+    /// FR-107: what the review of `reviewed_sha` judged by, as a hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_basis: Option<String>,
+    /// FR-107: the task was put back only to go on after its review passed.
+    /// The next review of the very same thing is then not needed, once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_stands: bool,
     /// Issue #9047: the merged correction of a failed delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected_delivery: Option<CorrectedDelivery>,
@@ -8271,6 +8281,8 @@ impl AutonomousIssueRecord {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -11821,6 +11833,12 @@ impl SchedulerState {
     pub fn set_autonomous_phase(&mut self, issue_number: u64, phase: AutonomousPhase) {
         let record = self.autonomous_record_mut(issue_number);
         record.phase = phase;
+        if phase == AutonomousPhase::Idle {
+            // FR-107: whatever starts the work over asks for a new review, also
+            // when the task is put back only to go on before that review.
+            record.review_basis = None;
+            record.review_stands = false;
+        }
         if phase != AutonomousPhase::Implementing {
             record.reconcile_cancelled_claim_phase();
         }
@@ -21320,8 +21338,65 @@ impl SchedulerState {
         record.pr_number = Some(pr_number);
         record.reviewed_sha = Some(reviewed_sha.into());
         record.review_passed = None;
+        record.review_basis = None;
+        record.review_stands = false;
         record.corrected_delivery = None;
         record.gate_hold = None;
+    }
+
+    /// FR-107: everything the review of `dispatch` judges by: the commit and
+    /// its difference, the criteria with their words, the design rules, what
+    /// the person told gwt, and the review rules of this gwt. `None` when one
+    /// of them cannot be read, and then a passed review never stands.
+    fn review_basis(&self, dispatch: &AutonomousReviewDispatch) -> Option<String> {
+        let root = self.wait_project_root()?;
+        let overall = crate::overall_pm::standing_instructions_for(root);
+        let rules = gwt_core::user_rule::context(root).ok()?;
+        let instructions =
+            gwt_core::user_instruction::standing_context(root, overall.as_deref()).ok()?;
+        let judged_by = serde_json::to_vec(&(
+            env!("CARGO_PKG_VERSION"),
+            dispatch,
+            rules,
+            instructions,
+            self.autonomous_record(dispatch.issue_number)
+                .and_then(|record| record.acceptance_snapshot.as_ref()),
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(judged_by)))
+    }
+
+    /// FR-107: go on to the merge gate with the review that passed already.
+    /// The gate still reads the checks, the conflicts, the approvals and the
+    /// criteria anew. Whether the review stands.
+    fn reuse_passed_review(
+        &mut self,
+        dispatch: &AutonomousReviewDispatch,
+        basis: Option<&str>,
+    ) -> bool {
+        let issue_number = dispatch.issue_number;
+        let Some(record) = self.autonomous_records.get_mut(&issue_number) else {
+            return false;
+        };
+        let stands = std::mem::take(&mut record.review_stands)
+            && basis.is_some()
+            && record.review_basis.as_deref() == basis
+            && record.review_passed == Some(true)
+            && record.pr_number == Some(dispatch.pr_number)
+            && record.reviewed_sha.as_deref() == Some(dispatch.reviewed_sha.as_str());
+        if stands {
+            record.phase = AutonomousPhase::Reviewing;
+            record.delivering_since = None;
+            record.review_dispatch_hold = None;
+            record.gate_hold = None;
+            tracing::info!(
+                issue = issue_number,
+                pr = dispatch.pr_number,
+                reviewed_sha = %dispatch.reviewed_sha,
+                "Issues: the passed review still stands"
+            );
+        }
+        stands
     }
 
     /// SPEC #3200 FR-015: record the independent-review verdict for the in-flight
@@ -22392,8 +22467,15 @@ impl SchedulerState {
             self.hold_review_dispatch(issue_number, hold.clone());
             return Err(hold);
         }
+        let basis = (!merged_evidence)
+            .then(|| self.review_basis(&dispatch))
+            .flatten();
+        if !merged_evidence && self.reuse_passed_review(&dispatch, basis.as_deref()) {
+            return Ok(());
+        }
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
+        record.review_basis = basis;
         record.review_dispatch_hold = None;
         record.review_criteria =
             (dispatch.slice.is_some() || dispatch.design.is_some() || !dispatch.bundle.is_empty())
@@ -29386,6 +29468,11 @@ impl SchedulerState {
                 && record.attempts >= self.autonomous_tuning.max_attempts;
             record.pm_resumes.saturating_add(u32::from(spent))
         });
+        // FR-107: only a person puts a task back just to go on.
+        let reason = match reason.trim() {
+            PUT_BACK_TO_GO_ON => "put back by the PM",
+            _ => reason,
+        };
         let outcome = self.requeue_held_issue(issue_number, reason, now, false);
         if let (SchedulerRequeueOutcome::Requeued { .. }, Some(resumes)) = (&outcome, resumes) {
             self.autonomous_record_mut(issue_number).pm_resumes = resumes;
@@ -29754,7 +29841,13 @@ impl SchedulerState {
             record.lost_sign_in = None;
             record.retry_hold_reason = None;
             record.last_failure_message = None;
+            let basis = record.review_basis.take();
             self.requeue_issue_for_relaunch(*number, QueuePosition::Tail);
+            // FR-107: this only goes on. Before the fence, which keeps the
+            // record as it is now.
+            let record = self.autonomous_record_mut(*number);
+            record.review_stands = basis.is_some() && record.review_passed == Some(true);
+            record.review_basis = basis;
             self.fence_relaunch_preserving_attempts(*number, SIGNED_IN_AGAIN, now, false);
             self.push_autonomous_notice(
                 "info",
@@ -29995,6 +30088,17 @@ impl SchedulerState {
         );
     }
 
+    /// The agent of a task that waited for a sign-in is still open, and goes on
+    /// with the claim it has. A new launch on this host releases it first.
+    fn goes_on_after_a_sign_in(&self, issue_number: u64) -> bool {
+        self.released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.reason == SIGNED_IN_AGAIN)
+            || self.autonomous_record(issue_number).is_some_and(|record| {
+                record.needs_human_kind == Some(NeedsHumanKind::ProviderAuthenticationRequired)
+            })
+    }
+
     /// Apply one released hold. Shared by [`Self::requeue_failed_issue`] and by
     /// the cross-process adoption of a release another process committed, so a
     /// converged process cannot land in a different state than the one that
@@ -30004,10 +30108,10 @@ impl SchedulerState {
         let mut pending = std::mem::take(&mut self.pending_effects);
         pending.retain(|effect| !self.settlement_overridden_by_operator(&effect.payload));
         self.pending_effects = pending;
-        let retry_record = self
-            .released_failures
-            .get(&issue_number)
-            .and_then(|release| release.retry_record.clone());
+        let release = self.released_failures.get(&issue_number);
+        let retry_record = release.and_then(|release| release.retry_record.clone());
+        // FR-107: with a reason of their own, somebody asks for more than to go on.
+        let only_goes_on = release.is_some_and(|release| release.reason == PUT_BACK_TO_GO_ON);
         let removed_banner = self
             .failed_issues
             .get(&issue_number)
@@ -30044,7 +30148,9 @@ impl SchedulerState {
                 self.effect_authority_epoch,
                 issue_number,
             );
-            self.release_confirmed_claim_for_issue(issue_number);
+            if !self.goes_on_after_a_sign_in(issue_number) {
+                self.release_confirmed_claim_for_issue(issue_number);
+            }
         }
         // The abandoned conversation is what stranded this issue; resuming it
         // would reproduce the failure the recovery is undoing.
@@ -30076,6 +30182,12 @@ impl SchedulerState {
             record.needs_human_kind = None;
             record.steering = None;
             record.review_dispatch_hold = None;
+            record.review_stands = only_goes_on && record.review_passed == Some(true);
+            // They want it looked at again, also when it stops for a sign-in or
+            // is put back once more before that review.
+            if revoke_claims && !only_goes_on {
+                record.review_basis = None;
+            }
             // Someone decided how this Issue goes on, so its count starts over.
             record.switch_halt = None;
             // An explicit requeue is the decision to retry, so the Issue
@@ -30412,6 +30524,8 @@ impl SchedulerState {
             record.phase = AutonomousPhase::Idle;
             record.active_launch_id = None;
             record.review_dispatch_hold = None;
+            record.review_basis = None;
+            record.review_stands = false;
         }
         self.review_windows.remove(&issue_number);
         self.queue.retain(|queued| *queued != issue_number);
@@ -37058,6 +37172,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37201,6 +37317,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37290,6 +37408,8 @@ mod tests {
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -37379,6 +37499,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37457,6 +37579,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -42159,6 +42283,222 @@ mod tests {
             restored.autonomous_record(42).map(|record| record.phase),
             Some(AutonomousPhase::Implementing)
         );
+    }
+
+    /// An agent that goes on after a sign-in still has its task: no other host
+    /// may start it, whoever put the task back.
+    #[test]
+    fn a_task_keeps_its_claim_over_an_ended_sign_in() {
+        let window = "tab-1::agent-42";
+        let now = "2026-12-29T07:00:00Z";
+        for by_person in [true, false] {
+            let mut monitor = acked_delivery_monitor();
+            monitor.config.enabled = true;
+            monitor.set_autonomous_mode(true);
+            let launched = monitor.launch_identity(42);
+            let lost = crate::sign_in_losses::LostSignIn {
+                tool: "claude".into(),
+                home: "/home/a/.claude".into(),
+                since: now.into(),
+            };
+            assert!(monitor.try_escalate_lost_sign_in(42, window, "claude", Some(&lost), now));
+            if by_person {
+                monitor.requeue_failed_issue(42, "back", now);
+            } else {
+                assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+            }
+            assert!(monitor.pending_effects().is_empty(), "{by_person}");
+            let mut elsewhere = monitor.clone();
+            assert!(!monitor.launch_identity(42).active);
+            // The agent says that its sign-in ended again before a scan sees it.
+            let ended = "2026-12-29T07:00:03Z";
+            assert!(monitor.put_back_agent_lost_its_sign_in(42, window, ended));
+            monitor.find_put_back_agent(42, window);
+            assert_eq!(monitor.launch_identity(42), launched, "{by_person}");
+
+            // Its window is gone, and the task starts anew.
+            elsewhere.set_gui_connected(true);
+            elsewhere
+                .try_prepare_claim_effects_with_probe("host/session", now, 1, |_| {
+                    Ok::<_, std::convert::Infallible>(false)
+                })
+                .unwrap();
+            assert_eq!(elsewhere.pending_effects().len(), 2, "{by_person}");
+        }
+    }
+
+    /// FR-107, AC-074: a task put back only to go on keeps the review that
+    /// passed for the same commit, however it was put back. Anything that the
+    /// review judges by, and any reason of somebody, asks for a new one.
+    #[test]
+    fn a_task_that_only_goes_on_keeps_the_review_it_passed() {
+        const WINDOW: &str = "project-a::agent-42";
+        const NOW: &str = "2026-12-26T14:30:00Z";
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let criteria = |body: &str| {
+            crate::scheduler_gate::classify_acceptance_criteria(&format!(
+                "## Acceptance Criteria\n- [ ] AC-1: {body}"
+            ))
+            .snapshot()
+        };
+        let lost = crate::sign_in_losses::LostSignIn {
+            tool: "claude".into(),
+            home: "/home/a/.claude".into(),
+            since: "2026-12-26T14:29:00Z".into(),
+        };
+        // Reviewed, and then refused by its tool before the merge.
+        let waiting = |passed: bool| {
+            let mut monitor = autonomous_launched_cohort(&[(42, WINDOW)]);
+            monitor.set_wait_project_root(root);
+            monitor.capture_acceptance_snapshot(42, criteria("works"));
+            monitor
+                .dispatch_review(review_dispatch_for(42, 420), IDLE_NOW)
+                .unwrap();
+            assert_eq!(monitor.take_pending_review_dispatches().len(), 1);
+            monitor.record_review_verdict(42, passed);
+            assert!(monitor.try_escalate_lost_sign_in(
+                42,
+                WINDOW,
+                "claude",
+                Some(&lost),
+                "2026-12-26T14:29:00Z"
+            ));
+            monitor
+        };
+        let signed_in = |monitor: &mut SchedulerState| {
+            assert_eq!(monitor.release_tasks_after_sign_in(NOW, |_| true), [42]);
+        };
+        // Put back, started and asked for its review again; how many start.
+        let reviews = |mut monitor: SchedulerState, dispatch: AutonomousReviewDispatch| {
+            // What another process reads says the same.
+            monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+            monitor.set_wait_project_root(root);
+            monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            monitor.dispatch_review(dispatch, IDLE_NOW).unwrap();
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, AutonomousPhase::Reviewing);
+            assert!(!record.review_stands, "it stands once");
+            let passed = record.review_passed;
+            let started = monitor.take_pending_review_dispatches().len();
+            assert_eq!(passed, (started == 0).then_some(true));
+            started
+        };
+        let same = || review_dispatch_for(42, 420);
+
+        let mut by_gwt = waiting(true);
+        signed_in(&mut by_gwt);
+        assert_eq!(reviews(by_gwt, same()), 0);
+        let mut by_person = waiting(true);
+        by_person.requeue_failed_issue(42, PUT_BACK_TO_GO_ON, NOW);
+        assert_eq!(reviews(by_person, same()), 0);
+
+        let mut with_a_reason = waiting(true);
+        with_a_reason.requeue_failed_issue(42, "The words are wrong", NOW);
+        assert_eq!(reviews(with_a_reason, same()), 1);
+        let mut by_pm = waiting(true);
+        by_pm.requeue_failed_issue_by_pm(42, "Look at it again", NOW);
+        assert_eq!(reviews(by_pm, same()), 1);
+        let mut in_their_words = waiting(true);
+        in_their_words.requeue_failed_issue_by_pm(42, PUT_BACK_TO_GO_ON, NOW);
+        assert_eq!(reviews(in_their_words, same()), 1);
+        // Asked for with a reason, and then only signed in again or put back.
+        for ask in [
+            SchedulerState::requeue_failed_issue as fn(&mut SchedulerState, u64, &str, &str) -> _,
+            SchedulerState::requeue_failed_issue_by_pm,
+        ] {
+            for by_gwt in [true, false] {
+                let mut asked_before = waiting(true);
+                ask(&mut asked_before, 42, "The words are wrong", NOW);
+                asked_before.set_autonomous_phase(42, AutonomousPhase::Implementing);
+                asked_before.escalate_to_needs_human(
+                    42,
+                    NeedsHumanKind::ProviderAuthenticationRequired,
+                    "signed out",
+                );
+                asked_before.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+                if by_gwt {
+                    signed_in(&mut asked_before);
+                } else {
+                    asked_before.requeue_failed_issue(42, PUT_BACK_TO_GO_ON, NOW);
+                }
+                assert_eq!(reviews(asked_before, same()), 1, "{by_gwt}");
+            }
+        }
+
+        // Started over after a failed try, and signed out twice in a row: both
+        // are then only signed in again.
+        for (fails, started) in [(true, 1), (false, 0)] {
+            let mut again = waiting(true);
+            signed_in(&mut again);
+            if fails {
+                again.record_autonomous_failure(42, "the window is gone", NOW);
+            }
+            again.escalate_to_needs_human(
+                42,
+                NeedsHumanKind::ProviderAuthenticationRequired,
+                "signed out",
+            );
+            again.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+            signed_in(&mut again);
+            assert_eq!(reviews(again, same()), started, "{fails}");
+        }
+
+        for change in [
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.reviewed_sha = "sha-new".into(),
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.pr_number = 421,
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.diff.push_str(" more"),
+            |dispatch: &mut AutonomousReviewDispatch| {
+                dispatch.criterion_texts = vec![("AC-1".into(), "works well".into())];
+            },
+            |dispatch: &mut AutonomousReviewDispatch| {
+                dispatch.required_criteria.push("design".into());
+            },
+        ] {
+            let mut monitor = waiting(true);
+            signed_in(&mut monitor);
+            let mut dispatch = same();
+            change(&mut dispatch);
+            assert_eq!(reviews(monitor, dispatch), 1);
+        }
+        let mut other_criteria = waiting(true);
+        signed_in(&mut other_criteria);
+        other_criteria.capture_acceptance_snapshot(42, criteria("works well"));
+        assert_eq!(reviews(other_criteria, same()), 1);
+
+        // A review that did not pass, and what gwt cannot compare.
+        let mut not_passed = waiting(false);
+        signed_in(&mut not_passed);
+        assert!(!not_passed.autonomous_record(42).unwrap().review_stands);
+        not_passed.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        let hold = not_passed.dispatch_review(same(), IDLE_NOW).unwrap_err();
+        assert!(hold.reason.contains("FAIL verdict"), "{}", hold.reason);
+        let mut unknown = waiting(true);
+        signed_in(&mut unknown);
+        unknown.autonomous_record_mut(42).review_basis = None;
+        assert_eq!(reviews(unknown, same()), 1);
+        // What the person told gwt since then.
+        let mut told = waiting(true);
+        signed_in(&mut told);
+        gwt_core::user_instruction::record_from_prompt(
+            root,
+            gwt_core::user_instruction::UserInstructionInput {
+                original: "Always write the words in both languages".into(),
+                summary: "Words in both languages".into(),
+                answer: "Every change has both".into(),
+                actions: Vec::new(),
+                issue_numbers: Vec::new(),
+                kind: gwt_core::user_instruction::UserInstructionKind::Standing,
+                supersedes: Vec::new(),
+                authorizations: Vec::new(),
+            },
+            "pm",
+            "turn",
+        )
+        .unwrap();
+        assert_eq!(reviews(told, same()), 1);
     }
 
     /// FR-104, AC-068: the tasks that wait for one sign-in go on together once

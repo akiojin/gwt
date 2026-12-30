@@ -27,10 +27,10 @@ function createTarget() {
       );
       if (index >= 0) listeners.splice(index, 1);
     },
-    dispatch(type, phase) {
+    dispatch(type, phase, event) {
       const capture = phase === "capture";
       for (const entry of [...listeners]) {
-        if (entry.type === type && entry.capture === capture) entry.handler();
+        if (entry.type === type && entry.capture === capture) entry.handler(event);
       }
     },
   };
@@ -277,4 +277,143 @@ test("app.js takes text typed into an ended agent to its conversation before it 
   assert.match(appSource.slice(onData), /if \(!writeInConversation\(windowId, settled\.data\)\) send\(\{ kind: "terminal_input"/);
   assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
   assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
+});
+
+// The part of the shipped xterm that turns conversions into data, in a field
+// with the listeners in the order the page has them.
+function createField() {
+  const source = readFileSync(resolve(here, "../vendor/xterm/xterm.mjs"), "utf8");
+  const start = source.lastIndexOf("class{", source.indexOf("compositionstart(){"));
+  let end = start;
+  for (let depth = 0; ; end += 1) {
+    if (source[end] === "{") depth += 1;
+    else if (source[end] === "}" && (depth -= 1) === 0) break;
+  }
+  const Helper = new Function("Yi", `return ${source.slice(start, end + 1)}`)({ DEL: "\x7f" });
+  const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
+  const gate = createTerminalInputCommitGate();
+  const emit = data => {
+    const settled = gate.accept(data);
+    if (settled.forward && settled.data) sent.push(settled.data);
+  };
+  const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
+  helper.updateCompositionElements = () => {};
+  gate.attach(field);
+  return {
+    sent,
+    idle: () => new Promise(done => setTimeout(done, 5)),
+    start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
+    write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
+    end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
+    key(data, keyCode = 13) {
+      const event = { eventPhase: 1 };
+      parent.dispatch("keydown", "capture", event);
+      // xterm stops the event of a key it takes: nobody hears of it after that.
+      if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
+      else field.dispatch("keydown", "bubble", event);
+      event.eventPhase = 0;
+    },
+  };
+}
+
+// `busy` runs a whole step with no turn for a timer in it, as a page does that
+// was too busy to take its events one by one.
+const PACES = [["idle", field => field.idle()], ["busy", () => {}]];
+
+for (const [name, turn] of PACES) {
+  const convert = async (field, ...steps) => {
+    field.start();
+    for (const text of steps) { field.write(text); await turn(field); }
+    field.end(); await turn(field);
+  };
+
+  test(`${name}: a conversion and Enter send the whole line once`, async () => {
+    const field = createField();
+    await convert(field, "に", "にほ", "日本語");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "日本語\r");
+  });
+
+  test(`${name}: the same line again, and a letter that repeats, are sent as often as written`, async () => {
+    const field = createField();
+    for (let line = 0; line < 3; line += 1) { await convert(field, "は", "はは", "ははは"); field.key("\r"); await turn(field); }
+    await field.idle();
+    assert.equal(field.sent.join(""), "ははは\r".repeat(3));
+  });
+
+  test(`${name}: a conversion taken back sends nothing, and a shortened one no more than is left`, async () => {
+    const field = createField();
+    await convert(field, "に", "日本", "");
+    field.key("\r"); await turn(field);
+    await convert(field, "日本語", "日本");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "\r日本\r");
+  });
+
+  test(`${name}: a conversion begun right after another keeps both, in order`, async () => {
+    const field = createField();
+    await convert(field, "今日は", "今日は");
+    await convert(field, "は", "晴れ");
+    field.key("\r"); await turn(field);
+    await convert(field, "晴れ");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "今日は晴れ\r晴れ\r");
+  });
+
+  test(`${name}: Enter in the middle of the next conversion sends each text once`, async () => {
+    const field = createField();
+    await convert(field, "今日は");
+    field.start(); field.write("は"); await turn(field); field.write("晴れ"); await turn(field);
+    field.key("\r"); field.end(); await field.idle();
+    assert.equal(field.sent.join(""), "今日は晴れ\r");
+  });
+
+  test(`${name}: a letter typed after a conversion follows it`, async () => {
+    const field = createField();
+    await convert(field, "に", "日本");
+    field.key("a", 65); await field.idle();
+    assert.equal(field.sent.join(""), "日本a");
+  });
+}
+
+// A browser tells of the key that begins a conversion before the conversion.
+// xterm then looks in a timer what that key changed in the field.
+test("a key right after a conversion on a busy page does not send the conversion again", async () => {
+  for (const [data, keyCode] of [["\x7f", 8], ["a", 65], ["\t", 9], ["\x1b[D", 37]]) {
+    const field = createField();
+    field.key("", 229);
+    field.start(); field.write("日"); field.write("日本語"); field.end();
+    field.key(data, keyCode); await field.idle();
+    assert.equal(field.sent.join(""), `日本語${data}`);
+  }
+});
+
+test("a conversion begun again after one taken back is whole, whichever timers ran between", () => {
+  const { setTimeout: later } = globalThis;
+  const timers = [];
+  globalThis.setTimeout = run => timers.push(run);
+  const run = count => { while (count-- && timers.length) timers.shift()(); };
+  try {
+    for (let before = 0; before < 5; before += 1) for (let after = 0; after < 5; after += 1) {
+      timers.length = 0;
+      const field = createField();
+      field.start(); field.write("に"); field.write(""); field.end(); run(before);
+      field.start(); field.write("日本語"); field.end(); run(after);
+      field.key("\r"); run(99);
+      assert.equal(field.sent.join(""), "日本語\r", `${before} ${after}`);
+    }
+  } finally { globalThis.setTimeout = later; }
+});
+
+test("the next line is whole after a key that xterm took, whatever the timers do", async () => {
+  const field = createField();
+  for (const line of ["日本語", "日本語", "はは"]) {
+    field.key("", 229);
+    field.start(); field.write(line); field.end();
+    field.key("\r");
+  }
+  field.key("", 229);
+  field.start(); field.write("はは"); field.end();
+  await field.idle();
+  assert.equal(field.sent.join(""), "日本語\r日本語\rはは\rはは");
 });
