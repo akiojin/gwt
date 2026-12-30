@@ -23,6 +23,7 @@ pub struct HookLiveDeliveryHealth {
 }
 
 /// A hook holds the record while it sends, for half a second at most.
+#[cfg_attr(not(unix), allow(dead_code))]
 const MOVE_WAITS_FOR_A_HOOK: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -195,6 +196,7 @@ pub(crate) fn tell_untold_state(
 /// looks only at the record under its own process. What a hook has kept there
 /// since is newer and stays. `from` and `to` are the runtime paths of one
 /// Session. Nothing is left at the old place, so nothing is told twice.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn move_untold_state(from: &Path, to: &Path) -> io::Result<()> {
     let (Some(old), Some(new)) = (delivery_path(from), delivery_path(to)) else {
         return Ok(());
