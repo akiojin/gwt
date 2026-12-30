@@ -11,6 +11,7 @@ use gwt::agent_maintenance::{
     update_available, version_is_current, MaintenanceAction, MaintenanceResult,
 };
 
+use gwt::agent_update_failures;
 use gwt::official_install::{copies_to_settle, has_several_copies, use_official_copy};
 
 use super::{
@@ -139,6 +140,13 @@ pub(super) fn supported_agent_catalog(
             });
         }
     });
+    for agent in &mut agents {
+        agent.update_failure = agent
+            .available_version
+            .as_deref()
+            .filter(|_| agent.update_available)
+            .and_then(|version| agent_update_failures::reason(&agent.id, version));
+    }
     let mut auto_update = false;
     gwt_config::Settings::load_from_path(config_path)
         .map(|settings| {
@@ -172,10 +180,24 @@ fn tools_to_update(
                 && !skipped.contains(&agent.id)
                 && gwt_agent::builtin_agent_descriptor_for_command(&agent.id)
                     .is_some_and(supports_updates)
+                && !agent
+                    .available_version
+                    .as_deref()
+                    .is_some_and(|version| agent_update_failures::is_put_off(&agent.id, version))
                 // The person decides about those first.
                 && !has_several_copies(&agent.id, config_path)
         })
         .map(|agent| (agent.id.clone(), MaintenanceAction::Update))
+        .collect()
+}
+
+fn newest_versions(catalog: &BackendEvent) -> BTreeMap<String, String> {
+    let BackendEvent::SupportedAgentList { agents, .. } = catalog else {
+        return BTreeMap::new();
+    };
+    agents
+        .iter()
+        .filter_map(|agent| Some((agent.id.clone(), agent.available_version.clone()?)))
         .collect()
 }
 
@@ -734,6 +756,8 @@ impl AppRuntime {
                 }
             };
             let completion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Only a failure nobody waits for is kept for later.
+                let mut unattended = BTreeMap::new();
                 let targets = match work {
                     MaintenanceWork::One(tool, action) => vec![(tool, action)],
                     MaintenanceWork::Keep {
@@ -776,6 +800,7 @@ impl AppRuntime {
                             "automatic agent update: replacing tools"
                         );
                         proxy.send(UserEvent::AgentUpdateTargets(tools));
+                        unattended = newest_versions(&catalog);
                         targets
                     }
                 };
@@ -789,6 +814,11 @@ impl AppRuntime {
                             }
                             _ => run_maintenance(&id, action, &config_path, &cwd),
                         };
+                        if result.success {
+                            agent_update_failures::forget(&id);
+                        } else if let Some(version) = unattended.get(&id) {
+                            agent_update_failures::remember(&id, version, &result.message);
+                        }
                         // Updated or not, nothing touches this tool any more.
                         waiting.retain(|tool| *tool != id);
                         proxy.send(UserEvent::AgentUpdateTargets(waiting.clone()));

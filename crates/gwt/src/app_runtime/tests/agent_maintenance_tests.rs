@@ -1259,6 +1259,49 @@ fn the_startup_update_tells_which_tools_it_still_replaces() {
     ));
 }
 
+// tools-and-accounts AC-063: the same update does not fail at every start, and
+// its reason is there for a page that opens later.
+#[cfg(unix)]
+#[test]
+fn a_failed_automatic_update_is_not_tried_at_every_start() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, events, tasks) = startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", true);
+    let installs = || {
+        let calls = fs::read_to_string(temp.path().join("agent-bin/calls")).unwrap();
+        calls
+            .lines()
+            .filter(|line| line.starts_with("install"))
+            .count()
+    };
+    let failure = |outbound: &[OutboundEvent]| {
+        let listed = outbound
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .find(|event| event["kind"] == "supported_agent_list")
+            .unwrap();
+        let agents = listed["agents"].as_array().unwrap().clone();
+        agents
+            .into_iter()
+            .find(|agent| agent["id"] == "codex")
+            .unwrap()["update_failure"]
+            .clone()
+    };
+    for start in 0..2 {
+        runtime.start_agent_auto_update();
+        let outbound = finish_startup_worker(&mut runtime, &events, &tasks);
+        assert_eq!(installs(), 1, "start {start}");
+        assert!(
+            failure(&outbound).as_str().unwrap().contains("status 7"),
+            "start {start}"
+        );
+    }
+    // A request of the person is not put off.
+    runtime.handle_frontend_event("tools".into(), request("update"));
+    finish_startup_worker(&mut runtime, &events, &tasks);
+    assert_eq!(installs(), 2);
+}
+
 // agent-management AC-1921-257: a saved agent waits only for its own tool.
 #[test]
 fn restores_wait_only_for_the_update_of_their_own_tool() {
