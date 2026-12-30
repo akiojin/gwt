@@ -152,6 +152,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         decodeTerminalSnapshotBoundary,
         elementHasLayoutBox,
         gateTerminalInputForReadiness,
+        takeTypedEarly,
         mergeTerminalActivationIntent,
         observeTerminalFontMetricsReady,
         rearmRefreshOnVisible,
@@ -3390,11 +3391,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // gateTerminalInputForReadiness in terminal-viewport-reflow.js
           // for the contract. The runtime is fetched fresh each firing so
           // a late teardown/dispose race resolves cleanly.
-          const gate = gateTerminalInputForReadiness({
-            runtime: terminalMap.get(windowId),
-            data,
-          });
-          if (!gate.forward) {
+          const current = terminalMap.get(windowId);
+          const gate = gateTerminalInputForReadiness({ runtime: current, data, typed: commitGate.typing() });
+          if (!gate.forward && !gate.hold) {
             console.debug("[gwt_input_trace:onData:dropped]", {
               seq: inputTraceSeq,
               windowId,
@@ -3411,6 +3410,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               reason: "ime-echo",
               wsState,
             });
+            return;
+          }
+          if (gate.hold) {
+            (current.typedEarly ??= []).push(settled.data);
             return;
           }
           console.debug("[gwt_input_trace:onData]", {
@@ -3631,6 +3634,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         runtime.initialFitCancel?.();
         runtime.initialFitCancel = null;
         startupMetrics.onTerminalReady(windowId, runtime);
+        const typed = takeTypedEarly(runtime);
+        if (typed && !writeInConversation(windowId, typed)) send({ kind: "terminal_input", id: windowId, data: typed });
 
         if (pendingSnapshotMap.has(windowId)) {
           runtime.snapshotWriteCoordinator.start();

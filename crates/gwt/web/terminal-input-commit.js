@@ -21,6 +21,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   const inKeydown = () => Boolean(key) && key.eventPhase !== 0;
   // A Space and a capital come in the keypress, before they are in the field.
   let press = null;
+  let lastDown = null;
   let inPaste = false;
   let composing = false;
   let nextId = 1;
@@ -128,7 +129,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     // commit. Capture on the ancestor runs first and arms the commit in time.
     const keydownRoot = target.parentElement || target.parentNode || target;
     const onKeydownCapture = (event) => {
-      key = event ?? {};
+      key = lastDown = event ?? {};
     };
     const onKeydownBubble = () => {
       key = null;
@@ -192,7 +193,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return { forward: true, data: text };
   }
 
-  return { attach, accept };
+  // Whether a key that went down in this field is what sends now. A key that
+  // went down elsewhere and moved the focus here is not typed into it.
+  const typing = () => inKeydown() || Boolean(press?.eventPhase) && press.key === lastDown?.key;
+
+  return { attach, accept, typing };
 }
 
 // What a person typed or pasted, without the keys that only a running program

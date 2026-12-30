@@ -293,14 +293,15 @@ function createField() {
   const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
   const gate = createTerminalInputCommitGate();
   const emit = data => {
+    api.typed?.();
     const settled = gate.accept(data);
     if (settled.forward && settled.data) sent.push(settled.data);
   };
   const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
   helper.updateCompositionElements = () => {};
   gate.attach(field);
-  return {
-    sent,
+  const api = {
+    sent, gate, parent,
     idle: () => new Promise(done => setTimeout(done, 5)),
     start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
     write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
@@ -326,6 +327,7 @@ function createField() {
       event.eventPhase = 0;
     },
   };
+  return api;
 }
 
 // `busy` runs a whole step with no turn for a timer in it, as a page does that
@@ -449,4 +451,19 @@ test("the next line is whole after a key that xterm took, whatever the timers do
   field.start(); field.write("はは"); field.end();
   await field.idle();
   assert.equal(field.sent.join(""), "日本語\r日本語\rはは\rはは");
+});
+
+test("only a key that went down in the terminal is typed into it", () => {
+  const field = createField(), typed = [];
+  field.typed = () => typed.push(field.gate.typing());
+  field.typed();
+  field.key("a", 65);
+  field.press("K");
+  // A key that went down elsewhere moved the focus here: only its keypress comes.
+  const press = { eventPhase: 1, key: "c" };
+  field.parent.dispatch("keypress", "capture", press);
+  field.typed();
+  press.eventPhase = 0;
+  field.typed();
+  assert.deepEqual(typed, [false, true, true, false, false]);
 });

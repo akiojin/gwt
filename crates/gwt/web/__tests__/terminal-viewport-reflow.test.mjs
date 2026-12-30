@@ -27,6 +27,7 @@ import {
   decodeTerminalSnapshotBoundary,
   elementHasLayoutBox,
   gateTerminalInputForReadiness,
+  takeTypedEarly,
   rearmRefreshOnVisible,
   runTerminalActivationSequence,
   viewportEligibleForRefresh,
@@ -2680,6 +2681,22 @@ test("gateTerminalInputForReadiness drops onData firings before the initial-fit 
     gateTerminalInputForReadiness({ runtime: { isReady: false }, data: "\x1b[C" }),
     { forward: false, reason: "runtime-not-ready" },
   );
+});
+
+test("a key typed before the first fit is held on its own terminal, sent once, and ends with it", () => {
+  const ended = { isReady: false }, next = { isReady: false };
+  for (const [runtime, letters] of [[ended, "ls"], [next, "a\r"]]) for (const data of letters) {
+    const gate = gateTerminalInputForReadiness({ runtime, data, typed: true });
+    assert.deepEqual(gate, { forward: false, hold: true, reason: "typed-before-ready" });
+    (runtime.typedEarly ??= []).push(data);
+  }
+  // The first never became ready: what was typed there stays there.
+  assert.equal(takeTypedEarly(next), "a\r");
+  assert.equal(takeTypedEarly(next), "");
+  assert.equal(takeTypedEarly({ isReady: false }), "");
+  // app.js holds it on that runtime alone, and sends it when it is ready.
+  assert.match(appSource, /if \(gate\.hold\) \{\s*\(current\.typedEarly \?\?= \[\]\)\.push\(settled\.data\);\s*return;/);
+  assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);/);
 });
 
 test("gateTerminalInputForReadiness forwards onData firings once the runtime is ready", () => {

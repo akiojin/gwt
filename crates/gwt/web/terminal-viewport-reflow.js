@@ -1046,12 +1046,16 @@ export function runTerminalActivationSequence({
  * symptom is Claude-Code-only, deterministic, single-byte, and a real
  * stdin byte (Backspace removes it, Enter sends it). Mirror the
  * `deferredWrites` readiness contract: while `runtime.isReady === false`,
- * drop the input rather than forwarding it to PTY. Pre-ready bytes are
- * never produced by a real user keystroke (the terminal grid is not even
- * fitted yet) so dropping is safer than deferring (which would still
- * deliver the contaminant once the handshake completed).
+ * drop the input rather than forwarding it to PTY: deferring would still
+ * deliver the contaminant once the handshake completed.
+ *
+ * What a person types is no contaminant. On a page that was busy while it
+ * opened, a key can come before the first fit; it is `typed`, and held on the
+ * runtime itself until takeTypedEarly, so it ends with a terminal that never
+ * becomes ready and reaches no other.
  *
  * Returns `{ forward: true }` when the byte stream should be sent to PTY,
+ * `{ forward: false, hold: true, reason: <slug> }` when it is to be held, and
  * `{ forward: false, reason: <slug> }` when it should be dropped. The
  * reason is included so callers can emit a structured trace entry that
  * survives `gwt_input_trace` log filtering.
@@ -1060,12 +1064,20 @@ export function runTerminalActivationSequence({
  * runtime predates SPEC-2008 Phase 26.A (no `isReady` field), so non-PTY
  * terminal surfaces and legacy callers keep working unchanged.
  */
-export function gateTerminalInputForReadiness({ runtime, data: _data }) {
+export function gateTerminalInputForReadiness({ runtime, data: _data, typed = false }) {
   if (!runtime) return { forward: true };
   if (runtime.isReady === false) {
+    if (typed) return { forward: false, hold: true, reason: "typed-before-ready" };
     return { forward: false, reason: "runtime-not-ready" };
   }
   return { forward: true };
+}
+
+/** What was typed into `runtime` before it was ready, once and in order. */
+export function takeTypedEarly(runtime) {
+  const typed = (runtime.typedEarly ?? []).join("");
+  runtime.typedEarly = null;
+  return typed;
 }
 
 const SMALLEST_LETTERS = 5;
