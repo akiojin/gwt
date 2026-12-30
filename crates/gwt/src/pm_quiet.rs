@@ -5,19 +5,28 @@
 //! stays the same for a while is a reason of its own (pm-agent FR-206), and so
 //! is planned work whose day has come (pm-agent FR-061).
 
-use std::{collections::BTreeSet, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
 
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AutonomousPhase, MonitorInboxState, SchedulerAgentStatus, SchedulerInboxItem, SchedulerState,
+    AutonomousIssueRecord, AutonomousPhase, MonitorInboxState, SchedulerAgentStatus,
+    SchedulerInboxItem, SchedulerState,
 };
 
 /// How long open work may stay the same before its PM looks at it. Each look
 /// that changes nothing doubles the wait, up to [`STILL_MAX_SECS`].
 pub const STILL_SECS: i64 = 30 * 60;
 pub const STILL_MAX_SECS: i64 = 2 * 60 * 60;
+
+/// How long a request to the PM that it was told of is no news, also when it
+/// went away and came back: any sign of life of the agent ends one.
+const ASKED_SECS: i64 = 24 * 60 * 60;
 
 /// How many due plans one wake names, and how much of each name.
 const DUE_NAMES: usize = 3;
@@ -37,6 +46,9 @@ pub struct Tick {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
     snapshot: String,
+    /// What gwt asks the PM to decide. Apart from the snapshot, because one
+    /// that has gone needs no look.
+    asked: BTreeSet<String>,
     /// Work that should be moving. An Issue that waits for the user, or that
     /// is done, is not.
     open_work: bool,
@@ -52,6 +64,9 @@ struct Seen {
     /// Looks since the last change.
     #[serde(default)]
     still_looks: u32,
+    /// The requests the PM was told of, with the last time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    asked: BTreeMap<String, String>,
     /// The runs of planned work the PM was told of.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     told: BTreeSet<String>,
@@ -135,6 +150,7 @@ fn observe(
         .filter(|record| record.phase == AutonomousPhase::Delivering)
         .map(|record| (record.issue_number, record.reviewed_sha.clone()))
         .collect();
+    let asked = prefs.autonomous_records.iter().filter_map(asked).collect();
     let status = SchedulerState::with_prefs(Default::default(), prefs).agent_status();
     let mut lines = vec![
         format!("{passed:?}"),
@@ -177,8 +193,25 @@ fn observe(
     }
     Observation {
         snapshot: crate::pm_registry::pm_delivery_prompt_sha256(&lines.join("\n")),
+        asked,
         open_work,
     }
+}
+
+/// Names what gwt asks the PM about one Issue. The same words about another
+/// commit are another request; another count or time in them is not.
+fn asked(record: &AutonomousIssueRecord) -> Option<String> {
+    let words: String = record
+        .steering
+        .as_ref()?
+        .reason
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect();
+    Some(crate::pm_registry::pm_delivery_prompt_sha256(&format!(
+        "{}:{:?}:{:?}:{words}",
+        record.issue_number, record.pr_number, record.reviewed_sha
+    )))
 }
 
 /// The open Issues, as gwt read them last. Asks no network.
@@ -302,8 +335,14 @@ impl Tick {
             (reason, Some(observation)) => {
                 seen.still_looks = match reason {
                     Reason::Still => seen.still_looks.saturating_add(1),
+                    // Only a request is new: the work itself stayed the same.
+                    _ if seen.snapshot.as_ref() == Some(&observation.snapshot) => seen.still_looks,
                     _ => 0,
                 };
+                seen.asked
+                    .retain(|_, told| seconds_between(told, now).is_some_and(|s| s < ASKED_SECS));
+                let told = observation.asked.iter().cloned();
+                seen.asked.extend(told.map(|asked| (asked, now.into())));
                 seen.snapshot = Some(observation.snapshot.clone());
                 seen.woken_at = Some(now.to_string());
             }
@@ -335,8 +374,16 @@ fn save(project_root: &Path, seen: &Seen) -> io::Result<()> {
     gwt_core::atomic_file::write_atomic(&path, &bytes)
 }
 
+fn seconds_between(before: &str, now: &str) -> Option<i64> {
+    let before = UtcTimestamp::parse_from_rfc3339(before).ok()?;
+    let now = UtcTimestamp::parse_from_rfc3339(now).ok()?;
+    Some(now.whole_seconds_since(before))
+}
+
 fn reason(seen: &Seen, observation: &Observation, now: &str) -> Option<Reason> {
-    if seen.snapshot.as_deref() != Some(&observation.snapshot) {
+    let new = |asked: &String| !seen.asked.contains_key(asked);
+    if seen.snapshot.as_deref() != Some(&observation.snapshot) || observation.asked.iter().any(new)
+    {
         return Some(Reason::Round);
     }
     if !observation.open_work {
@@ -377,6 +424,7 @@ mod tests {
         Tick {
             observation: Some(Observation {
                 snapshot: snapshot.into(),
+                asked: Default::default(),
                 open_work,
             }),
             due: due
@@ -468,6 +516,92 @@ mod tests {
         assert_ne!(passed, reviewing);
         assert_eq!(seen("delivering", "a"), passed);
         assert_ne!(seen("delivering", "b"), passed);
+    }
+
+    /// AC-020: what gwt asks the PM to decide is news once. An agent that goes
+    /// on and stops again takes the request back and makes it anew.
+    #[test]
+    fn a_request_to_the_pm_is_news_once_and_adds_no_other_look() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(root.path().join("home"));
+        let asks = |asked: &[(u64, &str, &str)]| {
+            let records = asked.iter().map(|(issue, sha, reason)| {
+                serde_json::from_value(serde_json::json!({
+                    "issue_number": issue, "phase": "reviewing", "pr_number": 70,
+                    "reviewed_sha": sha, "steering": (!reason.is_empty()).then(||
+                        serde_json::json!({"reason": reason, "requested_at": "", "count": 1}))
+                }))
+                .unwrap()
+            });
+            let prefs = crate::SchedulerPrefs {
+                autonomous_records: records.collect(),
+                ..Default::default()
+            };
+            let monitor = SchedulerState::with_prefs(Default::default(), prefs);
+            let none = Default::default();
+            let mut observation = observe(root.path(), &monitor, &[], &none, Default::default());
+            observation.open_work = true;
+            Tick {
+                observation: Some(observation),
+                due: vec![],
+            }
+        };
+        let quiet = asks(&[(1, "a", ""), (2, "a", "")]);
+        let first = asks(&[(1, "a", "Fixed 3 of 3 times"), (2, "a", "")]);
+        let at = |minute: i64| {
+            let start = UtcTimestamp::parse_from_rfc3339("2026-12-31T00:00:00Z").unwrap();
+            (start + time::Duration::minutes(minute)).to_rfc3339()
+        };
+        // How often the PM looks in a day, asked every minute.
+        let looks = |project: &str, tick: &dyn Fn(i64) -> Tick| {
+            let project = root.path().join(project);
+            (0..24 * 60)
+                .filter(|minute| look(&project, &tick(*minute), &at(*minute)).is_some())
+                .count()
+        };
+        let still = looks("still", &|_| quiet.clone());
+        assert_eq!(looks("stands", &|_| first.clone()), still);
+        let comes_and_goes = |minute| [&quiet, &first][minute as usize % 2].clone();
+        assert_eq!(looks("comes and goes", &comes_and_goes), still + 1);
+
+        let project = root.path().join("one");
+        let mut minute = 0;
+        let mut wakes = |tick: &Tick| {
+            minute += 1;
+            look(&project, tick, &at(minute)) == Some(Reason::Round)
+        };
+        assert!(wakes(&quiet));
+        assert!(wakes(&first));
+        assert!(!wakes(&quiet));
+        assert!(!wakes(&asks(&[
+            (1, "a", "Fixed 4 of 4 times"),
+            (2, "a", "")
+        ])));
+        assert!(wakes(&asks(&[
+            (1, "b", "Fixed 4 of 4 times"),
+            (2, "a", "")
+        ])));
+        assert!(wakes(&asks(&[
+            (1, "b", "No agent works on it"),
+            (2, "a", "")
+        ])));
+        assert!(wakes(&asks(&[
+            (1, "b", ""),
+            (2, "a", "Fixed 3 of 3 times")
+        ])));
+        missed(&project);
+        assert!(wakes(&asks(&[
+            (1, "b", ""),
+            (2, "a", "Fixed 3 of 3 times")
+        ])));
+        // Told again while it stands, it is remembered; gone for a day, it is not.
+        assert!(!load(&project).asked.is_empty());
+        look(&project, &quiet, &at(25 * 60));
+        assert!(load(&project).asked.is_empty());
+        assert_eq!(
+            look(&project, &first, &at(25 * 60 + 1)),
+            Some(Reason::Round)
+        );
     }
 
     #[test]
