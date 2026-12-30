@@ -7,6 +7,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
+import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
@@ -544,6 +545,8 @@ export function HomeConversation({ store, actions, drafts }) {
     if (sendsOnEnter(event)) submit(event);
   };
 
+  const press = useSteadyPress(topics.map(topic => topic.kind === "decision" ? topic.id : "").join(""));
+
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation} {...drop}>
       <header className="gwt-home__head">
@@ -573,7 +576,7 @@ export function HomeConversation({ store, actions, drafts }) {
       </header>
       {view.present ? <PmPresent present={view.present} /> : null}
 
-      <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
+      <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline} onClickCapture={press}>
         <Message data-home-greeting avatar={view.pm.avatar} name={view.pm.name} words={view.loaded ? <p>{view.greeting}</p> : <Loading label={view.greeting} />}>
           {view.guide ? (
             <div className="gwt-home__guide">
