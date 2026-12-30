@@ -7,6 +7,7 @@ import {
   addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, noteComputer, placeOf, saveAsked, useComputer,
 } from "./store.js";
 import { readPicture, scan } from "./camera.js";
+import { endConversion } from "./conversion.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
@@ -120,6 +121,7 @@ function put(main, actions) {
 /// The keyboard goes away with the field it was open for. iOS otherwise leaves
 /// the page moved, and a press then lands beside the button that is seen.
 function settle() {
+  endConversion(document);
   if (document.activeElement !== document.body) document.activeElement?.blur();
   scrollTo(0, 0);
 }
