@@ -379,7 +379,7 @@ fn whole(item: &DecisionItem) -> Option<MobileWhole> {
     let mut parts = Vec::new();
     let mut part = |name, text: String| {
         if !text.is_empty() {
-            let exact = matches!(name, "Exact request" | "On record");
+            let exact = matches!(name, "Exact request" | "On record" | "What it is about");
             parts.push(MobilePart { name, text, exact });
         }
     };
@@ -849,6 +849,15 @@ mod tests {
         assert!(took_back
             .iter()
             .any(|part| part.name == "Answer you took back" && part.text == "2. Rename"));
+        // A report that a yes publishes, word for word.
+        let report = whole(&item(
+            "send",
+            json!({"target": "feedback:1", "materials": "It is **slow**"}),
+        ));
+        let report = report.unwrap().parts;
+        assert!(report
+            .iter()
+            .any(|part| part.exact && part.text == "It is **slow**"));
         // The others are answered as before.
         assert_eq!(look("name", &waiting), Err(MobileRefusal::OnComputer));
         assert_eq!(look("old", &waiting), Err(MobileRefusal::Gone));
