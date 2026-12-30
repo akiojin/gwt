@@ -358,6 +358,7 @@ mod tests {
     #[test]
     fn a_file_from_a_phone_is_kept_only_whole_and_while_it_may() {
         let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let store = crate::attachment_upload::AttachmentUploadStore::new(temp.path().join("in"));
         let send = |sent: &[&[u8]], allowed: bool| {
             let (parts, arriving) = mpsc::channel(8);
