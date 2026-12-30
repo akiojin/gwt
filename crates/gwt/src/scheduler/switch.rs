@@ -120,6 +120,14 @@ pub struct AgentSwitchStop {
     pub next: TaskStopNext,
 }
 
+impl AgentSwitchStop {
+    /// What an earlier gwt asked for by itself, because a conversation was
+    /// nearly full. Nobody stopped the task.
+    pub(crate) fn is_of_nobody(&self) -> bool {
+        self.by.is_none() && self.project_deadline_ms.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSwitchIntent {
     pub request: AgentSwitchRequest,
@@ -908,9 +916,25 @@ impl SchedulerPrefs {
                 )
         }) {
             return if pending.stop.is_some() && pending.source == source {
-                Ok(AgentStopRequest::Asked(
-                    pending.request.operation_id.clone(),
-                ))
+                let operation = pending.request.operation_id.clone();
+                let pending = self
+                    .agent_switch_intents
+                    .get_mut(&operation)
+                    .expect("found above");
+                if pending
+                    .stop
+                    .as_ref()
+                    .is_some_and(AgentSwitchStop::is_of_nobody)
+                    && matches!(
+                        pending.stage,
+                        AgentSwitchStage::Requested
+                            | AgentSwitchStage::Checkpointing
+                            | AgentSwitchStage::CheckpointVerified
+                    )
+                {
+                    pending.stop = Some(stop.clone());
+                }
+                Ok(AgentStopRequest::Asked(operation))
             } else {
                 Err("This member already has an unresolved switch request".into())
             };
@@ -2457,6 +2481,35 @@ mod tests {
         assert_eq!(stopped.state, TaskStopState::Stopped);
         assert_eq!(stopped.saved_commit.as_deref(), Some("abc"));
         assert_eq!((stopped.at.as_deref(), stopped.reason), (Some(now), None));
+    }
+
+    /// An earlier gwt also asked for a save because a conversation was nearly
+    /// full. One that still waits when gwt is updated stopped nobody's task.
+    #[test]
+    fn a_request_of_an_earlier_gwt_for_a_full_conversation_stops_nobodys_task() {
+        let (mut prefs, _, _) = fixture();
+        let hold = AgentSwitchStop {
+            reason: "Enough for today".into(),
+            project_deadline_ms: None,
+            by: Some(TaskStopActor::Person),
+            next: TaskStopNext::Hold,
+        };
+        prefs.request_agent_stop(41, &hold, "host").unwrap();
+        let mut saved = serde_json::to_value(&prefs).unwrap();
+        let operation = prefs.agent_switch_intents.keys().next().unwrap().clone();
+        saved["agent_switch_intents"][&operation]["stop"] = serde_json::json!({
+            "reason": "The conversation is nearly full", "next": "queue_front", "renews": true });
+        let mut read: SchedulerPrefs = serde_json::from_value(saved).unwrap();
+        let shown = SchedulerState::with_prefs(Default::default(), read.clone());
+        assert!(shown.task_stop_views().is_empty(), "nobody stops the task");
+
+        // Whoever stops it now decides what becomes of it.
+        let again = read.request_agent_stop(41, &hold, "host").unwrap();
+        assert_eq!(self::asked(again), Some(operation.clone()));
+        assert_eq!(
+            read.agent_switch_intents[&operation].stop.as_ref(),
+            Some(&hold)
+        );
     }
 
     #[test]
