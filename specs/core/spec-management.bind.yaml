@@ -102,6 +102,12 @@ criteria:
     impl:
       - crates/gwt/src/cli/hook/spec_decision_guard.rs
       - specs/rules.json
+  FR-052:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-053:
+    impl:
+      - scripts/validate-specs.mjs
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -239,3 +245,18 @@ criteria:
   AC-038:
     verify:
       - crates/gwt-spec-links/tests/change_test.rs
+  AC-039:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-040:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-041:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
