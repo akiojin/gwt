@@ -12610,6 +12610,10 @@ fn main() -> std::io::Result<()> {
                         tracing::warn!(%error, "agent capacity observation failed");
                     }
                     memory_guard.tick(&roots);
+                    // Told to the person once gwt can ask for a boost at all.
+                    for news in gwt::boost_round::round(&roots) {
+                        tracing::info!(?news, "boost");
+                    }
                 });
                 previous.retain(|root, _| roots.contains(root));
                 let census = gwt::agent_capacity::CapacityCensus::read();
