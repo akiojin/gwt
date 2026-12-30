@@ -25,7 +25,7 @@ const OWN = Object.fromEntries(["ACCOUNT_ADOPTION", "ACCOUNTS_POOL", "AGENT_IDLE
 
 function playwright(spec, titles, env, report) {
   const grep = titles.map(title => title.split(" › ").join(" ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const child = spawn("bash", [join(root, "scripts/run-visual-tests.sh"), spec, `--grep=(${grep})$`, "--project=chromium-dark", "--headed", "--workers=1", "--retries=0", "--trace=retain-on-failure", "--reporter=json", ...options],
+  const child = spawn("bash", [join(root, "scripts/run-visual-tests.sh"), spec, `--grep=(${grep})$`, "--project=chromium-dark", "--workers=1", "--retries=0", "--trace=retain-on-failure", "--reporter=json", ...options],
     { cwd: root, env: { ...process.env, ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report }, stdio: ["ignore", "ignore", "inherit"], detached: true });
   const limit = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* it has ended */ } }, LIMIT);
   return new Promise(done => child.once("close", code => { clearTimeout(limit); done(code); }));

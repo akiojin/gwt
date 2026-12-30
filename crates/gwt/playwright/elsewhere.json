@@ -14,8 +14,7 @@
       "Codex config failures retain cause, file, and recovery in launch error surfaces",
       "automatic restore errors stay in Notifications while manual errors open a dialog",
       "Issues fresh-session notifications retain each native conversation fallback reason",
-      "degraded resume warnings retain the reason and Start Work recovery without blocking workspace controls",
-      "retired automatic restore sources › twelve landed windows stay diagnostic and are not retried on the next startup"
+      "degraded resume warnings retain the reason and Start Work recovery without blocking workspace controls"
     ],
     "chrome.spec.ts": [
       "Operator chrome smoke › project bar, status strip, command rail, and theme toggle render",
@@ -29,7 +28,6 @@
       "Issue #3340 explicit STOP retention (isolated checkout) › explicit Close removes a previously stopped agent",
       "Exact relaunch continuity (isolated checkout) › Issue #6946: explicit Quit drains the GUI, managed daemon and live provider",
       "Exact relaunch continuity (isolated checkout) › worker interruption reaps the managed daemon and recorder",
-      "Exact relaunch continuity (isolated checkout) › restart evidence failure reaps the owned process",
       "Exact relaunch continuity (isolated checkout) › one shared member runs in two projects and closing one preserves the other",
       "Exact relaunch continuity (isolated checkout) › an agent's output returns through reload and owned native restart, and a retired line count stays in the file",
       "Exact relaunch continuity (isolated checkout) › live file drop attaches once to the original owned Session and hides its receipt"
@@ -126,9 +124,6 @@
     ],
     "scheduler-close-snapshot-live.spec.ts": [
       "Issue #5248 pane close snapshot › closing a live pane removes it from the canvas and window list"
-    ],
-    "scheduler-scheduled-scan-live.spec.ts": [
-      "Issue #5876 canvas readiness precedes materializer admission"
     ],
     "settings-autostart-live.spec.ts": [
       "Autostart Settings (isolated live backend) › ordinary reconnect recovers Settings reads while preserving unsaved inputs",
@@ -262,6 +257,14 @@
         ],
         "terminal-output-batching-live.spec.ts": [
           "terminal output batching (Issue #5501) › eight real PTYs stream continuously while previews converge at bounded cadence"
+        ]
+      }
+    },
+    {
+      "why": "failed once in four runs: it counts notices that gwt sometimes puts in two rows",
+      "tests": {
+        "agent-restore-notifications-live.spec.ts": [
+          "retired automatic restore sources › twelve landed windows stay diagnostic and are not retried on the next startup"
         ]
       }
     },
@@ -474,6 +477,14 @@
       }
     },
     {
+      "why": "failed once in four runs: its stand-in ends before the whole hook input is written",
+      "tests": {
+        "exact-relaunch-live.spec.ts": [
+          "Exact relaunch continuity (isolated checkout) › restart evidence failure reaps the owned process"
+        ]
+      }
+    },
+    {
       "why": "reads the socket as text only; gwt also sends binary frames",
       "tests": {
         "hook-live-transport-live.spec.ts": [
@@ -652,6 +663,14 @@
       "tests": {
         "scheduler-feedback-live.spec.ts": [
           "External feedback intake (isolated live backend) › retains raw/external exclusions and the trusted repair queue"
+        ]
+      }
+    },
+    {
+      "why": "reads the whole log, with what gwt wrote before the test",
+      "tests": {
+        "scheduler-scheduled-scan-live.spec.ts": [
+          "Issue #5876 canvas readiness precedes materializer admission"
         ]
       }
     },

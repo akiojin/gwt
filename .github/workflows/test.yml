@@ -552,7 +552,7 @@ jobs:
       matrix:
         half: [1, 2]
     concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-linux-live-gwt-${{ matrix.half }}
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-${{ matrix.half }}-test-linux-live-gwt
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
@@ -593,7 +593,7 @@ jobs:
         run: bash scripts/install-playwright-browsers.sh all
         timeout-minutes: 18
       - name: Run the browser tests that need the real gwt
-        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2
+        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2 -- --headed
         timeout-minutes: 30
       - name: Retain what failed
         if: ${{ failure() }}
