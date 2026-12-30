@@ -3,9 +3,10 @@ import { createSettingsSurface } from "../settings-surface.js";
 import { typeInto } from "./type-into.mjs";
 
 // The real Settings window on a page without a browser. Frames wait for `flush`.
-export function createSettings({ onSend, project = { project_root: "/projects/A", title: "Project A" }, ...deps } = {}) {
+export function createSettings({ onSend, project = { project_root: "/projects/A", title: "Project A" }, phone, ...deps } = {}) {
   const { document, window } = parseHTML("<html><body><main></main></body></html>");
   Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
+  window.gwtPhone = phone;
   const sent = [], focused = [], frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
   const send = message => { const result = onSend?.(message); sent.push(message); return result; };

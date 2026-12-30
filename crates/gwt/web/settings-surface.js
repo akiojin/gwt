@@ -36,6 +36,9 @@ const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
 // screens of one window. What each shows first:
 const FIRST_SECTIONS = { machine: "general", project: "issues" };
 const PROJECT_SECTIONS = ["issues", "team"];
+// A phone has the project's own settings, and of those what it may see
+// (mobile-remote-access FR-055).
+const PHONE_SECTION = "issues";
 export const settingsScreen = section => (PROJECT_SECTIONS.includes(section) ? "project" : "machine");
 
 // Empty input = automatic (null). A non-integer or value below 1 is
@@ -126,6 +129,7 @@ export function createSettingsSurface({
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
 }) {
+  const phone = document.defaultView?.gwtPhone;
   // Secrets in the environment of an agent are taken out by the backend before
   // they reach this page (see redact_secrets_in_agent).
   const customAgentsModel = createUiStateStore({
@@ -511,6 +515,7 @@ export function createSettingsSurface({
   }
 
   function requestSettingsSnapshots(recovering = false) {
+    if (phone) return void send({ kind: "list_issue_monitor" });
     if (activeProjectTab()?.project_root) {
       send({ kind: "get_project_environment_set" });
       send({ kind: "list_issue_monitor" });
@@ -607,7 +612,7 @@ export function createSettingsSurface({
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
       pmReview: pmReview && (host => pmReview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
-      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
+      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true, phone: Boolean(phone),
         openOther: () => openSection(body, "pm", true) })),
     };
   }
@@ -663,16 +668,18 @@ export function createSettingsSurface({
     if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
     if (section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
     if (section === "issues" && project.root) {
-      send({ kind: "get_project_environment_set" });
+      if (!phone) {
+        send({ kind: "get_project_environment_set" });
+        projectHooks?.check();
+      }
       requestBaseBranch(project.root);
-      projectHooks?.check();
       projectMemory?.check();
     }
     body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
   }
 
   function openSection(body, name, focus = false) {
-    const opened = windows.get(body), target = MOVED_SECTIONS[name] || name;
+    const opened = windows.get(body), target = phone ? PHONE_SECTION : MOVED_SECTIONS[name] || name;
     if (!opened) return;
     opened.last[settingsScreen(target)] = target;
     opened.section.update(state => ({ target, screen: settingsScreen(target), focus: state.focus + (focus ? 1 : 0) }));
@@ -686,7 +693,7 @@ export function createSettingsSurface({
     const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
     const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
     pendingSections.delete(surfaceOwner);
-    const target = MOVED_SECTIONS[asked?.target] || asked?.target || "general";
+    const target = phone ? PHONE_SECTION : MOVED_SECTIONS[asked?.target] || asked?.target || "general";
     const section = createUiStateStore({ target, screen: settingsScreen(target), focus: asked?.focus ? 1 : 0 });
     const container = createIslandContainer(body);
     const opened = { id: windowData.id, project, surfaceOwner, section, container,
@@ -694,7 +701,7 @@ export function createSettingsSurface({
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, project, machineOnly, surfaceOwner, section, stores,
+      windowId: windowData.id, project, machineOnly, phone: Boolean(phone), surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupUrl: SETUP_URL, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
@@ -720,6 +727,7 @@ export function createSettingsSurface({
   }
 
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
+    if (phone && (MOVED_SECTIONS[target] || target) !== PHONE_SECTION) return void phone.mayShow(target);
     if (target === "supported-agents") {
       onOpenTools();
       return;

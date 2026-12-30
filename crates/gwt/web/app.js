@@ -296,6 +296,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // On a phone the page around gwt has the navigation.
       window.gwtPhone?.onOpen(screen => {
         if (screen === "issues") return openTasks();
+        if (screen === "settings") return openSettingsScreen("project");
         if (screen === "specs") projectSpecs.forgetIssue();
         openSurface(screen);
       });
@@ -2052,6 +2053,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const REPLACED_WINDOWS = { profile: openEnvironmentSets, agent_kanban: () => openTasks() };
 
       function openSettingsScreen(screen) {
+        // Those of this computer are no phone's.
+        if (screen === "machine" && window.gwtPhone) return window.gwtPhone.mayShow("machine");
         chooseSettingsScreen(screen);
         openSurface("settings");
       }
