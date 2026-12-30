@@ -120,7 +120,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         F::AgentRoster { action, .. } if !matches!(action, AgentRosterAction::Read) => Reach::Later,
         F::AgentSchedule { action } if !matches!(action, AgentScheduleAction::Read) => Reach::Later,
         F::Repository { .. } | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::LoadSpecs { .. }
-        | F::FrontendReady | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
+        | F::FrontendReady | F::LoadTerminalSnapshots { .. } | F::GetProjectExecutionStatus { .. } | F::LoadDecisionCounts { .. }
         | F::LoadThemes { .. } | F::LoadFinishedWork { .. } | F::RequestRemoteStartWorkBranches { .. }
         | F::CheckKnowledgeRevision { .. } | F::LoadKnowledgeBridge { .. } | F::SearchKnowledgeBridge { .. }
         | F::SelectKnowledgeBridgeEntry { .. } | F::LoadSessionHistory { .. } | F::LoadSessionWork { .. }

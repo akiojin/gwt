@@ -525,6 +525,11 @@ pub enum FrontendEvent {
         observation_token: String,
     },
     FrontendReady,
+    /// frontend-protocol FR-089: the screens of these terminals, and nothing
+    /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].
+    LoadTerminalSnapshots {
+        ids: Vec<String>,
+    },
     ProjectClientAttention {
         visible: bool,
         focused: bool,

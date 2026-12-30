@@ -556,8 +556,11 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await openAgent(page, "cold-retention");
   await expect(agentTerminal(page, "cold-retention")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
-  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.sent
-    .some((entry: any) => entry.kind === "frontend_ready"))).toBe(true);
+  // It asks for its own screen, not for the whole project again (Issue #8631).
+  const asked = (kind: string) => page.evaluate(kind => (window as any).__pmTerminalFixture.sent
+    .filter((entry: any) => entry.kind === kind).map((entry: any) => entry.ids), kind);
+  await expect.poll(() => asked("load_terminal_snapshots")).toEqual([["cold-retention"]]);
+  expect(await asked("frontend_ready")).toEqual([]);
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot");
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("\r\nCOLD LIVE") }));
