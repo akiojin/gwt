@@ -250,7 +250,6 @@ async function turn(text) {
   const { answer, stopping } = require("./people.cjs");
   try {
     if (await accept(text)) {
-      api.began = text;
       guard();
       await answer(api, text);
       // The Stop hook may send the turn back to work, as in the real command.

@@ -85,14 +85,14 @@ fn plan_limits(limits: &Value) -> Option<ClaudeAccount> {
             windows.push(UsageWindow::new(kind, percent as f32, resets_at));
         }
     }
-    let extra_usage = match &limits["extra_usage"] {
-        Value::Null => None,
-        extra => {
-            let mut extra = serde_json::from_value::<ExtraUsage>(extra.clone()).ok()?;
-            extra.utilization = extra.utilization.map(super::types::clamp_percent);
-            Some(extra)
-        }
-    };
+    // Credits in a shape gwt does not know take nothing from the limits.
+    let extra_usage = serde_json::from_value::<Option<ExtraUsage>>(limits["extra_usage"].clone())
+        .ok()
+        .flatten()
+        .map(|extra| ExtraUsage {
+            utilization: extra.utilization.map(super::types::clamp_percent),
+            ..extra
+        });
     if windows.is_empty() && extra_usage.is_none() {
         return None;
     }
@@ -660,6 +660,13 @@ mod tests {
         assert_eq!(credits.monthly_limit, Some(100.0));
         assert_eq!(credits.used_credits, Some(25.0));
         assert_eq!(credits.currency.as_deref(), Some("USD"));
+
+        // What cannot be read of them leaves the limits as they are.
+        let account = plan(
+            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
+            "extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
+        );
+        assert_eq!((account.windows.len(), account.extra_usage), (1, None));
     }
 
     // FR-027: none of these may replace the last good reading.
@@ -671,8 +678,7 @@ mod tests {
             serde_json::json!({"limits": null, "extra_usage": null}),
             serde_json::json!({"limits": []}),
             serde_json::json!({"limits": [{"kind": "session"}]}),
-            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
-                "extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
+            serde_json::json!({"extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
         ] {
             assert_eq!(
                 parse_usage_answer(&said(limits.clone())),

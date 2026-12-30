@@ -424,6 +424,9 @@ pub struct Settings {
     /// tokens. `None` tells nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_tokens_millions: Option<u32>,
+    /// Whether another tool looks once a day at what the Project Manager
+    /// decided.
+    pub pm_audit: bool,
     /// What gwt shows when it is opened.
     pub open_screen: OpenScreen,
     /// Branches that cannot be deleted.
@@ -500,6 +503,7 @@ impl Default for Settings {
             update_hours: None,
             projects_folder: None,
             daily_tokens_millions: None,
+            pm_audit: true,
             open_screen: OpenScreen::Home,
             protected_branches: vec![
                 "main".to_string(),
