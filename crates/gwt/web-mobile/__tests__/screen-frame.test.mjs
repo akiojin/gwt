@@ -208,6 +208,25 @@ test("files go one after the other, in parts, and stop when they are taken back 
   assert.match(told().find(file => file?.id === "c").problem, /connection was lost/);
 });
 
+test("a phone that looks at something else for longer gets nothing more until it is back", async () => {
+  const { screens, sent, page, heard, start } = phone();
+  await start();
+  page({ connect: true });
+  await until(() => heard.length);
+  screens.away(20);
+  screens.show();
+  await settle(60);
+  assert.equal(sent.at(-1).on, true, "they came back at once");
+  screens.away(20);
+  await until(() => sent.at(-1).on === false);
+  // The pages want their computer again, which waits for the person.
+  page({ connect: true });
+  await settle();
+  assert.equal(sent.at(-1).on, false);
+  screens.show();
+  assert.equal(sent.at(-1).on, true);
+});
+
 test("nothing meant for a page that is gone reaches the next one", async () => {
   const { screens, page, heard, start } = phone();
   await start();
@@ -261,12 +280,19 @@ test("gwt's own pages start in the frame", async () => {
   const window = { document, history, parent, location: at, URL, Map, Object, Event, EventTarget, MessageEvent, setTimeout, crypto, HTMLScriptElement,
     CloseEvent: Event, Blob: class { constructor([text]) { this.text = text; } }, addEventListener: (kind, act) => kind === "message" && (begin = act),
     DOMParser: class { parseFromString(text) { return parseHTML(text).document; } } };
+  // Another page can show this one in a frame of its own, where it would have
+  // the origin that holds the phone's keys. Then it takes nothing.
+  vm.runInNewContext(script, { ...window, self: { origin: at.origin } });
+  assert.equal(begin, undefined);
+  window.self = { origin: "null" };
   window.window = window;
   window.URL = Object.assign(class extends URL {}, { createObjectURL: blob => { const name = `blob:${texts.size}`; texts.set(name, blob.text); return name; } });
   document.importNode = node => node;
   vm.runInNewContext(script, window);
   const port = { postMessage: message => said.push(message) };
-  begin({ source: parent, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true, screens: ["issues", "task", "specs"] } });
+  begin({ source: parent, origin: "https://another.example", ports: [port], data: {} });
+  assert.equal(port.onmessage, undefined, "another page's frame of it does nothing");
+  begin({ source: parent, origin: at.origin, ports: [port], data: { files, place: `/p/${KEY}?view=issues`, dark: true, screens: ["issues", "task", "specs"] } });
   await until(() => said.length || document.querySelector('script[type="importmap"]'));
   const { imports } = JSON.parse(document.querySelector('script[type="importmap"]').textContent);
   for (const path of Object.keys(files).filter(name => /\.m?js$/.test(name))) {

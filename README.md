@@ -23,7 +23,7 @@ already have.
 - **Checked before it is merged.** Another agent reviews a change, and it is
   merged only after the checks your repository requires have passed.
 - **Your accounts, one list.** Plans, API keys and models on your own computer
-  stand in one order of use, with what is left of each.
+  stand in one list, with what is left of each.
 - **Search and specs.** Find tasks, specs, conversations and files by meaning,
   and read what the project is meant to do.
 
@@ -392,7 +392,7 @@ accounts, and starting a project again after you stopped it.
 
 ### Tools and accounts
 
-**Accounts** is one list for this computer, in the order of use. Move a row to
+**Accounts** is one list for this computer, in the order the PM uses them. Move a row to
 change the order, or turn an account off without deleting it. A row shows what is
 left of the plan and when it starts again. Under each limit, gwt estimates whether
 it lasts until then at the present pace, or around when it runs out. `—` or
@@ -406,7 +406,7 @@ of a Claude account.
 - **Add a local model** connects a model that runs on this computer or in your
   network.
 - When an account reaches its limit, gwt goes on with the next one that has room:
-  first another account of the same tool, then the next tool in the list. When all
+  first another account of the same tool, then another tool that it draws. When all
   of them are at their limit, the work waits.
 - Keys of Z.ai GLM, DeepSeek and Kimi are used in the same way, from when you add
   them. A key from an earlier gwt waits until you turn it on in the list. A tool
@@ -1182,12 +1182,12 @@ Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
 the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
-You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
+You do not register agents. When a task starts, gwt picks a tool at random among those with a model strong enough for the task, and the accounts of that tool take turns. All tools are as likely at first. Once a tool has finished enough tasks, good and fast work raises its chance. **Tasks** > **Results** shows the chance of each tool now.
 **gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
-A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
+A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
 copied in **gwt settings → Tasks**; new work does not get it.
@@ -1607,7 +1607,7 @@ takes two steps:
 1. Turn **Run automatically** on in the project. The first time, gwt tells you
    that agents then also work without asking you, and starts nothing if you
    cancel. A project without a launch list starts with the accounts in
-   **Tools and accounts**, in their order. Once the mode was set in a project,
+   **Tools and accounts**. Once the mode was set in a project,
    this leaves it as it is. Change it with **Work without asking** in Project
    Settings.
 2. Put each issue you want handled in the queue, yourself or through the Project

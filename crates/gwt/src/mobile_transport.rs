@@ -2052,7 +2052,9 @@ async fn run_session(
                         }
                         Ok(MobileInbound::Screen { on: false }) => pump.screen.close(),
                         Ok(MobileInbound::ScreenFiles { have }) => {
-                            request_project(pump.screen.ask_files(have));
+                            if let Some(request) = pump.screen.ask_files(have) {
+                                request_project(request);
+                            }
                         }
                         Ok(MobileInbound::ScreenAsk { part, more, access }) => {
                             if let Some(request) = pump.screen.take(&part, more, access) {

@@ -37,14 +37,18 @@ const HOME = { FR: "機能要件", AC: "受け入れ基準", NF: "非機能要�
 const HALF_BOLD = new RegExp(`^\\s*(?:[-*]\\s*)?(?:\\*\\*${CRITERION}(?![^*]*\\*\\*)|${CRITERION}(?:（[^*]*）|\\([^*]*\\))?\\*\\*)`);
 const CONFLICT_MARK = /^(?:<{7}|\|{7}|>{7})(?: |$)|^={7}$/;
 
+// A list item that starts with a number, however it goes on. JSON has a key for
+// the number of each, also of those that Markdown never read as a rule.
+const NUMBERED = new RegExp(`^\\s*[-*]\\s+\\**(${CRITERION})`);
+
 /** Every rule a spec defines, in order: `{ id, section }`. */
-export function criteriaOf(body) {
+export function criteriaOf(body, rule = definedCriterion) {
   const found = [];
   let section = "";
   for (const line of withoutFences(body)) {
     const heading = /^## (.+?)\s*$/.exec(line);
     if (heading) section = heading[1];
-    const id = definedCriterion(line);
+    const id = rule(line);
     if (id) found.push({ id, section });
   }
   return found;
@@ -55,10 +59,10 @@ const countBy = (values) => values.reduce((counts, value) => counts.set(value, (
 /**
  * What a person reads: neither the bindings nor the blank lines. For a spec
  * that goes from Markdown to JSON, the marks around a number and its title are
- * the form.
+ * the form, and so is the ending of a file that is named: the others went too.
  */
 function wording({ fields, body }, form) {
-  const read = (line) => (form ? line.replace(/^\s*[-*]\s|[*:：（）()—\s]/g, "") : line.trim());
+  const read = (line) => (form ? line.replace(/([a-z0-9])\.(?:md|json)\b/g, "$1").replace(/^\s*[-*]\s|[*:：（）()—\s]/g, "") : line.trim());
   const header = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
   return [...header, ...body.split("\n").map(read)].filter((line) => line && !/: $/.test(line)).join("\n");
 }
@@ -82,10 +86,12 @@ export function changeProblems(was, now) {
   const same = was && wording(was, form) === wording(now, form);
   // The same words in the other form: what else is wrong was wrong before.
   if (form && same) return problems;
+  const known = form ? criteriaOf(was.body, (line) => NUMBERED.exec(line)?.[1]) : old;
+  const knownCount = countBy(known.map(({ id }) => id));
   for (const [id, times] of count) {
-    if (times > Math.max(1, oldCount.get(id) ?? 0)) problems.push(["criterion-twice", `${id} is defined ${times} times; a new rule takes the next unused number`]);
+    if (times > Math.max(1, knownCount.get(id) ?? 0)) problems.push(["criterion-twice", `${id} is defined ${times} times; a new rule takes the next unused number`]);
   }
-  const places = new Set(old.map(({ id, section }) => `${id} ${section}`));
+  const places = new Set(known.map(({ id, section }) => `${id} ${section}`));
   for (const { id, section } of current) {
     const home = HOME[id.split("-")[0]];
     if (home && section !== home && !places.has(`${id} ${section}`)) problems.push(["criterion-place", `${id} is defined under ${section || "no heading"}; it belongs in ${home}`]);
@@ -111,7 +117,11 @@ function changedSpecs(root, base) {
     return stdout;
   };
   const from = git("merge-base", base, "HEAD").trim();
-  const fields = git("diff", "--name-status", "--no-renames", "-z", from, "--", "specs").split("\0");
+  const fields = git("diff", "--name-status", "--no-renames", "-z", from, "--", "specs").split("\0").slice(0, -1);
+  // A spec that nobody has added to Git yet is a new one.
+  for (const path of git("ls-files", "--others", "--exclude-standard", "-z", "--", "specs").split("\0")) {
+    if (path) fields.push("A", path);
+  }
   const changed = new Map();
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const [status, path] = [fields[at], fields[at + 1]];
@@ -220,6 +230,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (flag >= 0) root = resolve(args.splice(flag, 2)[1] ?? "");
   const from = args.indexOf("--base");
   const base = from >= 0 ? args.splice(from, 2)[1] : null;
+  if (from >= 0 && !base) {
+    console.error("spec-validate: --base takes a commit");
+    process.exit(2);
+  }
   const { checked, problems } = validateSpecs(resolve(root), args, base);
   for (const problem of problems) console.error(problem);
   if (problems.length) {

@@ -6,6 +6,10 @@
 "use strict";
 
 (() => {
+  // Anybody can show this page in a frame of theirs. Only a frame without an
+  // origin is far from the phone's keys, so nothing is run anywhere else.
+  if (self.origin !== "null") return;
+
   /// The names under which the modules ask for each other.
   const NAME = "gwt:";
   const ASKS_FOR = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(["'])((?:\/|\.\.?\/)[^"'\n]+?\.m?js)\2/g;
@@ -23,7 +27,8 @@
   let project = null;
 
   addEventListener("message", event => {
-    if (event.source !== parent || port || !event.ports[0]) return;
+    // And only the phone's own page, from the same place, may start it.
+    if (event.source !== parent || event.origin !== new URL(location.href).origin || port || !event.ports[0]) return;
     port = event.ports[0];
     port.onmessage = ({ data }) => receive(data);
     start(event.data).catch(error => port.postMessage({ failed: String(error?.message ?? error) }));

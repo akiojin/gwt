@@ -236,6 +236,9 @@ impl AppRuntime {
         event: FrontendEvent,
         still_allowed: impl Fn() -> bool + Send + 'static,
     ) -> Option<UserEvent> {
+        // A page of the computer opens its project when it connects. A phone
+        // opens none, and a closed one stays closed.
+        let root = self.mobile_project_root(project)?;
         let (id, request_id, decision, text) = match event {
             FrontendEvent::AnswerDecision {
                 id,
@@ -257,7 +260,6 @@ impl AppRuntime {
                 })
             }
         };
-        let root = self.mobile_project_root(project)?;
         let proxy = self.proxy.clone();
         // Without a free worker nothing is done, and the page says that no
         // answer came.

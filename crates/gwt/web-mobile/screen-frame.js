@@ -17,6 +17,7 @@ const FILES_MS = 60_000;
 const FILE_PART = 12_000;
 const FILE_PARTS = 16;
 const MOST_FILE = 50 * 1024 * 1024;
+const AWAY_MS = 30_000;
 /// How often the pages may start anew by themselves before they are left alone.
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
@@ -133,6 +134,7 @@ export class ScreenFrame {
 
   /// The person looks at the computer's screens.
   show() {
+    clearTimeout(this.leaving);
     this.shown = true;
     if (!this.connection) return;
     if (this.port) this.connect();
@@ -145,8 +147,15 @@ export class ScreenFrame {
     if (this.running) this.port.postMessage({ screen });
   }
 
+  /// They look at something else, often only for a moment.
+  away(after = AWAY_MS) {
+    clearTimeout(this.leaving);
+    if (this.shown) this.leaving = setTimeout(() => this.rest(), after);
+  }
+
   /// They look at something else for longer, so the computer sends nothing.
   rest() {
+    clearTimeout(this.leaving);
     this.shown = false;
     this.connection?.send({ type: "screen", on: false });
     this.close();

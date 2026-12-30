@@ -30,6 +30,8 @@ const REQUIRED_PAIRS = [
   ["--color-text-muted", "--color-raised", NORMAL_AA, "muted text on what floats"],
   ["--color-text-strong", "--color-raised", NORMAL_AA, "strong text on what floats"],
   ["--color-link", "--color-raised", NORMAL_AA, "link on what floats"],
+  ["--color-text-strong", "--color-thumb", NORMAL_AA, "the chosen one of a few"],
+  ["--color-link", "--color-thumb", NORMAL_AA, "the chosen theme"],
   ["--color-text-faint", "--color-canvas", NORMAL_AA, "faint text on the page"],
   ["--color-text-faint", "--color-rail", NORMAL_AA, "faint text on the rail"],
   ["--color-text-faint", "--color-surface", NORMAL_AA, "faint text on a card"],

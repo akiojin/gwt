@@ -106,8 +106,8 @@ export class ProjectScreen {
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list.
-  constructor(element, { ask, openTerminal, openTasks, openScreen, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leave, atDesk, kept, now });
+  constructor(element, { ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
     this.busy = new Set();
     this.composing = false;
@@ -213,6 +213,7 @@ export class ProjectScreen {
     if (key === "pm") this.toEnd();
     if (key === "terminal") this.openTerminal?.(null);
     if (key === "tasks") this.openTasks?.(again);
+    if (shown !== "tasks") this.leaveTasks?.();
   }
 
   /// The computer's own screen takes the place of the short list.
