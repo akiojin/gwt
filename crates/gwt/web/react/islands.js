@@ -6173,7 +6173,7 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Read how much of the Claude plan is left" })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan. While this is off, gwt does not ask, and learns of a limit only when a session reaches it." })
-      ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer." }) : null
+      ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan." }) : null
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
@@ -15157,9 +15157,12 @@ function UsageWindow({ window: w, limit }) {
     }
   );
 }
+const WHOLE_CURRENCIES = "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ");
+const THOUSANDTHS_CURRENCIES = "BHD IQD JOD KWD LYD OMR TND".split(" ");
 function usageAmount(value, currency) {
   if (!Number.isFinite(value) || !/^[A-Za-z]{3}$/.test(currency || "")) return "—";
-  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  const code = currency.toUpperCase();
+  const digits = WHOLE_CURRENCIES.includes(code) ? 0 : THOUSANDTHS_CURRENCIES.includes(code) ? 3 : 2;
   return (value / 10 ** digits).toFixed(digits);
 }
 function UsageCredits({ extra }) {

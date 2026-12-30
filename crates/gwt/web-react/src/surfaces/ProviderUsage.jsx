@@ -113,9 +113,14 @@ export function UsageWindow({ window: w, limit }) {
 
 // Claude Code gives amounts in the smallest unit of their currency: cents for
 // USD, whole yen for JPY. Without a currency, how much it is cannot be told.
+// The digits are those of ISO 4217: what Intl says differs between browsers.
+const WHOLE_CURRENCIES = "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ");
+const THOUSANDTHS_CURRENCIES = "BHD IQD JOD KWD LYD OMR TND".split(" ");
+
 function usageAmount(value, currency) {
   if (!Number.isFinite(value) || !/^[A-Za-z]{3}$/.test(currency || "")) return "—";
-  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits;
+  const code = currency.toUpperCase();
+  const digits = WHOLE_CURRENCIES.includes(code) ? 0 : THOUSANDTHS_CURRENCIES.includes(code) ? 3 : 2;
   return (value / 10 ** digits).toFixed(digits);
 }
 
