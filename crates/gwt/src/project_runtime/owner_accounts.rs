@@ -2386,7 +2386,7 @@ mod tests {
             resets_at: None,
             evidence: None,
         };
-        let mut no_other = |state: &mut super::OwnerState| {
+        let no_other = |state: &mut super::OwnerState| {
             state.account_switches.clear();
             let _ = state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now());
             let request = state.account_switches["pane"].request.as_ref().unwrap();
