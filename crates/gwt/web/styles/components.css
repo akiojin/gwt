@@ -1499,7 +1499,7 @@ details[open] > summary:where(:not(.exec-env *, .knowledge-row-menu *))::before 
 :is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button) { transition-property: transform, background-color, border-color, color; transition-duration: var(--motion-fast); transition-timing-function: var(--motion-curve); }
 /* On a filled one, text and ground would pass each other half-way and the label
    could not be read, so both change at once. */
-:is(.wizard-button:is(.primary, .destructive), .gwt-updates__button.is-primary, .exec-env__primary) { transition-property: transform; }
+:root[data-theme] :is(.wizard-button:is(.primary, .destructive), .gwt-updates__button.is-primary, .exec-env__primary) { transition-property: transform; }
 :is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button):active:enabled { transform: scale(0.97); }
 
 @media (prefers-reduced-motion: reduce) {

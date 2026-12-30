@@ -298,7 +298,9 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
 
 test("a filled button never fades between its colours, and stays filled while its work goes on", () => {
   const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
-  assert.match(css, /:is\(\.wizard-button:is\(\.primary, \.destructive\), [^{]*\) \{ transition-property: transform; \}/);
+  // As strong as the rule of every button further down, or that one wins.
+  assert.match(css, /:root\[data-theme\] \.wizard-button \{\s*transition:/);
+  assert.match(css, /:root\[data-theme\] :is\(\.wizard-button:is\(\.primary, \.destructive\), [^{]*\) \{ transition-property: transform; \}/);
   const busy = css.split(':root[data-theme] .wizard-button.primary[aria-busy="true"]:disabled {')[1].split("}")[0];
   assert.match(busy, /background: var\(--color-button-bg\);\s*color: var\(--color-button-fg\);/);
 });
