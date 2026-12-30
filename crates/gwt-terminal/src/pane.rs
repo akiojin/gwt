@@ -1642,20 +1642,22 @@ mod tests {
         let mut pane = test_pane("test-room-for-the-next", command);
         let pty = pane.shared_pty();
         let until = |wanted: &str| {
+            // test-hygiene: allow-wall-clock-deadline the text comes back from a real child through a PTY
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
                 let read = std::fs::read_to_string(&got).unwrap_or_default();
                 if read == wanted {
                     return;
                 }
-                assert!(
-                    std::time::Instant::now() < end,
-                    "{read:?} is not {wanted:?}"
-                );
+                // test-hygiene: allow-wall-clock-deadline only prevents a hung fixture
+                let in_time = std::time::Instant::now() < end;
+                assert!(in_time, "{read:?} is not {wanted:?}");
+                // test-hygiene: allow-short-duration a polling interval
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
         while !got.exists() {
+            // test-hygiene: allow-short-duration a polling interval
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let mut wanted = String::new();
