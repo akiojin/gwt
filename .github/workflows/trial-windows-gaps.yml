@@ -1,33 +1,98 @@
-name: Trial of the Windows gaps
+name: Trial of the Windows gaps, repeated
 on:
   push:
     branches: [bridge/trial-windows-gaps-crates]
 permissions:
   contents: read
-concurrency:
-  group: trial-windows-gaps-crates
-  cancel-in-progress: true
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
-defaults:
-  run:
-    shell: bash
 jobs:
-  crates:
+  lib:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: {m: [1, 2]}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
         with: {save-if: false, shared-key: windows-workspace}
         continue-on-error: true
-      - run: |
+      - run: node scripts/ci-windows-tests.mjs build default-lib
+      - shell: bash
+        run: |
           set +e
-          for p in gwt-git gwt-skills gwt-docker gwt-github gwt-lanes gwt-decisions gwt-clipboard; do
-            s=$(date +%s); cargo test -p $p --no-run > b.log 2>&1; b=$(( $(date +%s) - s )); s=$(date +%s)
-            timeout 900 cargo test -p $p --no-fail-fast > out.log 2>&1; rc=$?
-            echo "GAP $p build=${b}s run=$(( $(date +%s) - s ))s rc=$rc $(grep -E '^test result' out.log | tr '\n' '|')"
-            if [ $rc -ne 0 ]; then grep -E '\.\.\. FAILED|panicked|^error' -A3 out.log | cut -c1-500 | head -60; fi
+          failed=0
+          for i in $(seq 1 8); do
+            s=$(date +%s)
+            ( set -e
+              node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
+              node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal
+              node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
+            ) > out.log 2>&1; rc=$?
+            echo "REPEAT $i rc=$rc $(( $(date +%s) - s ))s"
+            if [ $rc -ne 0 ]; then failed=$((failed+1)); grep -E '\.\.\. FAILED|panicked at' -A4 out.log | cut -c1-600; fi
           done
-          exit 0
+          echo "REPEAT failed $failed of 8"
+          exit $failed
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: {m: [1, 2]}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: {save-if: false, shared-key: windows-workspace}
+        continue-on-error: true
+      - run: node scripts/ci-windows-tests.mjs build default-runtime
+      - shell: bash
+        run: |
+          set +e
+          failed=0
+          for i in $(seq 1 10); do
+            s=$(date +%s)
+            ( set -e
+              node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::workspace_watcher_tests::
+              node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts
+            ) > out.log 2>&1; rc=$?
+            echo "REPEAT $i rc=$rc $(( $(date +%s) - s ))s"
+            if [ $rc -ne 0 ]; then failed=$((failed+1)); grep -E '\.\.\. FAILED|panicked at' -A4 out.log | cut -c1-600; fi
+          done
+          echo "REPEAT failed $failed of 10"
+          exit $failed
+  crates:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: {m: [1, 2]}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with: {save-if: false, shared-key: windows-workspace}
+        continue-on-error: true
+      - shell: bash
+        run: |
+          set +e
+          failed=0
+          for i in $(seq 1 10); do
+            s=$(date +%s)
+            ( set -e
+              cargo test --no-fail-fast -p gwt-git -p gwt-config -p gwt-skills -p gwt-records -p gwt-docker -p gwt-github
+            ) > out.log 2>&1; rc=$?
+            echo "REPEAT $i rc=$rc $(( $(date +%s) - s ))s"
+            if [ $rc -ne 0 ]; then failed=$((failed+1)); grep -E '\.\.\. FAILED|panicked at' -A4 out.log | cut -c1-600; fi
+          done
+          echo "REPEAT failed $failed of 10"
+          exit $failed
