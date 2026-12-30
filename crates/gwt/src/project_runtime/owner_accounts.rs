@@ -2508,7 +2508,7 @@ mod tests {
     fn words_sent_into_the_menu_of_a_limit_go_to_the_next_account() {
         use super::super::super::events::{OwnerReply, QUESTION_ON_SCREEN};
         use super::super::tests::unbound_fixture;
-        use super::{InputCapture, Instant, UtcTimestamp, GO_ON, LIMIT_IS_TOLD_WITHIN};
+        use super::{InputCapture, Instant, UtcTimestamp, GO_ON};
         use gwt_terminal::pty::CREDITS_ARE_ASKED_FOR;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
@@ -2602,7 +2602,8 @@ mod tests {
         request.request.as_mut().unwrap().no_other_account = true;
         let mut alone = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
         assert!(alone.try_recv().is_err());
-        state.settle_words_at_a_menu(Instant::now() + LIMIT_IS_TOLD_WITHIN);
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until);
         assert_eq!(
             alone.try_recv().unwrap().unwrap_err(),
             CREDITS_ARE_ASKED_FOR
@@ -2611,9 +2612,10 @@ mod tests {
         // A menu that no limit follows, and a question of another kind.
         state.account_switches.clear();
         let mut menu = refuse(&mut state, "Go on.\r", CREDITS_ARE_ASKED_FOR);
-        state.settle_words_at_a_menu(Instant::now());
+        let until = state.words_at_a_menu[0].until;
+        state.settle_words_at_a_menu(until - std::time::Duration::from_secs(1));
         assert!(menu.try_recv().is_err());
-        state.settle_words_at_a_menu(Instant::now() + LIMIT_IS_TOLD_WITHIN);
+        state.settle_words_at_a_menu(until);
         assert!(menu.try_recv().unwrap().is_err());
         let mut question = refuse(&mut state, "Go on.\r", QUESTION_ON_SCREEN);
         assert_eq!(
