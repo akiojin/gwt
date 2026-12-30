@@ -33,8 +33,8 @@ jobs:
             job = YAML.load_file(".github/workflows/release.yml", aliases: true)["jobs"].values.find { |j| (j["steps"] || []).any? { |s| s["name"] == "Create DMG" } }
             { "Prepare arch-specific binaries" => "1", "Create app bundle" => "2", "Sign app bundle" => "3", "Create DMG" => "4" }.each do |name, file|
               text = job["steps"].find { |s| s["name"] == name }["run"]
-              ARGV.each { |pair| key, value = pair.split("=", 2); text = text.gsub("${{ matrix.#{key} }}", value) }
-              raise name if text.include?("${{")
+              ARGV.each { |pair| key, value = pair.split("=", 2); text = text.gsub("$" + "{{ matrix.#{key} }}", value) }
+              raise name if text.include?("$" + "{{")
               File.write("steps/#{file}.sh", text)
             end' "archive_name=${{ matrix.archive_name }}" "expected_arch=${{ matrix.expected_arch }}" "dmg_name=${{ matrix.dmg_name }}"
       - run: bash -e steps/1.sh
