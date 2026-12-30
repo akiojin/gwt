@@ -200,6 +200,8 @@ fn a_secret_written_in_the_settings_file_is_not_shown() {
 #[test]
 fn one_press_connects_through_the_persons_own_repository() {
     let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
     let api = |args: &[&str]| -> Result<serde_json::Value, own_repository::Refused> {
         match args {
             ["user"] => Ok(serde_json::json!({"login": "octo"})),
@@ -232,4 +234,21 @@ fn one_press_connects_through_the_persons_own_repository() {
         refused.contains("octo/gwt-my-computers") && refused.contains("no way"),
         "{refused}"
     );
+}
+
+/// FR-040: an address the person chose is not replaced by a press on a screen
+/// that was open before.
+#[test]
+fn one_press_leaves_a_chosen_address() {
+    let fixture = Fixture::new();
+    fixture.on("desk", |project| {
+        let chosen = configured_remote();
+        assert!(chosen.is_some());
+        let unasked = |_: &[&str]| -> Result<serde_json::Value, own_repository::Refused> {
+            panic!("GitHub is not asked")
+        };
+        let refused = connect_mine(project, &unasked, |_| panic!("nothing is connected"));
+        assert!(refused.unwrap_err().contains("already connected"));
+        assert_eq!(configured_remote(), chosen);
+    });
 }

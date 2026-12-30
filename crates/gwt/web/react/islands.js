@@ -11934,7 +11934,7 @@ function Connected({ view, pending, actions }) {
       computer.name + computer.changed_at
     )),
     unreadable.map(({ machine, reason }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "A computer that cannot be read", help: reason }, machine)),
-    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
+    computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: view.address.includes("/gwt-my-computers") ? "Press Connect my computers there too, with this project open. The address there must be this one: another means another GitHub account. It shows up here within some minutes." : "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
   ] });
 }
 function View({ view, pending, actions }) {

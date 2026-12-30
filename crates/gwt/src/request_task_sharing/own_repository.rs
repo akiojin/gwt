@@ -28,7 +28,8 @@ pub(super) fn api(args: &[&str]) -> Result<Value, Refused> {
         ProcessKind::Gh,
         "gh",
         &args,
-        SpawnOptions::new("gh api repository of the person's computers"),
+        // The answer holds more of the account than the Console should show.
+        SpawnOptions::new("gh api repository of the person's computers").forward_output(false),
     )
     .map_err(|error| Refused::Other(error.to_string()))?;
     if !output.success() {
@@ -75,17 +76,19 @@ pub(super) fn find_or_create(api: Api) -> Result<String, String> {
         "-F",
         "has_wiki=false",
     ]);
-    match created {
-        Ok(created) => usable(&created, me),
-        // Another computer of the person was faster.
-        Err(Refused::Other(reason)) if reason.contains("already exists") => {
-            find(api, me)?.ok_or(reason)
-        }
-        Err(Refused::Other(reason)) => {
-            Err(format!("GitHub did not create the repository: {reason}"))
-        }
-        Err(Refused::NotFound) => Err("GitHub did not create the repository.".into()),
+    let refused = match created {
+        Ok(created) => return usable(&created, me),
+        Err(refused) => refused,
+    };
+    // Another computer of the person was faster, or the answer was lost. What
+    // gh prints does not say which, so GitHub is asked again.
+    if let Some(found) = find(api, me)? {
+        return Ok(found);
     }
+    Err(match refused {
+        Refused::Other(reason) => format!("GitHub did not create the repository: {reason}"),
+        Refused::NotFound => "GitHub did not create the repository.".into(),
+    })
 }
 
 fn find(api: Api, me: &str) -> Result<Option<String>, String> {
@@ -172,9 +175,18 @@ mod tests {
         assert_eq!(asked, ["user", "repos/octo/gwt-my-computers"]);
 
         // Two computers at the same moment.
-        let exists = Refused::Other("name already exists on this account (HTTP 422)".into());
-        let (found, _) = github(vec![me(), Err(Refused::NotFound), Err(exists), Ok(made)]);
+        // All that gh prints on stderr; the reason is in the answer's body.
+        let exists = Refused::Other("gh: Repository creation failed. (HTTP 422)".into());
+        let (found, _) = github(vec![
+            me(),
+            Err(Refused::NotFound),
+            Err(exists.clone()),
+            Ok(made),
+        ]);
         assert_eq!(found.unwrap(), "octo/gwt-my-computers");
+        let none = Err(Refused::NotFound);
+        let (refused, _) = github(vec![me(), none.clone(), Err(exists), none]);
+        assert!(refused.unwrap_err().contains("HTTP 422"));
     }
 
     #[test]

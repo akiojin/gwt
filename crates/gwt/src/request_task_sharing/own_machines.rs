@@ -209,6 +209,10 @@ fn connect_mine(
     api: own_repository::Api,
     connect: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
+    // A screen that was open before still shows the button.
+    if configured_remote().is_some() {
+        return Err("This computer is already connected, so nothing was changed. Turn it off first to use another repository.".into());
+    }
     let repository = own_repository::find_or_create(api)?;
     let origin = gwt_core::repo_hash::repository_local_origin(project_root);
     let [first, second] = own_repository::addresses(&repository, origin.as_deref());
