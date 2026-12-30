@@ -614,8 +614,8 @@ fn a_failed_check_keeps_the_refusals_that_need_no_state() {
     let _home = ScopedGwtHome::set(tmp.path());
     let sessions_dir = tmp.path().join(".gwt").join("sessions");
     std::fs::create_dir_all(&sessions_dir).unwrap();
-    // The runtime state cannot be written below a file.
-    std::fs::write(tmp.path().join("blocked"), "").unwrap();
+    // A folder stands where the runtime state belongs.
+    std::fs::create_dir_all(tmp.path().join("blocked/runtime.json/x")).unwrap();
     let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-broken");
     let _runtime_path = ScopedEnvOverride::set(
         GWT_SESSION_RUNTIME_PATH_ENV,

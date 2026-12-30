@@ -4298,7 +4298,8 @@ prunable gitdir file points to non-existent location
     #[test]
     fn cleanup_branch_at_path_refuses_a_branch_that_moved_since_it_was_judged() {
         let tmp = tempfile::tempdir().unwrap();
-        let repo_path = tmp.path().join("repo");
+        // git answers with the long form of a Windows short name.
+        let repo_path = dunce::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir_all(&repo_path).unwrap();
         init_git_repo(&repo_path);
         git_commit_allow_empty(&repo_path, "initial commit");
