@@ -17,7 +17,7 @@ export class MovingRows extends Component {
   pressed = -Infinity;
   // The order on the page. While a new one waits, `props` already names that.
   shown = this.props;
-  holding = null;
+  holding = false;
 
   shouldComponentUpdate(next) {
     return !this.holding || next.order === this.shown.order || next.scene !== this.shown.scene;
@@ -39,25 +39,24 @@ export class MovingRows extends Component {
     if (places) slideFrom(this.list.current, places, this.props.items);
   }
 
-  componentWillUnmount() { this.letGo(); }
+  componentWillUnmount() {
+    this.stop?.();
+  }
 
   hold = () => {
-    this.letGo();
+    this.stop?.();
+    this.goOn?.();
     const { items, steady, settle } = this.props, list = this.list.current;
     // Rows that take no press on their way go on, or one press after another
     // would keep them from ever coming to rest.
-    const goOn = steady || settle ? () => {} : holdMoves(list, items);
-    const stop = followPress(list.ownerDocument.defaultView, () => {
-      this.letGo();
-      if (this.shown !== this.props) this.forceUpdate();
-    });
-    this.holding = () => { stop(); goOn(); };
+    this.goOn = steady || settle ? null : holdMoves(list, items);
+    this.holding = true;
+    this.stop = followPress(list.ownerDocument.defaultView, () => {
+      this.holding = false;
+      this.goOn?.();
+      this.goOn = null;
+    }, () => { if (this.shown !== this.props) this.forceUpdate(); });
   };
-
-  letGo() {
-    this.holding?.();
-    this.holding = null;
-  }
 
   press = () => { this.pressed = performance.now(); };
 

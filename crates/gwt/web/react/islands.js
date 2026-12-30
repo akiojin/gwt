@@ -1011,7 +1011,7 @@ class MovingRows extends import_react.Component {
   pressed = -Infinity;
   // The order on the page. While a new one waits, `props` already names that.
   shown = this.props;
-  holding = null;
+  holding = false;
   shouldComponentUpdate(next) {
     return !this.holding || next.order === this.shown.order || next.scene !== this.shown.scene;
   }
@@ -1028,26 +1028,22 @@ class MovingRows extends import_react.Component {
     if (places) (0, import_motion.slideFrom)(this.list.current, places, this.props.items);
   }
   componentWillUnmount() {
-    this.letGo();
+    this.stop?.();
   }
   hold = () => {
-    this.letGo();
+    this.stop?.();
+    this.goOn?.();
     const { items, steady, settle } = this.props, list = this.list.current;
-    const goOn = steady || settle ? () => {
-    } : (0, import_motion.holdMoves)(list, items);
-    const stop = (0, import_usePressHold.followPress)(list.ownerDocument.defaultView, () => {
-      this.letGo();
+    this.goOn = steady || settle ? null : (0, import_motion.holdMoves)(list, items);
+    this.holding = true;
+    this.stop = (0, import_usePressHold.followPress)(list.ownerDocument.defaultView, () => {
+      this.holding = false;
+      this.goOn?.();
+      this.goOn = null;
+    }, () => {
       if (this.shown !== this.props) this.forceUpdate();
     });
-    this.holding = () => {
-      stop();
-      goOn();
-    };
   };
-  letGo() {
-    this.holding?.();
-    this.holding = null;
-  }
   press = () => {
     this.pressed = performance.now();
   };
@@ -3375,34 +3371,46 @@ __export(usePressHold_exports, {
 module.exports = __toCommonJS(usePressHold_exports);
 var import_react = require("react");
 const CLICK_MS = 80, LONGEST_PRESS_MS = 3e3;
-function followPress(view, onEnd) {
+function followPress(view, letGo, show) {
   let timer = 0;
-  const stop = () => {
-    clearTimeout(timer);
-    for (const [name, listener] of [["pointerup", released], ["pointercancel", released], ["click", clicked]]) view.removeEventListener(name, listener, true);
+  const heard = [["pointerup", released], ["pointercancel", released], ["click", clicked]];
+  const deafen = () => {
+    for (const [name, listener] of heard) view.removeEventListener(name, listener, true);
   };
   const endIn = (ms) => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      stop();
-      onEnd();
+      deafen();
+      letGo();
+      show();
     }, ms);
   };
-  const released = () => endIn(CLICK_MS), clicked = () => endIn(0);
-  for (const [name, listener] of [["pointerup", released], ["pointercancel", released], ["click", clicked]]) view.addEventListener(name, listener, true);
+  function released() {
+    endIn(CLICK_MS);
+  }
+  function clicked() {
+    deafen();
+    letGo();
+    clearTimeout(timer);
+    timer = setTimeout(show);
+  }
+  for (const [name, listener] of heard) view.addEventListener(name, listener, true);
   endIn(LONGEST_PRESS_MS);
-  return stop;
+  return () => {
+    deafen();
+    clearTimeout(timer);
+  };
 }
 function usePressHold(value) {
-  const shown = (0, import_react.useRef)(value), press = (0, import_react.useRef)(null), [, again] = (0, import_react.useReducer)((count) => count + 1, 0);
-  if (!press.current) shown.current = value;
-  (0, import_react.useEffect)(() => () => press.current?.(), []);
+  const shown = (0, import_react.useRef)(value), held = (0, import_react.useRef)(false), stop = (0, import_react.useRef)(null), [, again] = (0, import_react.useReducer)((count) => count + 1, 0);
+  if (!held.current) shown.current = value;
+  (0, import_react.useEffect)(() => () => stop.current?.(), []);
   return [shown.current, (event) => {
-    press.current?.();
-    press.current = followPress(event.currentTarget.ownerDocument.defaultView, () => {
-      press.current = null;
-      again();
-    });
+    stop.current?.();
+    held.current = true;
+    stop.current = followPress(event.currentTarget.ownerDocument.defaultView, () => {
+      held.current = false;
+    }, again);
   }];
 }
 });
