@@ -2518,6 +2518,7 @@ mod tests {
                     read_failed: false,
                     refusal: None,
                     no_other_account: false,
+                    chosen: None,
                 }),
                 ..Default::default()
             },
@@ -3133,6 +3134,7 @@ mod tests {
                 read_failed: false,
                 refusal: None,
                 no_other_account: false,
+                chosen: None,
             }),
             replay: replay.map(str::to_owned),
             ..Default::default()
