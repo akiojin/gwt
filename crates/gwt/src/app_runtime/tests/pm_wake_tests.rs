@@ -2110,6 +2110,38 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
             .has_unsent_user_input(),
         "holding the tick must not consume the user's unsent composer"
     );
+    // pm-agent FR-222: the PM title tells why, once it lasts.
+    assert_eq!(gwt::pm_activity::pm_wake_stalled(&repo), None);
+    let _ = runtime.pm_periodic_wake_events_at(&repo, "2026-08-10T03:00:00Z");
+    assert_eq!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
+}
+
+/// pm-agent FR-222: words that were sent wait for nothing, however late they
+/// came, so the title does not ask for them.
+#[test]
+fn periodic_wake_after_sent_words_does_not_tell_of_unsent_ones() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
+
+    let _ = runtime.terminal_input_events(&pm_window_id, "go on\r");
+    drain_pm_wake_delivery_tasks(&mut runtime);
+    assert!(!runtime.pane_has_unsent_user_input(&pm_window_id));
+    for now in ["2026-08-10T01:00:00Z", "2026-08-10T03:00:00Z"] {
+        let _ = runtime.pm_periodic_wake_events_at(&repo, now);
+    }
+    assert_ne!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
 }
 
 /// Issue #3702 AC-1: Issues activity wake uses the same inject
@@ -2681,5 +2713,58 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
             .expect("project state")
             .gone_question_issues,
         [45].into()
+    );
+}
+
+/// agent-interruption-lifecycle FR-086: what the screen tells reaches the side
+/// that decides about a wake.
+#[cfg(unix)]
+#[test]
+fn more_backspaces_than_letters_hold_no_wake_back() {
+    let _env_lock = gwt_core::test_support::env_lock();
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = super::owner_browser_input_fixture(temp.path());
+    let line = |words: &str| {
+        let rule = "─".repeat(30);
+        format!("\x1b[2J\x1b[H{rule}\r\n❯ {words}\r\n{rule}\r\n  ? for shortcuts")
+    };
+    let draw = |words: &str| {
+        probe
+            .pane
+            .lock()
+            .unwrap()
+            .process_bytes(line(words).as_bytes());
+    };
+    let mut wrong = Vec::new();
+    for (keys, redraws) in [
+        (&["a", "\x7f", "\x7f"][..], true),
+        (&["a", "\x7f", "\x7f"], false),
+        (&["\x7f"], false),
+        (&["a\x7f\x7f"], true),
+    ] {
+        draw("");
+        for key in keys {
+            let _ = runtime.terminal_input_events(&id, key);
+            let _ = super::drain_browser_owner_input(&mut runtime);
+            if redraws {
+                draw(if key.ends_with('a') { "a" } else { "" });
+            }
+        }
+        let _ = super::drain_browser_owner_input(&mut runtime);
+        let told = (
+            probe.pty.has_unsent_user_input(),
+            runtime.pane_has_unsent_user_input(&id),
+        );
+        if told != (false, false) {
+            wrong.push((keys, redraws, told));
+        }
+        let _ = runtime.terminal_input_events(&id, "\x15");
+        let _ = super::drain_browser_owner_input(&mut runtime);
+        assert!(!runtime.pane_has_unsent_user_input(&id));
+    }
+    assert!(
+        wrong.is_empty(),
+        "still held (terminal, project): {wrong:#?}"
     );
 }

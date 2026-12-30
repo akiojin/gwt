@@ -483,9 +483,15 @@ fn a_git_identity_is_checked_before_it_is_saved() {
 
 #[test]
 fn a_missing_tool_comes_with_the_command_that_installs_it() {
+    // The command of a tool is the one of the computer gwt runs on.
+    let codex = if cfg!(windows) {
+        r#"powershell -NoProfile -ExecutionPolicy ByPass -Command "$env:CODEX_NON_INTERACTIVE=1; irm https://chatgpt.com/codex/install.ps1 | iex""#
+    } else {
+        "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"
+    };
     assert_eq!(
-        install_command("codex", "linux").as_deref(),
-        Some("curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh")
+        install_command("codex", std::env::consts::OS).as_deref(),
+        Some(codex)
     );
     assert_eq!(
         install_command("github", "macos").as_deref(),

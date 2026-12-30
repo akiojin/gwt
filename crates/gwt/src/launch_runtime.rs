@@ -1118,7 +1118,7 @@ pub fn prepare_initial_prompt(
         .suffix(".txt")
         .tempfile_in(&directory)
         .map_err(|error| format!("create initial prompt file: {error}"))?;
-    file.write_all(prompt.as_bytes())
+    file.write_all(gwt_core::hidden_text::without_hidden(prompt).as_bytes())
         .map_err(|error| format!("write initial prompt file: {error}"))?;
     let file = std::sync::Arc::new(file.into_temp_path());
     let path = if config.runtime_target == gwt_agent::LaunchRuntimeTarget::Docker {

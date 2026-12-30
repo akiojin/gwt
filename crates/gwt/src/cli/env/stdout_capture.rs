@@ -208,6 +208,19 @@ impl<E: CliEnv> CliEnv for StdoutCaptureEnv<'_, E> {
     ) -> io::Result<serde_json::Value> {
         self.inner.enable_pr_auto_merge(number, reviewed_head_sha)
     }
+    fn hidden_in_change(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> io::Result<gwt_core::hidden_text::HiddenInChange> {
+        self.inner.hidden_in_change(base, head)
+    }
+    fn hidden_in_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<(String, gwt_core::hidden_text::HiddenInChange)> {
+        self.inner.hidden_in_pr(number)
+    }
     fn fetch_auto_merge_pr(
         &mut self,
         number: u64,

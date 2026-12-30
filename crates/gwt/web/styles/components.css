@@ -974,9 +974,11 @@ li[data-state="current"] > .update-modal__step-mark {
 .task-mark__track { opacity: 0.3; }
 
 /* Only a running task's mark turns, whole and slowly. useTurningMark.js sets
-   data-turning while the mark is in sight and gives it the angle of the clock. */
+   data-turning while the mark is in sight and gives it the angle of the clock.
+   Ten steps a second: a smooth turn has the computer draw the window at every
+   frame of the screen, for as long as anything runs. */
 .task-mark svg[data-turning="true"] {
-  animation: task-mark-turn 3.2s linear infinite;
+  animation: task-mark-turn 3.2s steps(32) infinite;
 }
 
 :root[data-page-hidden] .task-mark svg {
@@ -6561,5 +6563,3 @@ button.workspace-board-ref:focus-visible {
    the way to the other screens around it (mobile-remote-access FR-048). */
 :root[data-phone] :is(.app-head, .project-screens-host, .app-tabs, .app-foot, .workspace-tools) { display: none !important; }
 :root[data-phone] #app { grid-template: "notice" auto "surface" minmax(0, 1fr) / minmax(0, 1fr); }
-/* No file reaches the computer from there yet. */
-:root[data-phone] .task-files__attach { display: none; }

@@ -2137,7 +2137,10 @@ mod tests {
         let name = crate::process::current_hostname();
         assert_eq!(
             next().await,
-            json!({"kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true, "screen": true})
+            json!({
+                "kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true,
+                "screens": crate::mobile_screen::SCREENS,
+            })
         );
         let Some(MobileProjectRequest::View {
             project: asked,

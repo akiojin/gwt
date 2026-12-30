@@ -925,7 +925,8 @@ function linkTo(computer) {
       link.view.use();
       link.view.focus();
     },
-    openTasks: () => showScreens(link),
+    openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
+    openScreen: screen => showScreens(link, screen),
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
     kept: words,
@@ -939,11 +940,12 @@ function linkTo(computer) {
 
 /// The computer's own Tasks screen. An earlier gwt has none for a phone, and
 /// the short list stays until it is there.
-function showScreens(link) {
-  if (!link.hasScreens || link !== shown) return;
+function showScreens(link, screen) {
+  if (!link.pcScreens || link !== shown) return;
   link.screens ??= new ScreenFrame(element, link.project.screens, {
     place: link.place,
     project: link.computer.project,
+    screens: link.pcScreens.map(({ id }) => id),
     openTerminal: window => {
       link.project.show("terminal");
       link.view?.pick(window);
@@ -951,10 +953,15 @@ function showScreens(link) {
     },
     openQuestions: () => link.project.show("questions"),
     started: () => link.project.showScreens(),
+    shows: id => {
+      link.shows = id;
+      link.project.marks(id);
+    },
     dark: () => theme.matches,
   });
   if (link.screens.connection !== link.connection && link.connection) link.screens.follows(link.connection);
   link.screens.show();
+  if (screen) link.screens.choose(screen);
 }
 
 /// While a computer is away, only what stays on this phone can be pressed.
@@ -1027,8 +1034,9 @@ function follow(link, connection, quiet = false) {
       const os = Object.hasOwn(SYSTEMS, event.os) ? event.os : undefined;
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
-      link.hasScreens = event.screen === true;
-      if (project.node.dataset.screen === "tasks") showScreens(link);
+      link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? []);
+      if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
       return;
     }

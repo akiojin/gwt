@@ -818,7 +818,6 @@ fn toast(message: &str) -> BackendEvent {
 /// The PC's own screens on a phone (Issue #6476, FR-048 to FR-051).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
-    use sha2::Digest as _;
     let stage = stage(unix_now).await;
     stage.pc.turn_on().await;
     let (phone, mut line) = stage.paired().await;
@@ -840,10 +839,7 @@ async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
         (&json!("screen_files"), &json!(false))
     );
     let bytes = screen_parts(&mut line, Some("files")).await;
-    assert_eq!(
-        format!("{:x}", sha2::Sha256::digest(&bytes)),
-        files["hash"].as_str().unwrap()
-    );
+    assert_eq!(hex_digest(&bytes), files["hash"].as_str().unwrap());
     line.send(&json!({"type": "screen_files", "have": files["hash"]}));
     let again = screen_frame(&mut line).await;
     assert_eq!(
@@ -939,6 +935,26 @@ async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
         OutboundEvent::reply(&client, toast("the answer")),
     ]);
     assert_eq!(screen_event(&mut line).await["message"], "the answer");
+
+    // A file for one of those pages comes whole, in parts.
+    let words = vec![b'w'; 30_000];
+    line.send(&json!({"type": "screen_upload", "id": 1, "name": "a.txt", "mime_type": null, "size": words.len()}));
+    for part in words.chunks(12_000) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        line.send(
+            &json!({"type": "screen_upload_part", "id": 1, "data_base64": STANDARD.encode(part)}),
+        );
+    }
+    for written in [12_000, 24_000, 30_000] {
+        let step = screen_frame(&mut line).await;
+        assert_eq!(
+            step,
+            json!({"type": "screen_upload", "id": 1, "written": written})
+        );
+    }
+    let kept = screen_frame(&mut line).await;
+    assert_eq!(kept["type"], "screen_uploaded");
+    assert_eq!(kept["upload_id"], format!("a.txt {}", hex_digest(&words)));
 
     // Another page of the phone starts anew: nothing of the last one comes.
     line.send(&json!({"type": "screen", "on": true}));
