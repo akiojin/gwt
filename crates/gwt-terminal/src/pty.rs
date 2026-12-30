@@ -1558,6 +1558,11 @@ impl PtyHandle {
             typed.enter();
         } else if !data.is_empty() {
             *typed = TypedText::new(data);
+            // What the line shows from now on is this text, and no draft. The
+            // last answer stands until a person presses a key.
+            if self.shows_deleted() {
+                self.input_line.is_watched.store(false, Ordering::Release);
+            }
             self.awaits_typed_text
                 .store(!typed.is_empty(), Ordering::Release);
         }
@@ -2697,6 +2702,14 @@ impl PtyInputState {
     }
 
     fn note_user_input(&mut self, data: &[u8]) {
+        // gwt typed into the line since the screen showed that the draft is gone.
+        if self.unsent_user_input
+            && !self.has_unsent_input()
+            && !self.input_line.is_watched.load(Ordering::Acquire)
+        {
+            self.unsent_user_input = false;
+            self.set_draft(Draft::None);
+        }
         // The number of a row is the whole answer to a choice. No Enter follows
         // it, and it leaves nothing in the composer.
         if self.choice_open && matches!(data, [b'0'..=b'9']) {

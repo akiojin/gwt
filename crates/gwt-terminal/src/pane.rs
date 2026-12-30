@@ -1919,6 +1919,75 @@ mod tests {
         }
     }
 
+    /// agent-interruption-lifecycle FR-085: the pointer of a tool is no word that
+    /// came back, whichever it is.
+    #[test]
+    fn enter_follows_after_esc_whatever_points_at_the_input_line() {
+        let _pty_guard = lock_pty_test();
+        for tool in [
+            "────────────\n❯ {}\n────────────\n  ? for shortcuts",
+            "› {}\n\n  gpt-6 · 82% left",
+            "────────────\n> {}\n────────────\n  hints",
+            "╭────────────╮\n│ > {} │\n╰────────────╯\n  hints",
+        ] {
+            let mut pane = test_pane("test-pointers", sleep_command("60"));
+            let pty = pane.shared_pty();
+            let line = |text: &str| draw(&tool.replace("{}", text));
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x1b").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"Go on, now").unwrap();
+            pane.process_bytes(line("Go on, now").as_bytes());
+            let entered = reservation.write_input(b"\r");
+            assert!(entered.is_ok(), "{tool}: {entered:?}");
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-086: what gwt types into a line that a
+    /// person emptied is no draft of theirs, so its Enter follows.
+    #[test]
+    fn gwt_goes_on_after_a_person_deleted_what_it_had_typed() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-deleted-text-of-gwt", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let mut show = |text: &str| pane.process_bytes(draw(&input_line(text)).as_bytes());
+        let send = |bytes: &[u8]| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            let revision = pty.ordinary_input_revision().unwrap();
+            reservation.write_input_authorized(bytes, |commit| {
+                reservation.with_unchanged_ordinary_input(revision, || commit(&mut || {}))
+            })
+        };
+        show("");
+        send(b"go").unwrap();
+        show("go");
+        for left in ["g", ""] {
+            pty.write_input(b"\x7f").unwrap();
+            assert!(pty.has_unsent_user_input());
+            show(left);
+        }
+        assert!(!pty.has_unsent_user_input());
+
+        send(b"next").unwrap();
+        show("next");
+        assert!(!pty.has_unsent_user_input(), "gwt typed it");
+        // The terminal tells of its focus by itself.
+        pty.write_input(b"\x1b[I").unwrap();
+        assert!(!pty.has_unsent_user_input(), "a report is no key");
+        send(b"\r").unwrap();
+
+        // What a person takes away of the next text counts again.
+        show("");
+        send(b"more").unwrap();
+        show("more");
+        pty.write_input(b"\x7f").unwrap();
+        show("mor");
+        assert!(send(b"\r").is_err(), "a part of it is gone");
+        let _ = pane.kill();
+    }
+
     /// Claude Code takes the number of a row at once, with no Enter after it. Read
     /// as text that waits in the composer, it held back what gwt does next.
     #[test]
