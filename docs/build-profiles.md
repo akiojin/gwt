@@ -164,23 +164,21 @@ The formal release builds one binary after the other: each takes 7 GB or more
 to link, and both at once leave a runner no room. What ships is stripped and
 has the same size either way.
 
-## CI observation and reproduction
+## Local comparison
 
-Linux Build and Windows Check compare profile/configuration changes using
-`python scripts/measure-build-profile.py measure --base HEAD^`. On pull requests,
-the checkout is GitHub's merge commit and its first parent is the base branch.
-For another local comparison, pass an explicit baseline revision with `--base`.
+Compare profile/configuration changes on your own machine using
+`python scripts/measure-build-profile.py measure --base <baseline revision>`, and
+write the result in the pull request. CI does not run this comparison: it never
+decided whether a change could merge.
 
 The script applies baseline profiles and Cargo configuration to the same current
 source and lockfile, uses independent empty target directories, and measures
 cold/warm `cargo test -p gwt --no-run --locked` time and target bytes for both
 settings. It restores the original file bytes, records toolchain/settings and
-exit codes, and removes only its own temporary directories. Results appear in
-the job summary and `build-profile-Linux` / `build-profile-Windows` artifacts.
+exit codes, and removes only its own temporary directories.
 
-These observations have a 15-minute limit and are non-blocking. They add no
-test execution suite and do not replace the existing required checks on Linux,
-Windows, and macOS. A timed-out, failed, incomplete, or unrestored comparison
+A comparison has a 15-minute limit. It adds no test execution suite and does not
+replace the existing required checks on Linux, Windows, and macOS. A timed-out, failed, incomplete, or unrestored comparison
 is not acceptance evidence; inspect `valid_for_comparison` and all four runs.
 The local acceptance suite includes full Windows tests for `gwt-core` and `gwt`
 with all features, a workspace backtrace location check, and a release build
