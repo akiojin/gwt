@@ -124,7 +124,7 @@ pub(super) fn may_pause(
             let root = gwt_core::paths::resolve_current_worktree_root(worktree);
             crate::cli::action_obligation::paused_since(&root, session.trim()).is_some()
         })
-        || current_session.is_some_and(crate::conversation_renewal::save_request_waits)
+        || current_session.is_some_and(crate::save_request::save_request_waits)
         || current_session.is_some_and(|session| waits_for_an_answer(worktree, session))
 }
 
