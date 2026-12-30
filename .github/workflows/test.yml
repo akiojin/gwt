@@ -1049,6 +1049,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::workspace_resume_tests::startup_restore_update_marker_1500_sessions_bounds_git_spawns -- --exact --test-threads=1
         timeout-minutes: 15
+      # pr-ci-throughput FR-032.
+      - name: Run the Windows start, restore, update and hook tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt update_front_door app_runtime::settings_update:: app_runtime::launch app_runtime::pty_io:: app_runtime::persist_dispatcher:: app_runtime::terminal_convergence:: app_runtime::first_run_setup:: app_runtime::execution_environments:: app_runtime::project_tabs:: app_runtime::tests::agent_maintenance_tests:: app_runtime::tests::terminal_lifecycle_tests:: app_runtime::tests::restore_launch_tests:: app_runtime::tests::project_navigation_tests:: app_runtime::tests::workspace_watcher_tests::
+          node scripts/ci-windows-tests.mjs run-runtime gwt test hook_contracts
+        timeout-minutes: 10
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
@@ -1243,6 +1251,23 @@ jobs:
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::monitor_wait_ -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::wait_declaration_ -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::agent_status_projects_the_wait_declaration -- --exact --test-threads=1
+        timeout-minutes: 15
+      # pr-ci-throughput FR-032: what a Windows installation starts, updates,
+      # replaces on disk or takes away again. Each filter ran on this runner in
+      # seconds; the slow rest of the suite stays with Linux.
+      - name: Run the Windows launch, terminal and file tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
+          node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
+        timeout-minutes: 15
+      - name: Run the tests of the worktree, settings, skill, record and container crates
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --no-fail-fast -p gwt-git -p gwt-config -p gwt-skills -p gwt-records -p gwt-docker -p gwt-github
         timeout-minutes: 15
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}

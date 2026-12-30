@@ -1856,7 +1856,7 @@ mod tests {
     fn stopping_and_restarting_outlast_the_grace_period_of_docker() {
         with_fake_docker("#!/bin/sh\nsleep 1\n", |_| {
             let _short = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "100");
-            let file = [PathBuf::from("/tmp/docker-compose.yml")];
+            let file = [std::env::temp_dir().join("docker-compose.yml")];
             compose_stop_with_files(&file, "app").expect("stop");
             compose_restart_with_files(&file, "app").expect("restart");
         });

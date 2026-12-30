@@ -1899,8 +1899,8 @@ const MAY_FAIL: &[&str] = &[
 ];
 
 /// FR-030 / AC-033: a check that runs is a check that stops. Every job a pull
-/// request runs is required, or a required job needs it; no check runs on a
-/// schedule; and no step of a check may fail in silence.
+/// request runs is required, or a required job needs it; no check runs on a push or
+/// a schedule; and no step of a check may fail in silence.
 #[test]
 fn every_check_that_runs_can_stop_a_change() {
     for (file, doc) in workflows() {
@@ -1925,6 +1925,10 @@ fn every_check_that_runs_can_stop_a_change() {
             triggers(&doc).get("schedule").is_none(),
             "{file}: a scheduled check stops nothing"
         );
+        assert!(
+            triggers(&doc).get("push").is_none(),
+            "{file}: a check of a pushed tree stops only what release.yml publishes; call it there"
+        );
         for (base, contexts) in [("develop", PROTECTED_CONTEXTS), ("main", MAIN_CONTEXTS)] {
             // coverage.yml runs where coverage-ci.yml calls it.
             let (trigger, prefix) = if file == "coverage.yml" {
@@ -1932,9 +1936,11 @@ fn every_check_that_runs_can_stop_a_change() {
             } else {
                 (doc.clone(), "")
             };
-            let on_base = triggers(&trigger)["pull_request"]["branches"]
-                .as_sequence()
-                .is_some_and(|branches| branches.iter().any(|b| b.as_str() == Some(base)));
+            // Without `branches` it runs for a pull request to any branch.
+            let on_base = triggers(&trigger).get("pull_request").is_some_and(|event| {
+                let branches = event.get("branches").and_then(Value::as_sequence);
+                branches.is_none_or(|names| names.iter().any(|b| b.as_str() == Some(base)))
+            });
             if !on_base || file == "coverage-ci.yml" {
                 continue;
             }

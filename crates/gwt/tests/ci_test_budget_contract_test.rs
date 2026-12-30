@@ -372,6 +372,10 @@ fn consolidated_environment_helpers_use_the_shared_core_lock() {
 /// The `test:` job body: from its header up to the next top-level job.
 /// A regression step needs its prebuilt binaries and nothing else, so one run
 /// reports every failure instead of hiding the later ones behind the first.
+const LIBRARY_STEP: &str = "Run the Windows launch, terminal and file tests";
+const RUNTIME_STEP: &str = "Run the Windows start, restore, update and hook tests";
+const OTHER_CRATES_STEP: &str =
+    "Run the tests of the worktree, settings, skill, record and container crates";
 const AFTER_BUILD: &str = "${{ !cancelled() && steps.build.outcome == 'success' }}";
 
 /// A module-wide filter must fail when tests disappear or are ignored, but a
@@ -836,6 +840,77 @@ fn the_required_python_job_gates_the_real_model_search_route_budget() {
     }
 }
 
+/// pr-ci-throughput FR-032 / AC-035: what a Windows installation starts,
+/// updates and replaces on disk stands before a candidate is published.
+#[test]
+fn the_required_windows_check_starts_updates_and_replaces_files() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let required = &workflow["jobs"]["test-windows-required"];
+    for (job, step, filters_of, crates) in [
+        (
+            "test-windows-rust-lib",
+            LIBRARY_STEP,
+            "gwt lib gwt ",
+            &["gwt-agent lib", "gwt-terminal lib"][..],
+        ),
+        (
+            "test-windows-rust-lib",
+            OTHER_CRATES_STEP,
+            "",
+            &[
+                "gwt-git",
+                "gwt-config",
+                "gwt-skills",
+                "gwt-records",
+                "gwt-docker",
+            ][..],
+        ),
+        (
+            "test-windows-rust",
+            RUNTIME_STEP,
+            "gwt bin gwt ",
+            &["gwt test hook_contracts"][..],
+        ),
+    ] {
+        assert!(required["needs"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|need| need == job));
+        let step = workflow["jobs"][job]["steps"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == step)
+            .unwrap_or_else(|| panic!("{job}: missing `{step}`"));
+        assert_eq!(step["if"].as_str(), Some(AFTER_BUILD));
+        assert!(step.get("continue-on-error").is_none());
+        let run = step["run"].as_str().unwrap();
+        for name in crates {
+            assert!(run.contains(name), "{job}: {name}");
+        }
+        if filters_of.is_empty() {
+            continue;
+        }
+        // A filter that names nothing runs nothing and passes.
+        let filters = run
+            .split_once(filters_of)
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        for filter in filters.split_whitespace() {
+            let module = filter.trim_end_matches("::").replace("::", "/");
+            let src = repo_root().join("crates/gwt/src").join(&module);
+            assert!(
+                src.with_extension("rs").is_file() || src.join("mod.rs").is_file(),
+                "{job}: no module `{filter}`"
+            );
+        }
+    }
+}
+
 /// Issue #5437: Windows must exercise the real model across every search scope,
 /// in the required check of the release candidate (pr-ci-throughput FR-031).
 #[test]
@@ -1116,8 +1191,10 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
             let Some(run) = step["run"].as_str() else {
                 continue;
             };
-            assert!(
-                !run.contains("cargo test"),
+            // The other crates have no filters: each is built and run once.
+            assert_eq!(
+                run.contains("cargo test"),
+                step["name"] == OTHER_CRATES_STEP,
                 "filters execute prebuilt binaries"
             );
             for capture in invocation.captures_iter(run) {
@@ -1144,7 +1221,11 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
                 assert_eq!(&capture[1], command);
                 let filter = &capture[2];
                 assert_eq!(filter.split_whitespace().nth(1) == Some("lib"), lib);
-                actual_filters.push(filter.to_owned());
+                // `the_required_windows_check_starts_updates_and_replaces_files`
+                // looks at these two steps.
+                if step["name"] != LIBRARY_STEP && step["name"] != RUNTIME_STEP {
+                    actual_filters.push(filter.to_owned());
+                }
             }
         }
     }
