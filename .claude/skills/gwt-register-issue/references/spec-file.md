@@ -33,8 +33,7 @@ first; where it differs from this reference, the project spec wins.
 3. Write the file from the template below. A new spec starts at `version: 1`,
    `revision: 1`, `status: current`.
 4. Number the criteria. `FR-001`, `AC-001`, `NF-001` start at one within the
-   file. Never renumber: a removed criterion leaves a gap, a new criterion
-   takes the next unused number.
+   file. Never renumber: a new criterion takes the next unused number.
 5. Run the registration checks below. Fix every failure before going on. Do
    not open a pull request for a file that fails them.
 6. Commit the file on the branch this session was launched on (do not create
@@ -69,6 +68,13 @@ Use the same pull request path. Keep the ID and the criteria numbers. Raise
 `version` for a change in meaning and `revision` for an editorial fix, as the
 project's spec-management spec defines them, and add one line to the change
 history that names the reason.
+
+Never delete a numbered line. Mark a retired rule 廃止済み and keep its text.
+For a number that was given by mistake, or that moved to another spec, leave
+`- **FR-012**: 欠番（<reason>）` in its place. In `akiojin/gwt` the required
+spec check compares a pull request with its target branch and refuses a lost,
+repeated or misplaced number, a version that did not go up and a deleted file.
+Take in the target branch, then run it before the push: `node scripts/validate-specs.mjs --base origin/develop`.
 
 ## Template
 
