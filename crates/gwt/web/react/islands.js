@@ -21763,9 +21763,10 @@ __export(plain_text_exports, {
 module.exports = __toCommonJS(plain_text_exports);
 const withoutMarks = (text) => text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ").replace(/\*\*|`/g, "");
 function beginning(text, most) {
-  if (text.length <= most) return text;
-  const cut = text.slice(0, most);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"), most - 40)).trimEnd()}…`;
+  const letters = Array.from(text);
+  if (letters.length <= most) return text;
+  const cut = letters.slice(0, most), space = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"));
+  return `${cut.slice(0, Math.max(space, most - 40)).join("").trimEnd()}…`;
 }
 const rowName = (text) => beginning(withoutMarks(text.replace(/```\w*/g, " ")).replace(/(^|\s)#{1,6}\s+/g, " ").replace(/\s+/g, " ").trim(), 120);
 });

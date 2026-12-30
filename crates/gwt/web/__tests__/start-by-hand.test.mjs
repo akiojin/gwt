@@ -231,13 +231,14 @@ test("similar work is named in one short line, whatever its text is", async () =
   const [search] = page.searches, target = { kind: "work" };
   const whole = `## Goal\n\n**Update** \`crates/gwt\`:\n\`\`\`bash\ncargo update\n\`\`\`\n### Steps ${"and one more ".repeat(40)}`;
   page.start.applyAdvisory({ id: search.id, request_id: search.request_id, results: [
-    { scope: "works", title: whole, target }, { scope: "issues", title: "#3 Say what `#4` is", target }] });
+    { scope: "works", title: whole, target }, { scope: "issues", title: "#3 Say what `#4` is", target }, { scope: "works", title: `a${"🛒".repeat(150)}`, target }] });
   await drawn();
-  const [long, short] = [...page.find(".start-similar ul").querySelectorAll("li")];
+  const [long, short, pictures] = [...page.find(".start-similar ul").querySelectorAll("li")];
   const name = long.querySelector("b").textContent;
   assert.match(name, /^Goal Update crates\/gwt: cargo update Steps and one more .*…$/);
   assert.ok(name.length <= 121, `${name.length} characters`);
   assert.equal(long.querySelector("button").getAttribute("aria-label"), `Open ${name}`);
+  assert.ok(pictures.querySelector("b").textContent.isWellFormed(), "no picture is cut in half");
   assert.equal(short.querySelector("b").textContent, "#3 Say what #4 is", "the number of a task is no heading");
   long.querySelector("button").click();
   await drawn();
