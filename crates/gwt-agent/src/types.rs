@@ -442,20 +442,6 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         version_flag: "--version",
         version_prefix_args: &[],
     },
-    BuiltinAgentDescriptor {
-        id: AgentId::ZCode,
-        command: "zcode",
-        display_name: "ZCode",
-        // Issue #9072: Z.ai publishes the CLI as source only. The npm packages
-        // named after it are unofficial, so gwt offers no install command.
-        distribution: DistributionRoute::None,
-        setup_args: &[],
-        color: AgentColor::Cyan,
-        aliases: &["zcode", "z-code", "z code"],
-        cache_key: "zcode",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
 ];
 
 /// Tools gwt worked with before. Saved work and settings still name them, so
@@ -523,6 +509,20 @@ const RETIRED_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         color: AgentColor::Magenta,
         aliases: &["qwen", "qwencode", "qwen code", "qwen-code"],
         cache_key: "qwen-code",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::ZCode,
+        command: "zcode",
+        display_name: "ZCode",
+        // Issue #9072: Z.ai publishes the CLI as source only. The npm packages
+        // named after it are unofficial, so gwt offers no install command.
+        distribution: DistributionRoute::None,
+        setup_args: &[],
+        color: AgentColor::Cyan,
+        aliases: &["zcode", "z-code", "z code"],
+        cache_key: "zcode",
         version_flag: "--version",
         version_prefix_args: &[],
     },
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 7);
+        assert_eq!(descriptors.len(), 6);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -1002,7 +1002,13 @@ mod tests {
 
     #[test]
     fn a_tool_gwt_worked_with_before_is_known_but_not_offered() {
-        for name in ["Hermes Agent", "openclaw", "open-code", "Qwen Code"] {
+        for name in [
+            "Hermes Agent",
+            "openclaw",
+            "open-code",
+            "Qwen Code",
+            "ZCode",
+        ] {
             let agent = resolve_agent_id(name).unwrap();
             assert!(!matches!(agent, AgentId::Custom(_)), "{name}");
             assert!(builtin_agent_descriptor_for_command(agent.command()).is_none());

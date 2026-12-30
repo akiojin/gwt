@@ -75,7 +75,6 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       supported("agy", "Antigravity CLI", { install: plan("curl -fsSL https://antigravity.google/cli/install.sh | bash", "antigravity.google") }),
       supported("gh", "GitHub Copilot", { installed: true, installed_version: "1.0.4", update_check_error: "The npm registry did not answer." }),
       supported("muse", "Muse Code", { install: plan("curl -fsSL https://dev.meta.ai/install.sh | bash", "dev.meta.ai") }),
-      supported("zcode", "ZCode", { install_page: "https://zcode.z.ai/en/docs/install" }),
     ] };
     const quota = (kind: string, used_percent: number) => ({ kind, used_percent, resets_at: "2030-01-02T03:00:00Z" });
     const usage = { kind: "provider_usage", sessions: [], providers: [
@@ -392,7 +391,7 @@ test.describe("Agents and accounts of this computer", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Tools", exact: true })).toBeVisible();
     const list = page.getByRole("list", { name: "Tools", exact: true });
     const row = (id: string) => list.locator(`[data-setup-check="${id}"]`);
-    await expect(list.locator("[data-setup-check]")).toHaveCount(7);
+    await expect(list.locator("[data-setup-check]")).toHaveCount(6);
     await list.getByRole("button", { name: "4 accounts: Claude Code" }).click();
     await expect(row("claude").getByRole("button", { name: "dev@example.com" })).toBeVisible();
     await picture(page, info, "tools-list");

@@ -162,10 +162,6 @@ pub(crate) fn tool_copies(
     descriptor: &BuiltinAgentDescriptor,
     environment: &HashMap<String, String>,
 ) -> Vec<ToolCopy> {
-    // It has no way in at all.
-    if descriptor.id == AgentId::ZCode {
-        return Vec::new();
-    }
     let places = OfficialPlaces::of(descriptor, environment);
     let path = environment.get("PATH").map(String::as_str).unwrap_or("");
     // gwt's own copies of a kept version are not the person's.

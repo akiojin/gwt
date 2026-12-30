@@ -195,11 +195,6 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
-
-  ZCode follows the same rule. Z.ai publishes its command-line version as source
-  only: build it from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put
-  `zcode` on PATH.
-  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -235,8 +230,8 @@ official distribution metadata confirms a newer version: npm for Codex and
 Grok, and the platform manifest for Antigravity. gwt installs each
 tool only the way its maker puts first. If one is there another way, or more than
 once, its page shows where, and **Switch to the official one** installs the
-official one, checks that it runs, and only then removes the others. Claude native,
-Muse Code and ZCode require manual updates because their effective update channel
+official one, checks that it runs, and only then removes the others. Claude native
+and Muse Code require manual updates because their effective update channel
 cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
@@ -264,7 +259,6 @@ finishes. Missing agents are never installed automatically.
 | Antigravity CLI | `agy` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| ZCode | `zcode` |
 
 ## Glossary
 

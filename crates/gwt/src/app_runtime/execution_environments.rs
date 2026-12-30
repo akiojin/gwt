@@ -675,9 +675,7 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity
-                            | gwt_agent::AgentId::MuseCode
-                            | gwt_agent::AgentId::ZCode => None,
+                            gwt_agent::AgentId::Antigravity | gwt_agent::AgentId::MuseCode => None,
                             _ => Some(signed_in),
                         }
                     },
@@ -1863,47 +1861,49 @@ mod tests {
         let _lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let home = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let root = home.path().join("client-work");
-        std::fs::create_dir_all(&root).unwrap();
-        environments::mutate(|store| {
-            store.register_account("codex");
-            store.register_account("muse");
-            store.accounts_off.insert("muse".into());
-            // As an earlier gwt saved it.
-            let saved = serde_json::to_string(store)?.replace("muse", "qwen");
-            *store = serde_json::from_str(&saved.replace("Muse", "Qwen"))?;
-            Ok(())
-        })
-        .unwrap();
-        let store = environments::load().unwrap();
-        assert!(store.account("qwen").is_some());
-        let path = gwt::scheduler_prefs_path_for_repo_path(&root);
-        gwt::mutate_scheduler_prefs(&path, |prefs| {
-            prefs.environments_known = Some(BTreeSet::from(["qwen".to_string()]));
-        })
-        .unwrap();
+        for (tool, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let root = home.path().join("client-work");
+            std::fs::create_dir_all(&root).unwrap();
+            environments::mutate(|store| {
+                store.register_account("codex");
+                store.register_account("muse");
+                store.accounts_off.insert("muse".into());
+                // As an earlier gwt saved it.
+                let saved = serde_json::to_string(store)?.replace("muse", tool);
+                *store = serde_json::from_str(&saved.replace("Muse Code", name))?;
+                Ok(())
+            })
+            .unwrap();
+            let store = environments::load().unwrap();
+            assert!(store.account(tool).is_some());
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+            gwt::mutate_scheduler_prefs(&path, |prefs| {
+                prefs.environments_known = Some(BTreeSet::from([tool.to_string()]));
+            })
+            .unwrap();
 
-        save_opening_accounts(&root, vec!["codex".into()]).unwrap();
-        let known = gwt::load_scheduler_prefs(&path).unwrap().environments_known;
-        let both = ["codex", "qwen"].map(str::to_string);
-        assert_eq!(known, Some(BTreeSet::from(both)));
+            save_opening_accounts(&root, vec!["codex".into()]).unwrap();
+            let known = gwt::load_scheduler_prefs(&path).unwrap().environments_known;
+            let both = ["codex", tool].map(str::to_string);
+            assert_eq!(known, Some(BTreeSet::from(both)));
 
-        let projects = load_known_projects(vec![(root, "Client work".into())]);
-        let view = execution_environments_view(
-            &store,
-            &projects,
-            None,
-            &|_| true,
-            &|_| Default::default(),
-            &|_| None,
-        );
-        let shown: Vec<_> = view.accounts.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(shown, ["codex"]);
-        assert_eq!(view.project_accounts[0].accounts, ["codex"]);
-        let everything = serde_json::to_string(&view).unwrap().to_lowercase();
-        assert!(!everything.contains("qwen"), "{everything}");
+            let projects = load_known_projects(vec![(root, "Client work".into())]);
+            let view = execution_environments_view(
+                &store,
+                &projects,
+                None,
+                &|_| true,
+                &|_| Default::default(),
+                &|_| None,
+            );
+            let shown: Vec<_> = view.accounts.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!(shown, ["codex"]);
+            assert_eq!(view.project_accounts[0].accounts, ["codex"]);
+            let everything = serde_json::to_string(&view).unwrap().to_lowercase();
+            assert!(!everything.contains(tool), "{everything}");
+        }
     }
 
     /// FR-021: what is chosen on the screen that opens a project is saved

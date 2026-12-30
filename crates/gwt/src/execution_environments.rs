@@ -2137,28 +2137,31 @@ mod tests {
     /// longer works with stays, and nothing the person does here trips on it.
     #[test]
     fn an_account_of_a_tool_gwt_no_longer_works_with_stays_out_of_the_way() {
-        let mut store = store_with(&["claude", "codex", "qwen"]);
-        assert!(store.account("qwen").is_none(), "none is added any more");
-        store.insert_default_account("qwen");
-        let saved = store.account("qwen").cloned().unwrap();
-        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        for tool in ["qwen", "zcode"] {
+            let mut store = store_with(&["claude", "codex", tool]);
+            assert!(store.account(tool).is_none(), "none is added any more");
+            store.insert_default_account(tool);
+            let saved = store.account(tool).cloned().unwrap();
+            let ids =
+                |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
 
-        // The screen does not show it, so what it sends does not name it.
-        store
-            .set_account_order(&ids(&["codex", "claude"]), &[])
-            .unwrap();
-        assert_eq!(store.account_order(&[]), ids(&["codex", "claude", "qwen"]));
-        assert!(store.set_account_order(&ids(&["codex"]), &[]).is_err());
+            // The screen does not show it, so what it sends does not name it.
+            store
+                .set_account_order(&ids(&["codex", "claude"]), &[])
+                .unwrap();
+            assert_eq!(store.account_order(&[]), ids(&["codex", "claude", tool]));
+            assert!(store.set_account_order(&ids(&["codex"]), &[]).is_err());
 
-        // Nothing starts on it, so it is not the one that is kept on.
-        store.set_account_used("claude", false, &[]).unwrap();
-        assert!(store.set_account_used("codex", false, &[]).is_err());
+            // Nothing starts on it, so it is not the one that is kept on.
+            store.set_account_used("claude", false, &[]).unwrap();
+            assert!(store.set_account_used("codex", false, &[]).is_err());
 
-        let prefs = crate::SchedulerPrefs::default();
-        assert!(!store
-            .accounts_of_project(&prefs)
-            .contains(&"qwen".to_string()));
-        assert_eq!(store.account("qwen"), Some(&saved));
+            let prefs = crate::SchedulerPrefs::default();
+            assert!(!store
+                .accounts_of_project(&prefs)
+                .contains(&tool.to_string()));
+            assert_eq!(store.account(tool), Some(&saved));
+        }
     }
 
     /// runtime-environment-model FR-020: a project uses every sign-in but the

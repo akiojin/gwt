@@ -1176,17 +1176,11 @@ pub fn agent_setup_affordance(
             None => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
-                detail: if descriptor.id == gwt_agent::AgentId::ZCode {
-                    "Z.ai publishes ZCode's command-line version as source only. Build it from \
-                     https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
-                        .to_string()
-                } else {
-                    format!(
-                        "No distribution route is known. Install `{}` manually, put it on PATH, \
-                         and restart gwt.",
-                        descriptor.command
-                    )
-                },
+                detail: format!(
+                    "No distribution route is known. Install `{}` manually, put it on PATH, \
+                     and restart gwt.",
+                    descriptor.command
+                ),
                 action_label: None,
             },
         });
@@ -1791,16 +1785,6 @@ mod tests {
         assert_eq!(affordance.kind, AgentSetupKind::Install);
         assert_eq!(affordance.action_label, None);
         assert!(affordance.detail.contains("omega"), "{}", affordance.detail);
-
-        // Issue #9072: ZCode's detail also says where its source is.
-        let zcode = gwt_agent::builtin_agent_descriptor_for_command("zcode").expect("ZCode");
-        let affordance = agent_setup_affordance(zcode, false, false).expect("install");
-        assert_eq!(affordance.action_label, None);
-        assert!(
-            affordance.detail.contains("github.com/zai-org/ZCode"),
-            "{}",
-            affordance.detail
-        );
     }
 
     #[test]
@@ -1808,10 +1792,7 @@ mod tests {
         let options = build_builtin_agent_options(Vec::new());
         let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
 
-        assert_eq!(
-            ids,
-            vec!["claude", "codex", "grok", "agy", "gh", "muse", "zcode"]
-        );
+        assert_eq!(ids, vec!["claude", "codex", "grok", "agy", "gh", "muse"]);
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
             .iter()

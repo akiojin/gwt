@@ -272,9 +272,6 @@ impl LaunchWizardMemoryCache {
                     needs_node: missing
                         && !has_npm
                         && crate::agent_maintenance::installs_with_npm(tool),
-                    install_page: crate::setup_checks::install_page(tool)
-                        .filter(|_| missing)
-                        .map(str::to_owned),
                     id: descriptor.command.to_string(),
                     name: descriptor.display_name.to_string(),
                     installed: detected.is_some(),

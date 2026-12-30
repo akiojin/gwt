@@ -184,11 +184,6 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
 
   gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
   Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
-
-  ZCode も同じ扱いです。
-  ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
-  [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
-  置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
 - エージェント利用時は必要な API キーを設定すること
   - `ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -231,7 +226,7 @@ Codex・Grok は npm、Antigravity は platform manifest を照会します。
 gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や
 2 つ以上ある時は、ツールのページに場所を出します。**Switch to the official one** を押すと、
 公式の物を入れて動くと確かめてから、ほかの物を外します。
-Claude native・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
+Claude native・Muse Code は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 
@@ -251,7 +246,6 @@ Claude native・Muse Code・ZCode は実効更新チャネルを検証できな�
 | Antigravity CLI | `agy` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| ZCode | `zcode` |
 
 ## 用語集
 

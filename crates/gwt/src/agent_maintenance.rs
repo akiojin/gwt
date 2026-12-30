@@ -1019,9 +1019,6 @@ fn latest_with_environment(
                 .into(),
         );
     }
-    if descriptor.id == AgentId::ZCode {
-        return Err("ZCode publishes no command-line release channel gwt can read. Rebuild it from Z.ai's source to update it.".into());
-    }
     if descriptor.id == AgentId::Copilot {
         return Err("GitHub Copilot distribution cannot be verified: gh copilot may be a built-in CLI or an extension from another repository/host. Update the installed distribution manually.".into());
     }
@@ -1261,11 +1258,9 @@ mod tests {
             assert!(!plan.command.contains("sudo"), "{}", plan.command);
         }
         // Tools gwt no longer works with.
-        for tool in ["opencode", "openclaw", "hermes", "qwen"] {
+        for tool in ["opencode", "openclaw", "hermes", "qwen", "zcode"] {
             assert_eq!(install_plan(tool), None);
         }
-        // Issue #9072: gwt runs nothing for a CLI the vendor ships as source.
-        assert_eq!(install_plan("zcode"), None);
         assert_eq!(install_plan("someone-elses"), None);
     }
 
@@ -1825,7 +1820,6 @@ printf '#!/bin/sh\nprintf "2.1.0 (Claude Code)\\n"\n' > "$HOME/.local/bin/claude
             ("claude", "stable"),
             ("claude", "latest"),
             ("muse", "stable"),
-            ("zcode", "stable"),
             ("gh", "enterprise.example.invalid"),
         ] {
             let fixture = Fixture::new("printf 'npm mutation\\n' >> calls", None);

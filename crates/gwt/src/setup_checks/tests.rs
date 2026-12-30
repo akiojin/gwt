@@ -533,7 +533,7 @@ fn a_tool_npm_installs_names_node_while_it_is_missing() {
 }
 
 // tools-and-accounts AC-004: on an empty machine every supported tool is
-// there, with a way to install it or the page that explains why not.
+// there, with a way to install it.
 #[test]
 fn an_empty_machine_lists_every_supported_tool() {
     let nothing: Arc<Probe> =
@@ -550,11 +550,7 @@ fn an_empty_machine_lists_every_supported_tool() {
         );
         let tool = check.tool.as_ref().unwrap();
         assert!(!tool.name.is_empty());
-        assert!(
-            tool.install.is_some() != tool.install_page.is_some(),
-            "{}",
-            check.id
-        );
+        assert!(tool.install.is_some(), "{}", check.id);
         // What npm installs waits for Node.js.
         let npm = tool
             .install
@@ -573,7 +569,6 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
     use CheckState::*;
     let one = |tool: &'static str, answers: &[(&str, Answer)], signed_in: bool| {
         let known = Saved {
-            installed: vec!["zcode"],
             signed_in: if signed_in { vec![tool] } else { vec![] },
             ..Saved::default()
         };
@@ -601,8 +596,6 @@ fn each_tool_is_asked_only_in_the_way_its_vendor_documents() {
         one("muse", &[("muse --version", version)], false),
         (Unknown, Some(NoAnswer))
     );
-    // Its command can be the desktop app's, so nothing runs at all.
-    assert_eq!(one("zcode", &[], false), (Unknown, Some(NoAnswer)));
 }
 
 #[test]
@@ -621,7 +614,7 @@ fn every_tool_with_a_sign_in_from_gwt_has_its_command() {
     for tool in setup_tools() {
         let way = SetupTool::read(tool, true).unwrap().sign_in;
         let command = tool_sign_in(tool);
-        assert_eq!(command.is_ok(), way != SignInWay::Elsewhere, "{tool}");
+        assert!(command.is_ok(), "{tool}");
         if way == SignInWay::InTool {
             assert!(command.unwrap().args.is_empty(), "{tool}");
         }

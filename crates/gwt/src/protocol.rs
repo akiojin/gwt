@@ -3588,9 +3588,6 @@ pub struct SupportedAgentView {
     /// Node.js has to be installed first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_node: bool,
-    /// The vendor's page, for a tool gwt cannot install.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_page: Option<String>,
 }
 
 /// Issue #3906 AC-7 / AC-12: phases of the automatic apply announced through

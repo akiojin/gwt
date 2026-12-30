@@ -3881,6 +3881,7 @@ fn work_of_a_tool_gwt_no_longer_works_with_opens_and_stays_as_it_was() {
         (gwt_agent::AgentId::OpenClaw, "OpenClaw"),
         (gwt_agent::AgentId::OpenCode, "OpenCode"),
         (gwt_agent::AgentId::QwenCode, "Qwen Code"),
+        (gwt_agent::AgentId::ZCode, "ZCode"),
     ] {
         // It is still installed, and nothing of it runs.
         let program = bin.join(agent.command());

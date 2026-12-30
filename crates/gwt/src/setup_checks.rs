@@ -76,8 +76,6 @@ pub enum SignInWay {
     Terminal,
     /// gwt opens the tool itself, which asks on its first start.
     InTool,
-    /// Not from gwt.
-    Elsewhere,
 }
 
 /// What "add an account" does.
@@ -110,11 +108,6 @@ impl ApiKeyWay {
     }
 }
 
-/// The vendor's page, for a tool gwt cannot install.
-pub(crate) fn install_page(tool: &str) -> Option<&'static str> {
-    (tool == "zcode").then_some("https://zcode.z.ai/en/docs/install")
-}
-
 /// What the setup says about one tool beside its state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SetupTool {
@@ -140,9 +133,6 @@ pub struct SetupTool {
     /// What installing it from gwt does, while it is not installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallPlan>,
-    /// The vendor's page, for a tool gwt cannot install.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_page: Option<String>,
 }
 
 impl SetupTool {
@@ -152,7 +142,6 @@ impl SetupTool {
         Some(Self {
             name: descriptor.display_name.to_owned(),
             sign_in: match tool {
-                "zcode" => SignInWay::Elsewhere,
                 "muse" => SignInWay::InTool,
                 _ => SignInWay::Terminal,
             },
@@ -161,7 +150,6 @@ impl SetupTool {
             add_account: None,
             api_key: ApiKeyWay::of(tool).filter(|_| installed),
             billed_by: None,
-            install_page: install_page(tool).filter(|_| !installed).map(str::to_owned),
             install,
         })
     }
@@ -550,12 +538,6 @@ fn not_run(id: &str, error: &io::Error) -> SetupCheck {
 
 fn check_tool(tool: &str, probe: &Probe, known: &dyn Known) -> SetupCheck {
     let present = match tool {
-        // Its desktop app puts a command of the same name on PATH, and that
-        // one opens a window.
-        "zcode" => known
-            .installed(tool)
-            .then_some(())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
         // `gh copilot` downloads the tool when it is missing, so ask the tool.
         "gh" => match probe("copilot", &["--version"]) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && known.installed(tool) => {

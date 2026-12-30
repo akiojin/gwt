@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn tools_without_a_safe_way_back_have_no_route() {
         for descriptor in crate::builtin_agent_descriptors() {
-            let expected = !matches!(descriptor.command, "agy" | "grok" | "muse" | "zcode");
+            let expected = !matches!(descriptor.command, "agy" | "grok" | "muse");
             assert_eq!(
                 kept_route(descriptor).is_some(),
                 expected,

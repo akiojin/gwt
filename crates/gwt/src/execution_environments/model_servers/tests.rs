@@ -315,6 +315,8 @@ fn each_format_opens_the_tools_that_speak_it() {
     assert_eq!(tools_for(&[ApiFormat::ChatCompletions]), [""; 0]);
     assert_eq!(tools_for(&[ApiFormat::Responses]), ["codex"]);
     assert_eq!(tools_for(&[ApiFormat::AnthropicMessages]), ["claude"]);
+    // A GLM plan works without ZCode (tools-and-accounts FR-043).
+    assert_eq!(tools_of(OtherCompany::ZAi), ["claude", "codex"]);
 }
 
 #[test]

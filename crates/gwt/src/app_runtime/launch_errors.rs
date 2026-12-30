@@ -77,14 +77,6 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
             "If it is already installed, ensure the install directory is on PATH and restart gwt."
         ),
     ),
-    (
-        "zcode",
-        concat!(
-            "ZCode (`zcode`) was not found in PATH. ",
-            "Z.ai publishes the command-line version as source only: build it from ",
-            "https://github.com/zai-org/ZCode, put `zcode` on PATH, and restart gwt."
-        ),
-    ),
 ];
 
 impl AppRuntime {
