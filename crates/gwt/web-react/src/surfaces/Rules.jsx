@@ -9,6 +9,8 @@ import { SettingsButton, SettingsSegment } from "../components/SettingsControls.
 
 const LONGEST = 300;
 const CHOICES = RULE_KINDS.map(kind => [kind, RULE_WORDS[kind].title]);
+// What lets AI do more is not said from a phone (mobile-remote-access FR-055).
+const STRICTER = CHOICES.filter(([kind]) => kind !== "go_ahead");
 const EXAMPLES = {
   never: "For example: push to main without a pull request",
   ask_first: "For example: anything that costs money, is published or cannot be undone",
@@ -17,7 +19,7 @@ const EXAMPLES = {
 const day = value => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 // What it says and how strict it is. The kind stands first: it is the choice.
-function RuleForm({ kind: first, text: before = "", stops = [], label, submit, busy, disabled, onSubmit, onCancel, clear }) {
+function RuleForm({ kind: first, text: before = "", stops = [], label, submit, busy, disabled, choices = CHOICES, onSubmit, onCancel, clear }) {
   const [kind, setKind] = useState(first);
   const [text, setText] = useState(before);
   const [held, setHeld] = useState(() => stops.map(stop => stop.operation));
@@ -29,7 +31,7 @@ function RuleForm({ kind: first, text: before = "", stops = [], label, submit, b
     // A rule is one line, also when it was pasted as more.
     onSubmit({ text: text.replace(/\s+/g, " ").trim(), rule: kind, stops: holds ? held : [] });
   }}>
-    <SettingsSegment label="What kind of rule" choices={CHOICES} value={kind} disabled={disabled} onChoose={setKind} />
+    <SettingsSegment label="What kind of rule" choices={choices} value={kind} disabled={disabled} onChoose={setKind} />
     {/* A rule being changed stands under the words of the kind it has. */}
     {onCancel && kind === first ? null : <p className="settings-help">{RULE_WORDS[kind].says}</p>}
     <textarea className="settings-input" rows={2} maxLength={LONGEST} value={text} disabled={disabled} aria-label={label} autoFocus={Boolean(onCancel)}
@@ -58,7 +60,7 @@ function useSaved(state, action, done) {
   return () => { saving.current = true; };
 }
 
-function Rule({ scope, item, state, actions }) {
+function Rule({ scope, item, state, phone, actions }) {
   const [changing, setChanging] = useState(false);
   const save = useSaved(state, "change_rule", () => setChanging(false));
   const busy = Boolean(state.pending);
@@ -68,28 +70,30 @@ function Rule({ scope, item, state, actions }) {
   </div>;
   return <SettingsRow title={item.text} help={`${item.in_settings ? "Added" : "You approved it on"} ${day(item.added_at)}`} data-rule-id={item.id}
     details={<RuleStops words={(item.stops ?? []).map(stop => stop.words)} />}>
-    <button type="button" className="text-button" disabled={busy} aria-label={`Change: ${item.text}`} onClick={() => setChanging(true)}>Change</button>
-    <button type="button" className="text-button" disabled={busy} aria-label={`Remove: ${item.text}`} onClick={() => actions.removeRule(scope, item.id)}>Remove</button>
+    {phone ? null : <>
+      <button type="button" className="text-button" disabled={busy} aria-label={`Change: ${item.text}`} onClick={() => setChanging(true)}>Change</button>
+      <button type="button" className="text-button" disabled={busy} aria-label={`Remove: ${item.text}`} onClick={() => actions.removeRule(scope, item.id)}>Remove</button>
+    </>}
   </SettingsRow>;
 }
 
-function Add({ scope, state, disabled, actions }) {
+function Add({ scope, state, disabled, phone, actions }) {
   const [added, setAdded] = useState(0);
   const save = useSaved(state, "add_rule", () => setAdded(count => count + 1));
   return <div className="rule-add"><RuleForm kind="ask_first" label="New rule" submit={{ label: "Add rule", busy: state.pending === "add_rule" ? "Adding…" : "Add rule" }}
-    busy={Boolean(state.pending)} disabled={disabled} clear={added} onSubmit={({ text, rule }) => { save(); actions.addRule(scope, text, rule); }} /></div>;
+    busy={Boolean(state.pending)} disabled={disabled} choices={phone ? STRICTER : CHOICES} clear={added} onSubmit={({ text, rule }) => { save(); actions.addRule(scope, text, rule); }} /></div>;
 }
 
 // Without its record gwt cannot tell what a rule says, so it holds back all
 // that one could name. The way out is the user's, and here.
-function Unread({ list, busy, actions }) {
+function Unread({ list, busy, phone, actions }) {
   return <div className="settings-ask rule-unread" role="alert">
     <b>{list.missing ? "The record of your rules and standing instructions is missing." : "gwt cannot read the record of your rules and standing instructions."}</b>
     <Help>{list.missing ? "There were rules in it." : null} Until gwt can read it, AI cannot do what a rule may hold back here, such as closing Issues or pull requests. If you have a copy of the file, put it back. Or start a new record: none of the earlier rules and instructions is in use then, so add them again.{list.missing ? null : " The old file stays next to it."}</Help>
     <Help><code>{list.file}</code></Help>
-    <div className="settings-link-row">
+    {phone ? null : <div className="settings-link-row">
       <SettingsButton disabled={busy} onClick={() => actions.startAnew(list.scope)}>Start a new record</SettingsButton>
-    </div>
+    </div>}
   </div>;
 }
 
@@ -99,7 +103,7 @@ const PutAside = ({ list }) => <div className="rule-aside" data-rules-aside={lis
   <Help><code>{list.put_aside}</code></Help>
 </div>;
 
-export function Rules({ state, scope, items, error, actions, openOther }) {
+export function Rules({ state, scope, items, error, phone, actions, openOther }) {
   const project = scope === "project";
   // One for every project holds this project back as well.
   const unread = (state.view?.lists ?? []).filter(list => list.unreadable && list.scope !== "overall_pm");
@@ -109,20 +113,20 @@ export function Rules({ state, scope, items, error, actions, openOther }) {
   return <div data-rules={scope}>
     <h3 className="settings-card-title">Rules</h3>
     <MovingRows steady order={items.map(({ item }) => item.id + item.rule).join()} items=".rule-group > h4, [data-rule-id], .rule-add" className="settings-card">
-      <Help>{project ? "What AI may do in this project." : "What AI may do in every project."} The PM and the agents follow it from their next step on. Tell the PM a rule, and it asks you here in gwt to approve it.
-        {project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
+      <Help>{project ? "What AI may do in this project." : "What AI may do in every project."} The PM and the agents follow it from their next step on. {phone ? "Tell the PM a rule, and you approve it on the computer." : "Tell the PM a rule, and it asks you here in gwt to approve it."}
+        {phone ? " Those for every project are on the computer, where you also change a rule or take it out." : project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
-      {unread.map(list => <Unread key={list.scope} list={list} busy={Boolean(state.pending)} actions={actions} />)}
+      {unread.map(list => <Unread key={list.scope} list={list} busy={Boolean(state.pending)} phone={phone} actions={actions} />)}
       {aside.map(list => <PutAside key={list.scope} list={list} />)}
       {RULE_KINDS.map(kind => {
         const rows = items.filter(({ item }) => item.rule === kind);
         return rows.length ? <section key={kind} className="rule-group" data-rule-group={kind} aria-label={RULE_WORDS[kind].title}>
           <h4><RuleMark kind={kind} /><span>{RULE_WORDS[kind].title}</span><small>{RULE_WORDS[kind].says}</small></h4>
-          {rows.map(entry => <Rule key={entry.item.id} {...entry} state={state} actions={actions} />)}
+          {rows.map(entry => <Rule key={entry.item.id} {...entry} state={state} phone={phone} actions={actions} />)}
         </section> : null;
       })}
       {state.view && !items.length && !lost ? <Help>None yet.</Help> : null}
-      <Add scope={scope} state={state} disabled={!state.view || lost} actions={actions} />
+      <Add scope={scope} state={state} disabled={!state.view || lost} phone={phone} actions={actions} />
       {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
     </MovingRows>
   </div>;

@@ -67,6 +67,7 @@ pub fn split_pane_submit(text: &str) -> (&str, Option<&str>) {
 /// provider's UserPromptSubmit hook sees exactly one prompt. With the mode
 /// off, the body is written raw, exactly as before.
 pub fn pane_input_body_bytes(body: &str, bracketed_paste: bool) -> Result<Vec<u8>, String> {
+    let body = &*gwt_core::hidden_text::without_hidden(body);
     // Issue #5839: Windows Codex receives console key events even inside a
     // bracketed paste. Ctrl+T / F3 (ESC O R) can therefore open Transcript/Find.
     if let Some(byte) = body

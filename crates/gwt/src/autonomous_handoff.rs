@@ -240,6 +240,8 @@ fn autonomous_handoff_answer_prompt_sha256(
     update_part(&mut hasher, handoff_id.as_bytes());
     update_part(&mut hasher, session_id.as_bytes());
     hasher.update(attempt.to_be_bytes());
+    // What the agent gets, which is the same text without what is hidden in it.
+    let body = gwt_core::hidden_text::without_hidden(body);
     update_part(&mut hasher, body.as_bytes());
     format!("{:x}", hasher.finalize())
 }

@@ -17,7 +17,7 @@ function source(scope, item) {
   return `Said to the ${scope === "overall_pm" ? "overall PM" : "PM"} on ${day(item.added_at)}`;
 }
 
-function Instruction({ scope, item, busy, actions }) {
+function Instruction({ scope, item, busy, phone, actions }) {
   const [asking, setAsking] = useState(false);
   const withdraw = () => { setAsking(false); actions.withdraw(scope, item.id); };
   return <SettingsRow title={item.text} help={source(scope, item)} data-standing={item.id}
@@ -29,7 +29,7 @@ function Instruction({ scope, item, busy, actions }) {
         <SettingsButton onClick={withdraw}>Withdraw</SettingsButton>
       </div>
     </div> : null}>
-    {asking ? null : <SettingsButton disabled={busy} aria-label={`Withdraw: ${item.text}`}
+    {asking || phone ? null : <SettingsButton disabled={busy} aria-label={`Withdraw: ${item.text}`}
       onClick={() => (item.issues?.length ? setAsking(true) : withdraw())}>Withdraw</SettingsButton>}
   </SettingsRow>;
 }
@@ -57,7 +57,7 @@ function Add({ scope, state, disabled, actions }) {
   </form>;
 }
 
-export function StandingInstructions({ store, actions, project = false, openOther }) {
+export function StandingInstructions({ store, actions, project = false, phone = false, openOther }) {
   const state = useStoreSelector(store, selectState);
   const scope = project ? "project" : "every_project";
   const lists = state.view?.lists.filter(list => (list.scope === "project") === project) ?? [];
@@ -71,17 +71,17 @@ export function StandingInstructions({ store, actions, project = false, openOthe
   const from = (card, does) => (...args) => { setPressed(card); does(...args); };
   const { add, withdraw, addRule, changeRule, startAnew } = actions;
   return <>
-  <Rules state={state} scope={scope} items={all.filter(({ item }) => item.rule)} error={pressed === "rules" ? state.error : ""} openOther={openOther}
+  <Rules state={state} scope={scope} items={all.filter(({ item }) => item.rule)} error={pressed === "rules" ? state.error : ""} phone={phone} openOther={openOther}
     actions={{ addRule: from("rules", addRule), changeRule: from("rules", changeRule), startAnew: from("rules", startAnew), removeRule: from("rules", withdraw) }} />
   <div data-standing-instructions={scope}>
     <h3 className="settings-card-title">Standing instructions</h3>
     <div className="settings-card">
       <Help>{project ? "The PM of this project always follows these, from its next turn on." : "The PM of every project always follows these, from its next turn on."}
-        {project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
+        {phone ? " Those for every project are on the computer, where you also withdraw one." : project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
       {state.view ? null : state.error ? null : <Help role="status">Reading them…</Help>}
       {lost ? <Help role="alert" className="settings-help settings-row-attention">The record of the instructions could not be read. Nothing is changed until it can.</Help> : null}
-      {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} actions={{ withdraw: from("instructions", withdraw) }} />)}
+      {items.map(entry => <Instruction key={entry.item.id} {...entry} busy={Boolean(state.pending)} phone={phone} actions={{ withdraw: from("instructions", withdraw) }} />)}
       {state.view && !items.length && !lost ? <Help>None yet. What you tell the PM to always do shows up here too.</Help> : null}
       <Add scope={scope} state={state} disabled={!state.view || lost} actions={{ add: from("instructions", add) }} />
       {state.error && pressed === "instructions" ? <p className="settings-status" data-kind="error" role="alert">{state.error}</p> : null}

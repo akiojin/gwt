@@ -588,6 +588,25 @@ impl CliEnv for DefaultCliEnv {
             _ => Err(io::Error::other("auto-merge result is unconfirmed or head changed; inspect the remote PR before retrying")),
         }
     }
+    fn hidden_in_change(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> io::Result<gwt_core::hidden_text::HiddenInChange> {
+        let remote = preferred_pr_remote_url(
+            &self.repo_path,
+            &format!("https://github.com/{}/{}.git", self.owner, self.repo),
+        )?;
+        crate::cli::pr::head_check::hidden_in(&self.repo_path, &remote, base, head)
+    }
+    fn hidden_in_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<(String, gwt_core::hidden_text::HiddenInChange)> {
+        let pr = self.fetch_completion_pr(number)?;
+        let hidden = self.hidden_in_change(&pr.inventory.base_ref_name, &pr.head_sha)?;
+        Ok((pr.inventory.head_ref_name, hidden))
+    }
     fn fetch_auto_merge_pr(
         &mut self,
         number: u64,
