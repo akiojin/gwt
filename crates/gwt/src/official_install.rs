@@ -1551,7 +1551,9 @@ mod real {
             }
         }
         // What gwt does when it starts, here with the `PATH` from before.
-        let _guard = gwt_core::test_support::env_lock().lock().unwrap();
+        let _guard = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // test-hygiene: allow-process-env #9676 runs alone, on a machine that is thrown away; the PATH that gwt and what it starts see is the subject
         std::env::set_var("PATH", path);
         gwt_agent::environment::apply_host_path_hydration_to_std_env();
@@ -1600,7 +1602,9 @@ mod real {
             let folders =
                 std::iter::once(official.to_path_buf()).chain(std::env::split_paths(&path));
             {
-                let _guard = gwt_core::test_support::env_lock().lock().unwrap();
+                let _guard = gwt_core::test_support::env_lock()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 // test-hygiene: allow-process-env #9676 runs alone, on a machine that is thrown away; the PATH that gwt and what it starts see is the subject
                 std::env::set_var("PATH", std::env::join_paths(folders).unwrap());
             }
