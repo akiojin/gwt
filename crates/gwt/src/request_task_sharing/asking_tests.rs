@@ -180,3 +180,17 @@ fn a_stop_and_the_limits_hold_for_what_waits_too() {
     assert!(mio.sent().is_empty());
     assert!(unsent(mio.root()).unwrap().is_empty());
 }
+
+#[test]
+fn what_waits_goes_only_while_the_board_is_shared() {
+    let mio = Mio::new("PRIVATE");
+    mio.asks("Which port?").unwrap();
+    let config = gwt_config::Settings::global_config_path().unwrap();
+    let on = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "[board.discussions]\nenabled = false\n").unwrap();
+    mio.presses("Ask", AnsweredBy::User);
+    assert!(mio.sent().is_empty());
+    std::fs::write(&config, on).unwrap();
+    send_agreed(mio.root()).unwrap();
+    assert_eq!(mio.sent(), ["Which port?"]);
+}
