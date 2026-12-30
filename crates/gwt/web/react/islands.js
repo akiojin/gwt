@@ -6821,7 +6821,7 @@ function ExecutionEnvironments({
   const agentTool = agentTools && import_AgentTools.AGENT_TOOLS.find(([id]) => id === view.name);
   const inTools = view.name === "tools" || view.name === "tool" || Boolean(agentTool);
   const viewKey = `${view.name}:${view.key || ""}`;
-  (0, import_react.useEffect)(() => {
+  (0, import_react.useLayoutEffect)(() => {
     if (shownRef.current !== null && shownRef.current !== viewKey) (0, import_focus.focusElement)(headingRef.current);
     shownRef.current = viewKey;
   }, [viewKey]);

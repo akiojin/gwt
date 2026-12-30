@@ -82,7 +82,7 @@ const definitionsOf = (...environments) => ({
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
 async function mount(reported, {
-  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null,
+  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null, onMountLoginTerminal,
 } = {}) {
   const snapshot = { providers: PROVIDERS, ...reported };
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
@@ -108,7 +108,7 @@ async function mount(reported, {
       calls.rendered.push(`${provider}:${poolAccountId}`);
       return { account: { provider }, consumption, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
-    onNavigate: navigate,
+    onNavigate: navigate, onMountLoginTerminal,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
     onVersions: id => calls.tools.push(["versions", id]),
@@ -357,6 +357,25 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.equal(document.querySelector('[aria-label="How to use it"]'), null, "there is only one way");
   await submit(document);
   assert.deepEqual(calls.pool, [["add", "claude"]]);
+});
+
+// The sign-in opens together with the list it returns to. The person types into
+// its terminal, so the heading of the list must not take the keyboard from it.
+test("the terminal of a sign-in keeps the keyboard when the view behind it changes", async () => {
+  const { document, model, click, button, focused } = await mount({ accounts: [claude()] }, {
+    onMountLoginTerminal: element => {
+      const input = element.ownerDocument.createElement("textarea");
+      input.className = "typed-into";
+      element.append(input);
+      input.focus();
+    },
+  });
+  await click(button("Add account"));
+  await act(async () => model.update(state => ({
+    ...state, view: { name: "environments", key: null }, login: { id: "l1", accountId: "claude", finished: false },
+  })));
+  assert.equal(focused.at(-1)?.className, "typed-into");
+  assert.ok(focused.includes(document.querySelector("h1")), "the list has the keyboard once the sign-in closes");
 });
 
 // tools-and-accounts FR-023: choosing the key is the person's choice, and that
