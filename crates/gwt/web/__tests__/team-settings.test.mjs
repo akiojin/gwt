@@ -171,6 +171,19 @@ test("the PM of another person talks with yours after one press, and one press s
   assert.match(text(), /mio: stopped/);
   assert.match(text(), /You stopped the questions with mio/);
   assert.equal(labelled("Stop: mio"), null);
+  await answer({ people: [{ account: "mio", talk: "stopped" }], record: [{ at: said.at, act: "not_sent", role: "pm", with: "mio", issue: 7 }] });
+  assert.match(text(), /to mio about #7 did not go: the questions with mio were stopped/);
+});
+
+// SPEC team-work-on-github FR-043 and FR-046.
+test("work that meets here and a post that waits for a press are named", async () => {
+  const { text, answer } = setUp();
+  const meet = { issue: 7, title: "Relay", person: "mio", machine: "mio-mac", branch: "work/issue-7", branch_here: "work/issue-9", issue_here: 9, same_issue: false, files: ["src/a.rs", "src/b.rs"], more_files: 3 };
+  await answer({ team: { ...TEAM, overlaps: [meet, { ...meet, branch_here: "work/issue-7-b", issue_here: 7, same_issue: true, files: [], more_files: 0 }] },
+    unsent: [{ question: "u", to: "mio", issue: 7, text: "Who changes src/a.rs?" }] });
+  assert.match(text(), /#9 here, on work\/issue-9, changes the same files: src\/a\.rs, src\/b\.rs and 3 more files\./);
+  assert.match(text(), /work\/issue-7-b here works on the same task\./);
+  assert.match(text(), /Who changes src\/a\.rs\?Not sent yet\. Your PM wants to tell mio's PM this, about #7\. Answer under "Needs you"\./);
 });
 
 // SPEC request-task-sharing FR-033 and FR-036.

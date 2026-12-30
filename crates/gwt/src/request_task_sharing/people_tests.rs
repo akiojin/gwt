@@ -6,7 +6,10 @@ use gwt_core::{
 use super::*;
 use crate::{
     board_discussions,
-    request_task_sharing::questions::{self, Held, QuestionAction, Writer},
+    request_task_sharing::{
+        asking,
+        questions::{self, Held, QuestionAction, Writer},
+    },
 };
 
 /// Sota's computer, with Sota's own home.
@@ -22,6 +25,7 @@ impl Sota {
         let home = ScopedGwtHome::set(home_dir.path());
         let project = tempfile::tempdir().unwrap();
         board_discussions::turn_on_for_test(project.path());
+        board_discussions::seen_by_for_test(project.path(), "PRIVATE");
         Self {
             _home_dir: home_dir,
             _home: home,
@@ -323,7 +327,12 @@ fn only_the_asked_person_is_heard_under_a_question_of_this_side() {
         text: "mine?".into(),
         issue: None,
     };
-    let id = questions::act(sota.root(), writer, &action, Some("sota")).unwrap();
+    let asked = questions::act(sota.root(), writer, &action, Some("sota")).unwrap();
+    let questions::Said::Shown(id) = asked else {
+        panic!("{asked:?}");
+    };
+    sota.presses("Ask");
+    asking::send_agreed(sota.root()).unwrap();
     let mine = coordination::load_board_entry(sota.root(), &id)
         .unwrap()
         .unwrap();

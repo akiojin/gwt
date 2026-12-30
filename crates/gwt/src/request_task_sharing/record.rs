@@ -53,6 +53,8 @@ pub enum Act {
     /// The PMs may talk with one other person's, or may not any more.
     PersonAgreed,
     PersonStopped,
+    /// What the person agreed to could not go any more.
+    NotSent,
     ProgressShown,
     ProgressHidden,
 }

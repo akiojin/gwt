@@ -8,6 +8,7 @@ use gwt_github::{Cache, FetchResult, IssueClient, IssueNumber};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    asking::Unsent,
     questions::{self, PersonView, QuestionView},
     record::{self, Act, Entry},
     team::{self, TeamAction, TeamView},
@@ -74,6 +75,8 @@ pub struct Reply {
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
     pub people: Vec<PersonView>,
+    /// Posts that wait for the person's press on their card.
+    pub unsent: Vec<Unsent>,
     /// The latest acts of both sides, newest first.
     pub record: Vec<Entry>,
     /// Only in the answers that asked GitHub: [`Request::Status`] and
@@ -189,7 +192,7 @@ fn answer_with<C: IssueClient>(
                         errors.push(format!("#{issue} did not change: {error}."));
                     }
                 }
-                match team::read(&cache, &client, UtcTimestamp::now()) {
+                match team::read_with_overlaps(root, &cache, &client, UtcTimestamp::now()) {
                     Ok(view) => {
                         record::notice(root, &view);
                         reply.team = Some(view);
@@ -204,6 +207,7 @@ fn answer_with<C: IssueClient>(
         Ok(view) => {
             reply.people = questions::people(root, &view.questions);
             reply.questions = view.questions;
+            reply.unsent = view.unsent;
         }
         Err(error) => errors.push(error),
     }

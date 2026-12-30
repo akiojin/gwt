@@ -622,16 +622,19 @@ pub(super) fn run<E: CliEnv>(
                 ));
             };
             let me = crate::request_task_sharing::questions::person(env.client());
-            let question = crate::request_task_sharing::questions::act(
-                env.repo_path(),
-                writer,
-                &action,
-                me.as_deref(),
-            )
-            .map_err(|error| refused(&error))?;
-            out.push_str(
-                &serde_json::json!({"schema_version":1,"ok":true,"question":question}).to_string(),
-            );
+            use crate::request_task_sharing::questions::{act, Said};
+            let said = act(env.repo_path(), writer, &action, me.as_deref())
+                .map_err(|error| refused(&error))?;
+            let reply = match said {
+                Said::Sent(question) => {
+                    serde_json::json!({"schema_version":1,"ok":true,"question":question,"sent":true})
+                }
+                Said::Shown(question) => serde_json::json!({
+                    "schema_version":1,"ok":true,"question":question,"sent":false,
+                    "next":"gwt shows the person the text in \"Needs you\" and sends it when they press. Do not ask them again, and do not send it again.",
+                }),
+            };
+            out.push_str(&reply.to_string());
             out.push('\n');
             Ok(0)
         }
@@ -1505,7 +1508,8 @@ fn team_question_writer(
 
 fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
     let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
-    let view = crate::request_task_sharing::team::read(
+    let view = crate::request_task_sharing::team::read_with_overlaps(
+        env.repo_path(),
         &gwt_github::Cache::new(root),
         env.client(),
         gwt_core::timestamp::UtcTimestamp::now(),

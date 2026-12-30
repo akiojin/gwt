@@ -103,6 +103,7 @@ const ACTS = {
   all_questions_resumed: who => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
+  not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: who => `${who} turned on "Show how far my work is"`,
   progress_hidden: who => `${who} turned off "Show how far my work is"`,
 };
@@ -127,12 +128,22 @@ function Record({ entries }) {
   </Section>;
 }
 
+const filesText = (files, more) => `${files.join(", ")}${more ? ` and ${plural(more, "more file")}` : ""}`;
+
+// FR-046. What meets here, so that the two can say who does which part.
+export function overlapText({ branch_here: here, issue_here: issue, same_issue: same, files, more_files: more }) {
+  const own = issue && !same ? `#${issue} here, on ${here},` : `${here} here`;
+  return `${same ? `${own} works on the same task` : `${own} changes the same files`}${files.length ? `: ${filesText(files, more)}` : ""}.`;
+}
+
 // gwt sends them ordered by person.
 function People({ team }) {
   if (team.work.length === 0) return <SettingsRow title="Nobody is working now" help="Whoever starts an Issue shows up here, also when they show no more than that." />;
   return team.work.map(work => {
     const { title, help } = workText(work);
-    return <SettingsRow key={work.issue} title={title} help={help}><span className="team-settings-person">{work.person ?? "Unknown"}</span></SettingsRow>;
+    const meets = (team.overlaps ?? []).filter(({ issue, machine }) => issue === work.issue && machine === work.machine);
+    return <SettingsRow key={work.issue} title={title} help={help}
+      details={meets.map(one => <Help key={one.branch_here} role="status">{overlapText(one)}</Help>)}><span className="team-settings-person">{work.person ?? "Unknown"}</span></SettingsRow>;
   });
 }
 
@@ -195,7 +206,7 @@ function OfferedWork({ view, pending, error, actions }) {
 
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions, people = [] } = view;
+  const { team, questions, people = [], unsent = [] } = view;
   const stale = team?.not_fresh ?? [];
   return <>
     <Section title="Connection">
@@ -223,6 +234,8 @@ function View({ view, pending, error, actions, openSharing }) {
         <Switch label="Stop them in every project" checked={view.all_questions_stopped} disabled={!!pending} onChange={actions.stopAllQuestions} />
       </SettingsRow>
       {people.map(person => <OtherPerson key={person.account} person={person} pending={pending} actions={actions} />)}
+      {unsent.map(({ question, to, issue, text }) => <SettingsRow key={`${question}:${text}`} title={text}
+        help={`Not sent yet. Your PM wants to tell ${to}'s PM this${issue ? `, about #${issue}` : ""}. Answer under "Needs you".`} />)}
       {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)}
         details={<Replies question={question} />} />)}
     </Section>

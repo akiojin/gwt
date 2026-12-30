@@ -28,6 +28,7 @@ use gwt_github::{issue_auto_claim::is_account, IssueClient};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    asking::{self, Unsent},
     own_questions,
     people::{self, Talk, Waiting},
     record::{self, Spent},
@@ -85,6 +86,9 @@ pub struct QuestionsView {
     /// This person's other computers, which can be asked by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub own_computers: Vec<String>,
+    /// Posts to other people that wait for this person's press.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsent: Vec<Unsent>,
     /// Open ones that this person asked or is asked, oldest first.
     pub questions: Vec<QuestionView>,
 }
@@ -236,6 +240,7 @@ pub(crate) fn read(
     Ok(QuestionsView {
         schema_version: 1,
         own_computers,
+        unsent: asking::unsent(root).map_err(|error| error.to_string())?,
         sharing: sharing.is_some(),
         stopped: is_stopped(root),
         visibility: sharing.and_then(|sharing| sharing.visibility),
@@ -618,13 +623,22 @@ pub(crate) struct Writer {
     pub origin: BoardOrigin,
 }
 
-/// Write one [`QuestionAction`] to the Board and return the question's id.
+/// What became of a [`QuestionAction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// It is on its way in this question.
+    Sent(String),
+    /// It goes once the person presses, in this question.
+    Shown(String),
+}
+
+/// Write one [`QuestionAction`] to the Board, or show it to the person first.
 pub(crate) fn act(
     root: &Path,
     writer: Writer,
     action: &QuestionAction,
     me: Option<&str>,
-) -> Result<String, String> {
+) -> Result<Said, String> {
     if is_stopped(root) {
         return Err(
             "the person stopped the questions between Project Managers; only they start them again, in Project settings under Team"
@@ -632,9 +646,9 @@ pub(crate) fn act(
         );
     }
     if let Some(said) = own_questions::act(root, action) {
-        return said;
+        return said.map(Said::Sent);
     }
-    match board_discussions::sharing(root) {
+    let visibility = match board_discussions::sharing(root) {
         None => {
             return Err(
                 "the Board is not shared on GitHub Discussions; only the person switches that on, in the settings"
@@ -649,8 +663,8 @@ pub(crate) fn act(
         {
             return Err("the project has no GitHub repository".into())
         }
-        Some(_) => {}
-    }
+        Some(sharing) => sharing.visibility,
+    };
     let account = board_discussions::accounts(root);
     let session = writer.origin.session_id.clone();
     let talk = |other: &str| people::talk(root, other);
@@ -662,14 +676,55 @@ pub(crate) fn act(
         .question_id
         .clone();
     let post = entry.id.clone();
-    crate::board_provider::post_entry_outcome(root, entry).map_err(|error| error.to_string())?;
+    // A yes to an answer is a cost of the same question.
+    let to = other_side(root, &entry, &account, me)?;
+    let shown = asking::needs_a_press(
+        matches!(action, QuestionAction::Ask { .. }),
+        talk(&to),
+        visibility.as_deref(),
+    );
+    if shown {
+        asking::show(root, entry, &to, visibility.as_deref())?;
+    } else {
+        crate::board_provider::post_entry_outcome(root, entry)
+            .map_err(|error| error.to_string())?;
+    }
     // Only what another person asked is a cost they caused.
     let asked_by_another =
         matches!(action, QuestionAction::Answer { .. }) && !is_own(account(&id).as_deref(), me);
     if asked_by_another {
         record::keep_cost(root, &session, &id, &post);
     }
-    Ok(id)
+    Ok(if shown {
+        Said::Shown(id)
+    } else {
+        Said::Sent(id)
+    })
+}
+
+/// The account a post of this side goes to.
+fn other_side(
+    root: &Path,
+    entry: &BoardEntry,
+    account: &Account,
+    me: Option<&str>,
+) -> Result<String, String> {
+    let part = entry
+        .person_question
+        .as_ref()
+        .expect("every action names its question");
+    if let Some(to) = &part.to {
+        return Ok(to.clone());
+    }
+    let from = account(&part.question_id);
+    if let Some(from) = from.filter(|from| !is_me(from, me)) {
+        return Ok(from);
+    }
+    let store = coordination::load_discussion_store(root).map_err(|error| error.to_string())?;
+    store
+        .question(&part.question_id)
+        .and_then(|question| Some(question.person.as_ref()?.to.clone()))
+        .ok_or_else(|| "the question is not put to a person".into())
 }
 
 /// What `action` says, when it is not too long.
@@ -777,7 +832,10 @@ fn write(
                 .iter()
                 .filter(|question| question.asked_at > day_ago)
                 .count();
-            within_limits(open, today, to)?;
+            // One that waits for the person's press counts like one that went.
+            let (to_them, to_all) =
+                asking::waiting_questions(root, to).map_err(|error| error.to_string())?;
+            within_limits(open + to_them, today + to_all, to)?;
             draft.kind = BoardEntryKind::Question;
             draft.discussion = Some(BoardDiscussionAct::AskQuestion);
             draft.related_owners = issue.iter().map(u64::to_string).collect();

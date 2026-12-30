@@ -1942,6 +1942,14 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+`pm.team_work` also says where the work of somebody else meets yours: the same
+Issue, or the same files on both branches. Your PM then asks theirs who does
+which part.
+
+Before the first question to somebody goes out, gwt shows you its text in "Needs
+you" and sends it only when you press **Ask**. In a public repository it does so
+for every post.
+
 When the PM of somebody new asks, gwt first asks you in "Needs you" whether the
 two PMs may talk. Your PM sees nothing of the question until you agree, once for
 each person. Then it answers by itself when a question arrives, which uses your

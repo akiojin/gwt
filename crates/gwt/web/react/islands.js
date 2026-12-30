@@ -19829,6 +19829,7 @@ __export(TeamSettings_exports, {
   Press: () => Press,
   TeamSettings: () => TeamSettings,
   handOverText: () => handOverText,
+  overlapText: () => overlapText,
   plural: () => plural,
   questionText: () => questionText,
   recordText: () => recordText,
@@ -19942,6 +19943,7 @@ const ACTS = {
   all_questions_resumed: (who) => `${who} took back the stop for every project`,
   person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
   person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
+  not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: (who) => `${who} turned on "Show how far my work is"`,
   progress_hidden: (who) => `${who} turned off "Show how far my work is"`
 };
@@ -19960,11 +19962,26 @@ function Record({ entries }) {
   if (shown.length === 0) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Record", children: shown.map(({ title, help }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help }, index)) });
 }
+const filesText = (files, more) => `${files.join(", ")}${more ? ` and ${plural(more, "more file")}` : ""}`;
+function overlapText({ branch_here: here, issue_here: issue, same_issue: same, files, more_files: more }) {
+  const own = issue && !same ? `#${issue} here, on ${here},` : `${here} here`;
+  return `${same ? `${own} works on the same task` : `${own} changes the same files`}${files.length ? `: ${filesText(files, more)}` : ""}.`;
+}
 function People({ team }) {
   if (team.work.length === 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Nobody is working now", help: "Whoever starts an Issue shows up here, also when they show no more than that." });
   return team.work.map((work) => {
     const { title, help } = workText(work);
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-settings-person", children: work.person ?? "Unknown" }) }, work.issue);
+    const meets = (team.overlaps ?? []).filter(({ issue, machine }) => issue === work.issue && machine === work.machine);
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title,
+        help,
+        details: meets.map((one) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: overlapText(one) }, one.branch_here)),
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "team-settings-person", children: work.person ?? "Unknown" })
+      },
+      work.issue
+    );
   });
 }
 function questionsHelp(view) {
@@ -20023,7 +20040,7 @@ function OfferedWork({ view, pending, error, actions }) {
 }
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions, people = [] } = view;
+  const { team, questions, people = [], unsent = [] } = view;
   const stale = team?.not_fresh ?? [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Connection", children: [
@@ -20070,6 +20087,14 @@ function View({ view, pending, error, actions, openSharing }) {
         }
       ),
       people.map((person) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherPerson, { person, pending, actions }, person.account)),
+      unsent.map(({ question, to, issue, text }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsRow.SettingsRow,
+        {
+          title: text,
+          help: `Not sent yet. Your PM wants to tell ${to}'s PM this${issue ? `, about #${issue}` : ""}. Answer under "Needs you".`
+        },
+        `${question}:${text}`
+      )),
       questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsRow.SettingsRow,
         {
