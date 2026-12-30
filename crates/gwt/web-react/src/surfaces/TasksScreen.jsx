@@ -50,6 +50,7 @@ const COPY = {
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
+  past: count => `Show ${count} that ended more than 3 days ago`,
 };
 
 const Chevron = ({ open }) => (
@@ -231,7 +232,7 @@ function NotResumed({ view, actions }) {
 function LooseWork({ loose, actions }) {
   return (
     <>
-      {loose.agents.length ? (
+      {loose.agents.length || loose.past ? (
         <section className="task-section" data-task-section="one-off" aria-label={COPY.oneOff}>
           <div className="task-section__head"><h2>{COPY.oneOff}</h2></div>
           <div className="task-rows" role="list" aria-label={COPY.oneOff}>
@@ -247,6 +248,8 @@ function LooseWork({ loose, actions }) {
                 </button>
               </div>
             ))}
+            {loose.past ? <button type="button" className="task-more" data-action="show-past-agents" onClick={() => actions.show("pastAgents", 1)}>
+              <Chevron open />{COPY.past(loose.past)}</button> : null}
           </div>
         </section>
       ) : null}

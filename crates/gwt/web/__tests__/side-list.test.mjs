@@ -85,6 +85,9 @@ test("what stopped days ago is not listed, but opens and answers as before", () 
   assert.deepEqual([counts.error, counts.waiting, own.error], [0, 1, 0]);
   assert.equal(side.stateOf(A, 100), "stopped", "the screen of the task asks for it");
   assert.equal(side.taskInWindow("tab::3").issue, 103);
+  // FR-052: the other screens ask here as well.
+  assert.deepEqual([side.isPast(A, 100), side.isPast(A, 1), side.isPast(A, 5)], [true, false, false]);
+  assert.deepEqual([side.isPastAgent("tab::3"), side.isPastAgent("tab::earlier-pm")], [true, true]);
   side.setOpenTask({ issue: 100, lone: null, title: "old-0" });
   assert.deepEqual(ids(side.store.read().tasks), ["asks", "old-0", "ended"]);
   side.setOpenTask(null);

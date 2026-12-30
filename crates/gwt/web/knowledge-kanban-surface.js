@@ -3643,7 +3643,7 @@ export function createKnowledgeKanbanSurface({
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
-          halted, paused, idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
+          halted, paused, past: ["stopped", "error"].includes(group) && Boolean(taskAsked.past?.(entry.number)), idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
           // How it goes back into the queue, when a person can put it there.
           putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
@@ -3675,7 +3675,7 @@ export function createKnowledgeKanbanSurface({
           running, queued, doneToday: completedToday,
           held: Boolean(held),
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
-          waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
+          waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind, { enabled: status.enabled }) : null,
           githubStop: githubStop()?.title ?? "",
           limit: counts.maxActive ? `Tasks at once: ${counts.maxActive}` : "Settings",
           limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
@@ -3701,7 +3701,8 @@ export function createKnowledgeKanbanSurface({
         const themes = issueThemes(), { status, statusObserved } = schedulerModel.read();
         const unread = state.loading && !tasks.length && knowledgeEntriesAreEmpty(state);
         const split = state.viewMode === "split";
-        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
+        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue,
+          isPastAgent: taskAsked.pastAgent, all: Boolean(state.tasksShown.pastAgents) });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, unread, searchGap: state.semanticGap });

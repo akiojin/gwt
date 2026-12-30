@@ -218,6 +218,24 @@ test("a PM that began a new conversation says so where it happened, and why", as
   assert.equal(shown.chatHost.querySelectorAll('[data-chat-notice="new-conversation"]').length, 1, "an earlier one waits for its page");
 });
 
+// project-per-browser-tab FR-052.
+test("a chat that has just begun does not open with the records of days ago", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  const talk = conversation([{ id: "m-1", role: "assistant", text: "I am here", timestamp: ago(5) }]);
+  const marks = [9000, 30, 20, 10].map(minutes => ({ at: ago(minutes), reason: `${minutes} minutes ago` }));
+  const answered = [["old", 9000], ["new", 60]].map(([id, minutes]) => ({ id, issue: null, question: `Question ${id}?`, answer: { text: "1. Yes", by: "user", answered_at: ago(minutes) } }));
+  answer(shown, { conversation: talk, new_conversations: marks, answered });
+  await settle();
+  const timeline = shown.chatHost.querySelector(".gwt-home__timeline");
+  const begun = [...timeline.querySelectorAll('[data-chat-notice="new-conversation"]')];
+  assert.equal(begun.length, 1, "several beginnings without a word between are one");
+  assert.match(begun[0].textContent, /10 minutes ago/);
+  assert.match(timeline.textContent, /Question new\?/);
+  assert.doesNotMatch(timeline.textContent, /Question old\?/);
+});
+
 // pm-conversation-home FR-014.
 test("the PM's terminal opens from the top of its conversation", async () => {
   const opened = [];

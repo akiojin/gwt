@@ -81,6 +81,16 @@ test("the strip counts the tasks that wait for the PM and says for how long (lau
   assert.equal(waits(), "1 waits for the PM · 2 h");
   assert.match(cell.getAttribute("aria-label"), /1 task waits for the Project Manager's decision since .+\. The Project Manager is not running, so it does not start\./);
   assert.match(cell.className, /--alert/);
+  // project-per-browser-tab FR-052: while nothing starts by itself, what waits
+  // since days ago holds nothing up. The Tasks screen still has it.
+  const off = minutes => operator.applyMonitor({ status: { enabled: false, state: "disabled", needs_human_count: 5,
+    decision_waits: { count: 39, since: new Date(Date.now() - minutes * 60_000).toISOString() } } }, { kind: "running", state: "pm", label: "PM", detail: "" });
+  off(9000);
+  assert.equal(waits(), null);
+  assert.equal(document.getElementById("op-strip-needs-human").hidden, true);
+  assert.doesNotMatch(cell.title, /39|Needs attention/);
+  off(60);
+  assert.equal(waits(), "39 wait for the PM · 1 h");
   unsubscribe();
 });
 

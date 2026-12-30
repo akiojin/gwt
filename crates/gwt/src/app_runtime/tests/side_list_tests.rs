@@ -813,3 +813,11 @@ fn a_failure_counts_from_when_the_agent_ended() {
     assert_eq!(state(&list), ("stopped".into(), false.into()));
     assert_eq!(list["projects"][0]["error"], false);
 }
+
+/// FR-052: the pages ask gwt about a task, and `recent.js` about the rest.
+#[test]
+fn the_pages_and_gwt_agree_on_what_is_recent() {
+    let page = include_str!("../../../web/recent.js");
+    assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
+    assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
+}

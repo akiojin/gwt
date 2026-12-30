@@ -246,6 +246,7 @@ root_js_modules! {
     "pm-notices.js" => "pmState",
     "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
+    "recent.js" => "isPast",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",

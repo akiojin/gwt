@@ -28,7 +28,7 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   function draw() {
     if (!shown) return;
     const { rows, dropped } = list.read();
-    const { unreadCount, categoryCounts } = countNotices(rows);
+    const { unreadCount, categoryCounts } = countNotices(rows, now());
     const view = {
       rows: rows.map(row => shownNotice(row, row.project_key === null ? null : projectName(row.project_key))),
       dropped, filter, now: now(), unread: unreadCount, lead: LEAD, openSettings,
@@ -54,7 +54,7 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   };
 
   list.subscribe(rows => {
-    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(rows);
+    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(rows, now());
     onCount({ count: unreadCount, decisions: unreadDecisions, hasError: unreadHasError });
     draw();
   });

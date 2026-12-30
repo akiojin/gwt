@@ -176,6 +176,20 @@ function reasoningName(step) {
 }
 });
 
+define("../web/recent.js", (module, require) => {
+var recent_exports = {};
+__export(recent_exports, {
+  RECENT_MS: () => RECENT_MS,
+  isPast: () => isPast
+});
+module.exports = __toCommonJS(recent_exports);
+const RECENT_MS = 3 * 24 * 60 * 60 * 1e3;
+function isPast(at, now = Date.now()) {
+  const time = typeof at === "number" ? at : Date.parse(at ?? "");
+  return Number.isFinite(time) && Number(now) - time > RECENT_MS;
+}
+});
+
 define("../web/setup-python.js", (module, require) => {
 var setup_python_exports = {};
 __export(setup_python_exports, {
@@ -11473,6 +11487,7 @@ var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
+var import_recent = require("../web/recent.js");
 const COPY = {
   title: "Needs you",
   back: "Back to Home",
@@ -11495,6 +11510,8 @@ const COPY = {
   unrecorded: (count) => `${count} not written down yet`,
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
+  showTakenBack: "Show these questions",
+  hideTakenBack: "Hide these questions",
   deferred: "Decide later",
   old: (days) => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
@@ -11679,7 +11696,13 @@ function Answered({ row, busy, actions }) {
 }
 function EarlierAnswers({ rows, find, busy, actions }) {
   const [words, setWords] = (0, import_react.useState)(find.words);
+  const [all, setAll] = (0, import_react.useState)(false);
   const searching = words.trim() !== "";
+  const shown = all || searching ? rows : rows.filter((row) => !(0, import_recent.isPast)(row.at));
+  const more = () => {
+    if (shown.length === rows.length) actions.moreAnswers();
+    setAll(true);
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { id: "answered", title: COPY.answered, count: find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count, children: [
     searching || find.count > FIND_FROM ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "input",
@@ -11695,9 +11718,16 @@ function EarlierAnswers({ rows, find, busy, actions }) {
         }
       }
     ) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { row, busy, actions }, row.id)) }),
+    shown.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: shown.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { row, busy, actions }, row.id)) }) : null,
     searching && !rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__note", role: "status", children: COPY.notFound }) : null,
-    find.count > rows.length && rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-need-more": true, onClick: actions.moreAnswers, children: COPY.more }) : null
+    find.count > shown.length && rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-need-more": true, onClick: more, children: COPY.more }) : null
+  ] });
+}
+function TakenBackList({ rows, busy, actions }) {
+  const [open, setOpen] = (0, import_react.useState)(false);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { id: "taken-back", title: COPY.takenBack, count: rows.length, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-need-show-taken-back": true, "aria-expanded": open, onClick: () => setOpen(!open), children: open ? COPY.hideTakenBack : COPY.showTakenBack }),
+    open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TakenBack, { row, busy, actions }, row.id)) }) : null
   ] });
 }
 function TakenBack({ row, busy, actions }) {
@@ -11750,7 +11780,7 @@ function NeedsYou({ view, actions }) {
     needs.checks.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "checks", title: COPY.checks, count: needs.checks.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.checks.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-answered", "data-need-check": row.issue, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Head, { row, mark: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "waiting" }), note: row.note, actions }) }, row.id)) }) }) : null,
     needs.changed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "changed", title: COPY.changed, count: COPY.toCheck(needs.changed.length), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-cards", children: cards(needs.changed) }) }) : null,
     needs.answered.length || needs.find.words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EarlierAnswers, { rows: needs.answered, find: needs.find, busy, actions }) : null,
-    needs.takenBack.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "taken-back", title: COPY.takenBack, count: needs.takenBack.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.takenBack.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TakenBack, { row, busy, actions }, row.id)) }) }) : null
+    needs.takenBack.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TakenBackList, { rows: needs.takenBack, busy, actions }) : null
   ] });
 }
 });
@@ -11922,6 +11952,7 @@ var import_RollingNumber = require("src/components/RollingNumber.jsx");
 var import_StateIcon = require("src/components/StateIcon.jsx");
 var import_useSlidingMark = require("src/hosts/useSlidingMark.js");
 var import_time_format = require("../web/time-format.js");
+var import_recent = require("../web/recent.js");
 const SEVERITY_BY_LEVEL = { error: "critical", warn: "warning", success: "good" };
 const CATEGORY_ICON = { decision: "decision", report: "done", info: "activity" };
 const COPY = {
@@ -11937,6 +11968,9 @@ const COPY = {
   emptyCategoryTitle: "No notifications of this kind",
   emptyCategoryBody: "Choose another kind to see the rest.",
   dropped: (count) => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
+  quiet: "Nothing new in the last 3 days",
+  earlier: (count) => `Show ${count} from more than 3 days ago`,
+  hideEarlier: "Hide the older ones",
   today: "Today",
   yesterday: "Yesterday",
   machine: "This computer",
@@ -12077,7 +12111,7 @@ const NoticeRow = (0, import_react.memo)(function NoticeRow2({ row, categoryLabe
     }
   );
 });
-const ROWS = ".notification-center__day-title, .notification-center__item, .notification-center__dropped, .notification-center__footer";
+const ROWS = ".notification-center__day-title, .notification-center__item, .notification-center__earlier, .notification-center__dropped, .notification-center__footer";
 function NotificationCenter({
   rows,
   categories,
@@ -12096,9 +12130,12 @@ function NotificationCenter({
   ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
+  const [open, setOpen] = (0, import_react.useState)(false);
+  const recent = shown.filter((row) => !(0, import_recent.isPast)(row.latestAt, now)), earlier = shown.length - recent.length;
+  const drawn = open ? shown : recent;
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map((category) => [category, categoryLabels[category], categoryCounts[category]])];
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { settle: true, as: "section", order: shown.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_MovingRows.MovingRows, { settle: true, as: "section", order: drawn.map((row) => row.id).join(), scene: filter, items: ROWS, className: "notification-center", id: "notification-center", "aria-labelledby": "notification-center-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "notification-center__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "notification-center-title", children: COPY.title }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: lead })
@@ -12125,11 +12162,11 @@ function NotificationCenter({
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !shown.length, onClick: clear, children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
       ] })
     ] }),
-    shown.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__empty", children: [
+    shown.length ? drawn.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__empty", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: COPY.quiet }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__empty", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: rows.length ? COPY.emptyCategoryTitle : COPY.emptyTitle }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: rows.length ? COPY.emptyCategoryBody : COPY.emptyBody })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__list", role: "log", "aria-live": "polite", "aria-label": "Notification history", children: groupByDay(shown, now).map((day) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "notification-center__day", "aria-label": day.label, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__list", role: "log", "aria-live": "polite", "aria-label": "Notification history", children: groupByDay(drawn, now).map((day) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "notification-center__day", "aria-label": day.label, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "notification-center__day-title", children: [
         day.label,
         " ",
@@ -12137,6 +12174,7 @@ function NotificationCenter({
       ] }),
       day.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NoticeRow, { row, categoryLabels, ...actions }, row.id))
     ] }, day.key)) }),
+    earlier ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button notification-center__earlier", "data-notices-earlier": true, "aria-expanded": open, onClick: () => setOpen(!open), children: open ? COPY.hideEarlier : COPY.earlier(earlier) }) : null,
     dropped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "notification-center__dropped", children: COPY.dropped(dropped) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", { className: "notification-center__footer", ref: bindFooter, children: openSettings ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-settings", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-settings__toggle", onClick: openSettings, children: COPY.settings }) }) : null })
   ] });
@@ -20150,7 +20188,8 @@ const COPY = {
   readingRest: "Reading the rest…",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
-  more: (rest) => `Show more (${rest} left)`
+  more: (rest) => `Show more (${rest} left)`,
+  past: (count) => `Show ${count} that ended more than 3 days ago`
 };
 const Chevron = ({ open }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4" }) });
 function RunBar({ run, autonomy, actions }) {
@@ -20407,16 +20446,22 @@ function NotResumed({ view, actions }) {
 }
 function LooseWork({ loose, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    loose.agents.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
+    loose.agents.length || loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section__head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.oneOff }) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-rows", role: "list", "aria-label": COPY.oneOff, children: loose.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
-      ] }) }, agent.id)) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-rows", role: "list", "aria-label": COPY.oneOff, children: [
+        loose.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
+        ] }) }, agent.id)),
+        loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-more", "data-action": "show-past-agents", onClick: () => actions.show("pastAgents", 1), children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: true }),
+          COPY.past(loose.past)
+        ] }) : null
+      ] })
     ] }) : null,
     loose.terminals.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "terminals", "aria-label": COPY.terminals, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-section__head", children: [

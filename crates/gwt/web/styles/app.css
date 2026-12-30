@@ -4030,6 +4030,7 @@ summary.profile-group-title:focus-visible {
   color: var(--color-text);
   font-family: var(--font-mono);
 }
+.notification-center__earlier { margin-top: var(--space-3); }
 .notification-center__dropped {
   padding: var(--space-3) var(--space-1);
   border-top: 1px solid var(--color-border);

@@ -12,8 +12,10 @@ use super::*;
 /// first ones of all projects together.
 const NEXT: usize = 3;
 
-/// How long something that ended is shown without being asked for.
-const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+/// How long something that ended is shown without being asked for
+/// (project-per-browser-tab FR-052). `web/recent.js` has the same time for what
+/// is no task.
+pub(super) const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 
 /// Whether an agent worked when the list was read last, and when it came to
 /// rest after that. One that rested from the start has no time.
@@ -385,6 +387,34 @@ impl AppRuntime {
         }
         let list = self.sent_side_list.as_ref().expect("the list was just set");
         OutboundEvent::reply(client_id, list.whole())
+    }
+
+    /// The tasks at work and the failures of each project, as the navigation
+    /// counts them, for the menu of the tray. The notification pass renewed the
+    /// list earlier in the same turn of the event loop.
+    pub(super) fn side_list_counts(&self) -> HashMap<String, (usize, usize)> {
+        let read;
+        let list = match &self.sent_side_list {
+            Some(list) => list,
+            None => {
+                read = self.side_list();
+                &read
+            }
+        };
+        let failed = |project: &SideProjectView| {
+            let tasks = list.tasks.iter().filter(|task| {
+                task.project_key == project.project_key && task.state == SideTaskState::Error
+            });
+            tasks.count() + usize::from(project.pm_error)
+        };
+        (list.projects.iter())
+            .map(|project| {
+                (
+                    project.project_key.clone(),
+                    (project.running, failed(project)),
+                )
+            })
+            .collect()
     }
 
     /// The tasks of one open project, for its phone.

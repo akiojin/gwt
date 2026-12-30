@@ -4,6 +4,7 @@ import { RollingNumber } from "../components/RollingNumber.jsx";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { clockOf, dateAndClock } from "../../../web/time-format.js";
+import { isPast } from "../../../web/recent.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
 // FR-028, FR-032). The history model owns the rows; this surface groups them
@@ -25,6 +26,9 @@ const COPY = {
   emptyCategoryTitle: "No notifications of this kind",
   emptyCategoryBody: "Choose another kind to see the rest.",
   dropped: count => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
+  quiet: "Nothing new in the last 3 days",
+  earlier: count => `Show ${count} from more than 3 days ago`,
+  hideEarlier: "Hide the older ones",
   today: "Today",
   yesterday: "Yesterday",
   machine: "This computer",
@@ -150,17 +154,21 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
 });
 
 // What stands under a row that goes takes its place, the foot of the screen too.
-const ROWS = ".notification-center__day-title, .notification-center__item, .notification-center__dropped, .notification-center__footer";
+const ROWS = ".notification-center__day-title, .notification-center__item, .notification-center__earlier, .notification-center__dropped, .notification-center__footer";
 
 export function NotificationCenter({
   rows, categories, categoryCounts, categoryLabels, filter, dropped, unread, now,
   setFilter, clear, markAllRead, bindFooter, lead = COPY.lead, openSettings, ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
+  // What is more than three days old opens when a person looks for it (FR-048).
+  const [open, setOpen] = useState(false);
+  const recent = shown.filter(row => !isPast(row.latestAt, now)), earlier = shown.length - recent.length;
+  const drawn = open ? shown : recent;
   const tabs = useSlidingMark('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
   return (
-    <MovingRows settle as="section" order={shown.map(row => row.id).join()} scene={filter} items={ROWS} className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
+    <MovingRows settle as="section" order={drawn.map(row => row.id).join()} scene={filter} items={ROWS} className="notification-center" id="notification-center" aria-labelledby="notification-center-title">
       <header className="notification-center__header">
         <h2 id="notification-center-title">{COPY.title}</h2>
         <p>{lead}</p>
@@ -179,20 +187,21 @@ export function NotificationCenter({
           </button>
         </div>
       </div>
-      {shown.length ? null : (
+      {shown.length ? drawn.length ? null : <div className="notification-center__empty"><h3>{COPY.quiet}</h3></div> : (
         <div className="notification-center__empty">
           <h3>{rows.length ? COPY.emptyCategoryTitle : COPY.emptyTitle}</h3>
           <p>{rows.length ? COPY.emptyCategoryBody : COPY.emptyBody}</p>
         </div>
       )}
       <div className="notification-center__list" role="log" aria-live="polite" aria-label="Notification history">
-        {groupByDay(shown, now).map(day => (
+        {groupByDay(drawn, now).map(day => (
           <section key={day.key} className="notification-center__day" aria-label={day.label}>
             <h3 className="notification-center__day-title">{day.label} <span>{day.rows.length}</span></h3>
             {day.rows.map(row => <NoticeRow key={row.id} row={row} categoryLabels={categoryLabels} {...actions} />)}
           </section>
         ))}
       </div>
+      {earlier ? <button type="button" className="text-button notification-center__earlier" data-notices-earlier aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.hideEarlier : COPY.earlier(earlier)}</button> : null}
       {dropped ? <p className="notification-center__dropped">{COPY.dropped(dropped)}</p> : null}
       <footer className="notification-center__footer" ref={bindFooter}>
         {openSettings ? (

@@ -377,6 +377,7 @@ test.describe("Surface rail", () => {
       // SPEC decision-queue FR-031: both stand on the card, the details closed.
       await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
+      await needs.getByRole("button", { name: "Show these questions" }).click();
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
       await expect(back).toContainText("PR #9 was merged");
