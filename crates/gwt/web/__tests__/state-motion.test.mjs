@@ -296,6 +296,13 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
   assert.match(rule(".progress-ring__fill"), /transition: stroke-dashoffset var\(--motion-slow\)/);
 });
 
+test("a filled button never fades between its colours, and stays filled while its work goes on", () => {
+  const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
+  assert.match(css, /:is\(\.wizard-button:is\(\.primary, \.destructive\), [^{]*\) \{ transition-property: transform; \}/);
+  const busy = css.split(':root[data-theme] .wizard-button.primary[aria-busy="true"]:disabled {')[1].split("}")[0];
+  assert.match(busy, /background: var\(--color-button-bg\);\s*color: var\(--color-button-fg\);/);
+});
+
 test("less motion reaches both themes, and an answer or a rule on its way takes no press", () => {
   const read = name => readFileSync(new URL(`../styles/${name}.css`, import.meta.url), "utf8");
   // The themes name the durations on :root[data-theme], so a plain :root would lose to them.
