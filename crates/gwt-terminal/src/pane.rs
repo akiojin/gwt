@@ -739,8 +739,15 @@ impl Pane {
         self.pty.set_points_at_a_choice(pointed);
         // Only while gwt has text on its way, or a person brought words back, as
         // the whole screen is read.
-        let recalled = self.pty.may_have_recalled()
-            && crate::submit::words_in_input_line(self.parser.screen());
+        let (may_have_recalled, may_have_deleted) =
+            (self.pty.may_have_recalled(), self.pty.may_have_deleted());
+        let words = (may_have_recalled || may_have_deleted)
+            .then(|| crate::submit::words_in_input_line(self.parser.screen()))
+            .flatten();
+        if may_have_deleted {
+            self.pty.set_input_line_is_empty(words == Some(false));
+        }
+        let recalled = may_have_recalled && words == Some(true);
         self.pty.set_recalled_words(recalled);
         if recalled || self.pty.awaits_typed_text() {
             let screen = self.parser.screen();

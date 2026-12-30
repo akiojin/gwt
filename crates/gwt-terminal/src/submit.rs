@@ -275,27 +275,22 @@ impl TypedText {
     }
 }
 
-/// Whether the input line of a tool shows words that are not its own hint. A
-/// hint is dim, but for the letter under the cursor.
-pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> bool {
-    let Some(at) = screen.lowest_marked_row(&POINTERS) else {
-        return false;
-    };
+/// Whether the input line of a tool, if one is there, shows words that are not
+/// its own hint. A hint is dim, but for the letter under the cursor.
+pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> Option<bool> {
+    let at = screen.lowest_marked_row(&POINTERS)?;
     let (height, width) = screen.size();
     let rows: Vec<String> = (at..height)
         .map(|row| screen.row_contents(row).unwrap_or_default())
         .collect();
     let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
-    let Some(end) = end_of_input(&rows, 0) else {
-        return false;
-    };
+    let end = end_of_input(&rows, 0)?;
     let is_word = |cell: &vt100::Cell| {
         let drawn = cell.contents();
         !cell.dim() && !cell.inverse() && !unboxed(drawn).is_empty() && !drawn.starts_with(POINTERS)
     };
-    (at..height)
-        .take(end)
-        .any(|row| (0..width).any(|col| screen.cell(row, col).is_some_and(is_word)))
+    let mut rows = (at..height).take(end);
+    Some(rows.any(|row| (0..width).any(|col| screen.cell(row, col).is_some_and(is_word))))
 }
 
 /// Whether the lowest pointer of the screen is on a numbered row.
