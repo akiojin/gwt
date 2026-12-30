@@ -206,7 +206,9 @@ pub(crate) fn execution_environments_view(
     ExecutionEnvironmentsView {
         account_order: environments::account_order(store),
         accounts_off: store.accounts_not_used(),
-        accounts_paid_by_use: store.accounts_paid_by_use(),
+        accounts_found_on_a_key: store.accounts_found_on_a_key(),
+        accounts_only_new_work_takes: store.accounts_only_new_work_takes(),
+        accounts_found: store.accounts_found_outside(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
@@ -306,6 +308,7 @@ fn model_server_view(
             .other_company()
             .map(|company| other_company_view(company, installed)),
         given_name: server.has_given_name().then(|| server.name.clone()),
+        starts_with: server.models_by_itself(),
         id: server.id,
         name: server.name,
         address: server.address,
@@ -510,7 +513,8 @@ fn accounts_choice(
     if ids.is_empty() {
         return Err("Keep at least one account for this project.".into());
     }
-    if ids.iter().any(|id| store.account(id).is_none()) {
+    let companies = environments::companies::keys();
+    if (ids.iter()).any(|id| store.account(id).is_none() && !companies.contains(id)) {
         return Err("An account on the list no longer exists. Reload and try again.".into());
     }
     Ok(ProjectEnvironmentChoice::of_accounts(Some(
@@ -675,8 +679,7 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity
-                            | gwt_agent::AgentId::MuseCode
+                            gwt_agent::AgentId::MuseCode
                             | gwt_agent::AgentId::QwenCode
                             | gwt_agent::AgentId::ZCode => None,
                             _ => Some(signed_in),
@@ -684,10 +687,14 @@ impl AppRuntime {
                     },
                 );
                 view.model_servers = match model_servers::list() {
-                    Ok(servers) => servers
-                        .into_iter()
-                        .map(|server| model_server_view(server, &is_installed))
-                        .collect(),
+                    Ok(servers) => {
+                        let off = servers.iter().filter(|key| key.waits_to_be_turned_on());
+                        view.accounts_off.extend(off.map(|key| key.id.clone()));
+                        servers
+                            .into_iter()
+                            .map(|server| model_server_view(server, &is_installed))
+                            .collect()
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "the local models could not be read");
                         Vec::new()
@@ -762,12 +769,15 @@ impl AppRuntime {
                         tool_name: tool_name(tool),
                         service_name: service_name(tool),
                         api_key: gwt::setup_checks::ApiKeyWay::of(tool),
+                        one_account_here: is_installed(tool)
+                            && store.only_account_refusal(tool).is_some(),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
                                 (!is_installed(tool))
                                     .then(|| "This tool is not installed. Install it first.".into())
-                            }),
+                            })
+                            .or_else(|| store.only_account_refusal(tool).map(|reason| reason.0)),
                     })
                     .collect();
                 let names = gwt::agent_registry::SessionMemberSnapshot::load()
@@ -872,6 +882,12 @@ impl AppRuntime {
                             ),
                             &is_installed,
                         ),
+                        starts_with: match (&company, &look.models) {
+                            (Some(_), Some(models)) => {
+                                environments::companies::models_by_itself(models.iter())
+                            }
+                            _ => Vec::new(),
+                        },
                         models: look.models,
                         sends_in_clear: model_servers::sends_in_clear(&address),
                     }),
@@ -1077,11 +1093,7 @@ impl AppRuntime {
             }
             FrontendEvent::SignInPoolAccount { account_id } => {
                 return self.prepare_pool_account_login(client_id, context, move || {
-                    environments::load()
-                        .map_err(|error| error.to_string())?
-                        .account(&account_id)
-                        .cloned()
-                        .ok_or_else(|| "Account not found.".to_owned())
+                    environments::account_to_sign_in(&account_id)
                 });
             }
             FrontendEvent::SaveCopilotAccount {
@@ -1522,17 +1534,33 @@ impl AppRuntime {
         {
             return Vec::new();
         }
+        // The sign-ins without an account of gwt's carry the name of their tool.
+        let tool = self
+            .pool_account_logins
+            .get(&client_id)
+            .and_then(|login| login.active.as_ref())
+            .map(|login| login.account_id.clone())
+            .unwrap_or_default();
         self.close_pool_account_login(&client_id);
-        // Keep that somebody signed in, before they can sign out again.
-        let _ = self.blocking_tasks.try_spawn(|| {
-            if let Err(error) = environments::mutate(|_| Ok(())) {
-                tracing::warn!(%error, "the new sign-in could not be noted");
-            }
-        });
-        vec![OutboundEvent::reply(
+        let finished = OutboundEvent::reply(
             client_id,
             BackendEvent::PoolAccountLoginFinished { login_id },
-        )]
+        );
+        // The CLI itself says whether this one is signed in, so the screen
+        // hears that the sign-in is over only after the answer.
+        let waits = environments::keeps_one_account(&tool);
+        let after = waits.then(|| finished.clone());
+        let proxy = self.proxy.clone();
+        let noted = self.blocking_tasks.try_spawn(move || {
+            environments::note_sign_in(&tool);
+            if let Some(finished) = after {
+                proxy.send(UserEvent::Dispatch(vec![finished]));
+            }
+        });
+        if waits && noted.is_ok() {
+            return Vec::new();
+        }
+        vec![finished]
     }
 
     fn delete_pool_account(&self, account_id: &str) -> Result<(), String> {
@@ -1991,10 +2019,12 @@ mod tests {
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;
-        for tool in ["gh", "agy", "qwen"] {
+        for tool in ["gh", "qwen"] {
             assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
-        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+        for tool in [
+            "claude", "codex", "grok", "agy", "hermes", "openclaw", "opencode",
+        ] {
             assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
     }

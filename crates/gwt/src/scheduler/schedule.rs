@@ -924,7 +924,7 @@ fn member_runner_health(
         return failures;
     };
     let pool = prefs.launch_profile_pool();
-    let Ok(store) = crate::execution_environments::load() else {
+    let Ok(store) = crate::execution_environments::load_for_work() else {
         return failures;
     };
     for member in &roster.members {
@@ -937,8 +937,18 @@ fn member_runner_health(
         // Members of the same tool/runtime share this installed runner. Retry
         // a failed probe next snapshot, rather than once per member this pass.
         let mut check = |profile: &SchedulerLaunchProfile| {
-            let key = format!("{}:{:?}", profile.agent_id, profile.runtime_target);
-            probes.entry(key).or_insert_with(|| probe(profile)).clone()
+            use crate::execution_environments::companies::started_tool;
+            let started = started_tool(&store, &profile.agent_id);
+            let key = format!("{started}:{:?}", profile.runtime_target);
+            probes
+                .entry(key)
+                .or_insert_with(|| {
+                    probe(&SchedulerLaunchProfile {
+                        agent_id: started.to_owned(),
+                        ..profile.clone()
+                    })
+                })
+                .clone()
         };
         let mut rejected = None;
         let profile = prefs.member_candidate_with_store(&store, &pool, member, None, |tool| {

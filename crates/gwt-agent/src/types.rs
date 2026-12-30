@@ -129,7 +129,7 @@ impl AgentId {
     pub fn supports_monitor_initial_prompt(&self) -> bool {
         matches!(
             self,
-            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Hermes
+            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Antigravity | Self::Hermes
         )
     }
 
@@ -842,7 +842,7 @@ mod tests {
                 "{route:?}"
             );
             assert_eq!(
-                route.install_shell_command().as_deref(),
+                route.install_shell_command_on(false).as_deref(),
                 install_command,
                 "{route:?}"
             );

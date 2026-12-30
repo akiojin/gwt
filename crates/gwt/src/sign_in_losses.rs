@@ -76,6 +76,7 @@ fn known_tool(tool: &str) -> Option<&'static str> {
     match gwt_agent::resolve_agent_id(tool)? {
         AgentId::ClaudeCode => Some("claude"),
         AgentId::Codex => Some("codex"),
+        AgentId::GrokBuild => Some("grok"),
         _ => None,
     }
 }
@@ -98,6 +99,8 @@ fn written_at(tool: &str, home: &Path) -> Option<UtcTimestamp> {
                 .then(|| gwt_core::usage::codex::auth_modified_at(home))
                 .flatten()
         }
+        // Grok keeps its sign-in in a file of the same name.
+        "grok" => gwt_core::usage::codex::auth_modified_at(home),
         _ => None,
     }
 }
@@ -131,6 +134,7 @@ fn own_home(tool: &str) -> Option<PathBuf> {
     match tool {
         "claude" => gwt_core::usage::claude::claude_home(),
         "codex" => gwt_core::usage::codex::codex_home(),
+        "grok" => gwt_core::usage::grok::grok_home(),
         _ => None,
     }
 }
@@ -312,6 +316,22 @@ mod tests {
         record(&again, started);
         assert!(is_lost("codex", Some(&home)));
         assert!(!is_back(&again));
+    }
+
+    #[test]
+    fn a_refused_sign_in_of_grok_build_is_lost_too() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("gwt"));
+        let home = temp.path().join("grok");
+        write_sign_in(&home, "2026-12-27T00:00:00Z");
+        let refused = LostSignIn {
+            tool: "grok".into(),
+            ..lost(&home, "2026-12-27T02:00:00Z")
+        };
+        record(&refused, at("2026-12-27T01:00:00Z"));
+        assert!(is_lost("grok", Some(&home)));
+        write_sign_in(&home, "2026-12-27T03:00:00Z");
+        assert!(!is_lost("grok", Some(&home)), "signed in again");
     }
 
     #[test]
