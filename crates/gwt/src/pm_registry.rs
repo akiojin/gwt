@@ -248,8 +248,7 @@ pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 /// Grok uses the Claude Code one. Launching the PM as any other agent would hand
 /// it a prompt that resolves to nothing, the exact failure the T-052
 /// materialization fix removed, reintroduced through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] =
-    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
+pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
 
 /// Agents whose prompt hook proves that a message typed into the terminal
 /// started a turn. gwt sends to no other one: a message nobody can confirm
@@ -311,6 +310,13 @@ fn project_manager_tools(store: &crate::execution_environments::Store, saved: &s
     tools
 }
 
+/// The tools whose accounts the Project Manager uses, for the list of accounts.
+pub fn tools_of_project_managers(store: &crate::execution_environments::Store) -> Vec<String> {
+    let mut tools = project_manager_tools(store, "");
+    tools.retain(|tool| !tool.is_empty());
+    tools
+}
+
 /// Whether the Project Manager may run on `tool`.
 pub(crate) fn project_manager_can_use(saved: &str, tool: &str) -> bool {
     crate::execution_environments::load().is_ok_and(|store| {
@@ -369,7 +375,7 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
     let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
     Some(format!(
         "{} Then use Restart Project Manager.",
-        crate::execution_environments::paid_use_reason(tool) + "."
+        crate::execution_environments::waits_for_a_yes_reason(tool) + "."
     ))
 }
 
@@ -515,7 +521,6 @@ pub(crate) fn project_manager_places(
             .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
             .map(|until| Room {
                 left: 0.0,
-                spare: -100.0,
                 resets_at: Some(until),
             });
         let model = match model_for(&tool, PM_LEVEL) {
@@ -532,7 +537,8 @@ pub(crate) fn project_manager_places(
                 // would take stands for it.
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
-                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
+                let kept = |_: &str| least;
+                crate::usage_reading::account_to_start(&rows, store, &tool, model, kept, now).room
             });
             places.push(ProjectManagerPlace {
                 tool,
@@ -563,6 +569,53 @@ pub(crate) fn project_manager_places(
         (at, at.is_none() && place.billed)
     });
     places
+}
+
+/// The accounts of `tool` that a Project Manager of this computer is on: that
+/// of each open project and the one over all of them. One without an account
+/// of its own uses the tool's sign-in, whose id is the tool's.
+///
+/// One that was stopped, or whose project is closed, needs nothing kept.
+pub(crate) fn accounts_of_project_managers(tool: &str) -> std::collections::BTreeSet<String> {
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let open = projects_with_a_project_manager();
+    let Ok(projects) = fs::read_dir(gwt_core::paths::gwt_projects_dir()) else {
+        return Default::default();
+    };
+    projects
+        .flatten()
+        .filter(|project| {
+            let key = project.file_name();
+            open.as_ref()
+                .is_none_or(|open| key.to_str().is_some_and(|key| open.contains(key)))
+        })
+        .filter_map(|project| {
+            let prefs = project.path().join("project-state/agents.json");
+            let id = read_project_prefs(&prefs).ok()?.registration?.session_id;
+            gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()
+        })
+        .filter(|session| {
+            use gwt_agent::AgentStatus::{Interrupted, Stopped};
+            // One that gwt brings back by itself is only away for a moment.
+            session.restore_window_on_startup || !matches!(session.status, Stopped | Interrupted)
+        })
+        .filter(|session| {
+            crate::execution_environments::companies::tool_of_session(session) == tool
+        })
+        .map(|session| {
+            let account = session.execution_account;
+            account.map_or_else(|| tool.to_owned(), |account| account.account_id)
+        })
+        .collect()
+}
+
+/// The keys of the open projects and of the Project Manager over all of them.
+/// `None` where that cannot be read: then the share stays with every one.
+fn projects_with_a_project_manager() -> Option<std::collections::BTreeSet<String>> {
+    let projects = crate::overall_pm::open_projects().ok()?;
+    let over_all = crate::overall_pm::load().ok()?.home_key;
+    let keys = projects.into_iter().map(|project| project.key);
+    Some(keys.chain(over_all).collect())
 }
 
 /// What a Project Manager is told when its conversation could not come along
@@ -8228,7 +8281,10 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "copilot", "custom", ""] {
+        // The three at the end were possible before (tools-and-accounts FR-055).
+        for agent_id in [
+            "gemini", "copilot", "custom", "", "hermes", "openclaw", "opencode",
+        ] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {
@@ -8247,6 +8303,10 @@ mod tests {
                 resolved.model, None,
                 "falling back must not keep the rejected profile's model"
             );
+            // What was saved stays saved.
+            let saved: PmSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(saved.launch_profile.unwrap().agent_id, agent_id);
         }
         assert!(PM_SUPPORTED_AGENTS
             .iter()

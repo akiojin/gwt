@@ -508,6 +508,9 @@ where
         lookup_gwt_bin,
     } = deps;
 
+    if let Some(notice) = config.agent_id.retired_notice() {
+        return Err(notice);
+    }
     resolve_launch_worktree(repo_path, &mut config)?;
     normalize_launch_config_working_dir(&mut config);
     let container_runtime = apply_docker_runtime_to_launch_config(repo_path, &mut config)?;
@@ -874,8 +877,8 @@ where
     if !outcome.success {
         let setup = config
             .agent_id
-            .distribution()
-            .install_shell_command()
+            .builtin_descriptor()
+            .and_then(|descriptor| descriptor.official_install_command())
             .map_or_else(
                 || "Install the agent manually and relaunch.".to_string(),
                 |command| format!("Install it with `{command}` and relaunch."),
@@ -909,7 +912,7 @@ where
     }
     if config.agent_id == AgentId::Antigravity {
         if let Some(error) = config.model.as_deref().and_then(|model| {
-            crate::antigravity_models::antigravity_model_launch_error(
+            crate::antigravity::antigravity_model_launch_error(
                 model,
                 report.version_output.as_deref(),
             )
@@ -4150,7 +4153,7 @@ fi
         let mut config = sample_direct_codex_launch_config(temp.path());
         config.agent_id = AgentId::Antigravity;
         config.command = "/usr/local/bin/agy".into();
-        config.model = Some("Gemini 3.1 Pro".into());
+        config.model = Some("gemini-4-neon".into());
         let result =
             resolve_host_runner_health_checked_with_probe(&mut config, |_, _, _, _, _, _| {
                 HostRunnerProbeOutcome {

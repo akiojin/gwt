@@ -312,6 +312,9 @@ impl AppRuntime {
                     | OwnerCommand::SendInput {
                         id, incarnation, ..
                     }
+                    | OwnerCommand::AnswerQuestion {
+                        id, incarnation, ..
+                    }
                     | OwnerCommand::Resize {
                         id, incarnation, ..
                     }
@@ -389,6 +392,29 @@ impl AppRuntime {
             );
         }
         events
+    }
+
+    /// What a person pressed in the terminal itself, out of the input that waits.
+    fn take_pending_keys(
+        &mut self,
+        id: &str,
+    ) -> Vec<(
+        gwt::project_runtime::events::OwnerCommand,
+        super::RemoteRuntimeCommandKind,
+    )> {
+        let Some(runtime) = self.runtimes.get_mut(id) else {
+            return Vec::new();
+        };
+        let (keys, texts): (Vec<_>, _) = std::mem::take(&mut runtime.pending_input_commands)
+            .into_iter()
+            .partition(|(command, _)| {
+                matches!(
+                    command,
+                    gwt::project_runtime::events::OwnerCommand::Input { .. }
+                )
+            });
+        runtime.pending_input_commands = texts.into();
+        keys
     }
 
     pub(super) fn discard_pending_remote_input(
@@ -847,12 +873,24 @@ impl AppRuntime {
                 if approval_resolution_started {
                     self.cancel_runtime_approval_resolution(&id);
                 }
+                // The text of gwt met a question on the screen, and none of it was
+                // written. Keys pressed in the terminal answer that question.
+                let keys = if input_command_id.is_some()
+                    && error == gwt::project_runtime::events::QUESTION_ON_SCREEN
+                {
+                    self.take_pending_keys(&id)
+                } else {
+                    Vec::new()
+                };
                 let mut events = self.remote_command_refusal(&id, &kind, error);
                 if input_command_id.is_some() {
                     events.extend(self.discard_pending_remote_input(
                         &id,
                         "Queued input was discarded because earlier input failed. Retype it.",
                     ));
+                }
+                for (command, kind) in keys {
+                    events.extend(self.queue_remote_runtime_command(&id, command, kind));
                 }
                 return events;
             }
@@ -985,6 +1023,51 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            },
+        )
+    }
+
+    /// A person's choice for the question that an agent asks in its terminal.
+    pub(crate) fn answer_agent_question_events(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        asking: String,
+        answers: Vec<gwt::project_runtime::agent_question::QuestionAnswer>,
+        request_id: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::AnswerQuestion {
+                id,
+                incarnation,
+                asking,
+                answers,
+            },
+        )
+    }
+
+    fn write_to_project_session(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
         let Some(window_id) = self.project_window_of_session(project_key, session_id) else {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -997,7 +1080,7 @@ impl AppRuntime {
                 },
             )];
         };
-        self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+        self.write_to_window_events(client_id, &window_id, request_id, command)
     }
 
     /// Tell the open agents of the tasks that no longer wait for a sign-in to go
@@ -1121,6 +1204,22 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
+        self.write_to_window_events(client_id, window_id, request_id, |id, incarnation| {
+            gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            }
+        })
+    }
+
+    fn write_to_window_events(
+        &mut self,
+        client_id: ClientId,
+        window_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
         let kind = super::RemoteRuntimeCommandKind::Input {
             reply_client: Some(client_id),
             request_id,
@@ -1132,15 +1231,8 @@ impl AppRuntime {
                 "no live runtime for remote pane".into(),
             );
         };
-        self.queue_remote_runtime_command(
-            window_id,
-            gwt::project_runtime::events::OwnerCommand::SendInput {
-                id: runtime.owner_pane_id.clone(),
-                incarnation: runtime.incarnation,
-                text: text.to_string(),
-            },
-            kind,
-        )
+        let command = command(runtime.owner_pane_id.clone(), runtime.incarnation);
+        self.queue_remote_runtime_command(window_id, command, kind)
     }
 
     /// Issue #9048: a window that still starts has no program to read a key.

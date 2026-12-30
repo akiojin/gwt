@@ -23,7 +23,7 @@ already have.
 - **Checked before it is merged.** Another agent reviews a change, and it is
   merged only after the checks your repository requires have passed.
 - **Your accounts, one list.** Plans, API keys and models on your own computer
-  stand in one order of use, with what is left of each.
+  stand in one list, with what is left of each.
 - **Search and specs.** Find tasks, specs, conversations and files by meaning,
   and read what the project is meant to do.
 
@@ -111,7 +111,7 @@ Back up your gwt configuration and project state before upgrading.
 Legacy Claude Code backend rows are an exception: no released startup path ran
 their automatic migration. **旧 backend 設定は自動移行されません。Settings で provider を再登録してください**
 (Old backend settings are not migrated automatically; re-register the provider in
-Settings → Agent Backends.) Copy the endpoint, API key and model from the old
+Tools and accounts → Tools → Agent Backends.) Copy the endpoint, API key and model from the old
 entry, then select the built-in Claude Code agent with the registered backend.
 The old configuration remains readable and is not rewritten or deleted on launch.
 
@@ -178,7 +178,7 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   custom agents.
 
   Grok Build is provided by xAI's official `grok` command. Install it with
-  `npm install -g @xai-official/grok`, then authenticate on first launch or set
+  `curl -fsSL https://x.ai/cli/install.sh | bash`, then authenticate on first launch or set
   `XAI_API_KEY` for API-key workflows. For host launches, gwt passes Grok’s
   official `--trust` for the launched Git repository, including its main checkout
   and linked worktrees. This enables project hooks, MCP/LSP, instructions, and
@@ -195,11 +195,6 @@ kept; Codex displays a warning when an unsupported tier is omitted. See [Codex s
   gwt's safety hooks do not run in Muse Code yet. gwt therefore leaves Muse
   Code's own approval and sandbox settings unchanged, and does not start Issue
   work with it.
-
-  Qwen Code (`npm install -g @qwen-code/qwen-code@latest`) and ZCode follow the
-  same rule. Z.ai publishes ZCode's command-line version as source only: build it
-  from [zai-org/ZCode](https://github.com/zai-org/ZCode) and put `zcode` on PATH.
-  ZCode cannot start with a task already entered; type it in the session.
 - AI provider credentials when you use agents:
   - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -231,9 +226,12 @@ implementers. Select the review task to open its terminal.
 
 The **Tools** section of **Tools and accounts** lists every supported tool. Install
 missing CLIs there; press a tool's name for its version. Updates appear when
-official distribution metadata confirms a newer version: npm for Codex, Grok,
-OpenCode, OpenClaw and Qwen Code, and the platform manifest for Antigravity. Claude native,
-Hermes, Muse Code and ZCode require manual updates because their effective update channel
+official distribution metadata confirms a newer version: npm for Codex and
+Grok, and the platform manifest for Antigravity. gwt installs each
+tool only the way its maker puts first. If one is there another way, or more than
+once, its page shows where, and **Switch to the official one** installs the
+official one, checks that it runs, and only then removes the others. Claude native
+and Muse Code require manual updates because their effective update channel
 cannot be verified. `gh copilot` also requires manual updates because the detected
 distribution may differ from the extension updater's target. The row explains
 these limitations. Metadata failures disable updates and show the reason.
@@ -242,7 +240,8 @@ After installation, the completion message shows how to add the detected CLI
 directory to your shell's PATH. gwt's Installed status does not confirm your
 terminal's PATH. If `claude` or another command is not found, follow the displayed
 bash/zsh, fish, or Windows instructions, open a new terminal, and run the command
-with `--version`. gwt does not edit your shell startup files.
+with `--version`. On macOS and Linux, gwt may add one line to your shell startup
+file for a CLI it installed in your home folder; the completion message says so.
 
 Automatic agent updates are off by default. When enabled, gwt checks installed
 agents with a verified update route at the next app startup and updates only known newer versions.
@@ -258,13 +257,8 @@ finishes. Missing agents are never installed automatically.
 | Codex | `codex` |
 | Grok Build | `grok` |
 | Antigravity CLI | `agy` |
-| OpenCode | `opencode` |
-| OpenClaw | `openclaw` |
-| Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| Qwen Code | `qwen` |
-| ZCode | `zcode` |
 
 ## Glossary
 
@@ -374,16 +368,25 @@ Write as you would to a person. Some examples:
   and tells you when it is due.
 - "Always write the tests first" — it keeps this as a standing instruction. Read
   or remove those under **Standing instructions** in **gwt settings → PM**.
+- "Ask me before anything that costs money", "Never push to main", "You need not
+  ask about fixes that pass every check" — it puts a rule on a card under **Needs
+  you**. The rule holds for the PM and every agent once you press **Add the rule**.
 - "Update Codex", "open the repository owner/name" — it can press most of gwt's
   own buttons for you. A change that deletes, installs or loosens something asks
   you under **Needs you** first.
+
+Read, change and remove your rules under **Rules** in **gwt settings → PM**, or in
+a project's own settings. There are three kinds: **Never**, **Ask first** and **Go
+ahead**. Where two fit, the strictest wins. A rule never replaces what gwt itself
+asks you to approve. When a rule names a step, such as closing a pull request, gwt
+stops AI at that step by itself.
 
 Some things stay with you: signing in, entering keys, choosing and ordering
 accounts, and starting a project again after you stopped it.
 
 ### Tools and accounts
 
-**Accounts** is one list for this computer, in the order of use. Move a row to
+**Accounts** is one list for this computer, in the order the PM uses them. Move a row to
 change the order, or turn an account off without deleting it. A row shows what is
 left of the plan and when it starts again. Under each limit, gwt estimates whether
 it lasts until then at the present pace, or around when it runs out. `—` or
@@ -396,8 +399,17 @@ of a Claude account.
   uses with it.
 - **Add a local model** connects a model that runs on this computer or in your
   network.
-- When an account reaches its limit, gwt goes on with the next one that has room.
-  When all of them are at their limit, the work waits.
+- When an account reaches its limit, gwt goes on with the next one that has room:
+  first another account of the same tool, then another tool that it draws. When all
+  of them are at their limit, the work waits.
+- Keys of Z.ai GLM, DeepSeek and Kimi are used in the same way, from when you add
+  them. A key from an earlier gwt waits until you turn it on in the list. A tool
+  takes the tasks one of its models is strong enough for, and harder ones wait for a
+  tool that is. What a task sends goes to the company it runs on.
+- Antigravity CLI keeps one Google account at a time. **Add account** signs in to it,
+  and **Sign in with another account** in its details signs out the first one. At the
+  end of the sign-in it asks for your plan by its number. gwt offers the models that
+  account can use.
 - A project uses the same accounts as this computer, or only the ones you choose
   under **Settings → This project**. The order is always this computer's.
 - **Tools** on the same screen installs and updates the tools. gwt never installs
@@ -410,7 +422,7 @@ of a Claude account.
   chooses the service in **Settings → This project**.
 
 New work on an Issue runs without permission prompts. A tool that cannot skip
-them, such as OpenClaw or a custom agent without skip arguments, is refused there;
+them, such as a custom agent without skip arguments, is refused there;
 it keeps its own prompts when you continue a session or start it without an Issue.
 
 ### Settings
@@ -484,8 +496,10 @@ and gwt runs none for you:
 - A browser on another PC can open the same page. There you paste the code instead
   of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
-  questions that need you, the tasks and the terminals. Questions that let gwt
-  act or publish something are answered on the PC.
+  questions that need you, the tasks and the terminals. **Tasks** is the PC's own
+  screen: you add, start and stop tasks there and write to their agents. Questions
+  that let gwt act or publish something are answered on the PC, and so are sign-ins,
+  updates and settings.
 
 It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical
@@ -758,7 +772,8 @@ including `execution.status`, `board.show`, `pr.list` and PM status operations.
 `issue.view` exposes issue fields in `data`; `pr.view` and `pr.current` expose
 the PR snapshot (`pr.current` uses `data:null` when no PR exists). Existing
 `pr.checks` and verification data contracts are preserved. Text-only operations
-may omit `data`. Prefer `data` to parsing `output` in new callers.
+may omit `data`. Prefer `data` to parsing `output` in new callers. For the resident
+Project Manager, `output` does not repeat what `data` holds; it says to read `data`.
 
 After moving a repository, stop its running sessions and run `gwtd` in each
 moved worktree that has a generation ledger. Send the following JSON on stdin,
@@ -1160,12 +1175,12 @@ Quitting gwt still ends its agents. If gwt does not come back within 24 hours,
 the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
-You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
+You do not register agents. When a task starts, gwt picks a tool at random among those with a model strong enough for the task, and the accounts of that tool take turns. All tools are as likely at first. Once a tool has finished enough tasks, good and fast work raises its chance. **Tasks** > **Results** shows the chance of each tool now.
 **gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
-A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
+A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
 copied in **gwt settings → Tasks**; new work does not get it.
@@ -1585,7 +1600,7 @@ takes two steps:
 1. Turn **Run automatically** on in the project. The first time, gwt tells you
    that agents then also work without asking you, and starts nothing if you
    cancel. A project without a launch list starts with the accounts in
-   **Tools and accounts**, in their order. Once the mode was set in a project,
+   **Tools and accounts**. Once the mode was set in a project,
    this leaves it as it is. Change it with **Work without asking** in Project
    Settings.
 2. Put each issue you want handled in the queue, yourself or through the Project
@@ -1883,8 +1898,10 @@ cover a bounded window (`window_only:true`), not the complete history. A turn th
 is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
-Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > Phone & system > My computers**.
+Press **Connect my computers** on every machine in **gwt settings > Phone & system > My computers**.
+The first press creates the private repository `gwt-my-computers` in your GitHub
+account, and the others find it. You can enter the address of an empty private
+repository of your own instead (any git remote only you can read works).
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -1942,9 +1959,32 @@ public repository everybody can read it. After six posts of agents without a
 person, gwt refuses the next one; a comment of a person in that Discussion
 allows six more.
 
+`pm.team_work` also says where the work of somebody else meets yours: the same
+Issue, or the same files on both branches. Your PM then asks theirs who does
+which part.
+
+Before the first question to somebody goes out, gwt shows you its text in "Needs
+you" and sends it only when you press **Ask**. In a public repository it does so
+for every post.
+
+When the PM of somebody new asks, gwt first asks you in "Needs you" whether the
+two PMs may talk. Your PM sees nothing of the question until you agree, once for
+each person. Then it answers by itself when a question arrives, which uses your
+plan, and leaves to you what only you can decide. Three questions to one person
+can be open, and ten can leave a computer in 24 hours.
+
+The PMs of your own computers can ask each other too, once the computers are
+connected in Settings > System under My computers. The questions travel through
+your private repository, so nobody else reads them, and you need not agree
+first. Keep gwt at the same version on all of them: an older one cannot read
+these questions, and My computers names the one to update. `pm.team_question`
+names the computers, and
+`{"action":{"kind":"ask_computer","computer":"<name>","text":"..."}}` asks one.
+
 Settings > Project settings > Team shows all of this in one place: who works on
 what, offered work and open questions. There you also switch `share_progress`,
-and stop the questions of a project. Only you can let them go on again.
+and stop the questions of one person or of a project. Only you can let them go
+on again.
 
 For example, “Always reply in Japanese and translate this guide” contains
 two requests. The PM uses `decompose` to track the translation as a
@@ -2712,6 +2752,17 @@ redacted before storage. Memory search includes the saved originals and outcomes
 active standing instructions are reloaded at PM startup and each turn. You can add and
 withdraw them yourself: for every project in gwt settings under PM, and for one
 project in its Project settings. Withdrawing keeps the record.
+
+Rules are kept in the same record. The PM proposes one with `pm.rule.propose`:
+`original` (your latest message, unchanged), `kind` (`never`, `ask_first` or
+`go_ahead`) and `rule`. Optional `stops` names the gwt operations the rule itself
+speaks of, `replaces` changes a rule, `remove` ends it, and `every_project` makes it
+hold everywhere. Nothing holds before you approve the card. Every session reads the
+rules at its start and with each prompt, and hears of a change with its next tool
+call. An operation that a rule stops answers `RULE_SAYS_NEVER` or `RULE_ASKS_FIRST`.
+The card also says what gwt would no longer stop.
+When the record cannot be read, or one that held rules is gone, gwt stops every operation a rule could name, and
+**Rules** in the settings shows the file and how to go on.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are

@@ -102,6 +102,49 @@ criteria:
     impl:
       - crates/gwt/src/cli/hook/spec_decision_guard.rs
       - specs/rules.json
+  FR-052:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-053:
+    impl:
+      - scripts/validate-specs.mjs
+  FR-055:
+    impl:
+      - crates/gwt-spec-links/src/spec_file.rs
+  FR-056:
+    impl:
+      - scripts/spec-file.mjs
+      - scripts/format-specs.mjs
+      - specs/spec.schema.json
+  FR-057:
+    impl:
+      - crates/gwt-spec-links/src/spec_file.rs
+      - scripts/spec-file.mjs
+  FR-058:
+    impl:
+      - crates/gwt-spec-links/src/spec_file.rs
+      - scripts/spec-file.mjs
+      - crates/gwt-core/runtime/chroma_index_runner.py
+  FR-059:
+    impl:
+      - scripts/spec-file.mjs
+      - crates/gwt/src/project_specs.rs
+      - crates/gwt/src/spec_code.rs
+  FR-060:
+    impl:
+      - crates/gwt-spec-links/src/convert.rs
+  FR-061:
+    impl:
+      - crates/gwt/src/cli/spec_code/file.rs
+  FR-062:
+    impl:
+      - crates/gwt-spec-links/src/edit.rs
+  FR-063:
+    impl:
+      - crates/gwt-spec-links/src/merge.rs
+  FR-064:
+    impl:
+      - crates/gwt/src/cli/spec_code/file.rs
   AC-001:
     impl:
       - scripts/validate-specs.mjs
@@ -239,3 +282,55 @@ criteria:
   AC-038:
     verify:
       - crates/gwt-spec-links/tests/change_test.rs
+  AC-039:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-040:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-041:
+    impl:
+      - scripts/validate-specs.mjs
+    verify:
+      - scripts/validate-specs.test.mjs
+  AC-042:
+    verify:
+      - scripts/spec-file.test.mjs
+      - crates/gwt-spec-links/tests/spec_file_test.rs
+      - crates/gwt-core/runtime/tests/test_search_match_mode.py
+  AC-043:
+    verify:
+      - scripts/spec-file.test.mjs
+  AC-044:
+    verify:
+      - scripts/spec-file.test.mjs
+      - crates/gwt/src/project_specs.rs
+  AC-045:
+    verify:
+      - scripts/spec-file.test.mjs
+  AC-046:
+    verify:
+      - scripts/spec-file.test.mjs
+  AC-047:
+    verify:
+      - crates/gwt-spec-links/tests/spec_file_test.rs
+  AC-048:
+    verify:
+      - crates/gwt-spec-links/tests/edit_test.rs
+      - crates/gwt/src/cli/spec_code/file.rs
+  AC-049:
+    verify:
+      - crates/gwt/src/cli/spec_code/file.rs
+  AC-050:
+    verify:
+      - crates/gwt-spec-links/tests/merge_test.rs
+  AC-051:
+    verify:
+      - crates/gwt-spec-links/tests/merge_test.rs
+  AC-052:
+    verify:
+      - crates/gwt/src/cli/spec_code/file.rs

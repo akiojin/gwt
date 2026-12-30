@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ExecutionEnvironments } from "../src/surfaces/ExecutionEnvironments.jsx";
-import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows } from "../../web/execution-environments.js";
+import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows, toolVersion } from "../../web/execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,8 +45,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "qwen"),
-  descriptor("zcode", "ZCode", "ZC", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -119,7 +117,10 @@ async function mount(reported, {
     onNavigate: navigate,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
-    onAutoUpdate: enabled => calls.tools.push(["auto", enabled]),
+    onVersions: id => calls.tools.push(["versions", id]),
+    onUseOfficial: id => calls.tools.push(["official", id]),
+    onKeep: (id, version) => calls.tools.push(["keep", id, version]),
+    onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
     onAdd: input => calls.added.push(input),
@@ -215,8 +216,35 @@ test("accounts are signed in to, moved and switched off from the list", async ()
   await click(press("codex", "up"));
   assert.match(document.querySelector('.repo-screen__sr[role="status"]').textContent, /^Codex 1 is number 2 now\.$/);
   assert.deepEqual([...document.querySelectorAll("[data-moved]")].map(row => row.dataset.account), ["codex"], "the row that moved stands out");
+  assert.match(document.querySelector("[data-same-chance]").textContent, /all are equally likely, also one that is billed for each use/);
   await click(rowOf(document, "claude").querySelector('[role="switch"]'));
   assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
+});
+
+// tools-and-accounts FR-048 and AC-054.
+test("a tool that keeps one account says what a new sign-in replaces", async () => {
+  const google = signIn => {
+    const definitions = definitionsOf(definition("codex"), definition("agy", { name: "Antigravity CLI 1", account_name: "Antigravity CLI 1", via_tool: "agy", via_tool_name: "Antigravity CLI" }));
+    definitions.accounts.push({ id: "agy", tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", name: "Antigravity CLI 1", sign_in: signIn, email: "dev@example.test" });
+    const here = signIn === "signed_in";
+    definitions.pool_providers = [{ tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", ...(here && { one_account_here: true, blocked_reason: "Antigravity CLI keeps one account at a time." }) }];
+    definitions.active_sessions = [{ id: "s", title: "Fix the shelf", execution_account: { account_id: "agy" }, account_switches: [] }];
+    return mount({ accounts: [codex()] }, { definitions, view: detail("agy") });
+  };
+  const here = await google("signed_in");
+  await here.click(here.button("Sign in with another account"));
+  const dialog = here.document.querySelector('[role="dialog"]');
+  assert.match(dialog.textContent, /keeps one account at a time\. gwt signs out dev@example\.test first.*They stopFix the shelf/);
+  assert.deepEqual(here.calls.pool, [], "nothing is signed out before the answer");
+  await here.click(here.button("Cancel"));
+  assert.equal(here.document.querySelector('[role="dialog"]'), null);
+  await here.click(here.button("Sign in with another account"));
+  await here.click(here.button("Sign out and sign in"));
+  assert.deepEqual(here.calls.pool, [["sign-in", "agy"]]);
+
+  const signedOut = await google("signed_out");
+  await signedOut.click(signedOut.button("Sign in"));
+  assert.deepEqual(signedOut.calls.pool, [["sign-in", "agy"]]);
 });
 
 test("a second press at the same spot goes on with the account that just moved", async () => {
@@ -339,14 +367,14 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.deepEqual(calls.pool, [["add", "claude"]]);
 });
 
-// tools-and-accounts FR-023: choosing the key is the person's choice, and what
-// it costs is said there in one line.
-test("an API key is chosen by the person, who sees that it is billed", async () => {
+// tools-and-accounts FR-023: choosing the key is the person's choice, and that
+// gwt uses it by itself is said there in one line.
+test("an API key is chosen by the person, who sees that gwt uses it by itself", async () => {
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions: withKeys(), view: { name: "add", key: null } });
   await click(makerOf(document, "claude"));
-  assert.doesNotMatch(document.body.textContent, /bills you/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
   await click(button("API key"));
-  assert.match(document.body.textContent, /Anthropic bills you for what gwt uses with it\./);
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
   const key = document.querySelector('[name="key"]');
   assert.equal(key.getAttribute("type"), "password");
   key.value = " fixture-key ";
@@ -367,9 +395,9 @@ test("a local model is looked at first, then added with one of its models", asyn
   const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
   await look({ error: "The server did not answer." });
   assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
-  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] } });
+  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: false }] } });
   assert.match(document.body.textContent, /not encrypted/);
-  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Qwen Code \(not installed\)\./);
+  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Codex \(not installed\)\./);
   await change(document.querySelector('[name="model"]'), "two");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);
@@ -386,8 +414,6 @@ test("the key of another company needs no address, and a model of it is chosen",
   await click(makerOf(document, "company:zai"));
   assert.equal(document.querySelector("h1").textContent, "Add a Z.ai GLM account");
   assert.match(document.body.textContent, /Used by Claude Code, Codex\./);
-  assert.match(document.body.textContent, /Z\.ai bills you for what gwt uses with it, or takes it from the plan/);
-  assert.match(document.body.textContent, /gwt does not start work with it by itself/);
   assert.equal(document.querySelector('[name="address"]'), null);
   assert.deepEqual([button("Check the key").disabled, button("Add").disabled], [true, true]);
   document.querySelector('[name="key"]').value = "fixture-key";
@@ -398,11 +424,17 @@ test("the key of another company needs no address, and a model of it is chosen",
   await look({ found: { tools: ZAI.tools } });
   assert.match(document.body.textContent, /Z\.ai did not list its models, so gwt cannot tell whether it accepts this key/);
   assert.doesNotMatch(document.body.textContent, /accepts this key$/m);
-  await look({ found: { models: ["glm-5.4", "glm-5.3-flash"], tools: ZAI.tools } });
+  assert.match(document.body.textContent, /gwt cannot tell how strong these models are/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
+  await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, starts_with: ["glm-5.3"] } });
   assert.match(document.body.textContent, /Z\.ai accepts this key/);
-  await change(document.querySelector('[name="model"]'), "glm-5.3-flash");
+  // tools-and-accounts FR-043: that is said, and nothing is asked.
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
+  assert.equal(document.querySelector('input[type="radio"]'), null);
+  assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, on tasks it is strong enough for\. The Project Manager does not use this account\. When a task moves here .* in a new conversation .* goes to Z\.ai\./);
+  await change(document.querySelector('[name="model"]'), "glm-5.4");
   await submit(document);
-  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.3-flash", key: "fixture-key" }]);
+  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", key: "fixture-key" }]);
 });
 
 test("a key of another company is replaced, not taken away", async () => {
@@ -410,6 +442,8 @@ test("a key of another company is replaced, not taken away", async () => {
   const { document, click, button } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-2") });
   assert.equal(document.querySelector("h1").textContent, "API key ••••9c1d");
   assert.match(document.body.textContent, /API key of Z\.ai/);
+  assert.match(document.body.textContent, /cannot tell how strong these models are/);
+  assert.ok(document.querySelector('[aria-label="Usage and limits"]'));
   assert.doesNotMatch(document.body.textContent, /Address/);
   assert.ok(button("Replace"));
   assert.equal([...document.querySelectorAll("button")].some(item => item.textContent === "Remove"), false);
@@ -676,6 +710,85 @@ test("the tools are rows with a name and buttons, and a press opens the rest", a
   const auto = document.querySelector(".settings-toggle input");
   await act(async () => auto[Object.keys(auto).find(key => key.startsWith("__reactProps"))].onChange({ target: { checked: true } }));
   assert.deepEqual(calls.tools, [["plan", "opencode"], ["addAccount", "codex"], ["open", "codex"], ["account", "claude"], ["auto", true]]);
+});
+
+const press = (input, target = {}) => act(async () => input[Object.keys(input).find(key => key.startsWith("__reactProps"))].onChange({ target }));
+
+test("FR-039: a tool's details choose its own automatic update, and the list says which tools have one", async () => {
+  const own = { agents: [{ ...agents[0], auto_update_refusal: "Claude Code updates itself." }, { ...agents[1], auto_update: false }] };
+  const { document, calls } = await mountTools({}, { name: "tool", key: "codex" }, own);
+  const ways = [...document.querySelectorAll('[role="radiogroup"] label')];
+  assert.deepEqual(ways.map(way => [way.querySelector("b").textContent, way.querySelector("input").checked]), [
+    ["Same as all tools", false], ["Update when gwt starts", false], ["Do not update by itself", true],
+  ]);
+  assert.equal(document.querySelector(".settings-toggle"), null, "the choice for all tools is on the list");
+  for (const way of ways) await press(way.querySelector("input"));
+  assert.deepEqual(calls.tools, [["auto", null, "codex"], ["auto", true, "codex"], ["auto", false, "codex"]]);
+
+  const fixed = await mountTools({}, { name: "tool", key: "claude" }, own);
+  assert.match(fixed.document.body.textContent, /Claude Code updates itself\./);
+  assert.equal(fixed.document.querySelector('[role="radiogroup"]'), null);
+
+  const list = await mountTools({}, undefined, own);
+  assert.deepEqual([...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent), ["Always offCodex", "Not updated by gwtClaude Code"]);
+});
+
+test("FR-040: a person goes back to a version, stays on it, and lets it go", async () => {
+  const at = (keep, id = "codex") => mountTools({}, { name: "tool", key: id }, { agents: [
+    { ...agents[0], keep_refusal: "No way back." }, { ...agents[1], ...keep.agent }], versionsByAgent: keep.versions || {} });
+  const start = await at({});
+  await start.click(start.button("Choose a version"));
+  assert.deepEqual(start.calls.tools, [["versions", "codex"]]);
+
+  const listed = await at({ versions: { codex: { versions: [{ version: "0.160.0", published: "2026-10-01T00:00:00Z" }] } } });
+  const use = () => listed.button("Use this version");
+  assert.equal(use().disabled, true, "nothing is chosen yet");
+  await press(listed.document.querySelector(".gwt-tools__versions select"), { value: "0.160.0" });
+  await listed.click(use());
+  assert.deepEqual(listed.calls.tools, [["keep", "codex", "0.160.0"]]);
+
+  const kept = await at({ agent: { kept_version: toolVersion(agents[1].installed_version) } });
+  assert.match(kept.document.body.textContent, /is not updated while gwt keeps/);
+  assert.equal(kept.document.querySelector('[role="radiogroup"]'), null);
+  await kept.click(kept.button("Stop keeping it"));
+  assert.deepEqual(kept.calls.tools, [["keep", "codex", null]]);
+
+  const gone = await at({ agent: { kept_version: "0.1.0" } });
+  assert.match(gone.document.body.textContent, /gwt's copy of 0\.1\.0 is gone/);
+  const refused = await at({}, "claude");
+  assert.match(refused.document.body.textContent, /No way back\./);
+});
+
+test("FR-041: what goes is named before the switch to the official copy, and nothing is shown when that is the only one", async () => {
+  const npm = { path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false, removal: "npm uninstall -g --prefix /usr/local @openai/codex" };
+  const official = { path: "/Users/me/.local/bin/codex", version: "codex-cli 0.165.0", official: true };
+  const install = { command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", source: "chatgpt.com" };
+  const at = (copies, extra = {}) => mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], copies, install, ...extra }] });
+  const box = page => page.document.querySelector(".gwt-tools__copies");
+
+  const one = await at([npm]);
+  assert.match(box(one).textContent, /did not come from its maker's own installer\. gwt goes on updating it/);
+  assert.match(box(one).textContent, /installer from chatgpt\.com.*then removes this one\./);
+  assert.match(box(one).textContent, /sign-ins, settings and conversations stay/);
+  assert.ok(box(one).textContent.includes(install.command) && box(one).textContent.includes(npm.removal));
+  await one.click(one.button("Switch to the official one"));
+  assert.deepEqual(one.calls.tools, [["official", "codex"]]);
+
+  const two = await at([npm, official], { update_available: true });
+  assert.match(box(two).textContent, /2 copies of Codex\. gwt uses the first, and updates none/);
+  assert.match(box(two).textContent, /then removes this:\/usr\/local\/bin\/codexCommands/);
+  assert.equal(two.button("Update"), undefined);
+
+  const theirs = await at([{ ...npm, by_hand: true }]);
+  assert.match(box(theirs).textContent, /removes nothing.*An administrator has to remove this one.*npm uninstall/);
+  const unknown = await at([{ path: "/opt/codex", official: false }]);
+  assert.match(box(unknown).textContent, /remove it yourself afterwards: \/opt\/codex/);
+  assert.doesNotMatch(box(unknown).textContent, /goes on updating/);
+
+  assert.equal(box(await at([])), null);
+  const list = await mountTools({}, undefined, { agents: [{ ...agents[0], copies: [npm] }, { ...agents[1], copies: [npm, official] }] });
+  const facts = [...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent);
+  assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

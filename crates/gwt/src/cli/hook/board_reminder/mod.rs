@@ -125,7 +125,28 @@ pub(crate) fn handle_with_input_for_session(
         Err(error) => return Err(error.into()),
     }
     debug_assert_eq!(intent_event, plan_event(&plan.output));
-    Ok(plan.output)
+    Ok(name_the_pm_reminder_it_holds(plan.output, &session.id))
+}
+
+/// The Project Manager keeps its reminder in full once in a conversation.
+fn name_the_pm_reminder_it_holds(output: HookOutput, session: &str) -> HookOutput {
+    use super::pm_told;
+    match output {
+        HookOutput::HookSpecificAdditionalContext { event, text }
+            if text.contains(texts::PM_REMINDER) =>
+        {
+            let session = Some(session);
+            let named = pm_told::holds(session, pm_told::REMINDER, texts::PM_REMINDER);
+            pm_told::gave(session, pm_told::REMINDER, texts::PM_REMINDER, !named);
+            let text = if named {
+                text.replace(texts::PM_REMINDER, texts::PM_REMINDER_NAMED)
+            } else {
+                text
+            };
+            HookOutput::hook_specific_additional_context(event, text)
+        }
+        other => other,
+    }
 }
 
 pub fn is_intent_boundary(event: &str) -> bool {
@@ -713,8 +734,8 @@ pub fn compute_plan(
     let load_scope = audience_scope.clone();
     let load_author = session.display_name.clone();
     let load_cursor = reminders.board_log_cursor.clone();
-    let load = move || {
-        load_prompt_reminder_for_repo_hash(
+    let load = move || -> gwt_core::Result<_> {
+        let mut read = load_prompt_reminder_for_repo_hash(
             &load_worktree,
             load_repo_hash.as_deref(),
             PromptBoardReadRequest {
@@ -725,7 +746,11 @@ pub fn compute_plan(
                 status_kind: &BoardEntryKind::Status,
                 status_since: history_since,
             },
-        )
+        )?;
+        let holds = crate::request_task_sharing::questions::holds(&load_worktree);
+        read.recent_entries.retain(|entry| !holds(entry));
+        drop(holds);
+        Ok(read)
     };
     let outcome = if intent_event == IntentBoundaryEvent::UserPromptSubmit {
         let started = Instant::now();

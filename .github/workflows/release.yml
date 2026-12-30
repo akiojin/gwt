@@ -424,12 +424,13 @@ jobs:
     # hours to answer (v9.187.0-rc.470), with every later merge waiting behind
     # the run. So it is sent to Apple only after the checks upload-release asks
     # for. A formal release skips them, and a skipped need must not skip this.
-    needs: [create-tag, build-gwt, verify-build, verify-test]
+    needs: [create-tag, build-gwt, verify-build, verify-test, verify-lint]
     if: >-
       ${{ !cancelled() &&
       needs.build-gwt.result == 'success' &&
       (needs.create-tag.outputs.prerelease != 'true' ||
-      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success' &&
+      needs.verify-lint.result == 'success')) }}
     runs-on: macos-latest
     env:
       RELEASE_VERSION: ${{ needs.create-tag.outputs.version }}
@@ -472,6 +473,8 @@ jobs:
             <string>gwt</string>
             <key>CFBundleIconFile</key>
             <string>icon</string>
+            <key>CFBundleIconName</key>
+            <string>gwt</string>
             <key>CFBundleIdentifier</key>
             <string>io.github.akiojin.gwt</string>
             <key>CFBundleName</key>
@@ -490,6 +493,14 @@ jobs:
           cp dist/gwt dist/GWT.app/Contents/MacOS/gwt
           cp dist/gwtd dist/GWT.app/Contents/MacOS/gwtd
           cp assets/icons/icon.icns dist/GWT.app/Contents/Resources/icon.icns
+          # macOS 26 and later take the light, dark, clear and tinted icon from
+          # this catalog; icon.icns stays for a system that does not read it.
+          xcrun actool assets/icons/gwt.icon --compile dist/GWT.app/Contents/Resources \
+            --platform macosx --target-device mac --minimum-deployment-target 11.0 \
+            --app-icon gwt --output-partial-info-plist "$RUNNER_TEMP/icon.plist" \
+            --output-format human-readable-text --errors --warnings
+          rm -f dist/GWT.app/Contents/Resources/gwt.icns
+          test -s dist/GWT.app/Contents/Resources/Assets.car
           chmod +x dist/GWT.app/Contents/MacOS/gwt
           chmod +x dist/GWT.app/Contents/MacOS/gwtd
           test "$(lipo -archs "dist/GWT.app/Contents/MacOS/gwt")" = "${{ matrix.expected_arch }}"
@@ -684,9 +695,8 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/test.yml
 
-  # Lint decides nothing below. Started with the rest, its macOS Clippy took a
-  # macOS runner while `Check (macOS)`, which upload-release waits for, stood
-  # in the queue for 25 minutes (v9.187.0-rc.369).
+  # Started with the rest, its macOS Clippy took a macOS runner while
+  # `Check (macOS)` stood in the queue for 25 minutes (v9.187.0-rc.369).
   verify-lint:
     name: Verify Lint
     needs: [create-tag, verify-build]
@@ -700,7 +710,7 @@ jobs:
 
   upload-release:
     name: Upload to GitHub Release
-    needs: [create-tag, build-gwt, build-msi, build-dmg, verify-build, verify-test]
+    needs: [create-tag, build-gwt, build-msi, build-dmg, verify-build, verify-test, verify-lint]
     # A formal release skips the verify jobs: its pull request to main ran the
     # same checks. A skipped need skips this job unless the condition says so.
     if: >-
@@ -709,7 +719,8 @@ jobs:
       needs.build-msi.result == 'success' &&
       needs.build-dmg.result == 'success' &&
       (needs.create-tag.outputs.prerelease != 'true' ||
-      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success')) }}
+      (needs.verify-build.result == 'success' && needs.verify-test.result == 'success' &&
+      needs.verify-lint.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

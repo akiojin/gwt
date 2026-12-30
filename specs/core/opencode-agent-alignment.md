@@ -2,9 +2,9 @@
 id: opencode-agent-alignment
 title: OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
 area: core
-version: 2
+version: 3
 revision: 1
-status: current
+status: retired
 depends_on: []
 issues:
   - 3151
@@ -13,6 +13,8 @@ supersedes_issues:
 ---
 
 # OpenCode エージェント整合 — npm パッケージ起動経路・hook 配線検証・resume/model parity
+
+> 廃止の記録（2026-12-29）：オーナー決定（2026-12-25）により、Hermes Agent、OpenClaw、OpenCode は gwt の対応ツールではなくなった。本仕様は経緯の記録として残す。今も有効な契約は specs/core/tools-and-accounts.md の FR-055（前の作業が開けること、保存済みの設定と履歴を消さないこと）だけである。
 
 > 転記注記：出典は Issue #3151 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed。第2弾「Launch wizard parity」を含む）。原典に ID 付きの受け入れ基準はないため、受け入れシナリオ 1〜4 を AC-001〜AC-004 へ、第2弾の AS-5〜AS-7 を AC-005〜AC-007 へ、成功基準を AC-008〜AC-011 へ対応づけた。FR-001〜FR-011 は原典 ID を保持する。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の plan / tasks 節は転記対象外。実装過程で確定した前提の変化（FR-004 の前提条件が偽であること、npm package 経路の廃止、AS-2 の未了）は差異注記として記録し、本文は原文どおり転記した。本 SPEC は v1 と Launch Wizard parity が出荷済みとして 2026-10-16 に PM が close した。
 
@@ -100,6 +102,7 @@ gwt 利用者が Launch wizard から OpenCode を選んで起動したとき、
 
 ## 変更履歴
 
+- v3 r1（2026-12-29、オーナー決定 2026-12-25）：意味変更。対応をやめたため、廃止にした。要件の文は変えていない。
 - v1（2026-12-04、#8148）：Issue #3151 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
 - v1 r2（2026-12-08、#8149）：原典（Issue #3151 の本文）と箇条単位で照合した。機能要件・受け入れ基準の差し替え 0 件、追加 0 件。第2弾の対象外のうち落ちていた 1 項目（`command_override` 機構の Hermes 側 follow-up への再利用は別 Issue）を原文で追記した。
 - v1 r3（2026-12-25、#8152）：受け入れシナリオ 2 に、今の OpenCode での届き方と、正本（skill-system-and-hooks FR-233）を補足した。

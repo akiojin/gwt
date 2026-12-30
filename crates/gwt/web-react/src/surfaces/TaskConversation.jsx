@@ -8,12 +8,15 @@ import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js"
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
+import { AgentQuestion } from "../components/AgentQuestion.jsx";
 import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
 import { QueuePlace } from "../components/QueuePlace.jsx";
 import { focusAtEnd, focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
+import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -39,6 +42,7 @@ const LAUNCH_STAGES = {
 const BLOCKED = {
   loading: "Reading the conversation…",
   unread: "The conversation could not be read, so nothing can be sent yet.",
+  question: "Answer the question above first.",
   running: "This agent is running. Its state is being read again.",
   project_manager: "Write to the Project Manager in its own conversation.",
   no_conversation: "This agent left no conversation to go on from. Start the task again instead.",
@@ -249,7 +253,7 @@ function Failure({ failure, actions }) {
       {failure.tries?.length ? <><h3 id="task-failed-tries">Each try that failed</h3>
         <ol className="task-talk__tries" aria-labelledby="task-failed-tries">{failure.tries.map(item => (
           <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
-      <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
+      <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} aria-busy={failure.retrying || undefined} onClick={actions.retry}>
         {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
         {failure.inDocker && actions.startOnHost ? <button type="button" className="wizard-button" data-action="start-on-host" title="Only this start. The project's setting stays as it is" disabled={failure.retrying} onClick={actions.startOnHost}>Start without Docker</button> : null}
         {actions.reportFailure && (failure.canRetry || !failure.held) ? <button type="button" className="text-button" data-action="report-bug" title="For a problem of gwt itself, not of this project" onClick={() => actions.reportFailure(failure)}>Report a gwt bug</button> : null}</div>
@@ -357,7 +361,7 @@ function StopState({ stop, actions }) {
         {act("stop-keep", "Keep it running", { how: "keep" })}
         {act("stop-now", "Stop now", { how: "now" })}
       </> : null}
-      {stop.state === "stopped" ? act("put-back", "Put it back in the queue") : null}
+      {stop.state === "stopped" ? act("put-back", stop.busy ? "Putting it back…" : "Put it back in the queue") : null}
       {stop.error ? <p className="task-talk__error" role="alert">{stop.error}</p> : null}
     </div>
   );
@@ -417,7 +421,7 @@ function Composer({ composer, actions }) {
   return (
     <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
       <ComposerFiles files={composer.files} disabled={composer.sending} actions={actions} />
-      <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
+      <textarea rows={2} aria-label={composer.answers ? `Your own answer to ${composer.name}` : `Message to ${composer.name}`} placeholder={composer.answers ? "Or answer in your own words…" : `Message ${composer.name}…`} value={composer.draft}
         disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
         onChange={event => actions.edit(event.target.value)}
         onPaste={event => { const pasted = Array.from(event.clipboardData?.files ?? []); if (pasted.length) { event.preventDefault(); actions.addFiles(pasted); } }}
@@ -426,7 +430,7 @@ function Composer({ composer, actions }) {
           event.preventDefault();
           actions.submit();
         }} />
-      <AttachButton disabled={Boolean(blocked) || composer.sending} onChoose={actions.addFiles} />
+      <AttachButton disabled={Boolean(blocked) || composer.sending || composer.answers} onChoose={actions.addFiles} />
       <button type="submit" className="wizard-button primary" data-action="send" disabled={!composer.ready}>Send</button>
       <p className={composer.error && !blocked ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{note}</p>
     </form>
@@ -445,7 +449,7 @@ function FollowUp({ followUp, actions }) {
         onKeyDown={event => {
           if (sendsOnEnter(event)) submit(event);
         }} />
-      <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()}>Add task</button>
+      <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()} aria-busy={busy || undefined}>{busy ? "Adding…" : "Add task"}</button>
       <p className={error ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.")}</p>
     </form>
   );
@@ -492,8 +496,9 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
   useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
+  const press = useSteadyPress([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -501,7 +506,7 @@ function Conversation({ view, actions, askToStop }) {
   };
   return (
     <div className="task-talk__list" role="log" aria-label={`Conversation about ${view.title}`} tabIndex={0} ref={list}
-      onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
+      onClickCapture={press} onScroll={event => { const box = event.currentTarget; following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16; }}>
       {view.hasOlder ? <button type="button" className="text-button" data-action="older" disabled={view.loadingOlder} onClick={older}>
         {view.loadingOlder ? "Reading earlier messages…" : "Show earlier messages"}</button> : null}
       {view.items.map(item => <div key={item.key} data-item={item.kind}><Item item={item} several={view.several} actions={actions} /></div>)}
@@ -533,6 +538,7 @@ function Conversation({ view, actions, askToStop }) {
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
+      {view.asking.map(asking => <AgentQuestion key={`${asking.sessionId} ${asking.id}`} asking={asking} actions={actions} />)}
     </div>
   );
 }
@@ -540,7 +546,10 @@ function Conversation({ view, actions, askToStop }) {
 // A running agent's own terminal, or what an ended one showed last.
 function Terminal({ view, actions, openTerminal }) {
   const { selected, output } = view;
+  const asking = view.asking.find(({ sessionId }) => sessionId === selected.id);
   const live = output.state === "live", id = selected.windowId ?? selected.id;
+  // A phone's page has a terminal of its own, which knows its keyboard.
+  const elsewhere = live && actions.openElsewhere;
   return (
     <div className="task-talk__terminal">
       {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
@@ -548,18 +557,23 @@ function Terminal({ view, actions, openTerminal }) {
         <p><b>Needs your answer</b>{view.question.question}</p>
         <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
       </section> : <Question question={view.question} actions={actions} />}
-      {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
+      {asking && !view.question ? <section className="task-talk__asks" data-agent-question={asking.id} aria-label="Needs your answer">
+        <p><b>Needs your answer</b>{asking.questions[0].question}</p>
+        <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
+      </section> : null}
+      {elsewhere ? <div className="task-talk__elsewhere"><button type="button" className="wizard-button" data-action="open-terminal" onClick={() => elsewhere(id)}>Open the terminal</button></div> : null}
+      {!elsewhere && actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
         {live && actions.selectKey ? <span className="task-talk__hint">Hold {actions.selectKey} to select text</span> : null}
         <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => actions.copyOutput(id)}>Copy</button>
         {live && actions.pasteText ? <button type="button" className="text-button" data-action="paste-text" title="Paste the text or the picture you copied" onClick={() => actions.pasteText(id)}>Paste</button> : null}
         {live ? <button type="button" className="text-button" data-action="attach-files" title="Attach files to this agent" onClick={() => actions.attachFiles(id)}>Attach</button> : null}
       </div> : null}
-      {live || output.state === "ready"
+      {elsewhere ? null : live || output.state === "ready"
         ? <TerminalHost key={live ? "live" : "output"} id={id} sessionId={selected.id} windowId={live ? id : undefined}
           open={(id, root) => openTerminal?.({ id, root, session: selected, output: live ? null : output.base64 })} />
         : <p className={output.state === "error" ? "task-talk__error" : "task-talk__quiet"} role="status">{output.state === "loading" ? "Reading the last output…"
           : output.state === "error" ? output.message : "This agent left no output."}</p>}
-      {live && actions.sendKey ? <div className="task-talk__keys" role="group" aria-label="Keys"><TerminalKeys onKey={data => actions.sendKey(id, data)} /></div> : null}
+      {live && !elsewhere && actions.sendKey ? <div className="task-talk__keys" role="group" aria-label="Keys"><TerminalKeys onKey={data => actions.sendKey(id, data)} /></div> : null}
     </div>
   );
 }
@@ -571,21 +585,29 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const [afterStop, setAfterStop] = useState(undefined);
   const root = useRef(null);
   const stopButton = useRef(null);
+  const tabs = useSlidingMark('[aria-pressed="true"]');
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
-  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending;
+  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending && !view.composer.answers;
   const drop = useFileDrop(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
+  // Where the screen is narrow the details lie over the conversation, so a
+  // press on a tab puts them away.
+  const openTab = tab => {
+    const side = root.current?.querySelector(".task-talk__facts");
+    if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
+    actions.openTab(tab);
+  };
   return (
     <section className="task-talk" ref={root} {...drop} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
         {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
-        {view.tabs.length || (view.number && actions.openIssue) ? <div className="task-talk__tabs" role="group" aria-label="View">
-          {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
+        {view.tabs.length || (view.number && actions.openIssue) ? <div className="settings-segment task-talk__tabs" role="group" aria-label="View" ref={tabs}>
+          {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Details</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
@@ -604,7 +626,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       {view.together?.length ? <p className="task-talk__quiet" data-together="">One agent does this task together with {view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
         <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}.</p> : null}
       <Stalled notes={view.notes} />
-      {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
+      {selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />

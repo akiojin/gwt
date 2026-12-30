@@ -570,22 +570,6 @@ jobs:
       - name: Verify workspace shards preserve every test exactly once
         run: python3 scripts/ci_workspace_tests.py target/workspace-shards --shards 6
 
-  # pr-ci-throughput FR-030: this check stopped nothing (it ran only on a pull
-  # request to main, where it was not required), so it no longer runs. Branch
-  # protection of develop still waits for the name. Delete the job only after
-  # the name has left the required checks: a required check that no job reports
-  # holds back every pull request.
-  flake-detection:
-    name: Flake detection (changed test targets)
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-flake-detection
-      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
-    needs: source-sync
-    if: ${{ false }}
-    runs-on: ubuntu-slim
-    steps:
-      - run: 'true'
-
   test-python-runner:
     name: Test (Python runner)
     if: ${{ !cancelled() && (github.base_ref != 'develop' || needs.source-sync.outputs.python != 'false') && needs.source-sync.outputs.specs_only != 'true' }}
@@ -1616,14 +1600,16 @@ jobs:
         # cannot interrupt native focus or commit a pending IME composition.
         # Each run has its own container with its own Xvfb, so the two
         # single-worker runs overlap without sharing a display (Issue #5170).
-        # A develop pull request runs every case once, in two halves; the
-        # release candidate, a pull request to main and requested evidence run
-        # every case in both themes.
+        # A develop pull request runs every case once in the dark theme, in two
+        # halves, and beside them the one spec that measures the colours of
+        # every screen in the light theme: words too faint in light alone were
+        # found only by the release candidate. The candidate, a pull request to
+        # main and requested evidence run every case in both themes.
         env:
           BROWSER_RUNS: >-
             ${{ github.base_ref == 'develop' &&
             !contains(github.event.pull_request.body, 'Headed Evidence: CI') &&
-            'dark:1/2 dark:2/2' || 'dark:1/1 light:1/1' }}
+            'dark:1/2 dark:2/2 light:1/1:usable-by-everyone.spec.ts' || 'dark:1/1 light:1/1' }}
         run: |
           version="$(tr -d '[:space:]' < scripts/playwright-version.txt)"
           image="mcr.microsoft.com/playwright:v${version}-noble"
@@ -1633,9 +1619,9 @@ jobs:
           pids=()
           names=()
           for run in $BROWSER_RUNS; do
-            theme="${run%%:*}"
-            shard="${run#*:}"
+            IFS=: read -r theme shard spec <<<"$run"
             name="$theme-${shard%/*}"
+            [ -z "$spec" ] || name="$theme-colors"
             names+=("$name")
             (
               set -o pipefail
@@ -1645,7 +1631,7 @@ jobs:
                 --env GWT_CI_HEADED_EVIDENCE=1 \
                 --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report-$name.json" \
                 "$image" \
-                xvfb-run -a bash scripts/run-visual-tests.sh \
+                xvfb-run -a bash scripts/run-visual-tests.sh ${spec:+"$spec"} \
                   --project="chromium-$theme" --shard="$shard" --workers=1 --retries=0 --headed \
                   --output="/workspace/$evidence/browser/$name" \
                   --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs \
@@ -1659,7 +1645,9 @@ jobs:
           node -e 'const fs = require("node:fs"); const [dir, ...names] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const name of names) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${name}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence" "${names[@]}"
           test "$failed" -eq 0
           node -e 'const a = require("node:assert/strict"); const [file, ...names] = process.argv.slice(1); const r = require(file); a.equal(r.status, "passed"); a.equal(r.failed, 0); for (const name of names) a.ok(r[`chromium_${name.split("-")[0]}_passed`] > 0);' "$GITHUB_WORKSPACE/$evidence/report.json" "${names[@]}"
+          # The colours leave no images to review, only their verdict above.
           for name in "${names[@]}"; do
+            [[ "$name" != *-colors ]] || continue
             test -n "$(find "$evidence/browser" -path "*-chromium-${name%-*}/*.png" -print -quit)"
             test -n "$(find "$evidence/browser" -path "*-chromium-${name%-*}/trace.zip" -print -quit)"
           done
@@ -1738,7 +1726,7 @@ jobs:
           exit 1
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, flake-detection, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure

@@ -43,6 +43,10 @@ pub enum UsageProvider {
     /// Documents no way to read its plan quota (Issue #9072).
     #[serde(rename = "zcode")]
     ZCode,
+    /// A GLM Coding Plan of Z.ai. It is no tool of its own: Claude Code or
+    /// Codex works with its key ([`super::zai`]).
+    #[serde(rename = "zai")]
+    ZAi,
 }
 
 impl UsageProvider {
@@ -60,6 +64,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse_code",
             UsageProvider::QwenCode => "qwen_code",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "zai",
         }
     }
 
@@ -78,6 +83,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse",
             UsageProvider::QwenCode => "qwen",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "company-zai",
         }
     }
 }
@@ -312,6 +318,15 @@ impl ProviderUsage {
         }
     }
 
+    /// Whether a limit that everything on this account shares is reached.
+    pub fn shared_limit_reached(&self) -> bool {
+        self.limit_reached
+            || self.windows.iter().any(|window| {
+                matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly)
+                    && window.used_percent >= 100.0
+            })
+    }
+
     /// The pool account id this row describes: its own, or the provider's
     /// default account for a row from before accounts were pooled.
     pub fn pool_account(&self) -> &str {
@@ -499,6 +514,7 @@ mod tests {
             (UsageProvider::MuseCode, "muse_code", "muse"),
             (UsageProvider::QwenCode, "qwen_code", "qwen"),
             (UsageProvider::ZCode, "zcode", "zcode"),
+            (UsageProvider::ZAi, "zai", "company-zai"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);

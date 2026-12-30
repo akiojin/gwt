@@ -345,3 +345,35 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   assert.equal(left, 0);
   assert.equal(frames.size, 0, 'dispose cancels pending presentation');
 });
+
+test("the page says that a project is not open only once gwt has answered (project-per-browser-tab FR-050)", async t => {
+  const { document, modalEl, dialogEl } = mount();
+  const previousDocument = globalThis.document;
+  globalThis.document = document;
+  t.after(() => { globalThis.document = previousDocument; });
+  // The message covers the screens of the project while it shows.
+  const screens = document.getElementById('split-surfaces');
+  const source = readFileSync(resolve(here, '../project-shell-surface.js'), 'utf8')
+    .replace(/from "\/(.*?)"/g, (_, name) => `from "${new URL(`../${name}`, import.meta.url).href}"`);
+  const shell = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  let awaited = true, error = '';
+  const controller = shell.createProjectShellSurface({
+    send() {}, getAppState: () => ({ recent_projects: [] }), getProjectError: () => error, activeProjectTab: () => null,
+    isProjectAwaited: () => awaited, windowCatalogModel: { subscribeFrame: () => () => {} }, migrationModal: modalEl, migrationDialog: dialogEl,
+  });
+  t.after(() => controller.dispose());
+  controller.installProjectShellChrome();
+  const says = () => document.querySelector('.project-picker-title')?.textContent;
+  controller.renderProjectPicker();
+  assert.equal(says(), 'Opening this project…', 'nobody knows yet');
+  assert.equal(screens.hasAttribute('inert'), true);
+  error = 'Folder does not exist';
+  controller.renderProjectPicker();
+  assert.equal(says(), 'This project is not open', 'why a project did not open is known at once');
+  error = '';
+  controller.renderProjectPicker();
+  assert.equal(says(), 'Opening this project…');
+  awaited = false;
+  controller.renderProjectPicker();
+  assert.equal(says(), 'This project is not open');
+});

@@ -440,14 +440,14 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       executionStatus = status;
       updatePatrol();
     },
-    bindEntryPoints({ document: entryDocument = document } = {}) {
+    bindEntryPoints({ document: entryDocument = document, signal } = {}) {
       if (!entryDocument || boundDocuments.has(entryDocument)) return this;
       boundDocuments.add(entryDocument);
 
       entryDocument.addEventListener("op:command", (event) => {
         if (event.detail?.id !== "pm-settings") return;
         onOpenSettings();
-      });
+      }, { signal });
       return this;
     },
   };

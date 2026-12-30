@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { accountPools, accountRows, environmentRows, providerRows, toolRows, toolVersion, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { NO_SUPPORTED_AGENTS, agentVersionsListed, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -38,8 +39,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "none", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "none", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "none", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "none", "qwen"),
-  descriptor("zcode", "ZCode", "ZC", "none", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -322,14 +321,39 @@ test("every account is one row in the order of use, whatever its tool or its mak
   assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
 });
 
-// tools-and-accounts FR-034
-test("a key of another company is a row of that company, used only when it is chosen", () => {
+// launch-resolver FR-038: the order is the Project Manager's
+test("only the accounts the Project Manager uses are numbered", () => {
+  const numbers = extra => inOrder(extra).column.map(row => [row.place, row.number]);
+  assert.deepEqual(numbers({ pm_tools: ["claude"] }), [[1, 1], [2, null], [3, 2], [4, 3], [5, null]]);
+  assert.deepEqual(numbers({ pm_tools: ["claude", "codex"] }).map(([, number]) => number), [1, 2, 3, 4, null]);
+});
+
+// tools-and-accounts FR-043
+test("two sign-ins that look the same are told apart", () => {
+  const { whole } = inOrder();
+  const details = extra => {
+    const accounts = whole.accounts.map(account => account.key_end ? account : { ...account, email: "dev@example.com", ...extra[account.id] });
+    return inOrder({ accounts }).column.slice(0, 3).map(row => [row.title, row.detail]);
+  };
+  assert.deepEqual(details({}), [["Claude dev@example.com", "Claude Code 1"], ["ChatGPT dev@example.com", ""], ["Claude dev@example.com", "Claude Code 2"]]);
+  assert.deepEqual(details({ claude: { given_name: "Night" } })[0], ["Claude Night", "dev@example.com"]);
+  assert.deepEqual(details({ claude: { email: "team@example.com" } }).map(([, detail]) => detail), ["", "", ""]);
+});
+
+// tools-and-accounts FR-034, FR-042 to FR-044
+test("a key of another company is a row of that company, used like the other accounts", () => {
   const { whole } = inOrder();
   const company = { id: "zai", name: "Z.ai", product: "GLM", tools: [] };
   const key = { id: "model-server-2", name: "Z.ai …77aa", address: "", company, key_end: "77aa", model: "glm-5.4", tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
   const rowOf = server => inOrder({ model_servers: [...whole.model_servers, server], account_order: [...whole.account_order, server.id] }).column.at(-1);
   const row = rowOf(key);
-  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"]);
+  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"], "gwt knows the strength of none of its models");
+  const usage = [{ poolAccountId: key.id, status: { kind: "ok" }, limitReached: true }];
+  const automatic = { ...key, starts_with: ["glm-5.3"] };
+  const read = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id] }, [], usage)[0];
+  assert.deepEqual([read.detail, read.state.label, read.usage], ["glm-5.3", "Limit reached", usage[0]]);
+  const waiting = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id], accounts_off: [key.id] }, [])[0];
+  assert.equal(waiting.on, false, "a key from an earlier gwt waits for the switch");
   const named = rowOf({ ...key, given_name: "Night", company: { ...company, name: "DeepSeek", product: "DeepSeek" }, not_ready: "Choose a model." });
   assert.deepEqual([named.maker, named.title, named.detail, named.state.label], ["", "DeepSeek Night", "API key ••••77aa · glm-5.4", "Choose a model."]);
   const choices = addChoices({ pool_providers: [], other_companies: [{ ...company, tools: key.tools }] });
@@ -434,11 +458,22 @@ test("the last account that can start work by itself stays on", () => {
 });
 
 // tools-and-accounts FR-008
-test("a sign-in that is billed for each use says so, and is off until it is turned on", () => {
-  const detail = extra => inOrder({ accounts_paid_by_use: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
-  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Billed for each use, so gwt uses it only after you turn it on"]);
-  assert.deepEqual(detail(), [true, "Billed for each use"]);
-  assert.deepEqual(inOrder({ accounts_paid_by_use: ["codex"], accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+test("a key gwt found is off until it is turned on, and says which key it is", () => {
+  const row = extra => inOrder({ accounts_found_on_a_key: { codex: "9f3e" }, ...extra }).column.find(item => item.id === "codex");
+  const read = extra => [row(extra).on, row(extra).title, row(extra).detail, row(extra).note];
+  assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
+  assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
+  assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Tasks start here only when nothing else has room/);
+  assert.equal(row({ accounts_only_new_work_takes: ["codex"] }).detail, "Tasks use it only when nothing else has room");
+  assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+});
+
+// tools-and-accounts FR-051
+test("a sign-in that gwt only found says so until it is turned on", () => {
+  const detail = extra => inOrder({ accounts_found: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
+  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Signed in outside gwt, so gwt uses it only after you turn it on"]);
+  assert.deepEqual(detail(), [true, ""]);
 });
 
 test("a move sends the whole order", () => {
@@ -484,8 +519,8 @@ const catalog = {
     { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true, update_available: false },
     { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
     { id: "opencode", name: "OpenCode", installed: false, install: plan },
-    { id: "qwen", name: "Qwen Code", installed: false, install: plan, needs_node: true },
-    { id: "zcode", name: "ZCode", installed: false, install_page: "https://zcode.z.ai/en/docs/install" },
+    { id: "gh", name: "GitHub Copilot", installed: false, install: plan, needs_node: true },
+    { id: "other", name: "Other CLI", installed: false },
   ],
 };
 const used = [{ id: "claude", title: "me@example.test", name: null, state: { kind: "available", label: "" }, tools: [{ id: "claude" }] }];
@@ -499,8 +534,8 @@ test("a tool's row holds its name and what can be done with it", () => {
     ["Claude Code", "1 account", ["Add account"]],
     ["Codex", null, ["Update", "Add account"]],
     ["OpenCode", null, ["Install"]],
-    ["Qwen Code", null, ["Install"]],
-    ["ZCode", null, ["How to install"]],
+    ["GitHub Copilot", null, ["Install"]],
+    ["Other CLI", null, ["How to install"]],
   ]);
   assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
   assert.deepEqual(tool(toolRows(catalog, used, canAdd, { accounts: "claude" }), "claude").accounts.names.map(item => item.title), ["me@example.test"]);
@@ -511,13 +546,83 @@ test("installing says what it does first, and offers no command that would fail"
   assert.deepEqual(kinds(tool(open, "opencode")), ["cancelPlan", "install"]);
   assert.equal(tool(open, "opencode").command, plan.command);
   assert.match(tool(open, "opencode").help, /It comes from npm\./);
-  const node = tool(toolRows(catalog, used, canAdd, { plan: "qwen" }), "qwen");
+  const node = tool(toolRows(catalog, used, canAdd, { plan: "gh" }), "gh");
   assert.deepEqual(kinds(node), ["cancelPlan"]);
   assert.match(node.help, /needs Node\.js/);
   assert.equal(node.command, undefined);
-  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "zcode" }), "zcode");
+  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "other" }), "other");
   assert.deepEqual(kinds(byHand), ["cancelPlan"]);
-  assert.equal(byHand.command, "https://zcode.z.ai/en/docs/install");
+  assert.match(byHand.help, /Install it yourself\./);
+});
+
+test("FR-039: a tool follows the choice for all tools until it has its own", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, auto_update: false }
+    : agent.id === "claude" ? { ...agent, auto_update_refusal: "Claude Code updates itself." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id).autoUpdate;
+  assert.deepEqual(of("codex", { autoUpdate: true }), { own: false, on: false, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true }), { own: null, on: true, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true, autoUpdateDraft: false }), { own: null, on: false, refusal: null });
+  assert.equal(of("claude").refusal, "Claude Code updates itself.");
+  // A press shows before the answer, also when it takes the choice away.
+  assert.equal(of("codex", { autoUpdate: true, toolAutoUpdateDrafts: { codex: null } }).own, null);
+  assert.equal(of("codex", { toolAutoUpdateDrafts: { codex: true } }).own, true);
+});
+
+test("FR-040: a kept version is shown, and an update of it is only said", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.164.0" }
+    : agent.id === "claude" ? { ...agent, keep_refusal: "No way back." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id);
+  assert.equal(of("codex").keep.kept, "0.164.0");
+  assert.equal(of("codex").keep.lost, false);
+  assert.equal(of("codex").updateAvailable, true);
+  assert.deepEqual(kinds(of("codex")), ["addAccount"], "no Update while it is kept");
+  assert.equal(of("claude").keep.refusal, "No way back.");
+  assert.equal(of("claude").keep.kept, null);
+  const gone = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.150.0" } : agent);
+  assert.equal(tool(toolRows({ ...catalog, agents: gone }, used, canAdd), "codex").keep.lost, true);
+  assert.equal(of("codex", { maintenanceByAgent: { codex: { pending: true, keep: true } } }).busy, "Changing the version");
+});
+
+test("FR-040: the versions to choose from are asked for, and old once one is kept", () => {
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  const agents = createSupportedAgents({ send: message => sent.push(message), model });
+  const read = () => toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").keep;
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  assert.equal(read().reading, true);
+  model.update(current => agentVersionsListed(current, { agent_id: "codex", versions: [{ version: "0.163.0", published: "" }] }));
+  assert.deepEqual([read().reading, read().choices.length], [false, 1]);
+  agents.send({ kind: "keep_agent_version", agent_id: "codex", version: "0.163.0" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").busy, "Changing the version");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: false, message: "No." }));
+  assert.equal(read().choices.length, 1, "a failure leaves the choice");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: true, message: "" }));
+  assert.equal(read().choices, null);
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  model.update(current => supportedAgentsListed(current, { agents: catalog.agents }));
+  assert.equal(read().reading, false, "an answer lost with the connection does not wait forever");
+  assert.equal(sent.length, 3);
+});
+
+test("FR-041: two copies are not updated, and the switch says what it does", () => {
+  const copies = [{ path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false }, { path: "/home/me/.local/bin/codex", official: true }];
+  const agents = shown => catalog.agents.map(agent => agent.id === "codex" ? { ...agent, copies: shown } : agent);
+  const of = (shown, extra = {}) => tool(toolRows({ ...catalog, agents: agents(shown), ...extra }, used, canAdd), "codex");
+  assert.ok(kinds(of(copies.slice(0, 1))).includes("update"), "one goes on as it is");
+  assert.equal(of(copies.slice(0, 1)).copies.updates, true);
+  assert.ok(!kinds(of(copies)).includes("update"));
+  assert.deepEqual(of(copies).copies.items.map(item => [item.version, item.way]), [["0.164.0", "npm"], ["does not run", "its maker's installer"]]);
+  assert.equal(of([]).copies, null);
+
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  createSupportedAgents({ send: message => sent.push(message), model }).send({ kind: "use_official_agent", agent_id: "codex" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(of(copies, { maintenanceByAgent: state.maintenanceByAgent }).busy, "Switching to the official one");
+  assert.deepEqual(sent, [{ kind: "use_official_agent", agent_id: "codex" }]);
 });
 
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {

@@ -13,46 +13,82 @@ use std::{
 };
 
 use gwt_spec_links::{
-    id_of_path, is_read, is_reason, parse, Corpus, Links, Spec, Specs, Statement,
+    id_of_path, is_json, is_read, is_reason, parse, read_json, words, Corpus, Links, Spec, Specs,
+    Statement,
 };
 use serde::{Deserialize, Serialize};
 
 /// How many sessions of one branch are remembered as told.
 const TOLD_SESSIONS: usize = 8;
 
-/// The specifications of a working copy, each with the text of its file.
+/// The specifications of a working copy, each with the words of its file.
 #[derive(Debug, Default)]
-pub struct SpecFiles(Vec<(Spec, String)>);
+pub struct SpecFiles {
+    read: Vec<(Spec, String)>,
+    /// Files that are not used, with the reason.
+    pub unreadable: Vec<(String, String)>,
+}
 
 impl SpecFiles {
     pub fn read(root: &Path) -> io::Result<Self> {
-        let mut files = Vec::new();
-        for area in folder(&root.join("specs"))? {
-            for path in folder(&area)? {
-                let Some(name) = relative(root, &path) else {
-                    continue;
-                };
-                if id_of_path(&name).is_none() {
-                    continue;
+        let mut files = Self::default();
+        for name in paths(root)? {
+            let text = std::fs::read_to_string(root.join(&name))?;
+            match parse(&name, &text) {
+                // As on the Specs screen, the first by path is the one.
+                Some(spec) if files.read.iter().any(|(read, _)| read.id == spec.id) => {
+                    let reason = format!("another file already uses the ID {}", spec.id);
+                    files.unreadable.push((name, reason));
                 }
-                let text = std::fs::read_to_string(&path)?;
-                files.extend(parse(&name, &text).map(|spec| (spec, text)));
+                Some(spec) => files.read.push((spec, words(&name, &text).into_owned())),
+                None if is_json(&name) => {
+                    let reason = read_json(&text)
+                        .err()
+                        .unwrap_or_else(|| "its \"id\" is not the file name".to_string());
+                    files.unreadable.push((name, reason));
+                }
+                None => {}
             }
         }
-        Ok(Self(files))
+        Ok(files)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.read.is_empty()
+    }
+
+    /// Why nothing is known of a specification: its file cannot be read, or
+    /// there is none.
+    pub fn missing(&self, id: &str) -> String {
+        self.broken(id)
+            .unwrap_or_else(|| format!("this project has no specification `{id}`"))
+    }
+
+    fn broken(&self, id: &str) -> Option<String> {
+        self.unreadable
+            .iter()
+            .find(|(path, _)| id_of_path(path) == Some(id))
+            .map(|(path, reason)| format!("{path} cannot be read: {reason}"))
     }
 
     pub fn specs(&self) -> Specs {
-        Specs::new(self.0.iter().map(|(spec, _)| spec.clone()))
+        Specs::new(self.read.iter().map(|(spec, _)| spec.clone()))
     }
 
     pub fn corpus(&self) -> Corpus {
-        Corpus::new(self.0.iter().map(|(spec, text)| (spec, text.as_str())))
+        Corpus::new(self.read.iter().map(|(spec, text)| (spec, text.as_str())))
     }
+}
+
+/// The files of a working copy that are in the place of a specification.
+pub fn paths(root: &Path) -> io::Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for area in folder(&root.join("specs"))? {
+        let files = folder(&area)?;
+        let names = files.iter().filter_map(|path| relative(root, path));
+        paths.extend(names.filter(|name| id_of_path(name).is_some()));
+    }
+    Ok(paths)
 }
 
 /// What is in a folder; nothing when it is a file or not there.
@@ -106,7 +142,7 @@ pub fn read_links(root: &Path, specs: &Specs) -> io::Result<Links> {
     Ok(links)
 }
 
-fn git(root: &Path, arguments: &[&str]) -> Option<String> {
+pub(crate) fn git(root: &Path, arguments: &[&str]) -> Option<String> {
     let output = gwt_core::process::hidden_command("git")
         .args(arguments)
         .current_dir(root)
@@ -169,11 +205,15 @@ impl Decision {
             let mut words = name.split_whitespace();
             let first = words.next().unwrap_or_default().trim_end_matches(',');
             let id = id_of_path(first).unwrap_or(first);
-            let spec = specs
-                .by_id
-                .get(id)
-                .filter(|spec| spec.current)
-                .ok_or_else(|| format!("`{first}` is no current specification of this project"))?;
+            let spec =
+                specs
+                    .by_id
+                    .get(id)
+                    .filter(|spec| spec.current)
+                    .ok_or_else(|| match files.broken(id) {
+                        Some(reason) => reason,
+                        None => format!("`{first}` is no current specification of this project"),
+                    })?;
             let criteria: Vec<&str> = words
                 .flat_map(|word| word.split(','))
                 .filter(|word| !word.is_empty())
@@ -294,11 +334,16 @@ pub fn first_time_told(root: &Path, session: &str) -> bool {
     save_decision(root, &decision).is_ok()
 }
 
+/// The last commit that the branch and the shared one have in common.
+pub(crate) fn merge_base(root: &Path) -> Option<String> {
+    let shared = format!("origin/{}", gwt_git::known_integration_base_branch(root)?);
+    let base = git(root, &["merge-base", "HEAD", shared.trim()])?;
+    Some(base.trim().to_string())
+}
+
 /// Whether the branch changes a specification file, committed or not.
 pub fn branch_changes_a_spec(root: &Path) -> bool {
-    let base = gwt_git::known_integration_base_branch(root)
-        .and_then(|branch| git(root, &["merge-base", "HEAD", &format!("origin/{branch}")]))
-        .unwrap_or_else(|| "HEAD".to_string());
+    let base = merge_base(root).unwrap_or_else(|| "HEAD".to_string());
     let changed = git(
         root,
         &["diff", "--name-only", "-z", base.trim(), "--", "specs"],

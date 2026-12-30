@@ -43,6 +43,7 @@ pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+mod rule_gate;
 pub use mobile::MobileCommand;
 pub use {
     feedback::user_report,
@@ -134,7 +135,7 @@ pub use pr::types::{
     PrReviewThread, PrReviewThreadComment, PrUpdateBranchOutcome, PrUpdateBranchResult,
 };
 pub use search::SearchCommand;
-pub use spec_code::SpecCommand;
+pub use spec_code::{SpecCommand, SpecFileCommand};
 pub(crate) use title_summary_guard::validate_title_summary_work_name;
 pub use workspace::WorkspaceCommand;
 
@@ -168,6 +169,7 @@ pub enum CliCommand {
     Design(DesignCommand),
     /// Specification files and the code that names them (`spec.*`).
     Spec(SpecCommand),
+    SpecFile(SpecFileCommand),
     Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
@@ -641,6 +643,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Intake(inner) => intake_outcome::run(env, inner, &mut out)?,
         CliCommand::Design(inner) => design::run(env, inner, &mut out)?,
         CliCommand::Spec(inner) => spec_code::run(env, inner, &mut out)?,
+        CliCommand::SpecFile(inner) => spec_code::file::run(env, inner, &mut out)?,
         CliCommand::Memory(inner) => memory::run(env, inner, &mut out)?,
         CliCommand::Decision(inner) => decision::run(env, inner, &mut out)?,
         CliCommand::Concern(inner) => concern::run(env, *inner, &mut out)?,

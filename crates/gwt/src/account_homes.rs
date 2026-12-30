@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gwt_agent::{resolve_agent_id, AgentId};
+use gwt_agent::{antigravity_account, resolve_agent_id, AgentId};
 use gwt_core::process_console::{
     self, spawn_logged_blocking_with_deadline, ProcessKind, SpawnOptions,
 };
@@ -102,7 +102,9 @@ pub struct AccountLogin {
 
 pub(crate) fn pool_login_tool_refusal(tool: &str) -> Option<&'static str> {
     match resolve_agent_id(tool) {
-        Some(AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild) => None,
+        Some(
+            AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild | AgentId::Antigravity,
+        ) => None,
         Some(AgentId::Copilot) if crate::github_apps::keys::unavailable().is_none() => None,
         Some(AgentId::Copilot) => Some(
             "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
@@ -135,6 +137,9 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
             &["login", "--device-auth"],
             &["GROK_API_KEY", "XAI_API_KEY", "XAI_BASE_URL"],
         ),
+        // It asks for a code from the browser, so that the browser can be on
+        // another device than gwt.
+        AgentId::Antigravity => (&["login", "--no-browser"], &[]),
         AgentId::Copilot => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -143,7 +148,6 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
         }
         _ => unreachable!("supported pool tool"),
     };
-    let home_key = home_env_key(&account.tool).expect("supported pool tool");
     let user_home = user_home()?;
     let user_home = user_home.to_str().ok_or_else(|| {
         io::Error::new(
@@ -168,9 +172,10 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
                 "The managed account's credential path is unavailable.",
             ));
         }
+        let home_key = home_env_key(&account.tool).expect("a tool with account homes");
         env.insert(home_key.into(), home.clone());
     } else {
-        remove_env.push(home_key.into());
+        remove_env.extend(home_env_key(&account.tool).map(str::to_owned));
     }
     Ok(AccountLogin {
         program: agent.command().into(),
@@ -302,9 +307,13 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
         });
     }
 
-    // Antigravity has a single native keyring profile and no documented
-    // non-interactive identity probe. Opening it to test sign-in can trigger
-    // browser login, so it continues to use the existing launch path.
+    if agent == AgentId::Antigravity {
+        // It keeps one sign-in, in the credential store of the computer, and
+        // says itself whether there is one.
+        return antigravity_account()
+            .filter(|account| account.signed_in && home.is_none())
+            .map(|_| SignIn { identity: None });
+    }
     let default_home = user_home.join(local_home_name(&agent)?);
     let effective_home = home.unwrap_or(&default_home);
     if home.is_some() && !isolated_credentials(&agent, effective_home) {
@@ -319,6 +328,9 @@ pub fn sign_in_state(tool: &str, home: Option<&Path>) -> Option<SignIn> {
 /// sign-in, so ask [`sign_in_state`] whether there is one.
 pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
     let agent = resolve_agent_id(tool)?;
+    if agent == AgentId::Antigravity {
+        return antigravity_account()?.email.clone();
+    }
     let home = match home {
         Some(home) => home.to_owned(),
         None => gwt_config::home::user_home()?.join(local_home_name(&agent)?),
@@ -328,6 +340,14 @@ pub fn account_email(tool: &str, home: Option<&Path>) -> Option<String> {
         AgentId::Codex => fs::read_to_string(home.join("auth.json"))
             .ok()
             .and_then(|auth| gwt_core::usage::codex::parse_auth_account_label(&auth)),
+        AgentId::GrokBuild => {
+            let auth: Value =
+                serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()?;
+            let mut profiles = auth.as_object()?.values();
+            profiles
+                .find_map(|profile| profile["email"].as_str())
+                .map(str::to_owned)
+        }
         _ => None,
     }
 }
@@ -362,12 +382,42 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         Some(AgentId::GrokBuild) => read("auth.json").is_some_and(|auth| {
             auth.as_object().is_some_and(|profiles| {
                 profiles.values().any(|profile| {
-                    has_secret(&profile["key"]) || has_secret(&profile["refresh_token"])
+                    // Without a refresh token, a sign-in ends when its key does.
+                    let ended = profile["expires_at"]
+                        .as_str()
+                        .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                        .is_some_and(|end| end <= gwt_core::timestamp::UtcTimestamp::now());
+                    has_secret(&profile["refresh_token"]) || (has_secret(&profile["key"]) && !ended)
                 })
             })
         }),
         _ => false,
     }
+}
+
+/// Whether Grok Build's own sign-in on this computer is over: it was signed
+/// out, its key ended, or its maker refused it. A key of its own in the
+/// environment or in Grok's settings needs no sign-in.
+pub(crate) fn grok_is_signed_out() -> bool {
+    let Some(home) = gwt_core::usage::grok::grok_home().filter(|home| home.is_dir()) else {
+        return false;
+    };
+    // A command of the person's can sign Grok in too.
+    let has_key = [
+        "GROK_API_KEY",
+        "XAI_API_KEY",
+        "GROK_AUTH_PROVIDER_COMMAND",
+        "GROK_AUTH_PATH",
+    ]
+    .iter()
+    .any(|key| gwt_core::env::var(key).is_ok_and(|key| !key.trim().is_empty()))
+        || fs::read_to_string(home.join("config.toml")).is_ok_and(|config| {
+            ["api_key", "env_key", "auth_provider"]
+                .iter()
+                .any(|setting| config.contains(setting))
+        });
+    !has_key
+        && (!has_file_sign_in("grok", &home) || crate::sign_in_losses::is_lost("grok", Some(&home)))
 }
 
 /// Whether each use of this account is billed instead of drawing on a plan:
@@ -394,6 +444,32 @@ pub(crate) fn is_billed_by_api_key(account: &crate::execution_environments::Acco
         }),
         _ => false,
     }
+}
+
+/// The last characters of the key a tool signs in with, as the tool keeps it:
+/// they tell the person which key it is.
+pub(crate) fn found_key_end(account: &crate::execution_environments::Account) -> Option<String> {
+    let home = account.credential_home.as_deref().map(Path::new);
+    let used = home
+        .map(Path::to_path_buf)
+        .or_else(|| usual_home(&account.tool))?;
+    let key = match resolve_agent_id(&account.tool)? {
+        AgentId::Codex => read_json(&used.join("auth.json"))?["OPENAI_API_KEY"].take(),
+        AgentId::ClaudeCode => {
+            let set = read_json(&used.join("settings.json"))
+                .map(|mut settings| settings["env"]["ANTHROPIC_API_KEY"].take());
+            let state = match home {
+                Some(home) => home.join(".claude.json"),
+                None => used.with_file_name(".claude.json"),
+            };
+            set.filter(has_secret)
+                .or_else(|| Some(read_json(&state)?["primaryApiKey"].take()))?
+        }
+        _ => return None,
+    };
+    let key: Vec<char> = key.as_str()?.trim().chars().collect();
+    // As much of a short one would be most of it.
+    (key.len() > 12).then(|| key[key.len() - 4..].iter().collect())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -1922,6 +1998,91 @@ mod tests {
             assert!(!has_file_sign_in(tool, &root));
             fs::write(&credentials, signed_in).unwrap();
             assert!(has_file_sign_in(tool, &root));
+        }
+    }
+
+    #[test]
+    fn a_key_a_tool_signs_in_with_is_known_by_its_end() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| fs::write(home.path().join(name), text).unwrap();
+        let end = |tool: &str| {
+            let mut store = crate::execution_environments::Store::default();
+            store.register_account(tool);
+            let mut account = store.accounts[0].clone();
+            account.credential_home = Some(home.path().display().to_string());
+            found_key_end(&account)
+        };
+        assert_eq!(
+            [end("codex"), end("claude"), end("grok")],
+            [None, None, None]
+        );
+        file("auth.json", r#"{"OPENAI_API_KEY":"fixture-key-000009f3e"}"#);
+        assert_eq!(end("codex").as_deref(), Some("9f3e"));
+        file(
+            ".claude.json",
+            r#"{"primaryApiKey":"fixture-key-000004f2a"}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("4f2a"));
+        file(
+            "settings.json",
+            r#"{"env":{"ANTHROPIC_API_KEY":"fixture-key-000001c1d"}}"#,
+        );
+        assert_eq!(end("claude").as_deref(), Some("1c1d"));
+        file("auth.json", r#"{"OPENAI_API_KEY":"short"}"#);
+        assert_eq!(end("codex"), None);
+    }
+
+    #[test]
+    fn a_grok_sign_in_says_whose_it_is() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(account_email("grok", Some(home.path())), None);
+        let auth = r#"{"https://auth.x.ai::fixture":{"key":"fixture","email":"dev@example.com"}}"#;
+        fs::write(home.path().join("auth.json"), auth).unwrap();
+        assert_eq!(
+            account_email("grok", Some(home.path())).as_deref(),
+            Some("dev@example.com")
+        );
+    }
+
+    #[test]
+    fn a_grok_sign_in_ends_with_its_key_unless_grok_can_renew_it() {
+        let home = tempfile::tempdir().unwrap();
+        for (profile, signed_in) in [
+            (
+                r#"{"key":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                false,
+            ),
+            (
+                r#"{"key":"fixture","expires_at":"2999-01-01T00:00:00Z"}"#,
+                true,
+            ),
+            (r#"{"key":"fixture"}"#, true),
+            (
+                r#"{"key":"fixture","refresh_token":"fixture","expires_at":"2020-01-01T00:00:00Z"}"#,
+                true,
+            ),
+        ] {
+            let auth = format!(r#"{{"https://auth.x.ai::fixture":{profile}}}"#);
+            fs::write(home.path().join("auth.json"), auth).unwrap();
+            assert_eq!(
+                has_file_sign_in("grok", home.path()),
+                signed_in,
+                "{profile}"
+            );
+            let _grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", home.path());
+            let _key = gwt_core::test_support::ScopedEnvOverride::unset("XAI_API_KEY");
+            let _other = gwt_core::test_support::ScopedEnvOverride::unset("GROK_API_KEY");
+            let _path = gwt_core::test_support::ScopedEnvOverride::unset("GROK_AUTH_PATH");
+            let command = "GROK_AUTH_PROVIDER_COMMAND";
+            let _command = gwt_core::test_support::ScopedEnvOverride::unset(command);
+            // Work goes to no tool whose sign-in is over.
+            assert_eq!(
+                crate::scheduler::provider_auth_state_from_env("grok"),
+                match signed_in {
+                    true => crate::scheduler::ProviderAuthState::Unknown,
+                    false => crate::scheduler::ProviderAuthState::Unauthenticated,
+                }
+            );
         }
     }
 

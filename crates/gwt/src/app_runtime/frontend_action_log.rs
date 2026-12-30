@@ -605,8 +605,24 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::MaintainSupportedAgent { agent_id, .. } => {
             FrontendUserActionLog::new("maintain_supported_agent", "settings").agent(agent_id)
         }
-        FrontendEvent::SetAgentAutoUpdate { enabled } => {
-            FrontendUserActionLog::new("set_agent_auto_update", "settings").force(*enabled)
+        FrontendEvent::ListAgentVersions { agent_id } => {
+            FrontendUserActionLog::new("list_agent_versions", "settings").agent(agent_id)
+        }
+        FrontendEvent::KeepAgentVersion { agent_id, .. } => {
+            FrontendUserActionLog::new("keep_agent_version", "settings").agent(agent_id)
+        }
+        FrontendEvent::UseOfficialAgent { agent_id } => {
+            FrontendUserActionLog::new("use_official_agent", "settings").agent(agent_id)
+        }
+        FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+            let mut log = FrontendUserActionLog::new("set_agent_auto_update", "settings");
+            if let Some(agent_id) = agent_id {
+                log = log.agent(agent_id);
+            }
+            match enabled {
+                Some(enabled) => log.force(*enabled),
+                None => log,
+            }
         }
         FrontendEvent::ListCustomAgentPresets => {
             FrontendUserActionLog::new("list_custom_agent_presets", "custom_agents")
@@ -879,6 +895,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::PaneName { .. } => return None,
         FrontendEvent::PaneSendInput { session_id, .. } => {
             FrontendUserActionLog::new("pane_send_input", "terminal").target(session_id)
+        }
+        FrontendEvent::AnswerAgentQuestion { session_id, .. } => {
+            FrontendUserActionLog::new("answer_agent_question", "terminal").target(session_id)
         }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)

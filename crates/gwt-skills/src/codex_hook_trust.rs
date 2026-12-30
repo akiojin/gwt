@@ -1837,6 +1837,12 @@ mod tests {
                 format!("sha256:{hash}")
             );
         }
+        // From 0.145.0 and 0.180.0; 0.144.0 does not count the limit in.
+        let start = json!({"command":"true", "additionalContextLimit":10_000});
+        assert_eq!(
+            command_hook_identity_hash("session_start", "*", start.as_object().unwrap()).unwrap(),
+            "sha256:15830e6a5cc97f5d4c15e6b70d16eb162eab26349e4e943b22373efdfa3e1a99"
+        );
         for hook in [
             json!({"command":"true","async":null}),
             json!({"command":"true","timeout":-1}),

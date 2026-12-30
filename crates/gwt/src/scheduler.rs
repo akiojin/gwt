@@ -321,23 +321,6 @@ pub struct AutonomousTuning {
     /// Elapsing never kills an agent; the drain keeps waiting.
     #[serde(default = "default_update_drain_notify_after_secs")]
     pub update_drain_notify_after_secs: u64,
-    /// agent-seat-and-conversation FR-006: how full a conversation is, in
-    /// percent, when its agent writes down what the next one has to know. A
-    /// first value; measure before changing it. Above 100 it is never asked.
-    #[serde(default = "default_conversation_notes_pct")]
-    pub conversation_notes_pct: u8,
-    /// How full it is when the work goes on in a new conversation, once the
-    /// agent ends its turn. Above 100 it never does.
-    #[serde(default = "default_conversation_renewal_pct")]
-    pub conversation_renewal_pct: u8,
-}
-
-fn default_conversation_notes_pct() -> u8 {
-    70
-}
-
-fn default_conversation_renewal_pct() -> u8 {
-    85
 }
 
 fn default_update_drain_notify_after_secs() -> u64 {
@@ -356,8 +339,6 @@ impl Default for AutonomousTuning {
             retry_backoff_cap_secs: 1800,
             review_model: None,
             update_drain_notify_after_secs: default_update_drain_notify_after_secs(),
-            conversation_notes_pct: default_conversation_notes_pct(),
-            conversation_renewal_pct: default_conversation_renewal_pct(),
         }
     }
 }
@@ -1987,9 +1968,9 @@ impl SchedulerPrefs {
                 let members = roster.members.iter().filter(|member| {
                     self.registered_member_can_take(member, scheduled, issue_number)
                 });
-                let environment_tool = |fast| match (&work, &usable) {
-                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
-                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                let environment_tool = || match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work),
+                    _ => self.agent_environment_tool(store, work.clone(), &allowed),
                 };
                 return self.member_candidates_with_store(
                     store,
@@ -2358,6 +2339,8 @@ const NO_AGENT_READY_REFUSAL: &str =
 /// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
 /// room again by itself.
 const AT_ITS_LIMIT: &str = "is at its usage limit";
+/// gwt tries it again by itself after some hours (tools-and-accounts FR-045).
+const REFUSED_WITHOUT_A_TIME: &str = "refused the last work and gave no time to wait for";
 const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
 const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
 
@@ -2373,9 +2356,14 @@ pub fn no_agent_ready_refusal(tools: &str) -> String {
 /// Whether a start was refused only until a tool has room again.
 pub fn waits_for_room(message: &str) -> bool {
     message.starts_with(NO_AGENT_READY_REFUSAL)
-        && [AT_ITS_LIMIT, NOTHING_LEFT, KEPT_FOR_THE_PM]
-            .iter()
-            .any(|reason| message.contains(reason))
+        && [
+            AT_ITS_LIMIT,
+            REFUSED_WITHOUT_A_TIME,
+            NOTHING_LEFT,
+            KEPT_FOR_THE_PM,
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
 }
 
 /// Why gwt put a task back whose sign-in is there again.
@@ -2404,7 +2392,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
-    message.contains(crate::execution_environments::PAID_USE_WAITS)
+    message.contains(crate::execution_environments::WAITS_FOR_A_YES)
 }
 
 /// Last attempt, last successful readback, and last failure remain inspectable
@@ -4827,7 +4815,7 @@ impl SchedulerPrefs {
         if self.provider_quota_holds.is_empty() {
             return BTreeMap::new();
         }
-        crate::execution_environments::load().map_or_else(
+        crate::execution_environments::load_for_work().map_or_else(
             |_| self.provider_quota_holds.clone(),
             |store| self.holds_by_account(&store),
         )
@@ -5771,6 +5759,8 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        "agy" => Some(UsageProvider::Antigravity),
+        tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
 }
@@ -5859,13 +5849,11 @@ pub fn select_launch_profile(
         .filter(|profile| profile.agent_member_id.is_some())
         .and_then(|profile| normalize_scheduler_provider(&profile.agent_id));
     for (index, profile) in pool.iter().enumerate() {
-        if !gwt_agent::resolve_agent_id(&profile.agent_id)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
-        {
+        if !crate::execution_environments::takes_work(&profile.agent_id) {
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
-                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Hermes".into(),
+                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Antigravity CLI".into(),
             });
             continue;
         }
@@ -6020,6 +6008,12 @@ pub(crate) fn provider_auth_state_now(
 ) -> ProviderAuthState {
     let state = provider_auth_state(agent_id, probe);
     let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::GrokBuild) => {
+            return match crate::account_homes::grok_is_signed_out() {
+                true => ProviderAuthState::Unauthenticated,
+                false => state,
+            };
+        }
         Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
         Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
         _ => return state,
@@ -6037,6 +6031,9 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
     let provider = match usage_provider_for_agent(agent_id) {
         Some(gwt_core::usage::UsageProvider::Codex) => "Codex",
         Some(gwt_core::usage::UsageProvider::ClaudeCode) => "Claude Code",
+        _ if gwt_agent::resolve_agent_id(agent_id) == Some(gwt_agent::AgentId::GrokBuild) => {
+            "Grok Build"
+        }
         _ => agent_id,
     };
     format!(
@@ -15347,7 +15344,8 @@ impl SchedulerState {
             .registered_launch_profiles_for_issue(issue_number);
         let profile =
             registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
-        let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
+        let started = crate::execution_environments::companies::started_now(&profile.agent_id);
+        let agent_id = gwt_agent::resolve_agent_id(&started)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
             // not `None` for the agent: without `skip_permissions_args` the
@@ -15523,12 +15521,46 @@ impl SchedulerState {
         first
     }
 
+    /// tools-and-accounts FR-045: a company that refused a key for its money,
+    /// its plan or the key itself says no time. The person mends that in gwt,
+    /// which ends the wait, or at the company, which nobody tells gwt.
+    fn try_companies_again(&mut self, now: &str) {
+        const AT_THE_COMPANY: time::Duration = time::Duration::hours(6);
+        use crate::execution_environments::companies;
+        let Some(at) = parse_rfc3339_utc(now) else {
+            return;
+        };
+        let held = self
+            .provider_quota_holds
+            .iter()
+            .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
+        let over: Vec<String> = held
+            .filter_map(|(tool, _)| {
+                // These give no time either.
+                let silent = matches!(
+                    gwt_agent::resolve_agent_id(tool),
+                    Some(gwt_agent::AgentId::GrokBuild | gwt_agent::AgentId::Antigravity)
+                );
+                (silent || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                    .then_some(())?;
+                let evidence = self.provider_quota_hold_evidence.get(tool)?;
+                let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
+                let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
+                (mended || at >= refused + AT_THE_COMPANY).then(|| tool.clone())
+            })
+            .collect();
+        for tool in over {
+            self.clear_provider_quota_hold(&tool, "it may have room again", now);
+        }
+    }
+
     /// Scheduler FR-044: with no candidate left and no reset to wait for, let
     /// one provider be tried again, less and less often.
     fn retry_unknown_quota_hold(&mut self, now: &str) {
         if !self.config.enabled {
             return;
         }
+        self.try_companies_again(now);
         let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
             self.unknown_quota_retry(now)
                 .filter(|(_, due, _)| *due <= now)
@@ -26139,7 +26171,9 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("gwt switched the tool from {preferred} to {selected}"),
+                        crate::execution_environments::companies::switch_notice(
+                            &preferred, &selected,
+                        ),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -27464,11 +27498,11 @@ impl SchedulerState {
                 .and_then(|release| time(&release.released_at))
                 .zip(time(since))
                 .is_some_and(|(put_back, ended)| ended > put_back)
-            && (self.launch_bindings.get(window_id) == Some(&issue_number)
-                || self
-                    .launch_confirmations
-                    .get(&issue_number)
-                    .is_some_and(|launch| launch.window_id == window_id))
+            && self.conflicting_launch_window_owner(issue_number, window_id).is_none()
+            // A scan forgets the window of a task that waits for a person, so none
+            // may be known.
+            && (self.launch_bindings.contains_key(window_id)
+                || !self.launch_bindings.values().any(|owner| *owner == issue_number))
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
             && !self.launched_windows.contains_key(&issue_number)
@@ -38911,14 +38945,15 @@ mod tests {
     fn initial_prompt_unsupported_profiles_are_skipped_before_claim() {
         let now = "2026-11-08T00:00:00Z";
         let unsupported = test_launch_profile("openclaw");
-        let hermes = test_launch_profile("hermes");
-        let pool = vec![unsupported.clone(), hermes.clone()];
+        let grok = test_launch_profile("grok");
+        let pool = vec![unsupported.clone(), grok.clone()];
         let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
-        // Issues #9054, #9072: these are never assigned Issue work.
-        for agent in ["muse", "qwen", "zcode"] {
-            let pool = [test_launch_profile(agent), hermes.clone()];
+        // Issues #9054, #9072 and tools-and-accounts FR-055: these are never
+        // assigned Issue work.
+        for agent in ["muse", "hermes", "qwen", "zcode"] {
+            let pool = [test_launch_profile(agent), grok.clone()];
             let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
@@ -38943,7 +38978,7 @@ mod tests {
         assert_eq!(monitor.active_count(), 0);
         assert!(monitor.pending_effects().is_empty());
 
-        monitor.set_launch_profile_pool(vec![hermes.clone()]);
+        monitor.set_launch_profile_pool(vec![grok.clone()]);
         assert!(monitor.retry_ready_for_saved_profile(42, now));
         assert_eq!(
             monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
@@ -42297,6 +42332,26 @@ mod tests {
             }
             let released = monitor.release_tasks_after_sign_in(now, crate::sign_in_losses::is_back);
             assert_eq!(released, if by_person { vec![43] } else { vec![] });
+        }
+    }
+
+    /// scheduler FR-103: an older record can name the window of another task in
+    /// short. A report from that window is not about this task.
+    #[test]
+    fn a_window_that_an_older_record_gives_to_another_task_ends_no_sign_in_of_this_one() {
+        let window = "project-a::agent-42";
+        let mut monitor = autonomous_launched_cohort(&[(42, window)]);
+        assert!(monitor.try_escalate_lost_sign_in(42, window, "codex", None, IDLE_NOW));
+        monitor.requeue_failed_issue(42, "back", IDLE_NOW);
+        let again = "2100-01-01T00:00:00Z";
+        monitor.launch_bindings.clear();
+        assert!(monitor.put_back_agent_lost_its_sign_in(42, window, again));
+        for other in [window, "agent-42"] {
+            monitor.launch_bindings = [(other.to_string(), 7)].into();
+            assert!(
+                !monitor.put_back_agent_lost_its_sign_in(42, window, again),
+                "{other}"
+            );
         }
     }
 
@@ -52785,7 +52840,7 @@ mod tests {
             // Each use of the tool is billed and nobody has said yes to that.
             format!(
                 "{}.",
-                crate::execution_environments::paid_use_reason("codex")
+                crate::execution_environments::waits_for_a_yes_reason("codex")
             ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
@@ -63888,6 +63943,54 @@ mod tests {
         }
     }
 
+    /// tools-and-accounts FR-045.
+    #[test]
+    fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
+        use crate::execution_environments::{companies::tests::computer_with, model_servers};
+        let home = tempfile::tempdir().unwrap();
+        let key = "model-server-key";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", true)]);
+        let at = |minutes: i64| {
+            (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
+                .to_rfc3339()
+        };
+        let held = |refused: String| {
+            let evidence = SchedulerProviderQuotaHoldEvidence {
+                recorded_at: refused,
+                ..quota_hold_evidence_fixture()
+            };
+            test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    enabled: true,
+                    provider_quota_holds: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
+                    )]),
+                    provider_quota_hold_evidence: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        evidence,
+                    )]),
+                    ..SchedulerPrefs::default()
+                },
+            )
+        };
+        let waits =
+            |monitor: &SchedulerState| monitor.provider_quota_holds.contains_key("company-zai");
+        let mut monitor = held(at(-10));
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(waits(&monitor), "nothing was done for the key");
+        model_servers::turn_on(key).unwrap();
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(!waits(&monitor));
+
+        let mut monitor = held(at(10));
+        monitor.retry_unknown_quota_hold(&at(11));
+        assert!(waits(&monitor));
+        monitor.retry_unknown_quota_hold(&at(10 + 6 * 60));
+        assert!(!waits(&monitor), "the person may have mended it there");
+    }
+
     /// Issue #3923 AC-1 / AC-2 / AC-4: a hold is listed with the evidence it
     /// was formed from, and an explicit operator release removes the
     /// provider-wide hold and readmits every issue it was holding.
@@ -69026,6 +69129,8 @@ mod tests {
             hold.contains("waits to start") && hold.contains(&kept(4)),
             "{hold}"
         );
+        // The key of another company may be refused without a time.
+        assert_eq!(tries(&|_| format!("Z.ai {REFUSED_WITHOUT_A_TIME}")).0, 0);
         // What no limit explains still counts, and stops after three.
         assert_eq!(tries(&|_| String::new()).0, 3);
     }

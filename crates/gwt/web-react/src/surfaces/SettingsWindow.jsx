@@ -4,17 +4,15 @@ import { Help } from "../components/SettingsRow.jsx";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { revealSection, revealTab } from "../hosts/settings-section.js";
 import { useControlExplanations } from "../hosts/useControlExplanations.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { SettingsGeneral } from "./SettingsGeneral.jsx";
 import { SettingsBoard, SettingsMeasurement, SettingsSystem, SettingsWork } from "./SettingsMachine.jsx";
 import { SettingsProject } from "./SettingsProject.jsx";
-import { AgentBackends, CustomAgents } from "./SettingsTools.jsx";
 
 const selectState = state => state;
 
-// SPEC settings-and-profiles FR-024: the tabs of the two screens, in this
-// order. The agents' tools stay with this computer until their own screens
-// replace them.
+// SPEC settings-and-profiles FR-024: the tabs of the two screens, in this order.
 const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
     ["general", "General", SettingsGeneral],
@@ -33,11 +31,6 @@ const GROUPS = [
     ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
     ["system", "Phone & system", SettingsSystem],
-  ] },
-  { scope: "tools", screen: "machine", label: "Agents and tools", sections: [
-    // Built-in backend profiles stay apart from External CLI agents (FR-099).
-    ["custom-agents", "Custom Agents", CustomAgents],
-    ["agent-backends", "Agent Backends", AgentBackends],
   ] },
   { scope: "project", screen: "project", sections: [
     ["issues", "This project", SettingsProject],
@@ -68,6 +61,7 @@ export function SettingsWindow({ windowId, project, machineOnly, surfaceOwner, s
   const groups = machineOnly ? GROUPS.filter(group => group.screen === "machine") : GROUPS;
   const { target, screen, focus } = useStoreSelector(sections, selectState);
   const pm = useStoreSelector(stores.pmStatus, selectState).kind;
+  const tabs = useSlidingMark('.settings-tab[aria-selected="true"]', "::after");
   const root = useRef(null), scroller = useRef(null), panel = useRef(null), tab = useRef(null);
   useControlExplanations(root, `settings-control-explanation-${windowId}`);
   useLayoutEffect(() => revealTab(tab.current), [target, focus]);
@@ -77,10 +71,9 @@ export function SettingsWindow({ windowId, project, machineOnly, surfaceOwner, s
     <div ref={root} className="settings-root" data-settings-section={target} data-settings-screen={screen} onMouseDown={actions.pressed}>
       <Heading screen={screen} project={project} actions={actions} />
       <div className="settings-layout">
-        <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
-          {groups.map(({ scope, screen: place, label, sections: entries }) => (
+        <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs}>
+          {groups.map(({ scope, screen: place, sections: entries }) => (
             <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
-              {label ? <span className="settings-label">{label}</span> : null}
               {entries.map(([id, text]) => (
                 <button key={id} ref={id === target ? tab : undefined} type="button" role="tab" id={tabId(id)} className={`settings-tab${id === target ? " active" : ""}`}
                   aria-selected={id === target} aria-controls={panelId(id)} data-settings-tab={id} onClick={() => actions.openSection(id)}>

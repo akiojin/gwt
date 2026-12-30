@@ -54,7 +54,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AgentRoster` | 一部対応 | `agent.registry.status` | 登録状況の診断ができる。メンバーを変える操作は前の画面のもので、今の画面は読むだけである。 |
 | `AgentSchedule` | 対応 | `scheduler.schedule.read`, `scheduler.schedule.assign`, `scheduler.schedule.reassign` | 同じプロジェクトの割当表を取得・変更する。 |
 | `AgentSwitch` | 対応 | `scheduler.switch.read`, `scheduler.switch.request`, `scheduler.switch.cancel` | 安全なエージェント切替の状態取得・要求・取消を行う。 |
-| `StandingInstructions` | 人だけ | — | ずっと続ける指示を人が設定で足す・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録する |
+| `StandingInstructions` | 人だけ | — | ずっと続ける指示と、AI に任せる範囲のルールを、人が設定で足す・変える・取り下げる操作。PMは、人の発言を Q&A の報告の `instruction` で記録し、ルールは `pm.rule.propose` で人のカードに出す |
 | `PmReview` | 人だけ | — | PM の評価と監査は、見張られる側の PM が切ったり流したりできないようにする。読むのは `pm.evaluation.read` と `pm.audit.read`、指摘への返事は `pm.audit.reply` |
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
@@ -134,6 +134,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `AnswerDecision` | 対応 | `decision.answer` | 判断キューの判断へ回答する。GUI は操作者として、envelope は正規 PM または利用者の直接呼び出しとして記録し、どちらも gwtd が待機セッションへ配送する。 |
 | `DeferDecision` | 対応 | `decision.defer` | 判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `PaneSendInput` | 対応 | `pane.send` | agent transport で呼び出し元自身のペインに入力を送る。 |
+| `AnswerAgentQuestion` | 人だけ | — | 担当が自分の道具で出した質問に、会話の画面で人が選んだ答えを渡す。担当は利用者の答えとして受け取るので、PM は代わりに選ばない。 |
 | `PmPaneSendInput` | 対応 | `pm.message.send` | PM 権限を確認して同じプロジェクトの対象ペインへ送信する。 |
 | `AgentSchedulerScanNow` | GUI 内部 | — | agent transport 専用の即時スキャン要求。envelope の再キュー等が内部の通知経路として使う場合がある。 |
 | `PasteImage` | GUI 内部 | — | 旧クライアントによる直接ペーストを拒否し、アップロード経由へ誘導する。 |
@@ -272,7 +273,10 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ListCustomAgents` | 一部対応 | `agent.custom.list` | ID と表示名だけを返す。GUI はコマンドと環境変数も編集のために読む。 |
 | `ListSupportedAgents` | 対応 | `agent.tool.list` | 組み込みエージェントと検出状態を取得する。 |
 | `MaintainSupportedAgent` | 対応 | `agent.tool.maintain` | ホストの AI ツールを導入・更新する。利用者の確認が要る。 |
-| `SetAgentAutoUpdate` | 対応 | `agent.tool.auto_update.set` | AI ツールの自動更新設定を切り替える。利用者の確認が要る。 |
+| `ListAgentVersions` | 読み取り | — | ツールの選べる版の一覧を読む。 |
+| `KeepAgentVersion` | 人だけ | — | gwt が始めるエージェントで使うツールの版を固定する、固定をやめる。どの版に戻すかは不具合に当たった人が画面で選ぶ。 |
+| `UseOfficialAgent` | 人だけ | — | 作っている会社の入れ方のツールだけを残す（公式の方を入れ、動くと確かめてから、別の入れ方の物を外す）。本人が入れた物を外すので、本人が画面で押した時だけ行う。 |
+| `SetAgentAutoUpdate` | 対応 | `agent.tool.auto_update.set` | AI ツールの自動更新設定を、全部のツールか 1 つのツール（`agent_id`）について切り替える。利用者の確認が要る。 |
 | `ListCustomAgentPresets` | 読み取り | — | カスタムエージェントを作るためのプリセットを列挙する。 前の画面のもので、今の画面は送らない。 |
 | `AddCustomAgentFromPreset` | 人だけ | — | バックエンド設定を伴うホストのカスタムエージェントを作成する。 前の画面のもので、今の画面は送らない。 |
 | `UpdateCustomAgent` | 人だけ | — | ホストのカスタムエージェント定義とバックエンド設定を更新する。 |
@@ -299,7 +303,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |
-| `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
+| `Team` | 人だけ | — | プロジェクトの設定の「Team」。ほかの人の作業、受け渡し、相談を読み、進み具合を見せるかと、PM どうしの相談を相手ごとに認めるか、止めるかを変える。読むのは `pm.team_work` と `pm.team_question` でもできる（specs/core/team-work-on-github.md）。 |
 | `OwnMachines` | 人だけ | — | 設定の「System」の「My computers」。自分のマシンどうしの共有の置き場を決め、止め、今すぐ共有する。ほかのマシンの中身は `pm.request_tasks.read` でも読める（specs/core/request-task-sharing.md）。 |
 | `DeveloperMode` | 人だけ | — | 詳しい診断の記録（Developer Mode）の入り切り、時間を限った採取、次の起動の採取の予約、採取した中身の表示。コマンドの操作は持たない（specs/core/developer-mode.md）。 |
 | `UpdateMachineSettings` | 一部対応 | `settings.machine.set` | 端末で使うシェル、新しいプロジェクトの置き場所、gwt を開いた時の画面、常時計測の入り切り、保持期間、同時に動かす数、混んでいる時に減らすか、速さを変更する。利用者の確認が要る。追加の支払いになる速さの許可、終わったタスクのフォルダーの扱い、1 日のトークンの知らせは、人だけが変える。 |

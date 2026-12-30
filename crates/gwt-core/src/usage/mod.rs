@@ -9,12 +9,13 @@
 //! and converts [`UsageSnapshot`] into frontend protocol views.
 
 pub mod account_limits;
+pub mod antigravity;
 pub mod api_error;
 pub mod cache;
 pub mod claude;
 pub mod codex;
+pub mod company_refusal;
 pub mod consumption;
-pub mod context_room;
 pub mod forecast;
 pub mod grok;
 pub(crate) mod incremental;
@@ -24,6 +25,7 @@ pub mod snapshot_store;
 pub mod source;
 pub mod state;
 pub mod types;
+pub mod zai;
 
 pub use api_error::{
     describe_provider_api_error, detect_provider_api_error, ProviderApiError, TurnFailure,

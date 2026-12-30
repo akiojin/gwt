@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gwt_spec_links::{change::named_near, id_of_path, role, Role};
+use gwt_spec_links::{change::named_near, id_of_path, role, words, Role};
 use serde::Deserialize;
 
 use super::{
@@ -215,7 +215,7 @@ fn similar_specification(event: &HookEvent, root: &Path, mode: Mode) -> HookOutp
         return HookOutput::Silent;
     };
     let own = id_of_path(&new).unwrap_or_default();
-    let similar = files.corpus().unexplained(&text, own);
+    let similar = files.corpus().unexplained(&words(&new, &text), own);
     if similar.is_empty() {
         return HookOutput::Silent;
     }

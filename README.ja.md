@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/akiojin/gwt/main/installers/macos/u
 
 旧 Claude Code backend 行は例外で、公開版の起動経路から自動移行が呼ばれていませんでした。
 **旧 backend 設定は自動移行されません。Settings で provider を再登録してください**
-Settings → Agent Backends で旧設定の endpoint・API key・model を再登録し、
+Tools and accounts → Tools → Agent Backends で旧設定の endpoint・API key・model を再登録し、
 組み込みの Claude Code と登録した backend を選択してください。
 旧設定は引き続き読み取り可能で、起動時に書き換えたり削除したりしません。
 
@@ -169,7 +169,7 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
   カスタムエージェントによる独自コマンドの利用は引き続き可能です。
 
   Grok Build は xAI 公式の `grok` command で提供されます。
-  `npm install -g @xai-official/grok` でインストールし、初回起動時に認証するか、
+  `curl -fsSL https://x.ai/cli/install.sh | bash` でインストールし、初回起動時に認証するか、
   API-key workflow では `XAI_API_KEY` を設定してください。ホスト起動では、gwt が
   Grok 公式の `--trust` を付け、対象 Git リポジトリ（main checkout と全 worktree）
   の hook・MCP/LSP・instructions・skills を許可します。この許可は
@@ -184,11 +184,6 @@ Codex の警告が端末に表示されます。[Codex の速度要件](https://
 
   gwt の安全のためのフックは、Muse Code ではまだ動きません。そのため gwt は
   Muse Code 自身の承認とサンドボックスの設定を変えず、Issue の作業には使いません。
-
-  Qwen Code（`npm install -g @qwen-code/qwen-code@latest`）と ZCode も同じ扱いです。
-  ZCode のコマンドライン版は、Z.ai がソースだけを公開しています。
-  [zai-org/ZCode](https://github.com/zai-org/ZCode) からビルドし、`zcode` を PATH に
-  置いてください。ZCode は、起動時に最初の指示を渡せません。起動した後で入力してください。
 - エージェント利用時は必要な API キーを設定すること
   - `ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN`
   - `OPENAI_API_KEY`
@@ -224,10 +219,14 @@ Launch Wizard と Agents 設定の Codex モデル一覧は、ローカルの
 gwt の Installed 表示は、端末側の PATH 設定を確認したことを意味しません。
 `claude` などが見つからない場合は、表示された bash/zsh・fish・Windows 向けの手順で
 設定し、新しい端末でコマンドに `--version` を付けて確認してください。
-gwt がシェルの起動設定ファイルを書き換えることはありません。
+macOS と Linux では、ホームの中に入れた CLI のために、gwt がシェルの起動設定ファイルに
+1 行足すことがあります。足した時は、導入完了の表示に出ます。
 公式配布元の情報で新しいバージョンを確認できた場合は更新操作が表示されます。
-Codex・Grok・OpenCode・OpenClaw・Qwen Code は npm、Antigravity は platform manifest を照会します。
-Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証できないため、理由を表示し、
+Codex・Grok は npm、Antigravity は platform manifest を照会します。
+gwt は、ツールごとに、作っている会社が一番にすすめる方法だけで入れます。別の方法で入れた物や
+2 つ以上ある時は、ツールのページに場所を出します。**Switch to the official one** を押すと、
+公式の物を入れて動くと確かめてから、ほかの物を外します。
+Claude native・Muse Code は実効更新チャネルを検証できないため、理由を表示し、
 更新は手動で行います。`gh copilot` も、検出した配布物と extension updater の対象が
 一致すると保証できないため手動更新とします。取得に失敗した場合も理由を表示して更新操作を無効にします。
 
@@ -245,13 +244,8 @@ Claude native・Hermes・Muse Code・ZCode は実効更新チャネルを検証�
 | Codex | `codex` |
 | Grok Build | `grok` |
 | Antigravity CLI | `agy` |
-| OpenCode | `opencode` |
-| OpenClaw | `openclaw` |
-| Hermes Agent | `hermes` |
 | GitHub Copilot | `gh copilot` |
 | Muse Code | `muse` |
-| Qwen Code | `qwen` |
-| ZCode | `zcode` |
 
 ## 用語集
 
@@ -354,8 +348,15 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 - 「毎週月曜に、終わった物を教えて」 — 決めた日の予定として覚え、その日に知らせます。
 - 「いつもテストを先に書いて」 — 続けて守る指示として覚えます。**gwt settings → PM** の
   **Standing instructions** で、読むことも外すこともできます。
+- 「お金がかかる事は先に聞いて」「main へは push しないで」「検査に通った直しは聞かなくていい」 —
+  ルールのカードを **Needs you** に出します。**Add the rule** を押すと、PM とすべての担当に効きます。
 - 「Codex を更新して」「owner/name のリポジトリを開いて」 — gwt のボタンのほとんどを、代わりに
   押せます。消す、入れる、緩める変更は、先に **Needs you** で確かめます。
+
+ルールは **gwt settings → PM** か、プロジェクトの設定の **Rules** で、読み、変え、外せます。種類は
+**Never**（しない）、**Ask first**（先に聞く）、**Go ahead**（聞かずに進める）の 3 つで、重なる時は
+強い方が勝ちます。ルールは、gwt が確かめる承認の代わりにはなりません。PR を閉じるなど、手順を名指しした
+ルールでは、gwt がその手順で AI を止めます。
 
 サインイン、キーの入力、アカウントを選ぶことと並べ替え、あなたが止めたプロジェクトの再開は、
 自分で行います。
@@ -371,7 +372,16 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 - **Add account** では、先に会社か製品を選び、次に使い方（プランでサインインするか、API キーを
   入れるか）を選びます。API キーで使った分は、提供元が請求します。
 - **Add a local model** で、この端末やネットワークの中で動くモデルをつなぎます。
-- アカウントが上限に達すると、余裕のある次のアカウントで続けます。全部が上限の時は待ちます。
+- アカウントが上限に達すると、余裕のある次のアカウントで続けます。先に同じツールの別の
+  アカウント、次にくじで選んだ別のツールです。全部が上限の時は待ちます。
+- Z.ai GLM、DeepSeek、Kimi のキーも、足した時から同じに使います。前の版で足したキーは、
+  一覧でオンにするまで使いません。どのツールも、難しさに合う強さの
+  モデルがある課題だけを受けます。もっと難しい課題は、合うツールが空くのを待ちます。課題が
+  送る内容は、動かしている会社へ行きます。
+- Antigravity CLI が持てる Google のアカウントは1つだけです。**Add account** でサインインし、
+  替える時は、詳細の **Sign in with another account** で、前のアカウントをサインアウトして
+  から入ります。サインインの終わりに、プランを番号で選びます。gwt は、そのアカウントで使える
+  モデルを出します。
 - プロジェクトは、この端末と同じアカウントを使うか、**Settings → This project** で選んだ物だけを
   使います。順番はいつもこの端末の順です。
 - 同じ画面の **Tools** で、ツールの導入と更新をします。gwt が自分からツールを入れることは
@@ -383,7 +393,7 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
   シェルを選びます。Docker の設定があるプロジェクトでは、**Settings → This project** で service も
   選びます。
 
-Issue の新しい作業は、権限の確認なしで動きます。確認を省けないツール（OpenClaw や、省略用の
+Issue の新しい作業は、権限の確認なしで動きます。確認を省けないツール（省略用の
 引数を設定していないカスタムエージェント）では、その起動を拒否します。セッションの続きや、Issue の
 無い起動では、ツール自身の確認が残ります。
 
@@ -454,8 +464,9 @@ gwt の開発元も持ちません。
 - 別の PC のブラウザでも、同じページを開いて使えます。QR を読む代わりに、コードを
   貼り付けます。ほかの人が使わないブラウザだけに足してください。
 - スマートフォンに出るのは、つないだ 1 つのプロジェクトの、PM との会話、あなたの答えを
-  待つ質問、タスク、端末です。gwt に操作を実行させる質問と、公開の場へ送る質問には、
-  PC で答えます。
+  待つ質問、タスク、端末です。**Tasks** は PC と同じ画面で、タスクを足す、始める、
+  止める、担当に文を送ることができます。gwt に操作を実行させる質問と、公開の場へ送る
+  質問には PC で答え、サインイン、更新、設定も PC で行います。
 
 最初は無効です。**gwt settings → Phone & system → Phone connection** でオンにし、**Add a phone** を押します。**スマートフォンの実機では、
 まだ確認していません**。Windows では、最初の接続でファイアウォールの確認が出る
@@ -710,6 +721,7 @@ JSON object/array のレポートは `data` にも直接入ります。対象に
 PR が無い `pr.current` は `data:null` です。`pr.checks` と verify 系の既存 data 契約も
 維持します。テキストのみの operation は `data` を省略する場合があります。
 新規の呼び出し側では `output` の解析より `data` を優先してください。
+常駐の PM への応答では、`output` は `data` と同じ中身を繰り返さず、`data` を読むよう示します。
 
 リポジトリを移動した場合は、実行中のセッションを停止し、実行台帳がある移動先の
 各 worktree で `gwtd` を起動します。次の JSON の旧パスを移動前の絶対パスに置き換え、
@@ -1081,12 +1093,12 @@ signal で停止できます。
 終わります。`daemon.stop_seats` operation で、まとめて止めることもできます。
 既定ではオフで、Windows ではまだ効きません。
 
-エージェントの登録はありません。作業を始める時に、gwt がアカウントの順に、ツールと、枠に余裕のあるアカウントを選びます。
+エージェントの登録はありません。作業を始める時に、gwt が、その課題に合う強さのモデルを持つツールの中からくじで選び、当たったツールのアカウントを順番に使います。最初はどのツールも同じ確率です。終わった課題が貯まると、良くて早い仕事をするツールが当たりやすくなります。今の当たりやすさは **Tasks** の **Results** に出ます。
 **gwt settings → Tasks** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
 続きの作業では、前のセッションのツールとアカウントを優先します。
 Docker service・shell・routing はプロジェクト固有です。
 Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
-Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a terminal** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
+Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（ツールは gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a terminal** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
 前の版でエージェントを登録していた端末では、登録がなくなったことを Home で 1 回だけ知らせます。登録していた名前は履歴に残り、
 動いている作業は続きます。エージェントごとに書いた働き方の文章は **gwt settings → Tasks** で読んで写せます。新しい作業には渡しません。
 
@@ -1441,7 +1453,7 @@ Autonomous モードはループ全体を無人で実行します: 適格 Issue 
 
 1. プロジェクトの **Run automatically** をオンにする。最初の 1 回は、担当が確認を
    取らずに進むことも gwt が知らせ、やめると何も始めません。起動の設定が無い
-   プロジェクトは、**Tools and accounts** のアカウントの順で始まります。確認を
+   プロジェクトは、**Tools and accounts** のアカウントで始まります。確認を
    取らずに進むかを一度設定したプロジェクトでは、その設定を変えません。Project
    Settings の **Work without asking** で変えられます。
 2. 自律処理したい各 Issue を、自分で、または Project Manager に頼んで、キューに
@@ -1700,9 +1712,10 @@ source・actor はサーバーが確定します。読めるのは限られた�
 履歴の全件ではありません。保存済みの発言は同じ `source_id` を保ち、受付待ちは 1 件の
 ままです。
 
-Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
-リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
-**gwt settings > Phone & system > My computers** に同じアドレスを入れます。アドレスは、答えることを
+Request Task は、自分の複数のマシンで共有できます。既定は無効です。すべてのマシンの
+**gwt settings > Phone & system > My computers** で **Connect my computers** を押します。初めて押した時に、
+あなたの GitHub アカウントに非公開のリポジトリ `gwt-my-computers` ができ、ほかのマシンはそれを見つけます。
+自分で用意した空の非公開リポジトリ（自分だけが読める git リモートなら何でも可）のアドレスも入れられます。アドレスは、答えることを
 確かめてから保存します。ほかのマシン、最後の失敗の理由もここに出て、共有を止めることも
 できます。送ったものはリポジトリに残ります。`~/.gwt/config.toml` では次の設定です。
 
@@ -1748,9 +1761,26 @@ Issue を普段どおり始めると受け取れます。`withdraw` で取り下
 人が書かないままエージェントの投稿が 6 つ続くと、次の投稿は断られます。人がその Discussion に
 コメントすると、また 6 つまで書けます。
 
+`pm.team_work` は、ほかの人の作業とあなたの作業が重なる所（同じ Issue か、両方の枝が変えている
+ファイル）も返します。PM はそれを見て、どちらがどこをするかを相手の PM に聞きます。
+
+初めての相手への質問は、送る前に gwt が文を「Needs you」に出し、**Ask** を押した時だけ送ります。
+公開リポジトリでは、毎回そうします。
+
+初めての人の PM が聞いてきた時は、PM どうしで話してよいかを、gwt が「Needs you」であなたに
+聞きます。相手ごとに 1 回だけで、認めるまで、あなたの PM は問いの文を見ません。その後は、
+相談が届くと PM が自分で答えます。答えるのにはあなたの利用枠を使います。あなたにしか決められない
+事は、あなたに聞きます。1 人の相手に開いておける相談は 3 つまで、1 台から出せるのは 24 時間に
+10 までです。
+
+自分のパソコンどうしの PM も聞き合えます。設定の「System」の「My computers」でつないだ後に使えます。
+あなたの非公開のリポジトリを通るので、ほかの人には読めず、先に認める操作も要りません。どのパソコンの gwt も
+同じ版にしてください。古い版は聞き合いを読めず、更新が要るパソコンは「My computers」に出ます。相手の名前は
+`pm.team_question` に出て、`{"action":{"kind":"ask_computer","computer":"<名前>","text":"..."}}` で聞きます。
+
 これらは、設定の「Project settings」にある「Team」でまとめて見られます。だれが何を進めているか、
-受け渡し、開いている相談が出ます。`share_progress` の切り替えと、そのプロジェクトの相談を
-止めることも、ここでできます。止めた相談を再開できるのは、人だけです。
+受け渡し、開いている相談が出ます。`share_progress` の切り替えと、1 人の相手との相談や、
+そのプロジェクトの相談を止めることも、ここでできます。止めた相談を再開できるのは、人だけです。
 
 たとえば「今後は日本語で回答し、このガイドを翻訳して」という依頼には、継続方針と
 完了条件のある作業が含まれます。PM は原文の記録が `standing` でも、ガイドの翻訳を
@@ -2450,6 +2480,15 @@ PM の Q&A 投稿には、原文 `original`、種別 `kind`（`standing` / `one_
 Memory 検索で原文と結果を検索でき、取り消されていない常設指示は PM の起動時と各ターンに再読込します。
 常設指示は、自分で足すことも取り下げることもできます。すべてのプロジェクトに効くものは gwt settings の
 PM、1 つのプロジェクトだけのものはその Project settings で行います。取り下げても記録は残ります。
+
+ルールも同じ記録に置きます。PM は `pm.rule.propose` で提案します。`original`（あなたの最新の発言
+そのまま）、`kind`（`never` / `ask_first` / `go_ahead`）、`rule` を渡します。任意の `stops` は、ルールが
+言っている gwt の操作を名指しします。`replaces` は変更、`remove` は終了、`every_project` はすべての
+プロジェクトへの適用です。カードを承認するまで何も効きません。どのセッションも、始まりと毎回の指示で
+ルールを読み、変更は次の道具の呼び出しで知ります。ルールが止めた操作は `RULE_SAYS_NEVER` か
+`RULE_ASKS_FIRST` を返します。カードには、gwt が止めなくなる操作も出ます。
+記録を読めない時と、ルールがあった記録のファイルが無くなった時は、ルールが名指しできる操作をすべて止め、設定の **Rules** に
+ファイルの場所と直し方を出します。
 
 常駐 PM は gwt 所有の runtime ディレクトリで起動します。リポジトリの skill、
 hook、`AGENTS.md`、`CLAUDE.md` は project の data として読めますが、PM の設定には

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseHTML } from 'linkedom';
-import { createPmWindowModel } from '../pm-chat.js';
+import { createPmWindowModel, decisionMessageLines } from '../pm-chat.js';
 
 const report = (id = 'one') => ({ id, kind: 'progress', created_at: '2026-10-11T00:00:00Z',
   body: '# Update\n\n**Ready** and `code`\n\n- checked\n\n```sh\ncargo test\n```' });
@@ -1001,3 +1001,12 @@ test('Task correction sends a complete bounded draft through its selected key', 
   assert.equal(request.request.expected_revision, 4);
 });
 
+
+test('a rule that would change is told with the one it takes the place of', () => {
+  const card = rule => ({ question: 'Change this rule? Go ahead: Merge fixes', rule: { rule }, changed: { changes: [{ rows: [
+    { label: 'Rule', before: 'Ask first: Merge anything', after: 'Go ahead: Merge fixes' },
+    { label: 'Holds for', after: 'This project' }, { label: 'You said', after: 'x' }] }] } });
+  assert.deepEqual(decisionMessageLines(card({ kind: 'go_ahead' })),
+    ['Change this rule? Go ahead: Merge fixes', 'In place of: Ask first: Merge anything', 'Holds for: This project']);
+  assert.equal(decisionMessageLines(card(null)).length, 2, 'the question names the one that ends');
+});

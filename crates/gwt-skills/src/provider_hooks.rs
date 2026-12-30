@@ -46,6 +46,7 @@ pub fn managed_provider_hook_paths(worktree: &Path) -> Vec<PathBuf> {
     ]
     .into_iter()
     .map(|path| worktree.join(path))
+    .chain(crate::antigravity_plugin::paths(worktree))
     .collect()
 }
 

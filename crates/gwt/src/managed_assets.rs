@@ -387,6 +387,20 @@ pub(crate) fn refresh_managed_gwt_assets_for_pm_worktree_locked(worktree: &Path)
     Ok(())
 }
 
+/// The start of a Project Manager's conversation is the longest text gwt gives
+/// a tool, and its runtime is read by no other Codex than the one it starts.
+pub fn set_pm_codex_start_context_limit(worktree: &Path, is_known: bool) -> io::Result<()> {
+    let Some(runtime) = crate::pm_registry::pm_runtime_dir_for_pm_worktree(worktree) else {
+        return Ok(());
+    };
+    with_managed_asset_lock(worktree, || {
+        let path = runtime.join(gwt_skills::settings_local::CODEX_HOOKS_PATH);
+        let write = gwt_skills::set_codex_start_context_limit(&path, is_known)?;
+        crate::hook_ledger::settle(write.as_slice());
+        Ok(())
+    })
+}
+
 fn refresh_pm_runtime_assets(
     worktree: &Path,
     targets: &[ManagedAssetTarget],
@@ -1932,6 +1946,14 @@ fn regenerate_managed_hook_configs_for_targets(
         });
         settle_hook_config(worktree, ManagedAssetTarget::Hermes, optional, result)?;
     }
+    if targets.contains(&ManagedAssetTarget::Antigravity) {
+        let result = gwt_skills::generate_antigravity_plugin(worktree).map_err(|error| {
+            io::Error::other(format!(
+                "failed to regenerate the plugin for Antigravity CLI: {error}"
+            ))
+        });
+        settle_hook_config(worktree, ManagedAssetTarget::Antigravity, optional, result)?;
+    }
     Ok(Some(hook_bin))
 }
 
@@ -1980,10 +2002,10 @@ fn managed_targets_for_agent(agent_id: &AgentId) -> Option<ManagedAssetTarget> {
         AgentId::OpenClaw => Some(ManagedAssetTarget::OpenClaw),
         AgentId::Hermes => Some(ManagedAssetTarget::Hermes),
         AgentId::GrokBuild => Some(ManagedAssetTarget::ClaudeCode),
+        AgentId::Antigravity => Some(ManagedAssetTarget::Antigravity),
         // Issues #9054, #9072: Muse Code, Qwen Code and ZCode hooks are
         // not verified yet.
-        AgentId::Antigravity
-        | AgentId::Copilot
+        AgentId::Copilot
         | AgentId::MuseCode
         | AgentId::QwenCode
         | AgentId::ZCode
@@ -2040,6 +2062,11 @@ fn detect_existing_managed_asset_targets(worktree: &Path) -> Vec<ManagedAssetTar
         &mut targets,
         worktree.join(".gwt/hermes").exists(),
         ManagedAssetTarget::Hermes,
+    );
+    push_existing_target(
+        &mut targets,
+        worktree.join(".agents/plugins/gwt").exists(),
+        ManagedAssetTarget::Antigravity,
     );
     targets
 }
@@ -2306,6 +2333,70 @@ mod tests {
         unchanged("repair");
         super::refresh_existing_managed_gwt_assets_for_worktree(&worktree).unwrap();
         unchanged("refresh of what is there");
+    }
+
+    /// common-pm-per-terminal FR-024: the start of the Project Manager's
+    /// conversation arrives whole in Codex, and Codex trusts the hook.
+    #[test]
+    fn the_start_limit_for_codex_stays_in_the_pm_runtime_and_is_trusted() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let worktree = gwt_core::paths::gwt_projects_dir().join("test/pm/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        repoint_git(&worktree, &["init", "--quiet"]);
+        let runtime = worktree.parent().unwrap().join("runtime");
+        let hooks = runtime.join(".codex/hooks.json");
+        let refresh = || super::refresh_managed_gwt_assets_for_pm_worktree(&worktree).unwrap();
+        let limits = || {
+            let text = std::fs::read_to_string(&hooks).unwrap();
+            let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let start = &root["hooks"]["SessionStart"][0]["hooks"][0]["additionalContextLimit"];
+            (
+                text.matches("additionalContextLimit").count(),
+                start.as_u64(),
+            )
+        };
+        let trust = || {
+            let config = temp.path().join("codex-home/config.toml");
+            let report = gwt_skills::register_codex_managed_hook_trust(&runtime, &config).unwrap();
+            assert_eq!(report.hooks_need_review_reason(), None);
+            assert_eq!(report.trusted_entries.len(), 5);
+            report
+                .trusted_entries
+                .iter()
+                .map(|entry| entry.trusted_hash.clone())
+                .collect::<Vec<_>>()
+        };
+
+        refresh();
+        assert_eq!(limits(), (0, None));
+        let without = trust();
+        super::set_pm_codex_start_context_limit(&worktree, true).unwrap();
+        refresh();
+        assert_eq!(limits(), (1, Some(10_000)), "a refresh keeps it");
+        let with = trust();
+        let changed = with.iter().filter(|hash| !without.contains(hash)).count();
+        assert_eq!(changed, 1, "only the start is another hook now");
+        let settings = std::fs::read_to_string(&hooks).unwrap();
+        let known = crate::hook_ledger::observe(
+            &hooks,
+            &gwt_skills::settings_local::generated_hooks(&serde_json::from_str(&settings).unwrap()),
+            |_| false,
+        );
+        assert_eq!((known.owned, known.unrecorded.len()), (5, 0), "{known:?}");
+        super::set_pm_codex_start_context_limit(&worktree, false).unwrap();
+        assert_eq!(limits(), (0, None), "an older Codex would not trust it");
+        assert_eq!(trust(), without);
+
+        // The hooks of a project are read by every Codex there.
+        let project = temp.path().join("repo");
+        std::fs::create_dir_all(&project).unwrap();
+        repoint_git(&project, &["init", "--quiet"]);
+        super::refresh_managed_gwt_assets_for_agent(&project, &gwt_agent::AgentId::Codex).unwrap();
+        super::set_pm_codex_start_context_limit(&project, true).unwrap();
+        assert!(!std::fs::read_to_string(project.join(".codex/hooks.json"))
+            .unwrap()
+            .contains("additionalContextLimit"));
     }
 
     #[test]

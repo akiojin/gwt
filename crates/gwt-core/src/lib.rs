@@ -7,6 +7,7 @@
 pub mod atomic_file;
 pub mod board_escalation;
 pub mod board_remote_roots;
+pub mod boost;
 pub mod concern;
 pub mod config;
 pub mod coordination;
@@ -66,6 +67,7 @@ mod torn_tail;
 pub mod update;
 pub mod usage;
 pub mod user_instruction;
+pub mod user_rule;
 pub mod verification_priority;
 pub mod work_events_intake;
 pub mod work_history;

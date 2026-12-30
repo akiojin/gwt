@@ -191,17 +191,27 @@ impl LaunchWizardMemoryCache {
         ) {
             Ok(environment) => {
                 let (env, remove_env) = environment.into_parts();
-                let detected = gwt_agent::builtin_agent_descriptors()
-                    .iter()
-                    .filter_map(|descriptor| {
-                        gwt_agent::AgentDetector::detect_by_command_with_environment(
-                            descriptor.command,
-                            &env,
-                            &remove_env,
-                            Some(cwd),
-                        )
-                    })
-                    .collect();
+                // Each tool is asked for its version, so all are asked at once.
+                let detected = thread::scope(|scope| {
+                    let asked: Vec<_> = gwt_agent::builtin_agent_descriptors()
+                        .iter()
+                        .map(|descriptor| {
+                            let (env, remove_env) = (&env, &remove_env);
+                            scope.spawn(move || {
+                                gwt_agent::AgentDetector::detect_by_command_with_environment(
+                                    descriptor.command,
+                                    env,
+                                    remove_env,
+                                    Some(cwd),
+                                )
+                            })
+                        })
+                        .collect();
+                    asked
+                        .into_iter()
+                        .filter_map(|tool| tool.join().ok().flatten())
+                        .collect()
+                });
                 options.retain(|agent| agent.custom_agent.is_some());
                 options.extend(
                     crate::build_builtin_agent_options(detected)
@@ -272,9 +282,6 @@ impl LaunchWizardMemoryCache {
                     needs_node: missing
                         && !has_npm
                         && crate::agent_maintenance::installs_with_npm(tool),
-                    install_page: crate::setup_checks::install_page(tool)
-                        .filter(|_| missing)
-                        .map(str::to_owned),
                     id: descriptor.command.to_string(),
                     name: descriptor.display_name.to_string(),
                     installed: detected.is_some(),
@@ -282,6 +289,11 @@ impl LaunchWizardMemoryCache {
                     update_check_error: None,
                     update_available: false,
                     up_to_date: false,
+                    auto_update: None,
+                    kept_version: None,
+                    keep_refusal: crate::agent_maintenance::keep_refusal(descriptor),
+                    copies: Vec::new(),
+                    auto_update_refusal: crate::agent_maintenance::auto_update_refusal(descriptor),
                     install_supported: !matches!(
                         descriptor.distribution,
                         gwt_agent::DistributionRoute::None

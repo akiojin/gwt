@@ -1649,6 +1649,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "dunce",
+ "flate2",
  "fs2",
  "futures-util",
  "gwt",
@@ -1927,6 +1928,8 @@ dependencies = [
 name = "gwt-spec-links"
 version = "9.187.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -390,7 +390,8 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
     signals
 }
 
-/// The open questions of agents and the open concerns that wait for the PM.
+/// The open questions of agents and of other people's PMs, and the open
+/// concerns, that wait for the PM.
 pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections::BTreeSet<String> {
     let mut waiting: std::collections::BTreeSet<String> =
         gwt::project_runtime::pm_delivery::open_board_escalation_ids(project_root)
@@ -416,6 +417,9 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
         ),
         Err(error) => tracing::warn!(%error, "the audits could not be read for the PM's tick"),
     }
+    waiting.extend(gwt::request_task_sharing::questions::waiting_for_the_pm(
+        project_root,
+    ));
     waiting
 }
 
@@ -978,14 +982,8 @@ impl AppRuntime {
             tool = tool.display_name,
             "the Project Manager waits until its tool is installed"
         );
-        let route = tool.distribution;
-        let by_hand = route
-            .install_shell_command()
-            .or_else(|| {
-                route
-                    .npm_package()
-                    .map(|package| format!("npm install -g {package}"))
-            })
+        let by_hand = tool
+            .official_install_command()
             .map(|command| format!(" Or run `{command}` and choose Try again."))
             .unwrap_or_default();
         Self::record_pm_start_block(
@@ -3935,7 +3933,7 @@ impl AppRuntime {
         ) {
             Ok(config) => config,
             Err(error) => {
-                if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     Self::record_pm_start_block(
                         project_root,
                         pm_registry::PmStartBlockKind::LaunchFailed,
@@ -4159,7 +4157,7 @@ impl AppRuntime {
                 notification_transition: None,
                 notification_transition_id: None,
                 level: "error".to_string(),
-                message: if error.contains(gwt::execution_environments::PAID_USE_WAITS) {
+                message: if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     format!("The Project Manager waits. {error}")
                 } else {
                     format!(

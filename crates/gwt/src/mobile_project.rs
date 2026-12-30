@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
+    mobile_screen::{MobileScreenRequest, ScreenFiles},
     pm_conversation::{PmConversationMessage, PmConversationRole},
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
@@ -133,6 +134,12 @@ pub enum MobileProjectRequest {
         reply: mpsc::Sender<MobileProjectView>,
     },
     Ask(Box<MobileAskRequest>),
+    /// What a page of the computer's own screens asks from the phone.
+    Screen(Box<MobileScreenRequest>),
+    /// The files those pages are made of.
+    ScreenFiles {
+        reply: mpsc::Sender<Arc<ScreenFiles>>,
+    },
     /// The size a phone gave a terminal, already held to what is allowed.
     Resize {
         project: ProjectKey,
@@ -190,6 +197,7 @@ impl MobileAccess {
 /// Questions whose answer makes gwt act or publish.
 fn on_computer(item: &DecisionItem) -> bool {
     item.confirms.is_some()
+        || item.rule.is_some()
         || item.target.starts_with("pm-operation:")
         || item.target.starts_with(FEEDBACK_TARGET_PREFIX)
 }
@@ -321,6 +329,25 @@ fn opening(item: &DecisionItem) -> String {
         0 => item.id.clone(),
         times => format!("{}#{times}", item.id),
     }
+}
+
+/// Check an answer from one of the computer's own screens on the phone, which
+/// name a question by its record. `None` is "decide later".
+pub fn answer_to(
+    decision: &str,
+    text: Option<String>,
+    waiting: &[DecisionItem],
+) -> Result<MobileDeed, MobileRefusal> {
+    let item = waiting
+        .iter()
+        .find(|item| item.id == decision)
+        .ok_or(MobileRefusal::Gone)?;
+    let question = opening(item);
+    match text {
+        Some(text) => MobileAsk::Answer { question, text },
+        None => MobileAsk::Later { question },
+    }
+    .admit(waiting)
 }
 
 impl MobileAsk {
@@ -497,6 +524,11 @@ mod tests {
         ] {
             let ask = serde_json::from_value::<MobileAsk>(ask).unwrap();
             assert_eq!(ask.admit(&waiting), Err(MobileRefusal::OnComputer));
+        }
+        // Nor on the computer's own page, shown on a phone.
+        for text in [Some("Start".to_owned()), None] {
+            let refused = answer_to("start", text, &waiting);
+            assert_eq!(refused, Err(MobileRefusal::OnComputer));
         }
         let project = ProjectKey::parse(PROJECT).unwrap();
         let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();

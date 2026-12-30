@@ -1,5 +1,6 @@
 import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
@@ -202,6 +203,7 @@ export function BugReport({ store, actions }) {
   const { open, view, busy } = state;
   const dialog = useFocusTrap(open);
   const what = useRef(null);
+  const tabs = useSlidingMark('[aria-pressed="true"]');
   useLayoutEffect(() => { if (open && view === "new") focusWithoutScroll(what.current); }, [open, view]);
   // An answer can remove the button that had the focus; the sheet keeps it.
   useLayoutEffect(() => {
@@ -217,7 +219,7 @@ export function BugReport({ store, actions }) {
         <div className="modal-shell bug-report" role="dialog" aria-modal="true" aria-labelledby="bug-report-title" tabIndex={-1} ref={dialog}>
           <header className="bug-report__head">
             <h2 id="bug-report-title">{COPY.title}</h2>
-            <div className="bug-report__tabs" role="group" aria-label="View">
+            <div className="settings-segment bug-report__tabs" role="group" aria-label="View" ref={tabs}>
               <button type="button" aria-pressed={isNew} onClick={actions.showNew}>{COPY.tabs.new}</button>
               <button type="button" aria-pressed={!isNew} onClick={actions.showHistory}>{COPY.tabs.history}{state.reports?.length ? <span className="bug-report__count">{state.reports.length}</span> : null}</button>
             </div>

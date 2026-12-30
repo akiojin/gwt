@@ -238,6 +238,15 @@ impl Grid {
         self.visible_rows().any(|row| row.is_numbered(mark))
     }
 
+    pub(crate) fn lowest_marked_row(&self, marks: &[char]) -> Option<u16> {
+        let marked = self
+            .visible_rows()
+            .enumerate()
+            .filter(|(_, row)| row.is_marked(marks))
+            .last();
+        marked.and_then(|(at, _)| u16::try_from(at).ok())
+    }
+
     pub fn write_contents(&self, contents: &mut String) {
         let mut bytes = std::mem::take(contents).into_bytes();
         let mut wrapping = false;

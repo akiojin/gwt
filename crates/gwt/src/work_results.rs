@@ -20,7 +20,37 @@ pub(crate) mod endings;
 pub(crate) mod history;
 pub mod levels;
 pub mod merges;
+pub mod scores;
 pub mod timing;
+
+/// What decided which tool work started on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChosenBy {
+    /// The Project Manager or a person named it for the Issue.
+    Named,
+    /// It was drawn; see [`ToolChoice::chances`].
+    Draw,
+    /// No other tool could take the work.
+    OnlyOne,
+    /// A person started the work with it.
+    Hand,
+    /// Something a newer gwt wrote.
+    #[serde(other)]
+    Other,
+}
+
+/// Why work started on its tool (launch-resolver FR-037).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolChoice {
+    pub by: ChosenBy,
+    /// How likely each tool in the draw was, in percent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chances: BTreeMap<String, u32>,
+    /// Why whoever named it did so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -46,14 +76,31 @@ enum Event {
         /// When the Issue was put in the queue it started from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queued_at: Option<String>,
+        /// Unset for work that started before gwt drew its tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen: Option<ToolChoice>,
     },
     PrOpened,
-    Landed,
+    Landed {
+        /// How long its tool itself worked on it, without what it waited for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worked_secs: Option<u64>,
+    },
     /// An independent review of the work started.
     ReviewStarted {
         tool: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+    },
+    /// That review said whether the work is right.
+    ReviewEnded {
+        reviewed_sha: String,
+        passed: bool,
+    },
+    /// This Issue corrects what another one brought in (launch-resolver
+    /// FR-037).
+    Corrects {
+        finished: u64,
     },
     /// Every gate of a merge without a person stood open.
     GatesPassed {
@@ -73,6 +120,9 @@ enum Event {
         /// When GitHub merged it; unset where the scan did not read that.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merged_at: Option<String>,
+        /// As in [`Event::Landed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worked_secs: Option<u64>,
     },
     /// The person was told that the task ended, or ended it.
     EndTold,
@@ -116,8 +166,10 @@ pub struct WorkResultRow {
     pub median_minutes: Option<u64>,
 }
 
+const FILE: &str = "work-results.jsonl";
+
 fn path(project_root: &Path) -> PathBuf {
-    crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name("work-results.jsonl")
+    crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name(FILE)
 }
 
 fn append(project_root: &Path, issue_number: u64, event: Event) -> io::Result<()> {
@@ -149,6 +201,7 @@ pub(crate) struct WorkStart<'a> {
     pub sent_back: bool,
     pub limited: Vec<String>,
     pub queued_at: Option<String>,
+    pub chosen: Option<ToolChoice>,
 }
 
 pub(crate) fn record_start(
@@ -164,6 +217,7 @@ pub(crate) fn record_start(
         sent_back: start.sent_back,
         limited: start.limited,
         queued_at: start.queued_at,
+        chosen: start.chosen,
     };
     append(project_root, issue_number, event)
 }
@@ -202,11 +256,16 @@ pub fn own_decisions_said(project_root: &Path, issue_number: u64) -> io::Result<
 }
 
 pub(crate) fn record_landing(project_root: &Path, issue_number: u64) -> io::Result<()> {
-    append(project_root, issue_number, Event::Landed)
+    let worked_secs = scores::worked_secs(project_root, issue_number);
+    append(project_root, issue_number, Event::Landed { worked_secs })
 }
 
 fn read(project_root: &Path) -> io::Result<Vec<Line>> {
-    let content = match std::fs::read_to_string(path(project_root)) {
+    read_file(&path(project_root))
+}
+
+fn read_file(path: &Path) -> io::Result<Vec<Line>> {
+    let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
@@ -228,7 +287,11 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         .rev()
         .filter(|line| line.issue_number == issue_number)
         .find_map(|line| match line.event {
-            Event::Started { tool, .. } => Some(tool),
+            // Work on the key of another company is that company's, also after
+            // the key was turned off.
+            Event::Started { tool, model, .. } => Some(
+                crate::execution_environments::companies::tool_that_worked(&tool, model.as_deref()),
+            ),
             _ => None,
         })
 }
@@ -258,9 +321,11 @@ fn is_zero(count: &usize) -> bool {
 }
 
 /// What the Tasks screen shows of finished work, read from the file once.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct FinishedWork {
     pub rows: Vec<WorkResultRow>,
+    /// How each tool does, and how likely the draw takes it now.
+    pub tools: Vec<scores::ToolStanding>,
     /// The latest first, at most [`FINISHED_LIMIT`].
     pub finished: Vec<FinishedTask>,
 }
@@ -286,8 +351,21 @@ pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
     }
     Ok(FinishedWork {
         rows: summarize(project_root)?,
+        // An unreadable list of accounts hides no finished work.
+        tools: tool_standings(project_root).unwrap_or_else(|error| {
+            tracing::warn!(%error, "how each tool does could not be read");
+            Vec::new()
+        }),
         finished,
     })
+}
+
+/// How each tool of the project does, and how likely the draw takes it now.
+pub fn tool_standings(project_root: &Path) -> io::Result<Vec<scores::ToolStanding>> {
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
+    let store = crate::execution_environments::load_for_work()?;
+    Ok(prefs.tool_standings(&store, &scores::scores(project_root)?))
 }
 
 /// How many tasks landed since `start`. A time ahead of the clock is not one:
@@ -332,11 +410,13 @@ fn finished(lines: &[Line], closed: &dyn Fn(u64) -> bool) -> Vec<FinishedTask> {
             Event::Created
             | Event::PrOpened
             | Event::ReviewStarted { .. }
+            | Event::ReviewEnded { .. }
+            | Event::Corrects { .. }
             | Event::GatesPassed { .. }
             | Event::MergeSeen { .. }
             | Event::EndTold
             | Event::OwnDecisions { .. } => {}
-            Event::Landed => {
+            Event::Landed { .. } => {
                 // A landing with no recorded start is older than this file.
                 let Some((tool, model, since)) = running.remove(&line.issue_number) else {
                     continue;
@@ -400,13 +480,7 @@ pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {
 fn issues_given_up(project_root: &Path) -> io::Result<Vec<u64>> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
-    let limit = prefs.autonomous_tuning.max_attempts;
-    Ok(prefs
-        .autonomous_records
-        .iter()
-        .filter(|record| record.attempts >= limit)
-        .map(|record| record.issue_number)
-        .collect())
+    Ok(prefs.out_of_attempts())
 }
 
 #[derive(Default)]
@@ -466,6 +540,11 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
                 limited,
                 ..
             } => {
+                // Another company's work is not counted for Claude Code.
+                let tool = &crate::execution_environments::companies::tool_that_worked(
+                    tool,
+                    model.as_deref(),
+                );
                 let worker = Worker {
                     tool: tool.clone(),
                     model: model.clone(),
@@ -505,12 +584,14 @@ fn rows(lines: &[Line], gave_up: &[u64]) -> Vec<WorkResultRow> {
             Event::Created
             | Event::PrOpened
             | Event::ReviewStarted { .. }
+            | Event::ReviewEnded { .. }
+            | Event::Corrects { .. }
             | Event::GatesPassed { .. }
             | Event::Merged { .. }
             | Event::MergeSeen { .. }
             | Event::EndTold
             | Event::OwnDecisions { .. } => {}
-            Event::Landed => {
+            Event::Landed { .. } => {
                 // A landing with no recorded start is older than this file.
                 let Some(run) = runs.get_mut(&line.issue_number).filter(|run| !run.landed) else {
                     continue;
@@ -572,6 +653,7 @@ mod tests {
                 sent_back: false,
                 limited: Vec::new(),
                 queued_at: None,
+                chosen: None,
             },
         }
     }
@@ -591,7 +673,7 @@ mod tests {
         Line {
             issue_number,
             at: at(minute),
-            event: Event::Landed,
+            event: Event::Landed { worked_secs: None },
         }
     }
 
@@ -604,6 +686,17 @@ mod tests {
             row.gave_up,
             row.median_minutes,
         )
+    }
+
+    #[test]
+    fn work_that_went_on_with_another_company_counts_for_it_alone() {
+        let mut by_glm = with(started(1, 5, "claude"), false, &["claude"]);
+        if let Event::Started { model, .. } = &mut by_glm.event {
+            *model = Some("glm-5.4".into());
+        }
+        let rows = rows(&[started(1, 0, "claude"), by_glm, landed(1, 9)], &[]);
+        assert_eq!(row(&rows, "company-zai"), (1, 1, 0, 0, Some(9)));
+        assert_eq!(row(&rows, "claude").0, 0);
     }
 
     /// launch-resolver AC-015: a result belongs to the tool, model and kind,
@@ -755,6 +848,7 @@ mod tests {
             sent_back: false,
             limited: Vec::new(),
             queued_at: None,
+            chosen: None,
         };
         record_start(&root, 7, start).unwrap();
         let mut file = std::fs::OpenOptions::new()

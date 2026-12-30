@@ -49,11 +49,39 @@ export function handOverText({ from, from_this_machine: here, to, branch, declin
 const count = value => value.toLocaleString("en-US");
 const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
 
-export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
+export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null, own_computers: own = false }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
-  const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+  const limit = left === 0 ? ` The agents stopped at the limit. ${own ? "Tell your PM if it should ask again." : "Comment in the Discussion to let them go on."}` : "";
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${own ? " Between your computers, through the repository only you can read." : ""}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+}
+
+const PMS_TALK = {
+  agreed: other => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
+  asked: other => ({ title: `${other}'s PM asks yours something`, help: "Your PM sees none of it until you agree, once. The question is below and under \"Needs you\"." }),
+  not_agreed: other => ({ title: `${other}: only answers to your questions`, help: "Your PM does not see what their PM asks on its own until you agree, once." }),
+  stopped: other => ({ title: `${other}: stopped`, help: "Nothing goes between the two PMs, not even what is waiting to be sent." }),
+};
+
+// FR-037 to FR-039: once for each account, and only by a press here or on the card.
+function OtherPerson({ person: { account, talk }, pending, actions }) {
+  const text = PMS_TALK[talk]?.(account);
+  if (!text) return null;
+  return <SettingsRow {...text}>
+    {talk === "agreed" ? null : <Press disabled={!!pending} aria-label={`Let our PMs talk: ${account}`} onClick={() => actions.stopPerson(account, false)}>Let our PMs talk</Press>}
+    {talk === "stopped" ? null : <Press disabled={!!pending} aria-label={`Stop: ${account}`} onClick={() => actions.stopPerson(account, true)}>Stop</Press>}
+  </SettingsRow>;
+}
+
+function Replies({ question: { replies } }) {
+  if (replies.length === 0) return null;
+  return <details className="team-question-replies">
+    <summary>What was said</summary>
+    <ul>{replies.map(({ id, from, by_person: person, at, text }) => <li key={id}>
+      <Help>{`${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}`}</Help>
+      <span className="team-question-text">{text}</span>
+    </li>)}</ul>
+  </details>;
 }
 
 const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
@@ -73,6 +101,9 @@ const ACTS = {
   questions_resumed: who => `${who} let the questions go on`,
   all_questions_stopped: who => `${who} stopped the questions in every project`,
   all_questions_resumed: who => `${who} took back the stop for every project`,
+  person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
+  not_sent: (_who, issue, to) => `Your "Ask" or "Send" to ${to}${issue ? ` about ${issue}` : ""} did not go: the questions with ${to} were stopped, or the question was closed`,
   progress_shown: who => `${who} turned on "Show how far my work is"`,
   progress_hidden: who => `${who} turned off "Show how far my work is"`,
 };
@@ -86,7 +117,7 @@ export function recordText({ at, act, by, role, machine, with: other, own_comput
   if (own) parts.push("between your computers");
   if (machine) parts.push(machine);
   if (spent) parts.push(spentText(spent));
-  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+  return { title: say(who, issue ? `#${issue}` : "", other ?? "the other side", ending), help: parts.join(" · ") };
 }
 
 function Record({ entries }) {
@@ -97,17 +128,27 @@ function Record({ entries }) {
   </Section>;
 }
 
+const filesText = (files, more) => `${files.join(", ")}${more ? ` and ${plural(more, "more file")}` : ""}`;
+
+// FR-046. What meets here, so that the two can say who does which part.
+export function overlapText({ branch_here: here, issue_here: issue, same_issue: same, files, more_files: more }) {
+  const own = issue && !same ? `#${issue} here, on ${here},` : `${here} here`;
+  return `${same ? `${own} works on the same task` : `${own} changes the same files`}${files.length ? `: ${filesText(files, more)}` : ""}.`;
+}
+
 // gwt sends them ordered by person.
 function People({ team }) {
   if (team.work.length === 0) return <SettingsRow title="Nobody is working now" help="Whoever starts an Issue shows up here, also when they show no more than that." />;
   return team.work.map(work => {
     const { title, help } = workText(work);
-    return <SettingsRow key={work.issue} title={title} help={help}><span className="team-settings-person">{work.person ?? "Unknown"}</span></SettingsRow>;
+    const meets = (team.overlaps ?? []).filter(({ issue, machine }) => issue === work.issue && machine === work.machine);
+    return <SettingsRow key={work.issue} title={title} help={help}
+      details={meets.map(one => <Help key={one.branch_here} role="status">{overlapText(one)}</Help>)}><span className="team-settings-person">{work.person ?? "Unknown"}</span></SettingsRow>;
   });
 }
 
 function questionsHelp(view) {
-  if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
+  if (!view.board_shared) return "Questions to other people travel through GitHub Discussions, and the messages between agents are not shared there. Your own computers ask each other once they are connected under System.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
 
@@ -165,7 +206,7 @@ function OfferedWork({ view, pending, error, actions }) {
 
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions } = view;
+  const { team, questions, people = [], unsent = [] } = view;
   const stale = team?.not_fresh ?? [];
   return <>
     <Section title="Connection">
@@ -192,7 +233,11 @@ function View({ view, pending, error, actions, openSharing }) {
         details={view.all_questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in any project until you turn this off, also after a restart. A project that you stopped on its own stays stopped.</Help> : null}>
         <Switch label="Stop them in every project" checked={view.all_questions_stopped} disabled={!!pending} onChange={actions.stopAllQuestions} />
       </SettingsRow>
-      {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)} />)}
+      {people.map(person => <OtherPerson key={person.account} person={person} pending={pending} actions={actions} />)}
+      {unsent.map(({ question, to, issue, text }) => <SettingsRow key={`${question}:${text}`} title={text}
+        help={`Not sent yet. Your PM wants to tell ${to}'s PM this${issue ? `, about #${issue}` : ""}. Answer under "Needs you".`} />)}
+      {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)}
+        details={<Replies question={question} />} />)}
     </Section>
     <Record entries={view.record ?? []} />
   </>;

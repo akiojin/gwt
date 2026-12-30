@@ -8,6 +8,7 @@ use super::workspace::{
     save_workspace_launch_projection, WorkspaceLaunchProjectionKind,
 };
 use super::{launch_finalization::*, launch_payload::*, ActiveLaunchHandshakeCleanup};
+use crate::execution_environments::companies;
 use crate::launch_runtime::same_worktree_path;
 use crate::session_launch::{
     durable_launch_recovery_exists, recovery::clear_durable_launch_recovery,
@@ -3671,6 +3672,14 @@ fn runs_where_selected(
             .is_none())
 }
 
+/// What the start of work on an Issue leaves in the results.
+struct WorkToRecord {
+    work: crate::scheduler::IssueWorkSettings,
+    limited: Vec<String>,
+    queued_at: Option<String>,
+    chosen: Option<crate::work_results::ToolChoice>,
+}
+
 /// Keep with the Session that the agent's proficiency chose its model
 /// (Issue #9052).
 fn record_model_rank(
@@ -3681,7 +3690,7 @@ fn record_model_rank(
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
     let Some(record) = level.and_then(|level| {
         crate::launch_wizard::model_ranks::rank_record(
-            config.agent_id.command(),
+            &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
             level,
             config.model.as_deref(),
         )
@@ -3813,7 +3822,10 @@ pub(crate) fn prepare_owner_agent_admission(
                 input.project_root,
             ))
             .map_err(|error| error.to_string())?;
-            if !prefs.environment_allows_tool(config.agent_id.command()) {
+            if !prefs.environment_allows_tool(&companies::tool_of(
+                config.agent_id.command(),
+                config.model.as_deref(),
+            )) {
                 return Err(
                     "The tool is no longer available for the selected agent. Reload and try again."
                         .into(),
@@ -3873,7 +3885,8 @@ pub(crate) fn prepare_owner_agent_admission(
             // never matched and its launch was refused on every retry.
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
-            let tool = config.agent_id.command();
+            // Another company's model starts as Claude Code or Codex too.
+            let tool = &companies::tool_of(config.agent_id.command(), config.model.as_deref());
             let candidate = if config.launch_route.is_attended() {
                 prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
             } else {
@@ -4401,7 +4414,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .get("GWT_AGENT_MEMBER_ID")
                     .filter(|_| inherited_agent_name.is_some() || input.is_continue_work)
                     .map(String::as_str),
-                config.agent_id.command(),
+                &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
                 selected_agent_member_id.as_deref(),
             )?,
         };
@@ -4410,13 +4423,23 @@ pub(crate) fn prepare_owner_agent_admission(
         let work = worked_issue.and_then(|number| {
             let path = crate::scheduler_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
-            let store = crate::execution_environments::load().ok();
-            let own = Some(config.agent_id.command());
-            let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
+            let store = crate::execution_environments::load_for_work().ok();
+            let own = config.agent_id.command();
+            let work = prefs.work_to_start(store.as_ref(), number, Some(own));
+            let chosen = store.map(|store| {
+                let tool = companies::tool_of(own, config.model.as_deref());
+                let by_hand = config.launch_route.is_attended();
+                prefs.why_tool(&store, &work, &tool, by_hand)
+            });
+            Some(WorkToRecord {
+                limited: prefs.tools_at_limit(),
+                queued_at: prefs.queued_here_at(number),
+                chosen,
+                work,
+            })
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|start| start.work.level));
         if let Some(number) = worked_issue.filter(|_| review_dispatch) {
             if let Err(error) = crate::work_results::merges::record_review(
                 input.project_root,
@@ -4448,13 +4471,12 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
-                level: work.as_ref().map(|(work, _, _)| work.level),
+                kind: work.as_ref().and_then(|start| start.work.kind),
+                level: work.as_ref().map(|start| start.work.level),
                 sent_back,
-                queued_at: work
-                    .as_ref()
-                    .and_then(|(_, _, queued_at)| queued_at.clone()),
-                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
+                queued_at: work.as_ref().and_then(|start| start.queued_at.clone()),
+                chosen: work.as_ref().and_then(|start| start.chosen.clone()),
+                limited: work.map(|start| start.limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {

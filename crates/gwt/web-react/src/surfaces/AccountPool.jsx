@@ -126,10 +126,35 @@ export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   );
 }
 
+// The tool keeps one account, so the next sign-in takes the place of this one
+// (tools-and-accounts FR-048).
+export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
+  return (
+    <AccountDialog title="Sign in with another account?" initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
+      <div className="modal-body">
+        <p>{`${row.toolName} keeps one account at a time. gwt signs out ${row.who || "this one"} first. To use it here again, you have to sign in to it again.`}</p>
+        {sessions.length ? <dl className="exec-env__facts">
+          <div>
+            <dt>Using it now. They stop</dt>
+            <dd><ul>{sessions.map((name, index) => <li key={index}>{name}</li>)}</ul></dd>
+          </div>
+        </dl> : null}
+      </div>
+      <div className="modal-footer">
+        <button type="button" className="text-button" data-account-cancel onClick={onDismiss}>Cancel</button>
+        <button type="button" className="wizard-button primary" onClick={onSignIn}>Sign out and sign in</button>
+      </div>
+    </AccountDialog>
+  );
+}
+
+// What the terminal of a tool asks for, where its words alone are not enough.
+const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
+
 export function AccountLogin({ login, row, already, error, onMount, onClose }) {
   const terminal = useRef(null);
   useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = "Complete sign-in in the terminal.";
+  let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
     status = error ? "The terminal has closed."
       : login.checking ? "Checking sign-in…"
