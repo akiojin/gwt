@@ -667,7 +667,7 @@
       }
     },
     {
-      "why": "failed in both runs: it counts what gwt wrote in the log before the test as well",
+      "why": "failed in both runs: needs a project that no page has opened since gwt started",
       "tests": {
         "scheduler-scheduled-scan-live.spec.ts": [
           "Issue #5876 canvas readiness precedes materializer admission"
