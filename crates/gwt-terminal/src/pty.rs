@@ -2659,7 +2659,6 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
     Ok((command, components.collect()))
 }
 
-<<<<<<< HEAD
 /// Why gwt types nothing while the screen takes the keys for a choice.
 const A_CHOICE_IS_OPEN: &str =
     "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
@@ -2667,10 +2666,9 @@ const A_CHOICE_IS_OPEN: &str =
 fn is_submit(data: &[u8]) -> bool {
     matches!(data, b"\r" | b"\n" | b"\r\n")
 }
-=======
+
 /// Why a protected input sequence cannot begin while another one is under way.
 pub const INPUT_IS_TAKEN: &str = "another protected PTY input transaction is active";
->>>>>>> origin/develop
 
 /// Owned guard for a protected input sequence that may cross a worker delay.
 pub struct PtyInputReservation {
