@@ -10,13 +10,12 @@ import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { definedCriterion, parseFrontMatter, withoutFences } from "./validate-specs.mjs";
+import { definedCriterion, readSpecFile, SPEC_PATH, specName, withoutFences } from "./spec-file.mjs";
 
-const SPEC_PATH = /^specs\/[^/]+\/[^/]+\.md$/;
 // The line that takes on criteria: issue-completion-settlement FR-028, read
 // the same way as crates/gwt/src/spec_assignments.rs.
 const CLAIM_LINE = /^\s*(?:[-*]\s+)?\**(?:[Ss]pecs?|仕様)\**\s*[:：]\**\s*(.+)$/;
-const CLAIMED_PATH = /specs\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+\.md/g;
+const CLAIMED_PATH = /specs\/[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+?\.(?:md|json)\b/g;
 
 const git = (root, ...args) =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
@@ -56,8 +55,8 @@ export function raisedSpecs(root, base, head) {
     .filter((path) => SPEC_PATH.test(path));
   const raised = [];
   for (const path of changed) {
-    const before = parseFrontMatter(git(root, "show", `${base}:${path}`));
-    const after = parseFrontMatter(git(root, "show", `${head}:${path}`));
+    const before = readSpecFile(path, git(root, "show", `${base}:${path}`));
+    const after = readSpecFile(path, git(root, "show", `${head}:${path}`));
     if (!before || !after || !(Number(after.fields.version) > Number(before.fields.version))) continue;
     raised.push({
       path,
@@ -71,7 +70,7 @@ export function raisedSpecs(root, base, head) {
   if (!raised.length) return raised;
   const specs = git(root, "ls-tree", "-r", "--name-only", "-z", head, "--", "specs").split("\0").filter((path) => SPEC_PATH.test(path));
   for (const path of specs) {
-    const fields = parseFrontMatter(git(root, "show", `${head}:${path}`))?.fields;
+    const fields = readSpecFile(path, git(root, "show", `${head}:${path}`))?.fields;
     if (!fields || fields.status === "retired") continue;
     for (const spec of raised) if ((fields.depends_on ?? []).includes(spec.id)) spec.dependents.push(path);
   }
@@ -120,8 +119,8 @@ function main() {
   }
   for (const issue of pages(`repos/${values.repo}/issues?state=open&per_page=100`)) {
     if (issue.pull_request) continue;
-    const claimed = claimedSpecs(issue.body);
-    const specs = raised.filter((spec) => claimed.has(spec.path));
+    const claimed = new Set([...claimedSpecs(issue.body)].map(specName));
+    const specs = raised.filter((spec) => claimed.has(specName(spec.path)));
     if (!specs.length) continue;
     const comments = pages(`repos/${values.repo}/issues/${issue.number}/comments?per_page=100`).map((comment) => comment.body ?? "");
     const body = noticeFor(specs, comments);

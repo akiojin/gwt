@@ -1,5 +1,5 @@
 """Issue #5170 (specs/ci/pr-ci-throughput.md FR-020): a change is specs-only
-when every changed file is Markdown under specs/. Anything else, an empty
+when every changed file is a specification or Markdown under specs/. Anything else, an empty
 list included, keeps every check running."""
 
 import os
@@ -45,6 +45,11 @@ class SpecsOnlyTest(unittest.TestCase):
         self.assertTrue(ci_specs_only.specs_only(PR_8345))
         self.assertTrue(ci_specs_only.specs_only(PR_8241))
         self.assertTrue(ci_specs_only.specs_only(["specs/MIGRATION.md"]))
+        self.assertTrue(ci_specs_only.specs_only(["specs/core/a.json", "specs/README.md"]))
+
+    def test_the_rules_and_the_schema_are_not_specifications(self):
+        for path in ("specs/rules.json", "specs/spec.schema.json", "specs/a/b/c.json", "specs/core/a.bind.yaml"):
+            self.assertFalse(ci_specs_only.specs_only([path]), path)
 
     def test_any_other_path_keeps_every_check(self):
         for files in (PR_8212, PR_8198, PR_8262, PR_8356):

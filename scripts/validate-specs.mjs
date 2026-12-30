@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// spec-validate: format and consistency checks for specs/<area>/<id>.md.
+// spec-validate: format and consistency checks for specs/<area>/<id>.json, and for the
+// Markdown form of a project that began before.
 // Rules come from specs/core/spec-management.md (FR-001..FR-004, FR-009,
 // FR-011, AC-001, AC-002). Only checks that every existing spec file passes
 // are enforced here; stricter ones are added after the files are fixed.
@@ -15,6 +16,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CRITERION, definedCriterion, jsonProblems, readSpecFile, SPEC_PATH, specName, withoutFences } from "./spec-file.mjs";
+
 const HEADINGS = [
   "目的と対象範囲",
   "対象外",
@@ -27,62 +30,6 @@ const HEADINGS = [
   "変更履歴",
 ];
 const STATUSES = new Set(["current", "retired"]);
-
-function unquote(value) {
-  return value.trim().replace(/^(["'])(.*)\1$/, "$2");
-}
-
-/** Reads the fixed front matter keys; lists are block (`- x`) or flow (`[x]`). */
-export function parseFrontMatter(text) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
-  if (!match) return null;
-  const fields = {};
-  let key = null;
-  for (const line of match[1].split(/\r?\n/)) {
-    const pair = /^([A-Za-z_]+):\s*(.*)$/.exec(line);
-    if (pair) {
-      key = pair[1];
-      const value = pair[2].trim();
-      if (value.startsWith("[")) {
-        fields[key] = value.replace(/^\[|\]$/g, "").split(",").map(unquote).filter(Boolean);
-      } else {
-        fields[key] = value === "" ? [] : unquote(value);
-      }
-      continue;
-    }
-    const item = /^\s+-\s*(.+)$/.exec(line);
-    if (item && key && Array.isArray(fields[key])) fields[key].push(unquote(item[1]));
-  }
-  return { fields, body: text.slice(match[0].length) };
-}
-
-/** Drops fenced code blocks so examples inside them are not read as content. */
-export function withoutFences(body) {
-  const kept = [];
-  let fence = null;
-  for (const line of body.split(/\r?\n/)) {
-    const mark = /^\s*(```+|~~~+)/.exec(line);
-    if (mark && (fence === null || mark[1].startsWith(fence))) {
-      fence = fence === null ? mark[1].slice(0, 3) : null;
-      continue;
-    }
-    if (fence === null) kept.push(line);
-  }
-  return kept;
-}
-
-// A title may stand with the ID: `**FR-074（execution lifecycle）**`. The files
-// moved from Issues also have `- FR-065:` without the bold.
-const CRITERION = "((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)";
-const DEFINITION = new RegExp(
-  `^\\s*[-*]\\s+(?:\\*\\*${CRITERION}(?:\\s*(?:（[^*]*）|\\([^*]*\\))|\\s*[:：])?\\*\\*|${CRITERION}\\s*[:：])`,
-);
-
-/** The ID a line of a spec defines (spec-management FR-025), if it does. */
-export function definedCriterion(line) {
-  const match = DEFINITION.exec(line);
-  return match?.[1] ?? match?.[2];
-}
 
 // The section a new rule of each kind belongs in (FR-004).
 const HOME = { FR: "機能要件", AC: "受け入れ基準", NF: "非機能要件", NFR: "非機能要件", INV: "不変条件" };
@@ -106,14 +53,23 @@ export function criteriaOf(body) {
 const countBy = (values) => values.reduce((counts, value) => counts.set(value, (counts.get(value) ?? 0) + 1), new Map());
 
 /**
- * What a change of one spec may not do. `before` and `after` are its texts;
- * `before` is null for a new spec. A number is given up in place, as
+ * What a person reads: neither the bindings nor the blank lines. For a spec
+ * that goes from Markdown to JSON, the marks around a number and its title are
+ * the form.
+ */
+function wording({ fields, body }, form) {
+  const read = (line) => (form ? line.replace(/^\s*[-*]\s|[*:：（）()—\s]/g, "") : line.trim());
+  const header = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
+  return [...header, ...body.split("\n").map(read)].filter((line) => line && !/: $/.test(line)).join("\n");
+}
+
+/**
+ * What a change of one spec may not do. `was` and `now` are the spec as
+ * `readSpecFile` gives it; `was` is null for a new spec. A number is given up in place, as
  * `- **FR-012**: 欠番（reason）`, so a line that defines it always stays.
  */
-export function changeProblems(before, after) {
+export function changeProblems(was, now) {
   const problems = [];
-  const [was, now] = [before === null ? null : parseFrontMatter(before), parseFrontMatter(after)];
-  if (!now || (before !== null && !was)) return problems;
   const [old, current] = [was ? criteriaOf(was.body) : [], criteriaOf(now.body)];
   const [oldCount, count] = [countBy(old.map(({ id }) => id)), countBy(current.map(({ id }) => id))];
   for (const id of oldCount.keys()) {
@@ -122,6 +78,10 @@ export function changeProblems(before, after) {
     if (line) problems.push(["criterion-form", `${id} is no longer read as a rule; write it as "- **${id}**: " or "- **${id}（title）**: ": "${line.trim().slice(0, 60)}"`]);
     else problems.push(["criterion-gone", `${id} is no longer defined; keep the rule and mark it 廃止済み, or leave "- **${id}**: 欠番（reason）" in its place`]);
   }
+  const form = Boolean(was) && Boolean(was.spec) !== Boolean(now.spec);
+  const same = was && wording(was, form) === wording(now, form);
+  // The same words in the other form: what else is wrong was wrong before.
+  if (form && same) return problems;
   for (const [id, times] of count) {
     if (times > Math.max(1, oldCount.get(id) ?? 0)) problems.push(["criterion-twice", `${id} is defined ${times} times; a new rule takes the next unused number`]);
   }
@@ -130,7 +90,7 @@ export function changeProblems(before, after) {
     const home = HOME[id.split("-")[0]];
     if (home && section !== home && !places.has(`${id} ${section}`)) problems.push(["criterion-place", `${id} is defined under ${section || "no heading"}; it belongs in ${home}`]);
   }
-  if (!was) return problems;
+  if (!was || same) return problems;
   const stamp = ({ fields }) => [Number(fields.version), Number(fields.revision)];
   const [[oldVersion, oldRevision], [version, revision]] = [stamp(was), stamp(now)];
   if (version < oldVersion || (version === oldVersion && revision <= oldRevision)) {
@@ -140,8 +100,9 @@ export function changeProblems(before, after) {
 }
 
 /**
- * The spec files changed since the branch left `base`, as `[path, text there]`,
- * with null for a new file.
+ * The specs changed since the branch left `base`, by path without the ending:
+ * the path and the text there, and the path now. Either is null when there is
+ * none, so a spec that changes its form is one change.
  */
 function changedSpecs(root, base) {
   const git = (...args) => {
@@ -151,12 +112,17 @@ function changedSpecs(root, base) {
   };
   const from = git("merge-base", base, "HEAD").trim();
   const fields = git("diff", "--name-status", "--no-renames", "-z", from, "--", "specs").split("\0");
-  const changed = [];
+  const changed = new Map();
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const [status, path] = [fields[at], fields[at + 1]];
-    if (/^specs\/[^/]+\/[^/]+\.md$/.test(path)) changed.push([path, status === "A" ? null : git("show", `${from}:${path}`)]);
+    if (!SPEC_PATH.test(path)) continue;
+    const name = specName(path);
+    const change = changed.get(name) ?? { was: null, now: null };
+    if (status !== "A") change.was = [path, git("show", `${from}:${path}`)];
+    if (status !== "D") change.now = path;
+    changed.set(name, change);
   }
-  return changed;
+  return changed.values();
 }
 
 function listSpecFiles(specsDir) {
@@ -166,7 +132,7 @@ function listSpecFiles(specsDir) {
     const areaDir = join(specsDir, area);
     if (!statSync(areaDir).isDirectory()) continue;
     for (const name of readdirSync(areaDir).sort()) {
-      if (name.endsWith(".md")) files.push(join(areaDir, name));
+      if (/^[^.].*\.(json|md)$/.test(name)) files.push(join(areaDir, name));
     }
   }
   return files;
@@ -175,7 +141,8 @@ function listSpecFiles(specsDir) {
 export function validateSpecs(root, only = [], base = null) {
   const specsDir = join(root, "specs");
   const all = listSpecFiles(specsDir);
-  const parsed = new Map(all.map((file) => [file, parseFrontMatter(readFileSync(file, "utf8"))]));
+  const texts = new Map(all.map((file) => [file, readFileSync(file, "utf8")]));
+  const parsed = new Map(all.map((file) => [file, readSpecFile(file, texts.get(file))]));
   const owners = new Map();
   for (const [file, spec] of parsed) {
     const id = spec?.fields.id;
@@ -187,16 +154,18 @@ export function validateSpecs(root, only = [], base = null) {
     const shown = relative(root, file).split(sep).join("/");
     const report = (rule, detail) => problems.push(`${shown}: ${rule}: ${detail}`);
     if (!parsed.has(file)) {
-      report("path", "not a spec file at specs/<area>/<id>.md");
+      report("path", "not a spec file at specs/<area>/<id>.json");
       continue;
     }
     const spec = parsed.get(file);
-    if (!spec) {
-      report("front-matter", "missing YAML front matter");
-      continue;
-    }
+    // The version is where two pull requests meet most, so the header is read too.
+    const mark = withoutFences(texts.get(file)).find((line) => CONFLICT_MARK.test(line));
+    if (mark) report("conflict-mark", `a merge conflict is left: "${mark}"`);
+    if (file.endsWith(".json")) for (const [rule, detail] of jsonProblems(texts.get(file))) report(rule, detail);
+    else if (!spec) report("front-matter", "missing YAML front matter");
+    if (!spec) continue;
     const { fields, body } = spec;
-    const name = basename(file, ".md");
+    const name = specName(basename(file));
     const area = basename(dirname(file));
     if (fields.id !== name) report("id", `"${fields.id}" does not match the file name "${name}"`);
     if (fields.area !== area) report("area", `"${fields.area}" does not match the folder "${area}"`);
@@ -226,21 +195,20 @@ export function validateSpecs(root, only = [], base = null) {
       const section = (end < 0 ? rest : rest.slice(0, end)).join("").trim();
       if (!section) report("non-functional", "the section is empty; write the targets or なし");
     }
-    // The version is where two pull requests meet most, so the front matter is read too.
-    const mark = withoutFences(readFileSync(file, "utf8")).find((line) => CONFLICT_MARK.test(line));
-    if (mark) report("conflict-mark", `a merge conflict is left: "${mark}"`);
     for (const line of lines.filter((text) => HALF_BOLD.test(text))) {
       report("criterion-form", `write the number as "- **FR-001**: ": "${line.trim().slice(0, 60)}"`);
     }
   }
-  for (const [path, before] of base ? changedSpecs(root, base) : []) {
-    const file = join(root, path);
-    if (only.length && !targets.includes(file)) continue;
-    if (!existsSync(file)) {
+  for (const { was, now } of base ? changedSpecs(root, base) : []) {
+    const path = now ?? was[0];
+    if (only.length && !targets.includes(join(root, path))) continue;
+    if (!now) {
       problems.push(`${path}: spec-gone: a spec is not deleted or renamed; set its status to retired (FR-009)`);
       continue;
     }
-    for (const [rule, detail] of changeProblems(before, readFileSync(file, "utf8"))) problems.push(`${path}: ${rule}: ${detail}`);
+    const [before, after] = [was && readSpecFile(...was), parsed.get(join(root, now))];
+    if (!after || (was && !before)) continue;
+    for (const [rule, detail] of changeProblems(before, after)) problems.push(`${path}: ${rule}: ${detail}`);
   }
   return { checked: targets.length, problems };
 }
@@ -256,7 +224,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   for (const problem of problems) console.error(problem);
   if (problems.length) {
     console.error(`spec-validate: ${problems.length} problem(s) in ${checked} file(s)`);
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log(`spec-validate: ${checked} file(s) ok`);
   }
-  console.log(`spec-validate: ${checked} file(s) ok`);
 }

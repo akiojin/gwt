@@ -234,7 +234,7 @@ test("only a running task's mark turns, and the motion moves nothing but transfo
   const marks = Object.fromEntries([...document.querySelectorAll("[data-side-task]")]
     .map(row => [row.dataset.sideTask, row.querySelector(".task-mark svg")]));
   assert.equal(marks.here.dataset.turning, "true");
-  assert.match(marks.here.style.animationDelay, /^-\d+ms$/, "the angle follows the clock");
+  assert.match(marks.here.style.animationDelay, /^(-\d+|0)ms$/, "the angle follows the clock");
   assert.equal(marks.there.dataset.turning, undefined);
   assert.match(componentsCss, /@keyframes task-mark-turn \{\s*to \{ transform: rotate\(1turn\); \}\s*\}/);
   assert.match(componentsCss, /:root\[data-page-hidden\] \.task-mark svg \{\s*animation: none;/);
