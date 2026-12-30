@@ -14710,7 +14710,7 @@ impl AppRuntime {
             // only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
             FrontendEvent::SchedulerRequeue { issue_number } => {
-                let reason = "operator requeue from Issues surface";
+                let reason = gwt::scheduler::PUT_BACK_TO_GO_ON;
                 let publication = self.publish_project_scheduler_control(
                     context,
                     serde_json::json!({
