@@ -409,7 +409,7 @@ li[data-state="current"] > .update-modal__step-mark {
   background: var(--color-surface);
   color: var(--color-text);
   padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   font-family: var(--font-body);
   font-size: var(--type-caption);
   font-weight: 500;
@@ -525,6 +525,7 @@ li[data-state="current"] > .update-modal__step-mark {
 
 .op-theme-toggle__option {
   position: relative;
+  z-index: 0;
   appearance: none;
   background: transparent;
   border: 0;
@@ -555,10 +556,19 @@ li[data-state="current"] > .update-modal__step-mark {
 }
 
 .op-theme-toggle__option[aria-checked="true"] {
-  background: var(--color-surface);
   color: var(--color-link);
-  box-shadow: var(--shadow-1);
   font-weight: 600;
+}
+
+/* The thumb slides from the option chosen before (useSlidingMark.js). */
+.op-theme-toggle__option[aria-checked="true"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-1);
 }
 
 .op-theme-toggle__option:focus-visible {
@@ -1173,24 +1183,27 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   align-items: center;
   gap: var(--space-2) var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .task-run .project-autonomy { flex: none; }
 
-/* The switch of every screen: 30×18, a pale knob, blue when on (mock v4). */
+/* The switch of every screen: 36×20, a pale knob, blue when on. The knob
+   stretches under the finger and settles where the answer puts it. */
 .task-switch {
   position: relative;
   display: block;
-  width: 30px;
-  height: 18px;
+  width: 36px;
+  height: 20px;
   padding: 0;
   border: 1px solid transparent; /* drawn in forced colors */
   border-radius: var(--radius-pill);
   background: var(--color-text-disabled) border-box;
   cursor: pointer;
+  transition: background-color var(--motion-medium) var(--motion-curve);
 }
 
 .task-switch::after {
@@ -1198,15 +1211,18 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   position: absolute;
   top: 1px;
   left: 1px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-pill);
   background: var(--color-surface);
-  transition: transform var(--motion-fast) var(--motion-curve);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--motion-medium) var(--motion-spring), width var(--motion-fast) var(--motion-curve);
 }
 
 .task-switch[aria-checked="true"] { background-color: var(--color-button-bg); }
-.task-switch[aria-checked="true"]::after { transform: translateX(12px); }
+.task-switch[aria-checked="true"]::after { transform: translateX(16px); }
+.task-switch:active:enabled::after { width: 20px; }
+.task-switch[aria-checked="true"]:active:enabled::after { transform: translateX(12px); }
 .task-switch:disabled { cursor: default; opacity: 0.6; }
 
 /* Pressed, and gwt has not answered yet: the color still says what holds, and
@@ -1217,8 +1233,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   opacity: 0.65;
   cursor: progress;
 }
-.task-switch[aria-busy="true"]::after { transform: translateX(6px); }
-:root[data-theme] .settings-switch[aria-busy="true"]::after { left: calc(50% - 7px); right: auto; }
+.task-switch[aria-busy="true"]::after { transform: translateX(8px); }
+:root[data-theme] .settings-switch[aria-busy="true"]::after { transform: translateX(calc(var(--switch-run) / 2)); }
 
 .switch-wait {
   color: var(--color-text-muted);
@@ -1287,10 +1303,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
 .task-chip {
+  position: relative;
+  z-index: 0;
   min-height: 28px;
-  padding: 0 9px;
+  padding: 0 11px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-muted);
   font: inherit;
@@ -1299,10 +1317,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   cursor: pointer;
 }
 
-.task-chip span { margin-left: 6px; font-variant-numeric: tabular-nums; color: var(--color-text-faint); font-family: var(--font-mono); font-weight: 500; }
+.task-chip > span { margin-left: 6px; font-variant-numeric: tabular-nums; color: var(--color-text-faint); font-family: var(--font-mono); font-weight: 500; }
 .task-chip:hover { color: var(--color-text); background: var(--color-neutral-soft); }
-.task-chip[aria-pressed="true"] { border-color: var(--color-border-strong); background: color-mix(in oklab, var(--color-text) 7%, transparent); color: var(--color-text-strong); }
-.task-chip[aria-pressed="true"] span { color: var(--color-text-muted); }
+.task-chip[aria-pressed="true"] { background: none; color: var(--color-text-strong); }
+/* The mark of the chosen filter slides from the one before (useSlidingMark.js). */
+.task-chip[aria-pressed="true"]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border: 1px solid var(--color-border-strong); border-radius: inherit; background: var(--color-surface); box-shadow: var(--shadow-1); }
+.task-chip[aria-pressed="true"] > span { color: var(--color-text-muted); }
 
 .task-bar__actions { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
 .task-views { position: relative; }
@@ -1356,9 +1376,10 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-menu small { color: var(--color-text-muted); font-size: var(--type-xs); }
 
 .task-section {
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -1404,8 +1425,44 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .task-section__head > .task-tally:last-child { padding-right: var(--space-2); }
-.task-tally__bar { width: 72px; height: 4px; border-radius: var(--radius-pill); background: var(--color-border); overflow: hidden; }
-.task-tally__bar i { display: block; height: 100%; background: var(--color-button-bg); }
+
+/* How far something is (components/ProgressRing.jsx). It fills as work ends. */
+.progress-ring { display: inline-grid; flex: none; width: 20px; height: 20px; color: var(--color-button-bg); }
+.progress-ring[data-done] { color: var(--color-state-success); }
+.progress-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: currentColor; stroke-width: 2.6; }
+.progress-ring__track { stroke: var(--color-border-strong); }
+.progress-ring__fill { stroke-linecap: round; transition: stroke-dashoffset var(--motion-slow) var(--motion-curve), stroke var(--motion-medium) var(--motion-curve); }
+.progress-ring[data-at-once] .progress-ring__fill, .op-usage-bar__fill[data-at-once] { transition: none; }
+.progress-ring__fill[data-empty] { stroke-linecap: butt; }
+
+/* Digits that changed roll to their new value (components/RollingNumber.jsx).
+   At rest a number is plain text, so nothing here runs. */
+.rolling { --roll: 100%; display: inline-block; font-variant-numeric: tabular-nums; white-space: nowrap; clip-path: inset(0 -4ch); }
+.rolling[data-roll="down"] { --roll: -100%; }
+.rolling__digit { position: relative; display: inline-block; animation: roll-in var(--motion-roll) var(--motion-curve); }
+/* The digit before goes with it, and at rest it is out of the frame. */
+.rolling__digit::before { content: attr(data-was) / ""; position: absolute; top: 0; right: 0; transform: translateY(calc(-1 * var(--roll))); }
+@keyframes roll-in { from { transform: translateY(var(--roll)); } }
+
+/* A row on its way to another place (components/MovingRows.jsx). */
+[data-moving] { position: relative; background: var(--color-surface); }
+[data-moving="up"] { z-index: 1; }
+.side-list > [data-moving] { background: var(--color-rail); }
+
+/* A check that draws itself on a button that copies (components/CopyMark.jsx). */
+.copy-mark { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.copy-mark__done { stroke-dasharray: 1; animation: copy-done var(--motion-slow) var(--motion-curve); }
+@keyframes copy-done { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+:is(.wizard-button, .text-button):has(> .copy-mark) { display: inline-flex; align-items: center; gap: var(--space-1); }
+:is(.wizard-button, .text-button)[data-said="copied"] { color: var(--color-state-success); }
+
+/* A button gives a little under the finger. */
+:is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button) { transition-property: transform, background-color, border-color, color; transition-duration: var(--motion-fast); transition-timing-function: var(--motion-curve); }
+:is(.wizard-button, .task-chip, .settings-segment button, .op-theme-toggle__option, .update-modal__btn, .arrange-button, .gwt-updates__button, .exec-env__primary, .project-themes__actions button):active:enabled { transform: scale(0.97); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rolling__digit, .copy-mark__done { animation: none; }
+}
 
 .task-section__head + .task-rows { border-top: 1px solid var(--color-border); }
 .task-rows > * + * { border-top: 1px solid var(--color-border); }
@@ -1560,6 +1617,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .project-screens__tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -1587,9 +1645,16 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .project-screens__tab[aria-current="page"] {
-  border-bottom-color: var(--color-accent);
   color: var(--color-text-strong);
   font-weight: 500;
+}
+
+/* The line under the screen shown slides from the one before (useSlidingMark.js). */
+.project-screens__tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  border-bottom: 2px solid var(--color-accent);
 }
 
 .project-screens__tab .app-head__count {
@@ -1865,16 +1930,16 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .tasks-screen :is(.wizard-button, .task-chip, .task-menu button, .task-more, .task-section__fold, .knowledge-search) { min-height: 44px; }
   .task-run__counts { width: 100%; }
   .task-run :is(.task-run__counts, .task-run__note) .task-link { min-height: 44px; }
-  .task-switch { width: 48px; height: 44px; border: 0; background: none; }
+  .task-switch { width: 54px; height: 44px; border: 0; background: none; }
   .task-switch::before {
     content: "";
     position: absolute;
-    inset: 13px 9px;
+    inset: 12px 9px;
     border: 1px solid transparent;
     border-radius: var(--radius-pill);
     background: var(--color-text-disabled) border-box;
   }
-  .task-switch::after { top: 15px; left: 11px; }
+  .task-switch::after { top: 14px; left: 11px; }
   .task-switch[aria-checked="true"] { background: none; }
   .task-switch[aria-checked="true"]::before { background-color: var(--color-button-bg); }
   .task-pick { width: 44px; }
@@ -2109,7 +2174,7 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
     min-height: 44px;
     padding: 0 var(--space-2);
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-control);
     background: transparent;
     color: var(--color-text-strong);
     font-family: var(--font-body);
@@ -2327,8 +2392,9 @@ main:focus {
    small dot is any other unread notice. */
 .app-head__nav .app-head__item[data-destination="notifications"] {
   height: 30px;
-  padding: 0 10px;
+  padding: 0 var(--space-3);
   border-color: var(--color-border-strong);
+  border-radius: var(--radius-control);
   color: var(--color-text-muted);
   font-weight: 500;
 }
@@ -2422,7 +2488,7 @@ main:focus {
   min-height: 22px;
   padding: 0 6px;
   border-color: transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: none;
   box-shadow: none;
   color: var(--color-text-muted);
@@ -2562,16 +2628,6 @@ main:focus {
   background: none;
   color: inherit;
   cursor: pointer;
-}
-
-.foot-url__copy svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .foot-url__copy[data-said="copied"] { color: var(--color-state-success); }
@@ -2930,7 +2986,7 @@ button.op-status-strip__cell {
   min-width: 0;
   padding: 3px 6px;
   border: 1px solid color-mix(in oklab, var(--color-border) 74%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: color-mix(in oklab, var(--color-surface) 80%, transparent);
   color: var(--color-text-muted);
   font: inherit;
@@ -3614,7 +3670,7 @@ kbd.op-kbd {
   letter-spacing: var(--tracking-normal);
   min-height: 30px;
   padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface-elevated);
   color: var(--color-text);
@@ -4854,7 +4910,8 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .arrange-button,
 :root[data-theme] .op-edge-handle,
 :root[data-theme] .wizard-button {
-  transition: background var(--motion-fast) var(--motion-curve),
+  transition: transform var(--motion-fast) var(--motion-curve),
+              background var(--motion-fast) var(--motion-curve),
               border-color var(--motion-fast) var(--motion-curve),
               color var(--motion-fast) var(--motion-curve);
 }
@@ -5954,7 +6011,9 @@ button.workspace-board-ref:focus-visible {
 
 .op-usage-bar__fill {
   height: 100%;
+  border-radius: inherit;
   background: var(--color-accent);
+  transition: width var(--motion-slow) var(--motion-curve), background-color var(--motion-medium) var(--motion-curve);
 }
 
 .op-usage-bar__fill[data-severity="warning"] {
@@ -6200,7 +6259,7 @@ button.workspace-board-ref:focus-visible {
   flex-shrink: 0;
   padding: var(--space-1) var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
   font: inherit;
@@ -6228,7 +6287,7 @@ button.workspace-board-ref:focus-visible {
 /* Issue 7643 (SPEC 7007 T-025): Themes screen. */
 .project-themes { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-4); padding: 18px max(var(--space-6), calc((100% - 932px) / 2)) var(--space-16); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-base); box-sizing: border-box; }
 .project-themes :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.project-themes button { max-width: 100%; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: 500 var(--type-xs) / 1.5 var(--font-body); cursor: pointer; min-height: 26px; }
+.project-themes button { max-width: 100%; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); color: var(--color-text); background: var(--color-surface); font: 500 var(--type-xs) / 1.5 var(--font-body); cursor: pointer; min-height: 26px; }
 .project-themes button:hover { background: var(--color-surface-elevated); }
 .project-themes button:disabled { color: var(--color-text-muted); border-color: var(--color-border); cursor: not-allowed; }
 .project-themes a { color: var(--color-link); }
@@ -6244,7 +6303,7 @@ button.workspace-board-ref:focus-visible {
 .project-themes__status { min-height: var(--space-4); margin: 0; color: var(--color-text-faint); font-size: var(--type-xs); }
 .project-themes__error { margin: 0; color: var(--color-state-blocked); }
 .project-themes__hint { margin: 0; color: var(--color-text-faint); font-size: var(--type-xs); }
-.project-themes__list { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.project-themes__list { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card); }
 .project-themes .project-themes__row { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: 10px var(--space-4); border: 0; border-radius: 0; color: var(--color-text); background: transparent; text-align: left; text-decoration: none; cursor: pointer; font: 400 var(--type-base) / 1.5 var(--font-body); }
 .project-themes__list:empty { display: none; }
 .project-themes__list > li + li { border-top: 1px solid var(--color-border); }
@@ -6252,8 +6311,6 @@ button.workspace-board-ref:focus-visible {
 .project-themes .project-themes__row:hover { background: var(--color-surface-elevated); }
 .project-themes__row-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .project-themes__row-title { color: var(--color-text-strong); font-size: var(--type-sm); }
-.project-themes__bar { width: 100%; max-width: 20rem; height: var(--space-1); margin-top: var(--space-2); overflow: hidden; border-radius: var(--radius-pill); background: var(--color-neutral-soft); }
-.project-themes__bar > i { display: block; height: 100%; background: var(--color-button-bg); }
 .project-themes__badge { flex-shrink: 0; padding: 0 6px; border: 1px solid currentColor; border-radius: var(--radius-xs); color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-themes__badge[data-status="in_progress"], .project-themes__badge[data-status="open"] { color: var(--color-state-active); }
 .project-themes__badge[data-status="almost_done"], .project-themes__badge[data-status="finished"], .project-themes__badge[data-status="completed"] { color: var(--color-state-success); }
@@ -6330,7 +6387,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-4); padding: var(--space-6) var(--space-10) var(--space-16); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-base); }
 .exec-env > * { box-sizing: border-box; width: 100%; max-width: 840px; }
 .exec-env :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.exec-env button { max-width: 100%; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: 500 var(--type-xs) / 1.5 var(--font-body); cursor: pointer; min-height: 26px; }
+.exec-env button { max-width: 100%; padding: 0 10px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); color: var(--color-text); background: var(--color-surface); font: 500 var(--type-xs) / 1.5 var(--font-body); cursor: pointer; min-height: 26px; }
 @media (max-width: 600px) {
   .exec-env, .project-themes { padding: var(--space-4) 14px var(--space-10); }
   :is(.exec-env, .project-themes) button { min-height: 34px; }
@@ -6345,7 +6402,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env__empty h2 { margin: 0; font-size: var(--type-sm); font-weight: 600; }
 .exec-env__empty p { margin: var(--space-1) 0 0; color: var(--color-text-muted); }
 .exec-env__list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.exec-env__card { padding: 11px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.exec-env__card { padding: 11px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card); }
 .exec-env__card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
 .exec-env__card-head h2 { margin: 0; font-size: var(--type-base); font-weight: 600; }
 .exec-env__card-head h3 { margin: 0; font-size: var(--type-base); font-weight: 600; }
@@ -6437,7 +6494,6 @@ button.workspace-board-ref:focus-visible {
 .project-themes__made { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-themes .project-themes__made button { min-height: 0; padding: 0; border: 0; background: none; color: var(--color-link); font-weight: 400; }
 .project-themes__tasks, .project-themes__tasks > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.project-themes__tasks .project-themes__bar { width: 80px; margin: 0; }
 .project-themes__tasks .project-themes__meta { margin: 0; }
 .project-specs[data-specs-view="task"] .project-specs__list { display: none; }
 .project-specs[data-specs-view="task"] .project-specs__layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }

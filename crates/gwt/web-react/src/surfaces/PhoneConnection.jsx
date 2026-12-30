@@ -1,6 +1,8 @@
 // Settings > Phone connection (Issue #6476).
 import { useState } from "react";
+import { CopyMark } from "../components/CopyMark.jsx";
 import { Help, SettingsRow as Row } from "../components/SettingsRow.jsx";
+import { useCopied } from "../hosts/useCopied.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectState = state => state;
@@ -36,8 +38,8 @@ function Qr({ side, path }) {
 }
 
 function Copy({ onCopy }) {
-  const [label, setLabel] = useState("Copy code");
-  return <Press onClick={() => onCopy().then(() => setLabel("Copied"), () => setLabel("Could not copy"))}>{label}</Press>;
+  const [said, copy] = useCopied(() => onCopy().then(() => true), { failureStays: true });
+  return <Press data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: "Copied", failed: "Could not copy" }[said] ?? "Copy code"}</Press>;
 }
 
 /// The open pairing: one thing to do at a time.
