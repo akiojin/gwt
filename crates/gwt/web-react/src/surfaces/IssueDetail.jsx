@@ -60,7 +60,7 @@ const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-previe
 function Tabs({ begun, actions }) {
   return <header className="task-talk__head issue-detail-tabs">
     <button type="button" className="text-button" data-action="close-issue-preview" {...explainedProps(CLOSE_PREVIEW)} onClick={actions.closePreview}>‹ Tasks</button>
-    {begun && <div className="task-talk__tabs" role="group" aria-label="View">
+    {begun && <div className="settings-segment task-talk__tabs" role="group" aria-label="View">
       {[["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) =>
         <button key={id} type="button" data-task-view={id} aria-pressed={false} onClick={() => actions.openTask(id)}>{label}</button>)}
       <button type="button" data-task-view="issue" aria-pressed={true}>Details</button>

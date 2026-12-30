@@ -61,6 +61,7 @@ fn ends(lines: &[Line]) -> Ends {
             Event::MergeSeen {
                 pr_number,
                 merged_at,
+                ..
             } => {
                 // Who closed the task told its end before a scan saw the merge.
                 if ends
@@ -129,6 +130,7 @@ pub(crate) fn merges_seen(project_root: &Path, merges: &[SeenMerge]) {
         let event = Event::MergeSeen {
             pr_number: merge.pr_number,
             merged_at: merge.merged_at.clone(),
+            worked_secs: super::scores::worked_secs(project_root, merge.issue_number),
         };
         note(project_root, merge.issue_number, event);
     }
@@ -487,6 +489,7 @@ mod tests {
                     Event::MergeSeen {
                         pr_number: number * 10,
                         merged_at: None,
+                        worked_secs: None,
                     },
                 ),
             ] {

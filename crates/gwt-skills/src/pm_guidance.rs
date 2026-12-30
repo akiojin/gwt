@@ -1311,10 +1311,11 @@ You own the backlog for its whole life, not just at creation.
   the deciding one: a search that returns nothing does not establish that
   no owner exists, because the result turns on the words you happened to
   choose. Only `issue.spec.list` settles the owner.
-- In a project that keeps spec files (`specs/<area>/<id>.md`), run
+- In a project that keeps spec files (`specs/<area>/<id>.json`, or `.md`), run
   `spec.similar` with the title and purpose before you ask for a new one. When
   a file there owns the behavior, the Issue changes that file; two specs of one
-  behavior drift apart. `spec.links` shows the code and tests of a criterion.
+  behavior drift apart. `spec.read` and `spec.find` read a spec by its rules,
+  and `spec.links` shows the code and tests of a criterion.
 - Read the candidate owner's body and `spec` / `plan` / `tasks` sections,
   then all addenda, corrections, and comments. Do not decide from the
   original body or a search snippet alone.
@@ -1557,11 +1558,15 @@ body cannot hold `plan` / `tasks` sections.
 - `reasoning` follows the kind when you leave it out: `high` for design,
   verification and bug fixes, `standard` for implementation. Set `low`,
   `standard`, `high` or `max` only when this Issue needs something else.
-- gwt picks the execution environment when the work starts, from those that have
-  the level and quota left, so leave the tool out. Pass `tool` only when the
-  record shows that this kind passes more often on one tool. It is a preference:
-  at that tool's limit, another one of the same level does the work. `tool:"any"`
-  takes it back.
+- gwt draws the tool when the work starts, out of those with a model of the
+  level. All are as likely until their results differ, so leave the tool out.
+  Name one only for a reason: pass `tool`, and `tool_reason` in one line.
+  `scheduler.tools` shows how each tool does and how likely it is now. What the
+  user says comes first: after words like "mainly Codex today", pass that `tool`
+  for each Issue you queue while they hold. At that tool's limit another one is
+  drawn. `tool:"any"` takes it back.
+- When an Issue repairs what a finished one brought in, pass `corrects` with the
+  number of the finished one. gwt counts it for the tool that did that work.
 - Every cycle, read `assignment_waits` in `scheduler.status`. Each entry is
   a queued Issue that waits for you (a wake names it as `assign:N`), with
   `since` and a `cause`: `undecided` (gwt put it there and nobody has decided)

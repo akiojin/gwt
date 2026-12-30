@@ -11888,8 +11888,12 @@ impl OwnerState {
                 runtime.policy.released_api_error = None;
                 runtime.policy.heard_of_model = true;
                 if let Some(notice) = runtime.policy.sign_in_notice.as_mut() {
-                    // It asks again.
-                    notice.answered = None;
+                    // It asks again. With the time of the request before, this
+                    // end of the sign-in would count as the one that a person
+                    // has already put the task back from.
+                    if notice.answered.take().is_some() {
+                        notice.since = at.unwrap_or_else(gwt_core::timestamp::UtcTimestamp::now);
+                    }
                 }
             }
             // The notice may be painted already, or arrive with later output.
@@ -17509,8 +17513,26 @@ mod tests {
             assert_eq!(look(&mut state, &went_on), (is, None), "{source}");
         }
         let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
+        // The report of a refusal has gwt read the pane itself.
+        (state.runtimes[&id].pane.lock().unwrap())
+            .process_owner_output(signed_out.replace('\n', "\r\n").as_bytes());
+        hook(&mut state, failed, "Idle");
+        assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
+        let since = |state: &OwnerState| state.runtimes[&id].policy.sign_in_notice.unwrap().since;
+        let first = since(&state);
+        hook(&mut state, failed, "Idle");
+        assert_eq!(
+            since(&state),
+            first,
+            "nobody answered it, so it is the same request"
+        );
+        // scheduler FR-103: told to go on, it is refused again before its screen
+        // shows anything new. That is another end of the sign-in.
+        state.begin_policy_input(&id, b"\r");
+        hook(&mut state, "UserPromptSubmit", "Running");
         hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why));
+        assert!(since(&state) > first);
 
         // agent-management FR-255: its own question waits for the person, until
         // the menu is gone.

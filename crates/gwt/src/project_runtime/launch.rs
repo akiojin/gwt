@@ -616,7 +616,7 @@ pub fn prepare_agent_launch(
             execution_account,
             config.execution_account_switch_reason,
         );
-        session.execution_account_choice = account_choice;
+        session.set_account_choice(account_choice);
         // Keep a separate observation identity if the resumed authority
         // cannot be installed. Never overwrite the coordinator's Session.
         let unbound_session_id = session.id.clone();
