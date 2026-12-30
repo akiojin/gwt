@@ -43,7 +43,8 @@
 .task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
 .task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
-.task-talk__tabs button { min-height: 28px; }
+/* Beside .settings-segment, whose sheet comes later. */
+.settings-segment.task-talk__tabs button { min-height: 28px; }
 .task-talk__agents button {
   display: flex;
   align-items: center;
@@ -428,7 +429,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__list { padding-inline: var(--space-3); }
   .task-talk__composer { margin-inline: var(--space-3); }
   .task-talk__tabs { flex: 1 1 100%; order: 9; }
-  .task-talk__tabs button { flex: 1; min-height: 36px; }
+  .settings-segment.task-talk__tabs button { flex: 1; min-height: 36px; }
   .task-talk__hint { display: none; }
   .task-talk__body { flex-direction: column; }
   .task-talk__facts { order: -1; width: auto; max-height: 40%; border-inline-start: 0; border-bottom: 1px solid var(--color-border); }

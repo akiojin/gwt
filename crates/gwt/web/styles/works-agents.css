@@ -72,7 +72,7 @@
 .roster-pm-name:enabled { color: var(--color-link); }
 .roster-pm-name { border: 0; background: transparent; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
 .roster-tabs { justify-self: start; align-self: flex-start; }
-.roster-tabs button { min-height: 28px; }
+.settings-segment.roster-tabs button { min-height: 28px; }
 .roster-team,
 .roster-past { min-width: 0; }
 .roster-capacity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border: 1px solid var(--color-border); padding: var(--space-3); }
@@ -219,7 +219,7 @@
    size. Make every control a 44px tap target below 601px. */
 @media (max-width: 600px) {
   /* Checkbox inputs also match the shared form's last-child min-width reset. */
-  .agents-surface :is(button, input, select, textarea),
+  .agents-surface :is(button, input, select, textarea, .roster-tabs button),
   :root[data-theme] .agents-surface input.settings-checkbox { min-width: 44px; min-height: 44px; }
 }
 .monitor-facts { margin: 0; font-size: var(--type-caption); }
