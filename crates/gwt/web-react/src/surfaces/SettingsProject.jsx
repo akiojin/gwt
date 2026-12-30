@@ -165,7 +165,7 @@ function BaseBranch({ store, root, actions }) {
 
 // Issue #7728: monitoring has no switch of its own. It follows the one project
 // stop and start, shared with the Hub project list.
-function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
+function HowWorkRuns({ active, project, phone, base, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = useMemo(() => ({ status, pmPaused }), [status, pmPaused]);
   const [, waiting, press] = useAwaitedAnswer(status);
@@ -173,24 +173,24 @@ function HowWorkRuns({ active, project, base, state, pmPaused, pmStatus, reports
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>
     <fieldset className="settings-card settings-project-work" aria-label="How work runs" disabled={!status}>
-      {project.root ? <ProjectManager store={pmStatus} actions={actions} /> : null}
+      {project.root && !phone ? <ProjectManager store={pmStatus} actions={actions} /> : null}
       {mounts.autonomy ? <SettingsRow title="Run automatically" help="Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first." data-settings-launch-action="project-autonomy">
         <DrawnBy className="react-island" start={mounts.autonomy} value={autonomy} {...explainedProps(PROJECT)} />
       </SettingsRow> : null}
-      <SettingsRow title="Work without asking" help="Agents go on without waiting for your approval." data-settings-launch-action="monitor-autonomous">
+      <SettingsRow title="Work without asking" help={phone && status?.autonomous_mode !== true ? "Agents wait for your approval. This is turned on at the computer." : "Agents go on without waiting for your approval."} data-settings-launch-action="monitor-autonomous">
         {/* It shows what the server confirmed, not what was pressed. */}
         <SwitchWait waiting={waiting} />
-        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status} checked={status?.autonomous_mode === true}
+        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status || (phone && status.autonomous_mode !== true)} checked={status?.autonomous_mode === true}
           {...waitingProps(waiting)} onSwitch={enabled => { if (!waiting) press(actions.setAutonomous(enabled)); }}
           {...explainedProps({ key: "settings-monitor-autonomous",
             text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
       <SettingsRow title="Tasks at once" help={projectCapacityNote(status)} data-project-capacity="">
-        <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
+        {phone ? null : <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>}
       </SettingsRow>
       {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}
       {project.root ? <BaseBranch store={base} root={project.root} actions={actions} /> : null}
-      {project.root && mounts.cleanup ? <MountPoint mount={mounts.cleanup} active={active} /> : null}
+      {project.root && !phone && mounts.cleanup ? <MountPoint mount={mounts.cleanup} active={active} /> : null}
     </fieldset>
   </div>;
 }
@@ -218,23 +218,25 @@ function EnvironmentVariables({ id, store, project, actions }) {
   </div>;
 }
 
-export function SettingsProject({ windowId, active, project, reportsNote, stores, actions, mounts }) {
+export function SettingsProject({ windowId, active, project, phone, reportsNote, stores, actions, mounts }) {
   const state = useStoreSelector(stores.issues, selectState)[project.root] || NOTHING;
   const { paused } = useStoreSelector(stores.projectManager, selectState);
   const { environments = null, environmentsError = null } = state;
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
-    {project.root ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
-    {project.root ? <Place project={project} actions={actions} /> : null}
-    <HowWorkRuns active={active} project={project} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
+    {project.root && !phone ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
+    {project.root && !phone ? <Place project={project} actions={actions} /> : null}
+    <HowWorkRuns active={active} project={project} phone={phone} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
     <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />
-    {/* Which GitHub identity this project uses. */}
-    <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
-    <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
-    {/* Its containers, when it uses Docker Compose. */}
-    <MountPoint mount={mounts.containers} active={active && Boolean(project.root)} />
-    {project.root ? <>
+    {phone ? <MountPoint mount={mounts.memory} /> : <>
+      {/* Which GitHub identity this project uses. */}
+      <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
+      <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
+      {/* Its containers, when it uses Docker Compose. */}
+      <MountPoint mount={mounts.containers} active={active && Boolean(project.root)} />
+    </>}
+    {project.root && !phone ? <>
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} actions={actions} />
       <MountPoint mount={mounts.scripts} />
       <MountPoint mount={mounts.memory} />

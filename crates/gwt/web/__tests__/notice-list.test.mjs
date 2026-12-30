@@ -28,13 +28,14 @@ function page() {
   const sent = [], opened = [], cards = [], gone = [], unread = [];
   let project = "";
   const list = createNoticeList({ send: message => sent.push(message) });
-  createNoticeCards({ list, includes, show: (card, row) => cards.push({ ...card, row }), dismiss: id => gone.push(id) });
+  const corner = createNoticeCards({ list, includes, show: (card, rows) => cards.push({ ...card, rows }), dismiss: id => gone.push(id) });
   const center = createNotificationCenter({
     now: () => new Date("2026-12-26T05:00:00Z"), projectName: () => project,
     kept: { list, includes, open: row => opened.push(row.id) },
   });
   center.mount(document.body);
   center.onUnreadChange(count => unread.push(count));
+  center.onOpenChange(open => { if (open) corner.listOpened(); });
   center.open();
   return {
     center, cards, gone, opened, sent, unread, document,
@@ -106,6 +107,34 @@ test("a question, finished work and a failed agent show a card once; the rest st
   change([waiting("wait", { unread: false, resolved: true }), { ...failure, latest_at: "2026-12-26T04:10:00Z", count: 2 }]);
   assert.deepEqual(gone, ["notice-wait"], "the agent went on");
   assert.deepEqual(cards.map(card => card.id), ["notice-failed"], "it failed again");
+});
+
+test("what waited before the page opened is one card, and it leaves with the last of it", () => {
+  const { cards, change, gone, whole } = page();
+  const asks = id => waiting(id, { window_id: `agent-${id}` });
+  whole(...["a", "b", "c", "d", "e"].map(asks), notice("done", { category: "report", level: "done" }), waiting("elsewhere", { project_key: ELSEWHERE, window_id: "x" }));
+  assert.deepEqual(cards.map(card => [card.title, card.level, card.timeoutMs, card.rows.length]), [["5 agents need you", "warn", 14_000, 5]]);
+  change([{ ...asks("a"), unread: false }]);
+  assert.ok(!gone.includes(cards[0].id), "four still wait");
+  change([], ["b", "c", "d", "e"]);
+  assert.ok(gone.includes(cards[0].id));
+  change([asks("f"), asks("g")]);
+  assert.deepEqual(cards.slice(1).map(card => card.id), ["notice-g", "notice-f"], "what happens now has a card of its own");
+
+  const other = page();
+  other.whole(asks("a"), notice("failed", { level: "error", title: "Agent error", window_id: "agent-2" }));
+  assert.deepEqual(other.cards.map(card => [card.title, card.timeoutMs]), [["2 agents need a look", 0]], "a failure stays until it is seen");
+  other.center.close();
+  assert.deepEqual(other.gone, []);
+  other.center.open();
+  assert.deepEqual(other.gone, ["notice-together"], "the bell led to the same list");
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /notificationCenter\.onOpenChange\(open => \{ if \(open\) noticeCards\.listOpened\(\); \}\);/);
+
+  const home = [], both = createNoticeList({ send() {} });
+  createNoticeCards({ list: both, includes: () => true, show: card => home.push(card.title), dismiss() {} });
+  both.receive({ kind: "notice_list", full: true, notices: [asks("a"), { ...asks("b"), window_id: "agent-a", project_key: ELSEWHERE }] });
+  assert.deepEqual(home, ["2 agents need you"], "the same window number in two projects is two agents");
 });
 
 test("a page takes the list from its Hub connection and answers there", () => {

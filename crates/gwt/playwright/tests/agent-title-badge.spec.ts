@@ -61,6 +61,10 @@ test.describe("Agent title role and worktree badges", () => {
     await page.evaluate(() => (window as any).__injectPmTitle("stalled", "waiting"));
     await expect(title).toHaveText("Project Manager — Not receiving wakes");
     await page.screenshot({ path: info.outputPath("pm-stalled-title.png") });
+    // pm-agent FR-222: words left in its terminal are what holds the wakes.
+    await page.evaluate(() => (window as any).__injectPmTitle("words_wait", "waiting"));
+    await expect(title).toHaveText("Project Manager — Send or clear the text in its terminal");
+    await page.screenshot({ path: info.outputPath("pm-words-wait-title.png") });
     // A restored runtime has no activity wire value until its own operation.
     await page.evaluate(() => (window as any).__injectPmTitle(null, "idle"));
     await expect(title).toHaveText("Project Manager — Starting");

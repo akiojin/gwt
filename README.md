@@ -497,9 +497,11 @@ and gwt runs none for you:
   of scanning it. Only add a PC to a browser that nobody else uses.
 - The phone shows the one project it is connected to: the talk with its PM, the
   questions that need you, the tasks and the terminals. **Tasks** is the PC's own
-  screen: you add, start and stop tasks there and write to their agents. Questions
-  that let gwt act or publish something are answered on the PC, and so are sign-ins,
-  updates and settings.
+  screen: you add, start and stop tasks there and write to their agents, also with
+  photos and files. **More** shows the specs, the branches with their files, the
+  agent history and the project's settings, where you also add rules that hold AI
+  back. Questions that let gwt act or publish something are answered on the PC.
+  Sign-ins, updates, gwt's own settings and what lets AI do more stay there too.
 
 It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical
