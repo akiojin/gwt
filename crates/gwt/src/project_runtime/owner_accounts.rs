@@ -2900,6 +2900,7 @@ mod tests {
         let replay = |state: &super::OwnerState| state.account_switches["pane"].replay.clone();
         assert_eq!(replay(&state).as_deref(), Some(ASKED));
         state.account_switches.clear();
+        screen.lock().unwrap().process_bytes(b"\x1b[2J\x1b[H");
 
         // The words come first and the limit right after: nobody is told that
         // they were refused, and nothing holds the move back.

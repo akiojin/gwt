@@ -1500,7 +1500,7 @@ mod tests {
         let mut at = minutes(92);
         for _ in 0..9 {
             attempt.record_limit("a", None, at);
-            at = at + time::Duration::hours(4);
+            at += time::Duration::hours(4);
             assert_eq!(next(&attempt, at), Some("a"));
         }
         // It worked for a day, so it starts over.

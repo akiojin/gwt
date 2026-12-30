@@ -2342,7 +2342,10 @@ mod tests {
     fn a_limit_that_only_the_report_names_stops_the_agent_too() {
         use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
         let words = "You've hit your weekly limit";
-        let observe = |state: &mut RuntimePolicyState, screen| {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        // The report does not say until when, so the screen has a moment to.
+        let drawn = now + time::Duration::seconds(super::RESET_IS_DRAWN_SECS);
+        let observe = |state: &mut RuntimePolicyState, screen, now| {
             observe_screen_policy(
                 state,
                 ScreenPolicyInput {
@@ -2355,7 +2358,7 @@ mod tests {
                     cli: Default::default(),
                     screen: Some(screen),
                     accounts: &[],
-                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    now,
                     monotonic_now: std::time::Instant::now(),
                 },
             )
@@ -2366,14 +2369,20 @@ mod tests {
                 turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
                 ..Default::default()
             };
-            let outcome = observe(&mut state, "● Done so far.\n\n❯ ");
+            let screen = "● Done so far.\n\n❯ ";
+            let mut outcome = observe(&mut state, screen, now);
+            if held {
+                assert_eq!(outcome.failure, None);
+                assert_eq!(state.quota_candidate_due, Some(drawn));
+                outcome = observe(&mut state, screen, drawn);
+            }
             assert_eq!(state.quota_hold.is_some(), held, "{said}");
             assert_eq!(outcome.failure.is_some(), held);
             let detail = outcome.detail.unwrap();
             assert_eq!(detail.contains("usage limit reached"), held, "{detail}");
             assert_eq!(state.api_error.is_some(), !held);
             // The next look at the same words finds nothing new.
-            assert!(observe(&mut state, "❯ ").failure.is_none());
+            assert!(observe(&mut state, "❯ ", drawn).failure.is_none());
         }
     }
 
@@ -2405,7 +2414,7 @@ mod tests {
                     ..Default::default()
                 };
                 let accounts: Vec<_> = account.into_iter().collect();
-                let held = [0, 9, 10, 119, 120, 3600].into_iter().find(|seconds| {
+                let held = [0, 1, 9, 10, 119, 120, 3600].into_iter().find(|seconds| {
                     observe_screen_policy(
                         &mut state,
                         ScreenPolicyInput {
@@ -2446,7 +2455,9 @@ mod tests {
             }
             // Full and stopped.
             assert_eq!(held(Some(Idle), false, full(false)), (Some(0), false));
-            assert_eq!(held(Some(Running), true, full(false)), (Some(0), false));
+            // Claude Code draws the time of the reset a moment after its refusal.
+            let refused = Some(i64::from(agent == "claude"));
+            assert_eq!(held(Some(Running), true, full(false)), (refused, false));
             // Full, and nothing tells that the turn ended.
             assert_eq!(held(Some(Running), false, full(true)), (Some(10), false));
             // Stopped, and no reading speaks of now.
@@ -2454,7 +2465,7 @@ mod tests {
             let nearly = reading(provider, 97.0, false, at(-60));
             for account in [None, Some(old), Some(nearly)] {
                 assert_eq!(held(Some(Idle), false, account.clone()), (Some(120), false));
-                assert_eq!(held(Some(Running), true, account), (Some(0), false));
+                assert_eq!(held(Some(Running), true, account), (refused, false));
             }
             // Stopped, but the account is not full: another reason.
             let room = Some(reading(provider, 40.0, false, at(-60)));
@@ -2475,8 +2486,8 @@ mod tests {
         // A limit that gwt has no reading of counts by the refusal alone.
         for (name, held) in [
             ("weekly", None),
-            ("Fable weekly", Some(0)),
-            ("holiday", Some(0)),
+            ("Fable weekly", Some(1)),
+            ("holiday", Some(1)),
         ] {
             let screen = claude.replace("weekly", name);
             let room = Some(reading(UsageProvider::ClaudeCode, 40.0, false, at(-60)));
