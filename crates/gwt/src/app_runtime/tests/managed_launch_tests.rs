@@ -3743,6 +3743,78 @@ fn unbound_agent_pty_publishes_process_identity_for_session_observation() {
     assert_eq!(stopped.child_started_at, observed.child_started_at);
 }
 
+/// agent-tool-configuration AC-010: the start itself, not only the setting of it.
+#[cfg(unix)]
+#[test]
+fn only_an_agent_that_the_scheduler_starts_leaves_out_its_own_memory() {
+    use gwt::project_runtime::{
+        events::OwnerCommand,
+        test_support::{OwnerLaunchStage, ProjectOwnerHarness},
+    };
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let codex = write_fake_agent_command(temp.path(), "codex");
+    write_executable_test_file(
+        &codex,
+        "#!/bin/sh\ncase \"$*\" in *--version*) echo '1.2.3'; exit 0;; *'features list'*) exit 0;; esac\nexec cat >/dev/null\n",
+    );
+    let _path = prepend_tool_parent_to_path(&codex);
+    let owner = owner_fixture_block_on(ProjectOwnerHarness::start(&repo)).unwrap();
+    configure_owner_fixture_start_gate(&owner);
+    for (issue, route, left_out) in [
+        (4511, gwt_agent::LaunchRoute::Autonomous, true),
+        (4512, gwt_agent::LaunchRoute::Manual, false),
+    ] {
+        let place = super::pane_control_tests::control_launch_config(&repo, issue);
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(place.working_dir.unwrap())
+            .branch(place.branch.unwrap())
+            .launch_route(route)
+            .build();
+        config.suppress_execution_control = true;
+        let pause = owner_fixture_block_on(
+            owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+        )
+        .unwrap();
+        let id = owner.pane_id(&format!("memory-{issue}"));
+        let (launched, session) = owner_fixture_block_on(async {
+            tokio::join!(
+                owner.command(OwnerCommand::LaunchAgent {
+                    id: id.clone(),
+                    operation_id: format!("launch-{issue}"),
+                    tab_id: id.split_once("::").unwrap().0.into(),
+                    config: Box::new(config),
+                    metadata: Box::default(),
+                    cols: 80,
+                    rows: 24,
+                }),
+                async {
+                    let session = pause.wait().await.session.expect("materialized Session");
+                    pause.release();
+                    session
+                }
+            )
+        });
+        let incarnation = launched.unwrap()["incarnation"].as_u64().unwrap();
+        owner_fixture_block_on(owner.command(OwnerCommand::Close { id, incarnation })).unwrap();
+        assert_eq!(
+            session
+                .launch_args
+                .iter()
+                .any(|arg| arg == "features.memories=false"),
+            left_out,
+            "{route:?}: {:?}",
+            session.launch_args
+        );
+    }
+}
+
 /// Claude Code before 2.1.101 ignores a settings file with an event it does not
 /// know, and every gwt hook in it. A launch knows the version; the file does not.
 #[cfg(unix)]
