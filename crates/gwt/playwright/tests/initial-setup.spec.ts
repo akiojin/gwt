@@ -379,7 +379,7 @@ test.describe("Agents and accounts of this computer", () => {
     await page.getByRole("button", { name: "← Choose another" }).click();
     await page.locator('[data-maker="claude"]').click();
     await page.getByRole("button", { name: "API key", exact: true }).click();
-    await expect(page.getByText("Anthropic bills you for what gwt uses with it.")).toBeVisible();
+    await expect(page.getByText("gwt uses this account by itself, also when your other accounts reach their limits.")).toBeVisible();
     await picture(page, info, "accounts-add-api-key");
     await page.getByRole("button", { name: "← Choose another" }).click();
     await page.locator('[data-maker="local"]').click();
