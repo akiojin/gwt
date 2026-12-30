@@ -60,8 +60,7 @@ Use the exact assigned name returned by `pane.name` in reports and handoffs,
 including any collision suffix. If your window is already assigned a name,
 retrying returns that existing name without renaming it.
 
-The PM is exempt: do not call `pane.name` from the PM window. So is work that
-a person started without an Issue: gwt names it, and refuses the call.
+The PM is exempt: do not call `pane.name` from the PM window.
 "#
         )
     };
