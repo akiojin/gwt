@@ -37,9 +37,9 @@ test("live Hub recovers an unanswered repository search after reconnect", async 
   await expect(open.locator('[data-open-submit]')).toBeEnabled();
   await open.locator('[data-open-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__searchReads.length)).toBe(2);
-  await page.evaluate(() => {
+  await page.waitForFunction(() => {
     const socket = (window as any).__gwtPlaywrightSockets.find((candidate: WebSocket) => candidate.readyState === WebSocket.OPEN);
-    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] }) }));
+    return socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] }) }));
   });
   await expect(open.locator('[data-open-results]')).toContainText('No repository matches.');
   await expect(open.locator('[data-open-submit]')).toBeEnabled();

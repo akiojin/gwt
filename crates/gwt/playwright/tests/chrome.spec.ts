@@ -67,7 +67,7 @@ test.describe("mobile project chrome", () => {
       const more = page.locator('[data-destination="tab-more"]');
       await more.tap();
       await expect(page.locator(".workspace-tools")).toBeVisible();
-      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 12);
+      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 11);
       const other = theme === "dark" ? "light" : "dark";
       await page.locator(`[data-theme-value="${other}"]`).tap();
       await expect(page.locator("html")).toHaveAttribute("data-theme", other);
@@ -150,7 +150,7 @@ test.describe("Operator chrome smoke", () => {
       await expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toBeVisible();
     }
     await page.locator("[data-project-more]").click();
-    for (const surface of ["logs", "index", "profile"]) {
+    for (const surface of ["agents", "index", "logs", "settings"]) {
       await expect(page.locator(`#project-more [data-surface="${surface}"]`)).toBeVisible();
     }
   });
