@@ -189,7 +189,6 @@ fn project_stop_operation(deadline_ms: i64, session_id: &str) -> String {
     operation_named(&format!("project-stop:{deadline_ms}:{session_id}"))
 }
 
-/// One conversation is asked once.
 fn operation_named(name: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let digest = Sha256::digest(name);
