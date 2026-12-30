@@ -2951,6 +2951,8 @@ enum UserEvent {
         generation: u64,
         event: BackendEvent,
     },
+    /// The tools that the startup update replaces.
+    AgentUpdateTargets(Vec<String>),
     SupportedAgentMaintenanceComplete(
         Box<app_runtime::agent_maintenance::AgentMaintenanceCompletion>,
     ),
@@ -13991,6 +13993,10 @@ fn main() -> std::io::Result<()> {
                 event,
             }) => {
                 clients.dispatch(app.handle_supported_agent_catalog_ready(client_id, generation, event));
+            }
+            Event::UserEvent(UserEvent::AgentUpdateTargets(targets)) => {
+                clients.dispatch(app.handle_agent_update_targets(targets));
+                board_daemon_subscribers.sync(app, proxy.clone());
             }
             Event::UserEvent(UserEvent::SupportedAgentMaintenanceComplete(completion)) => {
                 clients.dispatch(app.handle_supported_agent_maintenance_complete(*completion));

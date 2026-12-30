@@ -30,7 +30,7 @@ const LAST_CELL_WITHIN: Duration = Duration::hours(24);
 /// reaches the point where a tool offers to go on for money.
 pub const LIMIT_NEAR_PERCENT: f32 = 90.0;
 /// Without a reading this recent, a boost rests.
-const READING_FRESH: Duration = Duration::minutes(10);
+pub const READING_FRESH: Duration = Duration::minutes(10);
 /// Two clocks, or two readings of one reset, may be this far apart.
 const CLOCK_SLACK: Duration = Duration::minutes(5);
 /// The finished boosts that are kept, to say what boosts used before.

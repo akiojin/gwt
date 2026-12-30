@@ -1209,3 +1209,247 @@ fn supported_agent_catalog_drops_out_of_order_snapshots_and_reconciles_pending()
         "completion invalidates snapshots captured while the installer was active"
     );
 }
+
+/// The startup update has begun and has not yet said which tools it replaces.
+fn begin_startup_update(runtime: &mut AppRuntime) {
+    let path = runtime.profile_config_path().unwrap();
+    let mut settings = Settings::default();
+    settings.agent.auto_update = true;
+    settings.save(&path).unwrap();
+    let (spawner, _never_run) = BlockingTaskSpawner::queued();
+    let original = std::mem::replace(&mut runtime.blocking_tasks, spawner);
+    runtime.start_agent_auto_update();
+    runtime.blocking_tasks = original;
+    assert!(runtime.agent_maintenance.busy);
+}
+
+fn finish_startup_update(runtime: &mut AppRuntime) {
+    with_inline_startup_admission(runtime, |runtime| {
+        runtime.handle_supported_agent_maintenance_complete(
+            super::super::agent_maintenance::AgentMaintenanceCompletion {
+                results: Vec::new(),
+                cache: None,
+                catalog: None,
+            },
+        )
+    });
+}
+
+// agent-management FR-257: a failed update lets go of its tool as well.
+#[cfg(unix)]
+#[test]
+fn the_startup_update_tells_which_tools_it_still_replaces() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, events, tasks) = startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", true);
+    runtime.start_agent_auto_update();
+    drain_queued_blocking_tasks(&tasks);
+    let events = std::mem::take(&mut *events.lock().unwrap());
+    let told: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            UserEvent::AgentUpdateTargets(tools) => Some(tools.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [vec!["codex".to_string()], Vec::new()]);
+    assert!(matches!(
+        events.last(),
+        Some(UserEvent::SupportedAgentMaintenanceComplete(_))
+    ));
+}
+
+// agent-management AC-1921-257: a saved agent waits only for its own tool.
+#[test]
+fn restores_wait_only_for_the_update_of_their_own_tool() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "paused",
+        temp.path().to_path_buf(),
+        WindowPreset::Codex,
+        WindowProcessStatus::Stopped,
+    );
+    tab.kind = ProjectKind::NonRepo;
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    begin_startup_update(&mut runtime);
+    // A restore that starts is told apart by its refusal: the worktree is gone.
+    let session = |agent| {
+        gwt_agent::Session::new(
+            temp.path().join("missing-worktree"),
+            "feature/restore",
+            agent,
+        )
+    };
+    for agent in [
+        gwt_agent::AgentId::Codex,
+        gwt_agent::AgentId::GrokBuild,
+        gwt_agent::AgentId::ClaudeCode,
+        gwt_agent::AgentId::Custom("my-agent".into()),
+    ] {
+        runtime.pending_startup_auto_resume_sessions.push(
+            super::super::PendingStartupAutoResumeSession {
+                tab_id: "tab-1".into(),
+                session: session(agent),
+                workspace_resume_context: None,
+            },
+        );
+    }
+    let waiting = |runtime: &AppRuntime| {
+        let mut tools: Vec<_> = runtime
+            .pending_startup_auto_resume_sessions
+            .iter()
+            .map(|pending| pending.session.agent_id.command().to_string())
+            .collect();
+        tools.sort();
+        tools
+    };
+    runtime.deferred_scheduler_launches = Some(Vec::new());
+    with_inline_startup_admission(&mut runtime, |runtime| {
+        runtime.startup_auto_resume_ready_events()
+    });
+    assert_eq!(
+        waiting(&runtime),
+        ["codex", "grok", "my-agent"],
+        "gwt never updates Claude Code, so it does not wait for the check"
+    );
+
+    with_inline_startup_admission(&mut runtime, |runtime| {
+        runtime.handle_agent_update_targets(vec!["codex".into()])
+    });
+    assert_eq!(
+        waiting(&runtime),
+        ["codex", "my-agent"],
+        "a command gwt does not know may run any tool, so it waits too"
+    );
+    assert!(runtime.agent_maintenance.busy);
+    assert!(
+        !runtime.scheduler_materializer_ready(),
+        "a new launch may still choose the tool being updated"
+    );
+
+    // A project opened meanwhile follows the same rule.
+    runtime.restore_prepared_open_project_windows(
+        "tab-1",
+        vec![
+            super::super::PreparedProjectWindowRestore::Agent {
+                window_id: "paused".into(),
+                session: Box::new(session(gwt_agent::AgentId::ClaudeCode)),
+                workspace_resume_context: None,
+            },
+            super::super::PreparedProjectWindowRestore::Process {
+                window_id: "paused".into(),
+                preset: WindowPreset::Codex,
+            },
+        ],
+    );
+    let context = runtime.project_context("tab-1").unwrap();
+    let held = &runtime
+        .project_state(&context)
+        .unwrap()
+        .project_views
+        .deferred_restores;
+    assert_eq!(held.len(), 1);
+    assert!(matches!(
+        held[0],
+        super::super::PreparedProjectWindowRestore::Process {
+            preset: WindowPreset::Codex,
+            ..
+        }
+    ));
+
+    with_inline_startup_admission(&mut runtime, |runtime| {
+        runtime.handle_agent_update_targets(Vec::new())
+    });
+    assert!(
+        runtime.agent_maintenance.busy,
+        "it still reads the versions"
+    );
+    assert!(waiting(&runtime).is_empty());
+    assert!(runtime.scheduler_materializer_ready());
+    assert_eq!(
+        runtime.agent_maintenance_launch_block(Some("my-agent")),
+        None,
+        "new launches go on now, and a refusal would count against their Issue"
+    );
+
+    finish_startup_update(&mut runtime);
+    assert!(waiting(&runtime).is_empty());
+    assert!(runtime.scheduler_materializer_ready());
+}
+
+// agent-management AC-1921-257: a PM waits only for its own tool, whether it
+// goes on in a saved conversation or chooses a tool for a new one.
+#[test]
+fn a_pm_waits_only_for_the_update_of_its_own_tool() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (tool, registered, updated, starts) in [
+        ("claude", false, "codex", "at once"),
+        ("codex", false, "grok", "after the check"),
+        ("codex", false, "codex", "after the update"),
+        ("codex", true, "codex", "after the update"),
+    ] {
+        let case = format!("{tool} {registered} {updated}");
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        init_git_clone_with_origin(&repo);
+        let prefs_path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+        let mut prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
+        prefs.settings.launch_profile = Some(gwt::pm_registry::PmLaunchProfile {
+            agent_id: tool.into(),
+            ..Default::default()
+        });
+        gwt::pm_registry::save_pm_prefs(&prefs_path, &prefs).unwrap();
+        if registered {
+            let mut registration = pm_registration_fixture("pm-1", &repo);
+            registration.agent_id = tool.into();
+            gwt::pm_registry::try_register_pm(&prefs_path, registration, |_| false).unwrap();
+        }
+        let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+        let (mut runtime, events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let panes = |runtime: &AppRuntime| {
+            let tab = runtime.tab("tab-1").unwrap();
+            tab.workspace.persisted().windows.len()
+        };
+        // A PM that chooses a tool chooses it once its folder is ready.
+        let settle = |runtime: &mut AppRuntime| {
+            if !registered && !runtime.pm_waits_for_agent_update("tab-1") {
+                drain_pm_worktree_preparation(runtime, &events);
+            }
+        };
+        begin_startup_update(&mut runtime);
+        runtime.pending_startup_pm_tabs = vec!["tab-1".into()];
+        runtime.continue_gui_slice();
+        assert!(!runtime.gui_slice_continue_queued, "waiting must not spin");
+        settle(&mut runtime);
+        let at_once = starts == "at once";
+        assert_eq!(panes(&runtime), usize::from(at_once), "{case}");
+        assert_eq!(
+            runtime.pm_waits_for_agent_update("tab-1"),
+            !at_once,
+            "{case}"
+        );
+
+        runtime.handle_agent_update_targets(vec![updated.into()]);
+        if !at_once {
+            settle(&mut runtime);
+        }
+        let waits = starts == "after the update";
+        assert_eq!(runtime.pm_waits_for_agent_update("tab-1"), waits, "{case}");
+        assert_eq!(panes(&runtime), usize::from(!waits), "{case}");
+        assert!(runtime.pending_startup_pm_tabs.is_empty(), "{case}");
+
+        finish_startup_update(&mut runtime);
+        assert!(!runtime.pm_waits_for_agent_update("tab-1"), "{case}");
+        if waits && !registered {
+            settle(&mut runtime);
+            assert_eq!(panes(&runtime), 1, "{case}");
+        }
+    }
+}
