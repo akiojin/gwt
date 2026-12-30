@@ -10,6 +10,7 @@ publish = false
 
 # Few dependencies, so the pull request check builds this crate in seconds.
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

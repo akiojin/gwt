@@ -63,7 +63,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 - **変更規模の大小に関わらず `feat` / `fix` / `refactor` は仕様策定・TDD を省略しない。** 適用除外は次のみ: `docs:` / `chore:` タイプの変更、1 行程度の明白な typo 修正、AGENTS.md / README.md 等の指示・説明ファイルのみの変更。`fix:` のバグ修正は除外しない（原因調査 → SPEC 確認 → TDD → 再発防止確認で扱う）。
 - 実装前に `specs/` と既存 Issue の両方を検索する。`gwt-search` の `scopes:["specs"]` は SPEC Issue が対象。既存仕様を優先して更新し、該当なしと確認した場合のみ新設する。
-- 仕様の正本は `specs/<領域>/<仕様ID>.md`（[仕様管理](specs/core/spec-management.md)）。新規仕様は `gwt-register-issue` の `references/spec-file.md` で起草し、登録時チェック後に仕様 PR を出す。別身元の承認は不要で、必須 CI 通過のみで自動マージする。
+- 仕様の正本は `specs/<領域>/<仕様ID>.json`（移すまでは `.md`。読み書きは `spec.read`、`spec.edit` などの命令で行う。[仕様管理](specs/core/spec-management.md)）。新規仕様は `gwt-register-issue` の `references/spec-file.md` で起草し、登録時チェック後に仕様 PR を出す。別身元の承認は不要で、必須 CI 通過のみで自動マージする。
 - 製品のコードを変える PR は、仕様も変えるか、本文に `Spec: <仕様のパス> <基準ID>` か `Spec unchanged: <理由>` を書く（[FR-044](specs/core/spec-management.md)）。
 - 仕様策定ではユーザーインタビューを必須とし、技術実装・UX・懸念点・トレードオフまで踏み込んだ質問を、仕様が十分に詰まるまで継続する。曖昧さを推測で埋めたまま確定しない。
 - 新規 work は `gwt-register-issue`、既存 Issue は `gwt-execute #N`、調査・議論は `gwt-discussion` から始める。設計の照合には `gwt-arch-review` を使う。
