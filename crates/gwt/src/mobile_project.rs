@@ -256,14 +256,20 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         .flatten()
         .find(|text| !text.is_empty())
         .unwrap_or(&item.materials);
+    let why = if *why == item.question {
+        String::new()
+    } else {
+        why.clone()
+    };
+    // As the card on the computer says it.
+    let why = match item.asked_days_ago {
+        Some(days) => format!("Asked {days} days ago. It may not matter any more. {why}"),
+        None => why,
+    };
     MobileQuestion {
         id: opening(item),
         question: item.question.clone(),
-        why: if *why == item.question {
-            String::new()
-        } else {
-            shortened(why)
-        },
+        why: shortened(why.trim_end()),
         issue: item.issue,
         at: item.created_at,
         options: options(item),
