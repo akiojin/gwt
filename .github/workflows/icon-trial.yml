@@ -50,7 +50,7 @@ jobs:
           # Without a certificate there is no time stamp and no key chain.
           sed -E 's#scripts/macos-sign\.sh#codesign --force --sign -#' steps/3.sh > steps/3-local.sh
           cat steps/3-local.sh; bash -e steps/3-local.sh
-          echo "SEALED"; plutil -extract files2 json -o - dist/GWT.app/Contents/_CodeSignature/CodeResources | tr ',' '\n' | grep -oE '"[^"]*(Assets\.car|icon\.icns|MacOS[^"]*gwtd)"'
+          echo "SEALED"; plutil -p dist/GWT.app/Contents/_CodeSignature/CodeResources | grep -E '"[^"]+" => \{' | sort -u
           cp dist/GWT.app/Contents/Resources/Assets.car keep.car
           printf x >> dist/GWT.app/Contents/Resources/Assets.car
           if codesign --verify --deep --strict dist/GWT.app; then echo "the catalog is not sealed"; exit 1; else echo "CHANGED CATALOG REFUSED"; fi
