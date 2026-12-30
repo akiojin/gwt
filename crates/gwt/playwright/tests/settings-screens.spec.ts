@@ -62,7 +62,12 @@ test.describe("Machine settings", () => {
           { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
             text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
             replies: [], agent_replies_left: 6, waits_for_this_side: true, spent: { new: 3400, cached: 212000 } },
-        ], record: [
+          { id: "q2", issue: 9, from: null, to: "sota", to_this_person: false, asked_at: "2026-12-25T01:02:00Z",
+            text: "Does the guide say which port to open?",
+            replies: [{ id: "q2-1", from: "sota", by_person: false, at: "2026-12-25T01:06:00Z", text: "Yes, in the setup guide.\nIt is the one in the example." },
+              { id: "q2-2", from: null, by_person: false, at: "2026-12-25T01:08:00Z", text: "Is it the same on Windows?" }],
+            agent_replies_left: 4, waits_for_this_side: false },
+        ], people: [{ account: "mio", talk: "asked" }, { account: "sota", talk: "not_agreed" }], record: [
           { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
           { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
@@ -138,9 +143,10 @@ test.describe("Machine settings", () => {
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped, issue, change }) => {
+        team: ({ request_id, action, enabled, stopped, account, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
+          if (action === "stop_person") team.people.find((one: any) => one.account === account).talk = stopped ? "stopped" : "agreed";
           if (action === "stop_all_questions") team.all_questions_stopped = stopped;
           if (action === "change") {
             people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
@@ -745,6 +751,24 @@ test.describe("Machine settings", () => {
     const path = info.outputPath("team-stop-everywhere.png");
     await page.screenshot({ path });
     await info.attach("team-stop-everywhere", { path, contentType: "image/png" });
+  });
+
+  // team-work-on-github FR-037 to FR-039 (AC-029).
+  test("another person's PM is let in and stopped with one press each", async ({ page }, info) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await expect(panel.getByText("mio's PM asks yours something", { exact: true })).toBeVisible();
+    await panel.getByText("What was said", { exact: true }).click();
+    await expect(panel.getByText(/in the setup guide\.\nIt is the one/)).toBeVisible();
+    const talk = panel.getByRole("button", { name: "Let our PMs talk: mio", exact: true });
+    await talk.scrollIntoViewIfNeeded();
+    const path = info.outputPath("team-people.png");
+    await page.screenshot({ path });
+    await info.attach("team-people", { path, contentType: "image/png" });
+    await talk.click();
+    await expect(panel.getByText("mio: the PMs talk", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "Stop: mio", exact: true }).click();
+    await expect(panel.getByText("mio: stopped", { exact: true })).toBeVisible();
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {

@@ -203,7 +203,7 @@ fn message(root: &Path, waiting: &[&WaitingThread]) -> String {
 }
 
 fn quote(text: &mut String, root: &Path, entry_id: &str, by: Option<&str>) {
-    let entry = match coordination::load_board_entry(root, entry_id) {
+    let mut entry = match coordination::load_board_entry(root, entry_id) {
         Ok(Some(entry)) => entry,
         // The call stands without its text.
         _ => {
@@ -213,6 +213,7 @@ fn quote(text: &mut String, root: &Path, entry_id: &str, by: Option<&str>) {
             return;
         }
     };
+    crate::request_task_sharing::questions::hide_held(root, std::slice::from_mut(&mut entry));
     text.push_str(&format!(
         "\n\n{} wrote{}:\n",
         by.unwrap_or(&entry.author),

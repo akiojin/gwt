@@ -56,6 +56,34 @@ export function questionText({ from, to, issue, replies, agent_replies_left: lef
   return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
 }
 
+const PMS_TALK = {
+  agreed: other => ({ title: `${other}: the PMs talk`, help: "Your PM answers their questions from what the project's records show, and that uses your plan. What only you can decide comes to you." }),
+  asked: other => ({ title: `${other}'s PM asks yours something`, help: "Your PM sees none of it until you agree, once. The question is below and under \"Needs you\"." }),
+  not_agreed: other => ({ title: `${other}: only answers to your questions`, help: "Your PM does not see what their PM asks on its own until you agree, once." }),
+  stopped: other => ({ title: `${other}: stopped`, help: "Nothing goes between the two PMs, not even what is waiting to be sent." }),
+};
+
+// FR-037 to FR-039: once for each account, and only by a press here or on the card.
+function OtherPerson({ person: { account, talk }, pending, actions }) {
+  const text = PMS_TALK[talk]?.(account);
+  if (!text) return null;
+  return <SettingsRow {...text}>
+    {talk === "agreed" ? null : <Press disabled={!!pending} aria-label={`Let our PMs talk: ${account}`} onClick={() => actions.stopPerson(account, false)}>Let our PMs talk</Press>}
+    {talk === "stopped" ? null : <Press disabled={!!pending} aria-label={`Stop: ${account}`} onClick={() => actions.stopPerson(account, true)}>Stop</Press>}
+  </SettingsRow>;
+}
+
+function Replies({ question: { replies } }) {
+  if (replies.length === 0) return null;
+  return <details className="team-question-replies">
+    <summary>What was said</summary>
+    <ul>{replies.map(({ id, from, by_person: person, at, text }) => <li key={id}>
+      <Help>{`${person ? from ?? "You" : from ? `${from}'s PM` : "Your PM"} · ${when(at)}`}</Help>
+      <span className="team-question-text">{text}</span>
+    </li>)}</ul>
+  </details>;
+}
+
 const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
 const ACTS = {
   offered: (who, issue, to) => `${who} offered ${issue} to ${to}`,
@@ -73,6 +101,8 @@ const ACTS = {
   questions_resumed: who => `${who} let the questions go on`,
   all_questions_stopped: who => `${who} stopped the questions in every project`,
   all_questions_resumed: who => `${who} took back the stop for every project`,
+  person_agreed: (who, _issue, to) => `${who} let your PM talk with ${to}'s`,
+  person_stopped: (who, _issue, to) => `${who} stopped the questions with ${to}`,
   progress_shown: who => `${who} turned on "Show how far my work is"`,
   progress_hidden: who => `${who} turned off "Show how far my work is"`,
 };
@@ -165,7 +195,7 @@ function OfferedWork({ view, pending, error, actions }) {
 
 function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
-  const { team, questions } = view;
+  const { team, questions, people = [] } = view;
   const stale = team?.not_fresh ?? [];
   return <>
     <Section title="Connection">
@@ -192,7 +222,9 @@ function View({ view, pending, error, actions, openSharing }) {
         details={view.all_questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in any project until you turn this off, also after a restart. A project that you stopped on its own stays stopped.</Help> : null}>
         <Switch label="Stop them in every project" checked={view.all_questions_stopped} disabled={!!pending} onChange={actions.stopAllQuestions} />
       </SettingsRow>
-      {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)} />)}
+      {people.map(person => <OtherPerson key={person.account} person={person} pending={pending} actions={actions} />)}
+      {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)}
+        details={<Replies question={question} />} />)}
     </Section>
     <Record entries={view.record ?? []} />
   </>;

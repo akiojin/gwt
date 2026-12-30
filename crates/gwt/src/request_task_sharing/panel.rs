@@ -8,7 +8,7 @@ use gwt_github::{Cache, FetchResult, IssueClient, IssueNumber};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    questions::{self, QuestionView},
+    questions::{self, PersonView, QuestionView},
     record::{self, Act, Entry},
     team::{self, TeamAction, TeamView},
 };
@@ -26,6 +26,11 @@ pub enum Request {
     },
     /// Stop the questions between PMs in this project, or let them go on.
     StopQuestions {
+        stopped: bool,
+    },
+    /// Stop the questions with one other person, or let the PMs talk.
+    StopPerson {
+        account: String,
         stopped: bool,
     },
     /// The same for every project of this machine, whatever each one says.
@@ -46,6 +51,7 @@ impl Request {
             Self::Sharing => "sharing",
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
+            Self::StopPerson { .. } => "stop_person",
             Self::StopAllQuestions { .. } => "stop_all_questions",
             Self::Change { .. } => "change",
         }
@@ -67,6 +73,7 @@ pub struct Reply {
     pub all_questions_stopped: bool,
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
+    pub people: Vec<PersonView>,
     /// The latest acts of both sides, newest first.
     pub record: Vec<Entry>,
     /// Only in the answers that asked GitHub: [`Request::Status`] and
@@ -122,6 +129,25 @@ fn answer_with<C: IssueClient>(
             let saved = questions::set_stopped(root, *stopped).map_err(|error| error.to_string());
             done(saved, changed, act);
         }
+        Request::StopPerson { account, stopped } => {
+            match questions::set_person(root, account, !*stopped) {
+                Ok(()) => record::add(
+                    root,
+                    &Entry {
+                        with: Some(account.clone()),
+                        ..Entry::here(
+                            if *stopped {
+                                Act::PersonStopped
+                            } else {
+                                Act::PersonAgreed
+                            },
+                            record::Role::Person,
+                        )
+                    },
+                ),
+                Err(error) => done(Err(error.to_string()), false, Act::PersonStopped),
+            }
+        }
         Request::StopAllQuestions { stopped } => {
             let act = if *stopped {
                 Act::AllQuestionsStopped
@@ -175,7 +201,10 @@ fn answer_with<C: IssueClient>(
         }
     }
     match questions::read(root, || me) {
-        Ok(view) => reply.questions = view.questions,
+        Ok(view) => {
+            reply.people = questions::people(root, &view.questions);
+            reply.questions = view.questions;
+        }
         Err(error) => errors.push(error),
     }
     match record::read(root, &board_discussions::accounts(root)) {

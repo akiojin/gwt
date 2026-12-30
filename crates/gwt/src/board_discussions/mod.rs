@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use engine::{Engine, Remote, Round};
 use outbox::{Outbox, OutboxState};
-use state::{Store, SyncState};
+use state::{Ledger, Store, SyncState};
 
 /// How often a project is looked at (FR-021): once a minute while posts move,
 /// every five minutes once nothing moved for a while. A look in which nothing
@@ -396,14 +396,43 @@ fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
     sharing
 }
 
-/// The GitHub account behind each post that came from another machine. A post
-/// of this machine has none.
-pub(crate) fn accounts(root: &Path) -> impl Fn(&str) -> Option<String> {
-    let ledger = match target(root) {
-        Some(Ok(target)) => Some(store_for(root, &target).ledger()),
-        _ => None,
-    };
-    move |entry_id| ledger.as_ref()?.get(entry_id)?.account.clone()
+/// What [`accounts`] says of a post nobody can be named for. A space keeps it
+/// apart from every account.
+const UNKNOWN_ACCOUNT: &str = "an unknown account";
+
+/// The GitHub account behind a post. `None` only for a post that is known to
+/// be of this machine. Read from what is on this machine, so it still holds
+/// after the switch was turned off.
+pub(crate) fn accounts(root: &Path) -> impl Fn(&str) -> Option<String> + '_ {
+    let here = destination(root, String::new())
+        .ok()
+        .map(|target| (store_for(root, &target).ledger(), outbox_for(root, &target)));
+    move |entry_id| match &here {
+        Some((ledger, outbox)) => account_of(root, ledger, outbox, entry_id),
+        None => account_of_unshared(root, entry_id),
+    }
+}
+
+fn account_of(root: &Path, ledger: &Ledger, outbox: &Outbox, entry_id: &str) -> Option<String> {
+    match ledger.get(entry_id) {
+        Some(shared) => shared.account.clone(),
+        None if outbox.holds(entry_id) => None,
+        None => account_of_unshared(root, entry_id),
+    }
+}
+
+/// Neither sent nor taken in as far as this repository's records say. They are
+/// others after `origin` changed, so only the post itself can tell.
+fn account_of_unshared(root: &Path, entry_id: &str) -> Option<String> {
+    let entry = coordination::load_board_entry(root, entry_id)
+        .ok()
+        .flatten();
+    let written_here = entry.is_some_and(|entry| {
+        // No session leaves its machine with a post.
+        entry.origin_session_id.is_some()
+            || (entry.person_question.is_none() && !wire::is_a_comment(&entry.id))
+    });
+    (!written_here).then(|| UNKNOWN_ACCOUNT.to_string())
 }
 
 /// Whether a round may start now.
@@ -675,4 +704,40 @@ pub fn tick(roots: &[PathBuf]) {
             return;
         }
     }
+}
+
+/// Turn the Board of this test's home on, in a repository at `root`.
+#[cfg(test)]
+pub(crate) fn turn_on_for_test(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        root.join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://github.com/octo/app.git\n",
+    )
+    .unwrap();
+    let config = Settings::global_config_path().unwrap();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[board.discussions]\nenabled = true\n").unwrap();
+}
+
+/// Take `entry` in as a round would, written by `account` on GitHub.
+#[cfg(test)]
+pub(crate) fn receive_for_test(
+    root: &Path,
+    entry: &gwt_core::coordination::BoardEntry,
+    account: &str,
+) {
+    let target = target(root).unwrap().unwrap();
+    let comment = format!("comment-{}", entry.id);
+    let shared = state::Shared {
+        entry: entry.id.clone(),
+        topic: "topic".into(),
+        thread: comment.clone(),
+        comment,
+        account: Some(account.into()),
+    };
+    let mut ledger = store_for(root, &target).ledger();
+    ledger.record(vec![shared]).unwrap();
+    coordination::import_remote_entries(root, vec![entry.clone()]).unwrap();
 }
