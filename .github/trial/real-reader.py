@@ -12,11 +12,13 @@ put('''/// Takes each notice from the system at once''', '''#[cfg(test)]
 static SEEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Takes each notice from the system at once''')
-put('''    read: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
+put('''    read: impl Fn(notify::Result<notify::Event>) + Send + 'static,
+    most: usize,
 ) -> notify::Result<impl notify::EventHandler> {
-''', '''    mut read: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
+''', '''    read: impl Fn(notify::Result<notify::Event>) + Send + 'static,
+    most: usize,
 ) -> notify::Result<Box<dyn FnMut(notify::Result<notify::Event>) + Send>> {
-    let mut read = move |event: notify::Result<notify::Event>| {
+    let read = move |event: notify::Result<notify::Event>| {
         let from = std::time::Instant::now();
         #[cfg(test)]
         if event.as_ref().map_or(true, |event| event.need_rescan()) {
@@ -35,11 +37,11 @@ put('''    read: impl FnMut(notify::Result<notify::Event>) + Send + 'static,
     }
 ''')
 put('''    Ok(move |notice| {
-        let _ = taken.send(notice);
-    })''', '''    Ok(Box::new(move |notice| {
-        let _ = taken.send(notice);
+        while''', '''    Ok(Box::new(move |notice| {
+        while''')
+put('''        let _ = taken.send(notice);
+    })''', '''        let _ = taken.send(notice);
     }))''')
-put('''.spawn(move || notices.into_iter().for_each(read))''', '''.spawn(move || notices.into_iter().for_each(&mut read))''')
 i = s.rindex('}')
 s = s[:i] + '''
     #[test]

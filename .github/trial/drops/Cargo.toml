@@ -1,0 +1,10 @@
+[package]
+name = "drops"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+notify = "=9.0.1"
+libc = "0.2"
+[profile.release]
+debug = 1
