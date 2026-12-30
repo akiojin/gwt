@@ -11833,6 +11833,12 @@ impl SchedulerState {
     pub fn set_autonomous_phase(&mut self, issue_number: u64, phase: AutonomousPhase) {
         let record = self.autonomous_record_mut(issue_number);
         record.phase = phase;
+        if phase == AutonomousPhase::Idle {
+            // FR-107: whatever starts the work over asks for a new review, also
+            // when the task is put back only to go on before that review.
+            record.review_basis = None;
+            record.review_stands = false;
+        }
         if phase != AutonomousPhase::Implementing {
             record.reconcile_cancelled_claim_phase();
         }
@@ -29219,7 +29225,6 @@ impl SchedulerState {
         record.needs_human_kind = None;
         record.steering = None;
         record.review_dispatch_hold = None;
-        record.review_stands = false;
         // The return is not a failure, so any earlier failure marker for this
         // issue must not survive to hold it out of the queue.
         self.clear_recovered_issue_failure(issue_number);
@@ -29836,10 +29841,13 @@ impl SchedulerState {
             record.lost_sign_in = None;
             record.retry_hold_reason = None;
             record.last_failure_message = None;
+            let basis = record.review_basis.take();
             self.requeue_issue_for_relaunch(*number, QueuePosition::Tail);
-            // FR-107, before the fence, which keeps the record as it is now.
+            // FR-107: this only goes on. Before the fence, which keeps the
+            // record as it is now.
             let record = self.autonomous_record_mut(*number);
-            record.review_stands = record.review_passed == Some(true);
+            record.review_stands = basis.is_some() && record.review_passed == Some(true);
+            record.review_basis = basis;
             self.fence_relaunch_preserving_attempts(*number, SIGNED_IN_AGAIN, now, false);
             self.push_autonomous_notice(
                 "info",
@@ -30162,6 +30170,11 @@ impl SchedulerState {
             record.steering = None;
             record.review_dispatch_hold = None;
             record.review_stands = only_goes_on && record.review_passed == Some(true);
+            // They want it looked at again, also when it stops for a sign-in or
+            // is put back once more before that review.
+            if revoke_claims && !only_goes_on {
+                record.review_basis = None;
+            }
             // Someone decided how this Issue goes on, so its count starts over.
             record.switch_halt = None;
             // An explicit requeue is the decision to retry, so the Issue
@@ -30498,6 +30511,8 @@ impl SchedulerState {
             record.phase = AutonomousPhase::Idle;
             record.active_launch_id = None;
             record.review_dispatch_hold = None;
+            record.review_basis = None;
+            record.review_stands = false;
         }
         self.review_windows.remove(&issue_number);
         self.queue.retain(|queued| *queued != issue_number);
@@ -42333,6 +42348,47 @@ mod tests {
         let mut in_their_words = waiting(true);
         in_their_words.requeue_failed_issue_by_pm(42, PUT_BACK_TO_GO_ON, NOW);
         assert_eq!(reviews(in_their_words, same()), 1);
+        // Asked for with a reason, and then only signed in again or put back.
+        for ask in [
+            SchedulerState::requeue_failed_issue as fn(&mut SchedulerState, u64, &str, &str) -> _,
+            SchedulerState::requeue_failed_issue_by_pm,
+        ] {
+            for by_gwt in [true, false] {
+                let mut asked_before = waiting(true);
+                ask(&mut asked_before, 42, "The words are wrong", NOW);
+                asked_before.set_autonomous_phase(42, AutonomousPhase::Implementing);
+                asked_before.escalate_to_needs_human(
+                    42,
+                    NeedsHumanKind::ProviderAuthenticationRequired,
+                    "signed out",
+                );
+                asked_before.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+                if by_gwt {
+                    signed_in(&mut asked_before);
+                } else {
+                    asked_before.requeue_failed_issue(42, PUT_BACK_TO_GO_ON, NOW);
+                }
+                assert_eq!(reviews(asked_before, same()), 1, "{by_gwt}");
+            }
+        }
+
+        // Started over after a failed try, and signed out twice in a row: both
+        // are then only signed in again.
+        for (fails, started) in [(true, 1), (false, 0)] {
+            let mut again = waiting(true);
+            signed_in(&mut again);
+            if fails {
+                again.record_autonomous_failure(42, "the window is gone", NOW);
+            }
+            again.escalate_to_needs_human(
+                42,
+                NeedsHumanKind::ProviderAuthenticationRequired,
+                "signed out",
+            );
+            again.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+            signed_in(&mut again);
+            assert_eq!(reviews(again, same()), started, "{fails}");
+        }
 
         for change in [
             |dispatch: &mut AutonomousReviewDispatch| dispatch.reviewed_sha = "sha-new".into(),
