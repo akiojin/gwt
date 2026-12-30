@@ -4,6 +4,10 @@
 // so the PTY receives each phrase twice. The keydown commit is the one the
 // user confirmed. The later timeout is an echo, except when it carries extra
 // characters the keydown send did not include.
+//
+// The keydown commit can also be short. xterm notes the end of a conversion in
+// a timer after each change, and cuts the text there: a key that comes before
+// the timer sends "日本" of "日本語", or nothing. The field holds it whole.
 
 export function createTerminalInputCommitGate({ schedule } = {}) {
   const enqueue = typeof schedule === "function"
@@ -17,6 +21,12 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   let nextId = 1;
   /** @type {{ id: number, text: string, closed: boolean }[]} */
   let pending = [];
+  // What xterm has not sent yet of its field: from where, and where the last
+  // conversion of it begins. A conversion may start before the one that ended
+  // is sent.
+  /** @type {{ from: number, last: number } | null} */
+  let unsent = null;
+  let field = null;
 
   function retireLater(ids) {
     if (ids.length === 0) return;
@@ -40,9 +50,36 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
       }
     }
     retireLater(ids);
+    // The timer that xterm sets now sends what no key has sent before it.
+    const ended = unsent?.last;
+    enqueue(() => enqueue(() => sentUpTo(ended)));
+  }
+
+  // The conversion that began at `last` is with the PTY, and those before it.
+  function sentUpTo(last) {
+    if (!unsent || last === undefined) return;
+    if (unsent.last === last) unsent = null;
+    else unsent.from = Math.max(unsent.from, unsent.last);
+  }
+
+  function wholeCommit(text) {
+    if (!unsent) return text;
+    const written = String(field?.value ?? "");
+    if (!inKeydown) {
+      // What the timer sends ends where a conversion begun since then starts.
+      if (text && !composing && text === written.slice(unsent.from)) unsent = null;
+      else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
+      return text;
+    }
+    // The first data of a key is xterm's cut of the field, wherever its two
+    // ends stood, and only then the key itself.
+    const { from } = unsent;
+    unsent = null;
+    return written.includes(text) ? written.slice(from) : text;
   }
 
   function attach(target) {
+    field = target;
     // xterm 6 registers keydown on the textarea during capture, and it does
     // that inside terminal.open(), before this gate can attach. A second
     // capture listener on the same node therefore runs after the synchronous
@@ -62,6 +99,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     };
     const onCompositionStart = () => {
       composing = true;
+      const last = (target.value ?? "").length;
+      unsent = { from: unsent?.from ?? last, last };
     };
     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
     target.addEventListener("keydown", onKeydownBubble, false);
@@ -80,7 +119,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   function accept(data) {
-    const text = typeof data === "string" ? data : "";
+    const text = wholeCommit(typeof data === "string" ? data : "");
     if (inKeydown && composing && text.length > 0) {
       pending.push({ id: nextId, text, closed: false });
       nextId += 1;

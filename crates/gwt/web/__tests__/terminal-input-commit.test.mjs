@@ -278,3 +278,97 @@ test("app.js takes text typed into an ended agent to its conversation before it 
   assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
   assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
 });
+
+// The part of the shipped xterm that turns conversions into data, in a field
+// with the listeners in the order the page has them.
+function createField() {
+  const source = readFileSync(resolve(here, "../vendor/xterm/xterm.mjs"), "utf8");
+  const start = source.lastIndexOf("class{", source.indexOf("compositionstart(){"));
+  let end = start;
+  for (let depth = 0; ; end += 1) {
+    if (source[end] === "{") depth += 1;
+    else if (source[end] === "}" && (depth -= 1) === 0) break;
+  }
+  const Helper = new Function("Yi", `return ${source.slice(start, end + 1)}`)({ DEL: "\x7f" });
+  const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
+  const gate = createTerminalInputCommitGate();
+  const emit = data => {
+    const settled = gate.accept(data);
+    if (settled.forward && settled.data) sent.push(settled.data);
+  };
+  const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
+  helper.updateCompositionElements = () => {};
+  gate.attach(field);
+  return {
+    sent,
+    idle: () => new Promise(done => setTimeout(done, 5)),
+    start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
+    write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
+    end() { field.dispatch("compositionend", "capture"); helper.compositionend(); },
+    key(data, keyCode = 13) {
+      parent.dispatch("keydown", "capture");
+      if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
+      field.dispatch("keydown", "bubble");
+    },
+  };
+}
+
+// `busy` runs a whole step with no turn for a timer in it, as a page does that
+// was too busy to take its events one by one.
+const PACES = [["idle", field => field.idle()], ["busy", () => {}]];
+
+for (const [name, turn] of PACES) {
+  const convert = async (field, ...steps) => {
+    field.start();
+    for (const text of steps) { field.write(text); await turn(field); }
+    field.end(); await turn(field);
+  };
+
+  test(`${name}: a conversion and Enter send the whole line once`, async () => {
+    const field = createField();
+    await convert(field, "に", "にほ", "日本語");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "日本語\r");
+  });
+
+  test(`${name}: the same line again, and a letter that repeats, are sent as often as written`, async () => {
+    const field = createField();
+    for (let line = 0; line < 3; line += 1) { await convert(field, "は", "はは", "ははは"); field.key("\r"); await turn(field); }
+    await field.idle();
+    assert.equal(field.sent.join(""), "ははは\r".repeat(3));
+  });
+
+  test(`${name}: a conversion taken back sends nothing, and a shortened one no more than is left`, async () => {
+    const field = createField();
+    await convert(field, "に", "日本", "");
+    field.key("\r"); await turn(field);
+    await convert(field, "日本語", "日本");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "\r日本\r");
+  });
+
+  test(`${name}: a conversion begun right after another keeps both, in order`, async () => {
+    const field = createField();
+    await convert(field, "今日は", "今日は");
+    await convert(field, "は", "晴れ");
+    field.key("\r"); await turn(field);
+    await convert(field, "晴れ");
+    field.key("\r"); await field.idle();
+    assert.equal(field.sent.join(""), "今日は晴れ\r晴れ\r");
+  });
+
+  test(`${name}: Enter in the middle of the next conversion sends each text once`, async () => {
+    const field = createField();
+    await convert(field, "今日は");
+    field.start(); field.write("は"); await turn(field); field.write("晴れ"); await turn(field);
+    field.key("\r"); field.end(); await field.idle();
+    assert.equal(field.sent.join(""), "今日は晴れ\r");
+  });
+
+  test(`${name}: a letter typed after a conversion follows it`, async () => {
+    const field = createField();
+    await convert(field, "に", "日本");
+    field.key("a", 65); await field.idle();
+    assert.equal(field.sent.join(""), "日本a");
+  });
+}

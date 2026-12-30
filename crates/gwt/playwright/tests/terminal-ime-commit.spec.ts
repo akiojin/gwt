@@ -120,6 +120,19 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
   const sent = await chunks();
   expect(sent.filter(chunk => chunk.includes(phrase))).toEqual([phrase]);
   await expect.poll(() => page.evaluate(() => window.__imeFixture.echoes.length)).toBeGreaterThan(0);
+  // A page too busy to run its timers between two events still sends the whole
+  // conversion, once, before the Enter that follows it.
+  const cdp = await page.context().newCDPSession(page);
+  const from = (await chunks()).length;
+  for (const line of ["日本語", "日本語", "ははは"]) {
+    const busy = page.evaluate(() => { const until = performance.now() + 400; while (performance.now() < until); });
+    await Promise.all([busy,
+      cdp.send("Input.imeSetComposition", { text: line, selectionStart: line.length, selectionEnd: line.length }),
+      cdp.send("Input.insertText", { text: line }),
+      page.keyboard.press("Enter")]);
+  }
+  await expect.poll(async () => (await chunks()).slice(from).join("")).toBe("日本語\r日本語\rははは\r");
+  await cdp.detach();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const screenshot = info.outputPath("ime-commit-once.png");
   await page.screenshot({ path: screenshot });
