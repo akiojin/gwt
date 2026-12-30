@@ -515,6 +515,7 @@ jobs:
           path: |
             /tmp/gwt-rehearsal-*/*.jsonl
             /tmp/gwt-rehearsal-*/*.log
+            /tmp/gwt-rehearsal-*/records/
             /tmp/gwt-rehearsal-*/.gwt/logs/
             /tmp/gwt-rehearsal-*/.gwt/machine-state/overall-pm/
           include-hidden-files: true
