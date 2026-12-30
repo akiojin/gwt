@@ -16,7 +16,7 @@ mod worktree_status;
 
 pub(super) use worktree_status::WorktreeStatusCache;
 
-use gwt::project_work_events::store_watch::{worktrees_listed, StoreWatch};
+use gwt::project_work_events::store_watch::{is_of_the_store, worktrees_listed, StoreWatch};
 use notify::Watcher;
 use sha2::{Digest, Sha256};
 
@@ -563,11 +563,23 @@ impl NoticeSieve {
         if known.is_some_and(|(of, known)| Arc::ptr_eq(of, roots) && known == folder) {
             return false;
         }
-        let mut around = folder.ancestors();
-        if around.any(|folder| roots.is_root(folder) || roots.finished.contains(folder)) {
+        if folder.ancestors().any(|folder| roots.is_root(folder)) {
             return true;
         }
-        self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        // Of finished work only the event store counts, which a file beside
+        // this one may be in.
+        let in_store = |path: &Path| {
+            let mut around = path.ancestors();
+            let worktree = around.find(|folder| roots.finished.contains(*folder));
+            let place = worktree.and_then(|worktree| path.strip_prefix(worktree).ok());
+            place.is_some_and(is_of_the_store)
+        };
+        if in_store(path) {
+            return true;
+        }
+        if !in_store(folder) {
+            self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        }
         false
     }
 }
@@ -2415,8 +2427,16 @@ mod tests {
         let index = WatchRoots::capture(&repo, &paths[..1]).unwrap().index();
         let index = index.with_finished(&[root.join("two")]);
         *inputs.watched.write().unwrap() = Some(Arc::new(index));
-        for name in ["two", "two/.gwt/work/events/0a/0b.jsonl"] {
-            assert!(sieve.keeps(&created(&root.join(name))), "{name}");
+        for (name, kept) in [
+            ("two", true),
+            ("two/a", false),
+            ("two/.gwt", true),
+            ("two/target/a", false),
+            ("two/target/b", false),
+            ("two/.gwt/notes", false),
+            ("two/.gwt/work/events/0a/0b.jsonl", true),
+        ] {
+            assert_eq!(sieve.keeps(&created(&root.join(name))), kept, "{name}");
             let before = heard();
             reader.read(created(&root.join(name)));
             assert_eq!(heard(), before, "{name}");

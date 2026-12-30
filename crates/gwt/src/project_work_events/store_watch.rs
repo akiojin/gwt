@@ -356,7 +356,7 @@ impl FolderId {
 }
 
 /// Whether `place` in a worktree is in its event store, or a folder that holds it.
-fn is_of_the_store(place: &Path) -> bool {
+pub fn is_of_the_store(place: &Path) -> bool {
     let store = Path::new(EVENTS_TREE_DIR);
     place.starts_with(store)
         || store.starts_with(place)
