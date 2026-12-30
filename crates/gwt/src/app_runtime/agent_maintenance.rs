@@ -224,6 +224,7 @@ fn failed_result(
         after_version: None,
         success: false,
         message,
+        not_out_yet: false,
     }
 }
 
@@ -286,6 +287,7 @@ fn keep_version(
                 before_version: before,
                 after_version: version,
                 success: true,
+                not_out_yet: false,
             }
         }
         Err(message) => failed_result(
@@ -814,11 +816,8 @@ impl AppRuntime {
                             }
                             _ => run_maintenance(&id, action, &config_path, &cwd),
                         };
-                        if result.success {
-                            agent_update_failures::forget(&id);
-                        } else if let Some(version) = unattended.get(&id) {
-                            agent_update_failures::remember(&id, version, &result.message);
-                        }
+                        let version = unattended.get(&id).map(String::as_str);
+                        agent_update_failures::note(&result, version);
                         // Updated or not, nothing touches this tool any more.
                         waiting.retain(|tool| *tool != id);
                         proxy.send(UserEvent::AgentUpdateTargets(waiting.clone()));

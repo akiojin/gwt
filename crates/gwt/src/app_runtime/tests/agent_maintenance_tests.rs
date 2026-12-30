@@ -61,6 +61,7 @@ fn unused_tools_update_while_another_tool_is_live_and_launches_are_pending() {
                     after_version: Some("1.0.1".into()),
                     success: true,
                     message: "Updated.".into(),
+                    not_out_yet: false,
                 }],
                 cache: None,
                 catalog: None,

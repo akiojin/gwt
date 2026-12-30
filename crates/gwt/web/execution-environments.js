@@ -547,9 +547,10 @@ function copiesOf(agent) {
 }
 
 // Why the update at the start of gwt failed (FR-039). Where the person decides
-// before the next one, that is what the details say.
-function updateFailureOf(agent) {
-  return agent.kept_version || (agent.copies || []).length > 1 ? null : agent.update_failure;
+// before the next one, that is what the details say, and where gwt updates
+// nothing by itself, there is nothing to put right.
+function updateFailureOf(tools, agent) {
+  return agent.kept_version || (agent.copies || []).length > 1 || !autoUpdateOf(tools, agent).on ? null : agent.update_failure;
 }
 
 export function toolRows(tools, column, choices, shown = {}, { problems = {}, left = {} } = {}) {
@@ -564,7 +565,7 @@ export function toolRows(tools, column, choices, shown = {}, { problems = {}, le
       items: accounts.map(({ id, title, name, state }) => ({ id, title, name, state })),
       canAdd: choices.some(choice => choice.tool === agent.id && !choice.blockedReason),
       error: result && !result.pending && result.success === false ? result.message
-        : agent.installed && !result?.pending ? problems[agent.id] || (!result && updateFailureOf(agent)) || "" : "",
+        : agent.installed && !result?.pending ? problems[agent.id] || (!result && updateFailureOf(tools, agent)) || "" : "",
       left: (agent.installed && left[agent.id]) || null,
       autoUpdate: autoUpdateOf(tools, agent), keep: versionOf(tools, agent), copies: agent.installed ? copiesOf(agent) : null,
     };

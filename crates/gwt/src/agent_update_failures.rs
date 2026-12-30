@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::agent_maintenance::MaintenanceResult;
+
 /// How long the same version is left alone. What was in the way, such as the
 /// network, may be gone by then.
 const TRY_AGAIN_AFTER_SECS: i64 = 24 * 60 * 60;
@@ -49,8 +51,20 @@ fn write(failures: &FailedUpdates) {
     }
 }
 
-pub fn remember(tool: &str, version: &str, message: &str) {
-    remember_at(tool, version, message, UtcTimestamp::now());
+/// Keeps why an update failed, or forgets it once there is nothing to put
+/// right. `unattended` is the version an update nobody waits for was to bring;
+/// a person who asked for one reads the answer on the page.
+pub fn note(result: &MaintenanceResult, unattended: Option<&str>) {
+    if result.success || result.not_out_yet {
+        forget(&result.agent_id);
+    } else if let Some(version) = unattended {
+        remember_at(
+            &result.agent_id,
+            version,
+            &result.message,
+            UtcTimestamp::now(),
+        );
+    }
 }
 
 fn remember_at(tool: &str, version: &str, message: &str, failed_at: UtcTimestamp) {
@@ -66,7 +80,7 @@ fn remember_at(tool: &str, version: &str, message: &str, failed_at: UtcTimestamp
     write(&failures);
 }
 
-pub fn forget(tool: &str) {
+fn forget(tool: &str) {
     let mut failures = read();
     if failures.remove(tool).is_some() {
         write(&failures);
@@ -125,5 +139,38 @@ mod tests {
 
         std::fs::write(path(), "not a record").unwrap();
         assert!(!is_put_off_at("grok", "1.0.122", at(1)));
+    }
+
+    #[test]
+    fn only_what_a_person_can_put_right_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let failed = MaintenanceResult {
+            agent_id: "codex".into(),
+            action: crate::agent_maintenance::MaintenanceAction::Update,
+            before_version: None,
+            after_version: None,
+            success: false,
+            message: "npm stopped.".into(),
+            not_out_yet: false,
+        };
+        let not_out_yet = MaintenanceResult {
+            not_out_yet: true,
+            ..failed.clone()
+        };
+        let updated = MaintenanceResult {
+            success: true,
+            ..failed.clone()
+        };
+        note(&failed, None);
+        assert_eq!(reason("codex", "2.0.0"), None, "a person read it");
+        note(&not_out_yet, Some("2.0.0"));
+        assert_eq!(reason("codex", "2.0.0"), None);
+        for settled in [not_out_yet, updated] {
+            note(&failed, Some("2.0.0"));
+            assert!(is_put_off("codex", "2.0.0"));
+            note(&settled, Some("2.0.0"));
+            assert!(!is_put_off("codex", "2.0.0"));
+        }
     }
 }
