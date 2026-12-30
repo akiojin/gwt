@@ -29,7 +29,7 @@ jobs:
           path: trial
       - uses: actions/checkout@v7
         with:
-          ref: develop
+          ref: bridge/why-stores-are-looked-at
           persist-credentials: false
           path: gwt
       - name: Rehearse the folders of the trial
@@ -49,8 +49,10 @@ jobs:
       - name: What a pass of the Work history looks at
         working-directory: gwt
         run: |
-          python3 ../trial/.github/trial/spared.py
-          export EVENTS=/tmp/events
+          python3 ../trial/.github/trial/finished.py
+          # Eight files in each folder: what costs is the 256 folders.
+          mkdir /tmp/few; (cd /tmp/events; for d in */; do mkdir -p /tmp/few/$d; ls $d | head -8 | while read f; do cp $d$f /tmp/few/$d; done; done)
+          export EVENTS=/tmp/few OPEN=100 DONE=200; find /tmp/few -type f | wc -l
           cargo test --release --locked -p gwt --bin gwt --no-run
-          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_what_a_pass_looks_at --nocapture 2>&1 | grep -av "^ *Compiling\|^warning" | tail -n 400; }
-          t; echo; AT_DEVELOP=1 t
+          t() { cargo test --release --locked -p gwt --bin gwt -- trial_of_finished_worktrees --nocapture 2>&1 | grep -av "^ *Compiling\|^warning" | tail -n 200; }
+          t; echo; echo AS BEFORE; AS_BEFORE=1 t
