@@ -10147,6 +10147,7 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 var import_focus = require("src/hosts/focus.js");
 var import_LaunchControls = require("src/components/LaunchControls.jsx");
+var import_plain_text = require("src/surfaces/plain-text.js");
 var import_agent_avatar = require("../web/agent-avatar.js");
 const selectView = (view) => view;
 const Section = ({ title, copy, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "launch-section", children: [
@@ -10207,9 +10208,9 @@ function Advisory({ advisory, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-advisory-title", children: "Similar work is already there. Open it, or go on to start anew." }),
     advisory.results.map((result, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "launch-advisory-item", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-scope", children: result.kind }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-title", children: result.title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-title", children: (0, import_plain_text.rowName)(result.title) }),
       result.subtitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-sub", children: result.subtitle }) : null,
-      result.opens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "aria-label": `Open ${result.title}`, onClick: () => actions.openSimilar(index), children: "Open" }) : null
+      result.opens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "aria-label": `Open ${(0, import_plain_text.rowName)(result.title)}`, onClick: () => actions.openSimilar(index), children: "Open" }) : null
     ] }, index))
   ] }) });
 }
@@ -14519,11 +14520,6 @@ const selectView = (view) => view;
 const PARTS = { Context: "When it came up", Learning: "What was learned", "Future Action": "Next time", "": "Text" };
 const plural = (count) => `${count.toLocaleString("en-US")} ${count === 1 ? "entry" : "entries"}`;
 const LONG = 480;
-function beginning(text) {
-  if (text.length <= LONG) return text;
-  const cut = text.slice(0, LONG);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"), LONG - 40)).trimEnd()}…`;
-}
 function dateLabel(date) {
   const day = /* @__PURE__ */ new Date(`${date}T00:00:00Z`);
   return Number.isNaN(day.getTime()) ? date : day.toLocaleDateString("en-US", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
@@ -14576,7 +14572,7 @@ function Entry({ entry, busy, returned, actions }) {
     if (returned) (0, import_focus.focusElement)(edit.current);
   }, []);
   const lead = entry.parts.find((part) => part.name === "Learning") || entry.parts[0];
-  const text = (0, import_plain_text.withoutMarks)(lead?.text || ""), short = beginning(text);
+  const text = (0, import_plain_text.withoutMarks)(lead?.text || ""), short = (0, import_plain_text.beginning)(text, LONG);
   const rest = entry.parts.filter((part) => part.text && (part !== lead || short !== text));
   const title = entry.title || "Untitled";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-role": "memory", "data-memory-id": entry.id, children: [
@@ -19009,6 +19005,7 @@ module.exports = __toCommonJS(StartByHand_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
+var import_plain_text = require("src/surfaces/plain-text.js");
 var import_Sheet = require("src/surfaces/Sheet.jsx");
 const selectView = (view) => view;
 const TARGETS = [["task", "Task"], ["one_off", "One-off task"], ["terminal", "Terminal only"]];
@@ -19025,10 +19022,10 @@ function Similar({ advisory, disabled, onOpen }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Similar work is already there. Open it, or go on to start anew." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { tabIndex: 0, children: advisory.results.map((result, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: result.title }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: (0, import_plain_text.rowName)(result.title) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: [result.kind, result.subtitle].filter(Boolean).join(" · ") })
       ] }),
-      result.opens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", disabled, "aria-label": `Open ${result.title}`, onClick: () => onOpen(index), children: "Open" }) : null
+      result.opens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", disabled, "aria-label": `Open ${(0, import_plain_text.rowName)(result.title)}`, onClick: () => onOpen(index), children: "Open" }) : null
     ] }, index)) })
   ] });
 }
@@ -21759,10 +21756,18 @@ function WorkspaceWindow({ id, element, store, onBody, onTerminal, onTerminalSel
 define("src/surfaces/plain-text.js", (module, require) => {
 var plain_text_exports = {};
 __export(plain_text_exports, {
+  beginning: () => beginning,
+  rowName: () => rowName,
   withoutMarks: () => withoutMarks
 });
 module.exports = __toCommonJS(plain_text_exports);
 const withoutMarks = (text) => text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ").replace(/\*\*|`/g, "");
+function beginning(text, most) {
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"), most - 40)).trimEnd()}…`;
+}
+const rowName = (text) => beginning(withoutMarks(text.replace(/```\w*/g, " ")).replace(/(^|\s)#{1,6}\s+/g, " ").replace(/\s+/g, " ").trim(), 120);
 });
 
 define("src/surfaces/settings-texts.js", (module, require) => {
