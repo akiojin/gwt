@@ -856,9 +856,9 @@ test.describe("Surface rail", () => {
     await expect(page.locator("[data-destination=pm]")).toBeVisible();
     // More names the screen it leads to, and its edge marks it as a tab would.
     await expect(more).toHaveText("Logs");
-    await expect(more).toHaveCSS("border-bottom-width", "2px");
-    const edge = (tab: ReturnType<Page["locator"]>) => tab.evaluate(element => getComputedStyle(element).borderBottomColor);
-    expect(await edge(more)).not.toBe(await edge(entry("issues")));
+    const edge = (tab: ReturnType<Page["locator"]>) => tab.evaluate(element => getComputedStyle(element, "::after").borderBottomWidth);
+    expect(await edge(more)).toBe("2px");
+    expect(await edge(entry("issues"))).toBe("0px");
 
     // Tasks opens without creating or focusing a window.
     await clearMessages(page);

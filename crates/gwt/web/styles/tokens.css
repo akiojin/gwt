@@ -124,7 +124,7 @@
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
   /* A card on the page. */
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.2);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.26);
 
   /* Layout primitives */
   --space-0-5: 2px;
@@ -227,7 +227,7 @@
   --shadow-1: 0 1px 2px rgba(20, 26, 38, 0.05);
   --shadow-2: 0 10px 30px rgba(20, 26, 38, 0.10), 0 2px 6px rgba(20, 26, 38, 0.06);
   /* A card on the page. */
-  --shadow-card: 0 1px 2px rgba(20, 26, 38, 0.05), 0 8px 24px rgba(20, 26, 38, 0.06);
+  --shadow-card: 0 4px 14px rgba(20, 26, 38, 0.07);
 
   /* Layout primitives — match dark for parity */
   --space-0-5: 2px;

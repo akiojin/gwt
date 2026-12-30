@@ -2,7 +2,7 @@
 // short movement, and nothing moves for its own sake.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, mock, test } from "node:test";
 import { parseHTML } from "linkedom";
 import { createSideList } from "../side-list.js";
 import { createUiStateStore } from "../ui-state-store.js";
@@ -12,8 +12,11 @@ const A = "aaaaaaaaaaaaaaaa";
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 const task = (id, state, started_at_ms) => ({ id, project_key: A, issue_number: null, title: id, state, started_at_ms, window_id: null });
 const list = tasks => ({ kind: "side_list", full: true, projects: [{ project_key: A, title: "gwt", running: 1, error: false, disconnected: false }], tasks, removed: [] });
-let island = null;
-afterEach(() => { island?.unmount(); island = null; delete globalThis.window; delete globalThis.document; });
+let island = null, clock = 0;
+const wait = seconds => { clock += seconds * 1000; };
+// Each case starts after a calm time.
+beforeEach(() => { wait(60); mock.method(performance, "now", () => clock); });
+afterEach(() => { island?.unmount(); island = null; delete globalThis.window; delete globalThis.document; mock.restoreAll(); });
 
 // A page whose elements stand one under the other, 40px each, and that keeps
 // what was asked to move.
@@ -61,6 +64,7 @@ test("a number that changed rolls, is right from the first moment, and is plain 
   digit.dispatchEvent(ended);
   await settle();
   assert.equal(number().innerHTML, "2");
+  wait(10);
   side.receive(list([task("a", "running", 1)]));
   await settle();
   assert.deepEqual([number().textContent, number().querySelector(".rolling").dataset.roll], ["1", "down"]);
@@ -71,6 +75,7 @@ test("a number that got longer rolls as a whole", async () => {
   const running = count => list(Array.from({ length: count }, (_, index) => task(`t${index}`, "running", index)));
   side.receive(running(9));
   await settle();
+  wait(10);
   side.receive(running(10));
   await settle();
   assert.deepEqual([...number().querySelectorAll(".rolling > span")].map(digit => [digit.dataset.was, digit.textContent]), [["9", "10"]]);
@@ -85,6 +90,21 @@ for (const [why, options] of [["who asked for less motion", { reduced: true }], 
     assert.deepEqual(moves, []);
   });
 }
+
+test("changes that follow one another are simply there, until it was calm again", async () => {
+  const { side, number, moves } = await foot();
+  const running = count => list(Array.from({ length: count }, (_, index) => task(`t${index}`, "running", index)));
+  const rolls = [];
+  for (const [count, after] of [[2, 1], [3, 0.2], [4, 1], [5, 9.9], [6, 9.9], [7, 10]]) {
+    wait(after);
+    side.receive(running(count));
+    await settle();
+    assert.equal(number().textContent, String(count));
+    rolls.push(number().querySelector(".rolling") !== null);
+  }
+  assert.deepEqual(rolls, [true, true, false, false, false, true]);
+  assert.deepEqual(moves, []);
+});
 
 test("the tasks of the navigation slide to their new order, and an unchanged list is not measured", async () => {
   const { root, moves, measured } = page(), side = createSideList();
@@ -131,5 +151,6 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
     assert.doesNotMatch(rule(selector), /infinite/, selector);
   }
   assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.rolling__digit, \.copy-mark__done \{ animation: none; \}/);
+  assert.match(css, /\.progress-ring\[data-at-once\] \.progress-ring__fill, \.op-usage-bar__fill\[data-at-once\] \{ transition: none; \}/);
   assert.match(rule(".progress-ring__fill"), /transition: stroke-dashoffset var\(--motion-slow\)/);
 });

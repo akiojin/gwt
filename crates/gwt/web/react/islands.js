@@ -942,7 +942,7 @@ class MovingRows extends import_react.Component {
   list = (0, import_react.createRef)();
   getSnapshotBeforeUpdate(before) {
     const { order, scene } = this.props, list = this.list.current;
-    return before.order !== order && before.scene === scene && (0, import_motion.mayMove)(list?.ownerDocument?.defaultView) ? (0, import_motion.placesOf)(list) : null;
+    return before.order !== order && before.scene === scene && (0, import_motion.mayShowChange)(list?.ownerDocument?.defaultView) ? (0, import_motion.placesOf)(list) : null;
   }
   componentDidUpdate(_props, _state, places) {
     if (places) (0, import_motion.slideFrom)(this.list.current, places);
@@ -1059,10 +1059,12 @@ __export(ProgressRing_exports, {
 });
 module.exports = __toCommonJS(ProgressRing_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_useShownChange = require("src/hosts/useShownChange.js");
 const R = 7, AROUND = 2 * Math.PI * R;
 function ProgressRing({ percent, className = "", ...rest }) {
   const done = Math.max(0, Math.min(100, percent || 0));
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `progress-ring ${className}`.trim(), "data-done": done === 100 || void 0, ...rest.role ? rest : { "aria-hidden": true, ...rest }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { viewBox: "0 0 18 18", "aria-hidden": "true", focusable: "false", children: [
+  const moves = (0, import_useShownChange.useShownChange)(done);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `progress-ring ${className}`.trim(), "data-done": done === 100 || void 0, "data-at-once": !moves || void 0, ...rest.role ? rest : { "aria-hidden": true, ...rest }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { viewBox: "0 0 18 18", "aria-hidden": "true", focusable: "false", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { className: "progress-ring__track", cx: "9", cy: "9", r: R }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "circle",
@@ -1152,7 +1154,7 @@ var import_motion = require("src/hosts/motion.js");
 function RollingNumber({ value }) {
   const text = String(value);
   const [shown, setShown] = (0, import_react.useState)({ text, was: null });
-  if (shown.text !== text) setShown({ text, was: (0, import_motion.mayMove)(globalThis.window) ? shown.text : null });
+  if (shown.text !== text) setShown({ text, was: (0, import_motion.mayShowChange)(globalThis.window) ? shown.text : null });
   if (shown.was === null || shown.text !== text) return text;
   const [now, before] = shown.was.length === text.length ? [[...text], [...shown.was]] : [[text], [shown.was]];
   const last = now.findLastIndex((digit, index) => digit !== before[index]);
@@ -2364,6 +2366,7 @@ var motion_exports = {};
 __export(motion_exports, {
   SPRING: () => SPRING,
   mayMove: () => mayMove,
+  mayShowChange: () => mayShowChange,
   placesOf: () => placesOf,
   pop: () => pop,
   slideFrom: () => slideFrom,
@@ -2371,6 +2374,16 @@ __export(motion_exports, {
 });
 module.exports = __toCommonJS(motion_exports);
 const mayMove = (view) => Boolean(view?.matchMedia && !view.matchMedia("(prefers-reduced-motion: reduce)").matches && !view.document.hidden);
+const CALM_MS = 1e4;
+const SAME_MOMENT_MS = 300;
+let began = -Infinity, latest = -Infinity;
+function mayShowChange(view) {
+  if (!mayMove(view)) return false;
+  const now = performance.now();
+  if (now - latest >= CALM_MS) began = now;
+  latest = now;
+  return now - began <= SAME_MOMENT_MS;
+}
 const CURVE = "cubic-bezier(.2,.8,.2,1)";
 const SPRING = "cubic-bezier(.3,1.4,.6,1)";
 const MOVE_MS = 260;
@@ -2413,7 +2426,7 @@ function slideMark(from, to, pseudo) {
   ], { duration: MOVE_MS, easing: CURVE, pseudoElement: pseudo });
 }
 function pop(element) {
-  if (mayMove(element.ownerDocument.defaultView)) element.animate?.([{ transform: "scale(.6)" }, { transform: "none" }], { duration: MOVE_MS, easing: SPRING });
+  if (mayShowChange(element.ownerDocument.defaultView)) element.animate?.([{ transform: "scale(.6)" }, { transform: "none" }], { duration: MOVE_MS, easing: SPRING });
 }
 });
 
@@ -3146,6 +3159,21 @@ function useSheet(element, open) {
   (0, import_react.useEffect)(() => {
     if (element) element.dataset.sheet = open || "";
   }, [element, open]);
+}
+});
+
+define("src/hosts/useShownChange.js", (module, require) => {
+var useShownChange_exports = {};
+__export(useShownChange_exports, {
+  useShownChange: () => useShownChange
+});
+module.exports = __toCommonJS(useShownChange_exports);
+var import_react = require("react");
+var import_motion = require("src/hosts/motion.js");
+function useShownChange(value) {
+  const [kept, setKept] = (0, import_react.useState)({ value, moves: true });
+  if (kept.value !== value) setKept({ value, moves: (0, import_motion.mayShowChange)(globalThis.window) });
+  return kept.moves;
 }
 });
 
@@ -15265,6 +15293,7 @@ module.exports = __toCommonJS(ProviderUsage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_time_format = require("../web/time-format.js");
 var import_RollingNumber = require("src/components/RollingNumber.jsx");
+var import_useShownChange = require("src/hosts/useShownChange.js");
 var import_usage_forecast = require("src/surfaces/usage-forecast.js");
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
@@ -15333,6 +15362,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
   const ahead = (0, import_usage_forecast.forecastText)(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
+  const moves = (0, import_useShownChange.useShownChange)(Math.round(width));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "op-usage-win", "data-usage-credits": credits, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "span",
@@ -15343,7 +15373,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
         children: label
       }
     ),
-    percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar op-usage-win__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar__fill", style: { width: `${Math.round(width)}%` }, "data-severity": severity }) }),
+    percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar op-usage-win__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar__fill", style: { width: `${Math.round(width)}%` }, "data-severity": severity, "data-at-once": !moves || void 0 }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__pct", children: percent == null ? "—" : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: Math.round(percent) }),
       "%"

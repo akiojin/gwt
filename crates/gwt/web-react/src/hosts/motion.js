@@ -4,6 +4,20 @@
 export const mayMove = view => Boolean(view?.matchMedia
   && !view.matchMedia("(prefers-reduced-motion: reduce)").matches && !view.document.hidden);
 
+// Work that goes on changes one thing after another, and showing each of them
+// would keep the page drawing. A change moves only after a calm time, together
+// with what changes at the same moment; the ones that follow are simply there.
+const CALM_MS = 10_000;
+const SAME_MOMENT_MS = 300;
+let began = -Infinity, latest = -Infinity;
+export function mayShowChange(view) {
+  if (!mayMove(view)) return false;
+  const now = performance.now();
+  if (now - latest >= CALM_MS) began = now;
+  latest = now;
+  return now - began <= SAME_MOMENT_MS;
+}
+
 const CURVE = "cubic-bezier(.2,.8,.2,1)";
 export const SPRING = "cubic-bezier(.3,1.4,.6,1)";
 const MOVE_MS = 260;
@@ -60,5 +74,5 @@ export function slideMark(from, to, pseudo) {
 
 // A mark that turned into another shape.
 export function pop(element) {
-  if (mayMove(element.ownerDocument.defaultView)) element.animate?.([{ transform: "scale(.6)" }, { transform: "none" }], { duration: MOVE_MS, easing: SPRING });
+  if (mayShowChange(element.ownerDocument.defaultView)) element.animate?.([{ transform: "scale(.6)" }, { transform: "none" }], { duration: MOVE_MS, easing: SPRING });
 }

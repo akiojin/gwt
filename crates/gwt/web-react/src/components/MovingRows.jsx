@@ -1,5 +1,5 @@
 import { Component, createRef } from "react";
-import { mayMove, placesOf, slideFrom } from "../hosts/motion.js";
+import { mayShowChange, placesOf, slideFrom } from "../hosts/motion.js";
 
 // A list whose rows slide when their order changes. `order` names the rows in
 // their order: while it stays the same, nothing is measured. When the person
@@ -9,7 +9,7 @@ export class MovingRows extends Component {
 
   getSnapshotBeforeUpdate(before) {
     const { order, scene } = this.props, list = this.list.current;
-    return before.order !== order && before.scene === scene && mayMove(list?.ownerDocument?.defaultView) ? placesOf(list) : null;
+    return before.order !== order && before.scene === scene && mayShowChange(list?.ownerDocument?.defaultView) ? placesOf(list) : null;
   }
 
   componentDidUpdate(_props, _state, places) {

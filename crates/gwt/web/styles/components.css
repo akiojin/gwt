@@ -1432,6 +1432,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .progress-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: currentColor; stroke-width: 2.6; }
 .progress-ring__track { stroke: var(--color-border-strong); }
 .progress-ring__fill { stroke-linecap: round; transition: stroke-dashoffset var(--motion-slow) var(--motion-curve), stroke var(--motion-medium) var(--motion-curve); }
+.progress-ring[data-at-once] .progress-ring__fill, .op-usage-bar__fill[data-at-once] { transition: none; }
 .progress-ring__fill[data-empty] { stroke-linecap: butt; }
 
 /* Digits that changed roll to their new value (components/RollingNumber.jsx).
