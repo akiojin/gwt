@@ -116,6 +116,14 @@ impl AccountSwitchState {
             self.replay = None;
             self.replay_incarnation = None;
         }
+        let refused = self
+            .request
+            .as_ref()
+            .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit);
+        // Nobody read what the person asked before while the turn before it runs.
+        let unread = (self.input.behind && !self.input.by_gwt && !refused)
+            .then(|| self.input.submitted.clone())
+            .flatten();
         let mut submits = false;
         if by != InputBy::Keys {
             if let Ok(text) = std::str::from_utf8(bytes) {
@@ -146,13 +154,21 @@ impl AccountSwitchState {
         }
         if submits {
             self.input.by_gwt = by == InputBy::Wake;
-            self.input.behind = by != InputBy::Wake && self.input.turn_runs;
+            // The turn of the first words runs too, where no hook told of it yet.
+            self.input.behind = by != InputBy::Wake
+                && (self.input.turn_runs || self.start_turn == StartTurn::ToCome);
+            if matches!(by, InputBy::Text | InputBy::Keys) {
+                if let (Some(before), Some(next)) = (unread, self.input.submitted.as_mut()) {
+                    if before.trim_end().ends_with(next.trim_end()) {
+                        *next = before;
+                    } else {
+                        *next = format!("{}\n\n{next}", before.trim_end());
+                    }
+                }
+            }
         }
-        if self
-            .request
-            .as_ref()
-            .is_some_and(|request| request.reason == AccountSwitchReason::RateLimit)
-        {
+        self.input.wake_is_open |= by == InputBy::Wake;
+        if refused {
             if self.replay.is_none() {
                 self.replay = self.input.submitted.clone();
                 self.replay_wakes = self.input.by_gwt;
@@ -225,7 +241,8 @@ impl AccountSwitchState {
             return;
         }
         self.turn_completed_at = Some(completed);
-        self.input.submitted = None;
+        // One typed right behind a question has a turn after that of the question.
+        self.input.wake_is_open &= self.input.submitted.take().is_some() && !self.input.by_gwt;
     }
 
     /// Claude Code tells of a prompt when it is typed, also behind a turn that
@@ -342,6 +359,8 @@ struct SubmittedInput {
     behind: bool,
     /// As far as the tool tells. One that never does is taken to rest.
     turn_runs: bool,
+    /// A wake was typed, and its turn may not be over.
+    wake_is_open: bool,
     pasting: bool,
 }
 
@@ -528,8 +547,11 @@ impl OwnerState {
             };
         } else {
             state.hold_what_was_asked_next();
-            state.look_again(&self.root);
         }
+        // The question that goes on was typed beside a wake.
+        state.wake_made_room |=
+            std::mem::take(&mut state.input.wake_is_open) && !state.replay_wakes;
+        state.look_again(&self.root);
         true
     }
 
@@ -2961,6 +2983,58 @@ mod tests {
         }
     }
 
+    /// Both wait behind the turn that runs, so its refusal takes both.
+    #[test]
+    fn two_questions_that_nobody_read_both_go_on() {
+        for start in [super::StartTurn::ToCome, super::StartTurn::Heard] {
+            let mut state = AccountSwitchState {
+                start_turn: start,
+                ..Default::default()
+            };
+            if start == super::StartTurn::Heard {
+                state.prompt_was_heard();
+            }
+            for (bytes, by) in [
+                (b"one?\r".as_slice(), InputBy::Text),
+                (b"two?\r", InputBy::Keys),
+                (b"two?\r", InputBy::Text),
+            ] {
+                state.record_input(1, bytes, by, Instant::now());
+            }
+            assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
+            // They are the turn after it. What was read is not asked again.
+            state.mark_turn_completed(Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
+            state.tool_ended();
+            state.record_input(1, b"three?\r", InputBy::Text, Instant::now());
+            assert_eq!(state.input.submitted.as_deref(), Some("three?"));
+        }
+    }
+
+    /// Typed beside a question, a wake is refused with it, and only the question
+    /// goes on.
+    #[test]
+    fn a_wake_is_open_until_its_own_turn_is_over() {
+        let (wake, one): (&[u8], &[u8]) = (b"wake\r", b"one?\r");
+        let mut state = AccountSwitchState::default();
+        let tell = |state: &mut AccountSwitchState, bytes: &[u8], by| {
+            state.record_input(1, bytes, by, Instant::now());
+        };
+        let over = |state: &mut AccountSwitchState| {
+            state.mark_turn_completed(Instant::now());
+            state.input.wake_is_open
+        };
+        tell(&mut state, wake, InputBy::Wake);
+        assert!(state.input.wake_is_open);
+        assert!(!over(&mut state));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        tell(&mut state, one, InputBy::Text);
+        tell(&mut state, wake, InputBy::Wake);
+        assert_eq!(state.input.submitted.as_deref(), Some("one?"));
+        assert!(over(&mut state), "that was the turn of the question");
+        assert!(!over(&mut state));
+    }
+
     /// Enter alone submits nothing, so the words before it stay those of gwt.
     #[test]
     fn enter_alone_does_not_make_a_wake_a_question() {
@@ -3021,8 +3095,32 @@ mod tests {
             state.account_switches["pane"].replay.as_deref(),
             Some("one?")
         );
-        let seen = std::fs::read_to_string(seen).unwrap();
-        assert!(!seen.contains("weekly@1"), "it is told of again: {seen}");
+        let again = || {
+            let now = std::fs::read_to_string(&seen).unwrap();
+            assert!(!now.contains("weekly@1"), "it is told of again: {now}");
+        };
+        again();
+
+        // Typed right behind the question, it is refused with it.
+        std::fs::write(&seen, told).unwrap();
+        state.account_switches.clear();
+        let agent = state.runtimes.get_mut("pane").unwrap().agent.as_mut();
+        agent.unwrap().snapshot.execution_account = Some(gwt_agent::ExecutionAccount {
+            account_id: "one".into(),
+            env_key: "CLAUDE_CONFIG_DIR".into(),
+            credential_home: None,
+            owner_identity: None,
+        });
+        for (bytes, by) in [(b"one?\r", InputBy::Text), (b"wake\r", InputBy::Wake)] {
+            state.remember_account_input("pane", 1, bytes, by, Instant::now());
+        }
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
+            provider: snapshot.agent_id.command().into(),
+            resets_at: None,
+            evidence: None,
+        };
+        assert!(state.request_quota_account_switch("pane", &limit, super::UtcTimestamp::now()));
+        again();
     }
 
     /// The terminal takes both before the refusal of the turn is heard.
