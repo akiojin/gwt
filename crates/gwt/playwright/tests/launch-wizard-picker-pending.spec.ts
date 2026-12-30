@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
 
-test("live wizard state and open errors retain interaction deferral and local recovery", async ({ page }, testInfo) => {
+test("live wizard state and open errors keep the open field and recover locally", async ({ page }, testInfo) => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
   test.skip(!base, "isolated checkout backend required");
   const errors: string[] = [];
@@ -41,8 +41,8 @@ test("live wizard state and open errors retain interaction deferral and local re
   await expect(model).toBeEnabled();
   await model.focus();
   await model.evaluate(element => { (window as any).__wizardModel = element; });
-  // Exercise the real delegated interaction guard without opening an OS menu.
-  await model.dispatchEvent("pointerdown");
+  // The newest state shows at once, and the field in use stays the same one
+  // (launch-wizard FR-088).
   await page.evaluate(wizard => {
     for (const title of ["Superseded state", "Updated Agent"]) {
       const update = { ...wizard, title };
@@ -52,21 +52,12 @@ test("live wizard state and open errors retain interaction deferral and local re
       update.title = "Mutated after receipt";
     }
   }, wizard);
-  await expect(modal.locator("#wizard-title")).toHaveText("Choose Agent");
+  await expect(modal.locator("#wizard-title")).toHaveText("Updated Agent");
   await expect(model).toBeFocused();
   expect(await model.evaluate(element => element === (window as any).__wizardModel)).toBe(true);
-  await model.dispatchEvent("change");
-  await expect(modal.locator("#wizard-title")).toHaveText("Updated Agent");
-  await model.focus();
-  await model.evaluate(element => { (window as any).__wizardModel = element; });
-  await model.dispatchEvent("pointerdown");
   await emit({ kind: "launch_wizard_open_error", title: "Superseded error", message: "Old failure" });
   const error = { kind: "launch_wizard_open_error", title: "Open failed", message: "<img src=x onerror=alert(1)>" };
   await emit(error);
-  await expect(modal.locator("#wizard-title")).toHaveText("Updated Agent");
-  await expect(model).toBeFocused();
-  expect(await model.evaluate(element => element === (window as any).__wizardModel)).toBe(true);
-  await model.dispatchEvent("change");
   await expect(modal.locator("#wizard-title")).toHaveText("Open failed");
   await expect(modal.locator("#wizard-error")).toHaveText(error.message);
   await expect(modal.locator("img")).toHaveCount(0);

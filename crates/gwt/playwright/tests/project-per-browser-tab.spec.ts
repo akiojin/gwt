@@ -219,7 +219,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
       });
       await gotoLiveGwt(page, base!, { enableTestBridge: true, projectKey: projectA.project_key });
       const row = (key: string) => page.locator(`a[data-side-project="${key}"]`);
-      const name = page.locator(".app-head__project-name");
+      const name = page.locator(".app-head__project-name:visible");
       const nameA = await name.textContent();
       const shell = await createLiveShell(page);
       try {
@@ -307,7 +307,7 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         // Valid but unknown hash: deterministic not-found view.
         await page.goto(liveGwtProjectUrl(base!, "cccccccccccccccc"));
         await expect(page.locator("[data-route-not-found]")).toBeVisible();
-        await expect(page.locator("[data-route-not-found] a")).toHaveAttribute("href", "/");
+        await expect(page.locator("[data-route-not-found]").getByRole("link", { name: "Go to Home" })).toHaveAttribute("href", "/");
 
         // Known Recent, currently closed: direct access auto-opens it.
         const withRecent = await readLiveHubCatalog(page, base!, {
