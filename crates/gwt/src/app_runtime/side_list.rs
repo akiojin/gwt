@@ -448,11 +448,12 @@ impl AppRuntime {
                 }
                 let id = combined_window_id(&tab.id, &window.id);
                 let status = status_of(&id).unwrap_or(window.status);
-                if was_a_pm(window) {
-                    continue;
-                }
                 if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
+                    continue;
+                }
+                // After the PM of now: it runs on the same branch.
+                if was_a_pm(window) {
                     continue;
                 }
                 // The scheduler gives the place of a reviewer that is done to

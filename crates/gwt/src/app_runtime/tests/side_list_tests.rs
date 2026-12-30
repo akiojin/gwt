@@ -513,6 +513,7 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     let mut persisted = tab.workspace.persisted().clone();
     let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
     pm.session_id = Some("resident-pm".into());
+    pm.dynamic_title_detail = Some(gwt::pm_registry::PM_WORKTREE_BRANCH.into());
     persisted.windows.push(pm);
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
