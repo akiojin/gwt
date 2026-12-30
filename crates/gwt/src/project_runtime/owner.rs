@@ -4716,7 +4716,7 @@ impl OwnerState {
                         if !reported {
                             release();
                         }
-                        let began = std::cell::Cell::new(false);
+                        let reached = std::cell::Cell::default();
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
@@ -4730,14 +4730,14 @@ impl OwnerState {
                                             &entry,
                                             text.as_deref().expect("typed input"),
                                             None,
-                                            &began,
+                                            &reached,
                                         )
                                     },
                                     || {
                                         release();
                                         question()
                                     },
-                                    || began.get(),
+                                    || reached.get() != super::agent_dispatch::Reached::Nothing,
                                 );
                                 started = last;
                                 result
@@ -4754,7 +4754,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
-                            began: began.get(),
+                            began: reached.get() == super::agent_dispatch::Reached::Agent,
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,

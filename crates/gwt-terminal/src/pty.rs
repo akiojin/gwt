@@ -22,7 +22,7 @@ use tracing::instrument;
 
 use crate::{
     seat_host::SeatHostLaunch,
-    submit::{LeftBehind, TypedText, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
+    submit::{LeftBehind, TypedText, A_WAKE_WENT_FIRST, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
     TerminalError,
 };
 
@@ -1516,16 +1516,20 @@ impl PtyHandle {
             return Ok(false);
         }
         self.ensure_not_for_a_menu(next)?;
-        let words_wait = || {
+        let waits = |details: &str| {
             Err(TerminalError::PtyIoError {
-                details: WORDS_WAIT.into(),
+                details: details.into(),
             })
         };
         let length = match left_behind() {
             LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
-            LeftBehind::Mixed => return words_wait(),
-            LeftBehind::Other(length) => length,
+            LeftBehind::Mixed => return waits(WORDS_WAIT),
+            LeftBehind::Wake => {
+                self.ensure_not_for_a_menu(b"\r")?;
+                None
+            }
+            LeftBehind::Other(length) => Some(length),
         };
         {
             let mut writer = self
@@ -1537,16 +1541,28 @@ impl PtyHandle {
             let Some(writer) = writer.as_mut() else {
                 return Ok(false);
             };
-            PtyHandle::write_with_locked_writer(&mut **writer, &vec![0x7f; length], 0)?;
+            let keys = length.map_or(vec![b'\r'], |length| vec![0x7f; length]);
+            if length.is_none() {
+                self.note_typed(&keys);
+            }
+            PtyHandle::write_with_locked_writer(&mut **writer, &keys, 0)?;
         }
+        let is_gone = || match length {
+            Some(_) => left_behind() == LeftBehind::Nothing,
+            None => self.typed_text.lock().is_ok_and(|typed| typed.is_over()),
+        };
         let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
         while std::time::Instant::now() < until {
-            if left_behind() == LeftBehind::Nothing {
-                return Ok(false);
+            if is_gone() {
+                return if length.is_none() && TypedText::new(next).is_wake() {
+                    waits(A_WAKE_WENT_FIRST)
+                } else {
+                    Ok(false)
+                };
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        words_wait()
+        waits(WORDS_WAIT)
     }
 
     /// Note what gwt is about to type, at the moment it is typed.

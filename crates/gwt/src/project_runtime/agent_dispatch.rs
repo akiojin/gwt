@@ -2883,15 +2883,27 @@ pub fn write_current_pane_input(
     write_current_pane_input_noting(writers, id, entry, text, held_session, &Default::default())
 }
 
-/// [`write_current_pane_input`], which also notes in `began` whether any of
-/// `text` may have reached the agent. Only text that did not is sent again.
+/// How far a text came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reached {
+    #[default]
+    Nothing,
+    /// It may stand there, and no Enter was pressed for it: the agent has not
+    /// got it, and the next text of gwt takes it away first.
+    InputLine,
+    /// The agent may have it.
+    Agent,
+}
+
+/// [`write_current_pane_input`], which also notes how far `text` came. Only text
+/// that did not reach the agent is sent again.
 pub(crate) fn write_current_pane_input_noting(
     writers: &PtyWriterRegistry,
     id: &str,
     entry: &Arc<PtyWriterEntry>,
     text: &str,
     held_session: Option<HeldMonitorPromptSession<'_>>,
-    began: &std::cell::Cell<bool>,
+    reached: &std::cell::Cell<Reached>,
 ) -> Result<(), String> {
     let (body, submit) = split_pane_submit(text);
     let Some(submit) = submit else {
@@ -2903,7 +2915,7 @@ pub(crate) fn write_current_pane_input_noting(
                 .handle
                 .ensure_not_for_a_menu(body.as_bytes())
                 .map_err(|error| error.to_string())?;
-            began.set(true);
+            reached.set(Reached::Agent);
             write_current_raw_input_with_session(writers, id, entry, body.as_bytes(), held_session)
         };
     };
@@ -2915,11 +2927,18 @@ pub(crate) fn write_current_pane_input_noting(
     })?;
     if !body.is_empty() {
         let bytes = pane_input_body_bytes(body, reservation.bracketed_paste_enabled())?;
+        // Such a tool can take every line at its break.
+        let lines = body.contains(['\r', '\n']) && !reservation.bracketed_paste_enabled();
+        let to = if lines {
+            Reached::Agent
+        } else {
+            Reached::InputLine
+        };
         with_current_writer(writers, id, entry, |_| {
             reservation
                 .write_input_authorized(&bytes, |commit| {
                     with_current_monitor_prompt_input(entry, held_session, || {
-                        commit(&mut || began.set(true))
+                        commit(&mut || reached.set(to))
                     })
                 })
                 .map_err(|error| error.to_string())
@@ -2931,7 +2950,7 @@ pub(crate) fn write_current_pane_input_noting(
             reservation
                 .write_input_authorized(submit.as_bytes(), |commit| {
                     with_current_monitor_prompt_input(entry, held_session, || {
-                        commit(&mut || began.set(true))
+                        commit(&mut || reached.set(Reached::Agent))
                     })
                 })
                 .map_err(|error| error.to_string())
