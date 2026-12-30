@@ -574,8 +574,9 @@ fn read_json(path: &Path) -> Option<Value> {
 
 /// What `claude auth status` said about a home without a sign-in file, which
 /// is how macOS keeps one, and when. It is asked where a sign-in is looked
-/// for, never here: this is read for every waiting task. An answer is about the
-/// file that was there, so it says nothing once that file is another one.
+/// for, never here: this is read for every waiting task. A plan is only the one
+/// of the file that was there. That each use is billed holds until Claude Code
+/// says otherwise: forgetting it would let work start without a yes.
 static CLAUDE_SAID_BILLED: Mutex<BTreeMap<PathBuf, SaidBilled>> = Mutex::new(BTreeMap::new());
 type SaidBilled = (Option<ClaudeFile>, bool, Instant);
 
@@ -590,8 +591,28 @@ fn claude_said_billed(used: &Path) -> Option<(bool, Instant)> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     said.get(used)
-        .filter(|(of, ..)| *of == file)
+        .filter(|(of, billed, _)| *billed || *of == file)
         .map(|(_, billed, at)| (*billed, *at))
+}
+
+/// Claude Code gave no answer, and no file tells whether the plan it named
+/// before is still there.
+fn forget_claude_plan(used: &Path) {
+    CLAUDE_SAID_BILLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|home, (_, billed, _)| *billed || home != used);
+}
+
+/// Whether Claude Code still has to say what the file of `account` is, so that
+/// waiting for a yes may be over as soon as it did.
+pub(crate) fn claude_file_is_unasked(account: &crate::execution_environments::Account) -> bool {
+    let home = account.credential_home.as_deref().map(PathBuf::from);
+    account.tool == "claude"
+        && !account.uses_api_key()
+        && home.or_else(|| usual_home("claude")).is_some_and(|used| {
+            claude_file_says(&used).is_none() && claude_was_silent(&used).is_none()
+        })
 }
 
 /// Keep how the sign-in that was there with `file` is paid for. One that is
@@ -615,10 +636,13 @@ pub(crate) fn learn_how_it_is_billed(account: &crate::execution_environments::Ac
     let Some(used) = home.map(Path::to_path_buf).or_else(|| usual_home("claude")) else {
         return;
     };
+    let of_file = claude_file_says(&used);
+    let fresh =
+        || claude_said_billed(&used).is_some_and(|(_, at)| at.elapsed() < CLAUDE_SAID_IS_FRESH);
     if account.tool != "claude"
         || account.uses_api_key()
-        || claude_file_says(&used) == Some(true)
-        || claude_said_billed(&used).is_some_and(|(_, at)| at.elapsed() < CLAUDE_SAID_IS_FRESH)
+        || of_file == Some(true)
+        || (of_file.is_some() && fresh())
     {
         return;
     }
@@ -825,8 +849,9 @@ fn cli_sign_in(agent: &AgentId, home: Option<&Path>, user_home: &Path) -> Option
         .and_then(|output| serde_json::from_str::<Value>(&output.stdout).ok())
         .and_then(|body| Some((body["loggedIn"].as_bool()?, body)));
     let Some((signed_in, body)) = said else {
-        if let Some(file) = file {
-            note_claude_silence(&asked, file);
+        match file {
+            Some(file) => note_claude_silence(&asked, file),
+            None => forget_claude_plan(&asked),
         }
         return None;
     };
@@ -2301,6 +2326,55 @@ mod tests {
         assert!(!with(&key));
         claude_said(&own, r#"{"loggedIn":false}"#);
         assert!(with(&key), "the plan is signed out");
+    }
+
+    #[test]
+    fn a_word_that_each_use_is_billed_outlives_the_file() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = crate::execution_environments::Store::default();
+        store.register_account("claude");
+        let billed = || is_billed_by_api_key(&store.accounts[0]);
+        let own = home.path().join(".claude");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(".credentials.json"), "one").unwrap();
+        // Where the computer's own settings name a helper, no file of this
+        // home says so.
+        let by_helper =
+            r#"{"loggedIn":true,"authMethod":"api_key_helper","apiKeySource":"apiKeyHelper"}"#;
+        claude_said(&own, by_helper);
+        assert!(billed());
+        fs::write(own.join(".credentials.json"), "written again").unwrap();
+        assert!(billed(), "nobody said that this is a plan now");
+        claude_said(&own, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        assert!(!billed());
+    }
+
+    #[test]
+    fn without_an_answer_an_earlier_plan_is_not_gone_by() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let own = home.path().join(".claude");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(home.path().join(".claude.json"), "{}").unwrap();
+        let with_key = || {
+            claude_is_billed_by_use(None, &own, |key| {
+                (key == "ANTHROPIC_API_KEY").then(|| "fixture-0123456789-0123456789".into())
+            })
+        };
+        claude_said(&own, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        assert!(!with_key());
+        // No test reaches the real Claude Code, so it gives no answer here.
+        assert_eq!(cli_sign_in(&AgentId::ClaudeCode, None, home.path()), None);
+        assert!(with_key(), "nobody knows whether the plan is still there");
+        let by_key =
+            r#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"/login managed key"}"#;
+        claude_said(&own, by_key);
+        assert_eq!(cli_sign_in(&AgentId::ClaudeCode, None, home.path()), None);
+        assert!(
+            claude_is_billed_by_use(None, &own, |_| None),
+            "it stays billed"
+        );
     }
 
     #[test]
