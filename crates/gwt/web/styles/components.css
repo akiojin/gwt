@@ -567,7 +567,7 @@ li[data-state="current"] > .update-modal__step-mark {
   z-index: -1;
   inset: 0;
   border-radius: inherit;
-  background: var(--color-raised);
+  background: var(--color-thumb);
   box-shadow: var(--shadow-1);
 }
 
@@ -1051,9 +1051,9 @@ li[data-state="current"] > .update-modal__step-mark {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
-.need-card { border-color: var(--color-border-strong); }
 .need-rows > * + * { border-top: 1px solid var(--color-border); }
 
 .need-head {
@@ -1115,7 +1115,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-options small { color: var(--color-text-faint); font-size: var(--type-xs); font-weight: 400; }
 .need-options span > small { margin-left: var(--space-2); }
 .need-options[data-explained] { flex-flow: column; justify-self: stretch; }
-.need-options[data-explained] .wizard-button { display: block; padding: 9px var(--space-3); text-align: left; }
+.need-options[data-explained] .wizard-button { display: block; border-radius: var(--radius-md); padding: 9px var(--space-3); text-align: left; }
 .need-options[data-explained] .wizard-button > small { display: block; margin-top: var(--space-0-5); }
 
 .need-own { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); justify-self: stretch; }
@@ -1462,8 +1462,31 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* A row on its way to another place (components/MovingRows.jsx). */
 [data-moving] { position: relative; background: var(--color-surface); }
+/* Until it stands still, a press would meet whatever passes under the pointer. */
+[data-moving] { pointer-events: none; }
 [data-moving="up"] { z-index: 1; }
+/* Rows that stand on the page itself keep its ground. */
+:is(.needs-you, .notification-center) [data-moving]:not(.need-card) { background: none; }
 .side-list > [data-moving] { background: var(--color-rail); }
+
+/* What opens under a line turns its mark; the page Tools and accounts has its own. */
+summary:where(:not(.exec-env *, .knowledge-row-menu *)) { list-style: none; }
+summary:where(:not(.exec-env *, .knowledge-row-menu *))::-webkit-details-marker { display: none; }
+summary:where(:not(.exec-env *, .knowledge-row-menu *))::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  align-self: center;
+  width: 0.4em;
+  height: 0.4em;
+  margin: 0 0.6em 0 0.15em;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  vertical-align: 0.15em;
+  transform: rotate(-45deg);
+  transition: transform var(--motion-medium) var(--motion-curve);
+}
+details[open] > summary:where(:not(.exec-env *, .knowledge-row-menu *))::before { transform: translateY(-0.15em) rotate(45deg); }
 
 /* A check that draws itself on a button that copies (components/CopyMark.jsx). */
 .copy-mark { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
