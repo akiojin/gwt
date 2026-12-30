@@ -1823,7 +1823,7 @@ impl LaunchWizardState {
     }
 
     /// SPEC-3152: whether the current agent takes a free-text model string
-    /// rather than a fixed gwt model list (Muse Code).
+    /// rather than a fixed gwt model list (Grok Build, Muse Code).
     pub(super) fn current_agent_supports_freetext_model(&self) -> bool {
         self.launch_target_is_agent()
             && agent_id_from_key(self.effective_agent_id()).supports_freetext_model()

@@ -267,10 +267,16 @@ fn dependency_install_is_cached_and_keyed_on_the_package_set() {
             ));
             continue;
         };
-        if !cache_body.contains("actions/cache@") && !cache_body.contains("actions/cache/restore@")
-        {
+        // Run by hand on any branch, so it takes the archive the other
+        // workflows keep and saves none of its own.
+        let action = if workflow.ends_with("official-installers.yml") {
+            "actions/cache/restore@"
+        } else {
+            "actions/cache@"
+        };
+        if !cache_body.contains(action) {
             failures.push(format!(
-                "{} / `{CACHE_STEP}` must use actions/cache:\n{cache_body}",
+                "{} / `{CACHE_STEP}` must use {action}:\n{cache_body}",
                 display(workflow)
             ));
         }
