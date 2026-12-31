@@ -3697,7 +3697,7 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
     let state = runtime.project_state_mut(&context).unwrap();
-    state.pm_fallback_restarts.end_wait();
+    state.pm_place_looks.end_wait();
 
     // A closed tab is not retried.
     runtime.pending_startup_pm_tabs.clear();

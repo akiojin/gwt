@@ -1162,7 +1162,7 @@ impl AppRuntime {
         if pm_place_may_be_taken(detail) {
             // It can also be another gwt that keeps it, so look less and less often.
             if let Some(state) = self.project_state_mut(context) {
-                state.pm_fallback_restarts.admit(Instant::now());
+                state.pm_place_looks.admit(Instant::now());
             }
             self.retry_pm_later(&context.tab_id);
         }
@@ -1509,6 +1509,7 @@ impl AppRuntime {
             if self.pm_fallback_restart_is_waiting(&tab_id)
                 || self.project_state_for_root(&root).is_some_and(|state| {
                     self.starts_a_pm(state)
+                        || state.pm_place_looks.is_waiting(Instant::now())
                         || state
                             .pending_pm_launches
                             .values()
