@@ -9,7 +9,7 @@ process, measured from inside after its imports.
 """
 from __future__ import annotations
 
-import argparse, collections, ctypes, hashlib, importlib.util, json, os, random
+import argparse, collections, ctypes, hashlib, importlib.util, itertools, json, os, random
 import shutil, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 
@@ -294,14 +294,12 @@ def main():
             print("   ", json.dumps(last["phases"]))
             print("   ", json.dumps(last["changed_files"]))
     print("records", {name: (state["record_count"], state["records"][:16], state["healthy"]) for name, state in states.items()})
-    names = list(states)
-    for one in range(len(names) - 1):
-        left, right = states[names[one]], states[names[-1]]
-        print(names[one], "and", names[-1])
-        same = sum(one == other for one, other in zip(left["answers"], right["answers"]))
+    if len(states) > 1:
         print("of the exact nearest records, found:", {name: f"{state['exact_hits']}/{state['exact_of']}" for name, state in states.items()})
-        print(f"searches with the same answers in the same order: {same} of {len(left['answers'])}; "
-              f"same records and vectors: {left['records'] == right['records']}")
+    for left, right in itertools.combinations(states, 2):
+        same = sum(one == other for one, other in zip(states[left]["answers"], states[right]["answers"]))
+        print(f"{left} and {right}: same records and vectors: {states[left]['records'] == states[right]['records']}; "
+              f"searches answered alike to the last place: {same} of {len(states[left]['answers'])}")
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
 
 

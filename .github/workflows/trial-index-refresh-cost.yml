@@ -25,8 +25,9 @@ jobs:
       - name: Measure
         shell: bash
         run: |
-          cp .github/bench/before.py .github/bench/before-again.py
-          python -u .github/bench/issue-refresh.py --runner before=.github/bench/before.py --runner before-again=.github/bench/before-again.py --runner after=.github/bench/after.py --repeat 5 --output cost.json
+          again=""
+          if [ "$RUNNER_OS" = Linux ]; then cp .github/bench/before.py .github/bench/before-again.py; again="--runner before-again=.github/bench/before-again.py"; fi
+          python -u .github/bench/issue-refresh.py --runner before=.github/bench/before.py $again --runner after=.github/bench/after.py --repeat 5 --output cost.json
       - name: Where the store spends its time
         if: matrix.os == 'ubuntu-latest'
         shell: bash
