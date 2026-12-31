@@ -737,6 +737,7 @@ pub fn set_workers(
         worker_count: Some(count),
     };
     save(&stored)?;
+    crate::agent_capacity::look_now();
     Ok(stored.policy)
 }
 

@@ -142,8 +142,14 @@ test("a new list of terminals keeps the ones that stay, their screens and their 
   assert.equal(screen.terminal.text, "history of a");
   assert.equal(screen.line.value, "half a line");
 
-  // The words were for the terminal that closes, not for the next one.
+  // The words were for the terminal that closes, not for the next one, and
+  // they stay with it until the person is done with them.
   screen.receive(project("c"));
+  assert.equal(screen.shown, "a");
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(node => node.textContent), ["Window c", "Window a (ended)"]);
+  write("");
+  screen.receive(project("c"));
+  assert.equal(screen.problem.textContent, "Window a has ended.");
   assert.equal(screen.shown, "c");
   assert.equal(screen.line.value, "");
   write("ls");
@@ -539,16 +545,146 @@ test("a line sent or put away in the middle of a conversion ends it first, whole
   assert.equal(ended.length, 0);
 });
 
-test("the PM's terminal is called so, stands first, and those that ended stand apart", () => {
+// mobile-remote-access FR-061, AC-065
+test("only terminals that run can be chosen, each by one short line, the PM's first", () => {
   const { screen } = open();
-  const list = project("task", "old", "pm", "done");
-  const named = { pm: ["Start Work", "running"], old: ["Start Work", "stopped"], task: ["Rename it", "running"], done: ["Write it", "stopped"] };
-  for (const pane of list.workspace.tabs[0].workspace.windows) [pane.purpose_title, pane.status] = named[pane.id];
+  const list = project("task", "old", "older", "pm", "done", "long");
+  const named = { pm: ["Start Work", "running"], old: ["pm/resident", "stopped"], older: ["pm/resident", "error"], task: ["Rename it", "waiting", 42],
+    done: ["Write it", "stopped", 43], long: ["#4777 端末の一覧に、前に終わった物が全部出てしまう", "running", 4777] };
+  for (const pane of list.workspace.tabs[0].workspace.windows) [pane.purpose_title, pane.status, pane.linked_issue_number] = named[pane.id];
+  screen.pmOf = () => ({ now: "pm", earlier: ["old", "older"] });
   screen.receive(list);
-  screen.pmOf = () => ({ now: "pm", earlier: ["old"] });
+  assert.deepEqual([...screen.choose.children].map(node => node.textContent), ["PM", "#42 Rename it", "#4777 端末の一覧に、前に終わった物…"]);
+  assert.equal(screen.shown, "pm", "it starts at the PM's");
+  assert.equal(screen.choose.hidden, false);
+  // One of the Tasks screen that ended meanwhile.
+  screen.pick("done");
+  assert.equal(screen.shown, "pm");
+  assert.match(screen.problem.textContent, /That terminal does not run now/);
+  screen.receive({ ...list, workspace: { tabs: [{ workspace: { windows: list.workspace.tabs[0].workspace.windows.filter(({ id }) => id === "pm" || id === "old") } }] } });
+  assert.equal(screen.choose.hidden, true, "nothing to choose");
+});
+
+test("the PM's terminal takes the place of one that ended, and says so", () => {
+  const { screen } = open();
+  const list = (...ended) => {
+    const all = project("pm", "task");
+    for (const pane of all.workspace.tabs[0].workspace.windows) pane.status = ended.includes(pane.id) ? "stopped" : "running";
+    return all;
+  };
+  screen.receive(list());
+  assert.equal(screen.shown, "task", "the PM is not known yet");
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
   screen.rename();
-  assert.deepEqual([...screen.choose.children].map(node => node.label ?? node.textContent), ["PM", "Rename it", "Not running"]);
-  assert.deepEqual([...screen.choose.querySelectorAll("optgroup option")].map(node => node.textContent), ["Write it"]);
+  assert.deepEqual([screen.shown, screen.problem.hidden], ["pm", true]);
+  screen.pick("task");
+  screen.receive(list());
+  assert.equal(screen.shown, "task", "the person chose it");
+  screen.receive(list("task"));
+  assert.deepEqual([screen.shown, screen.problem.textContent], ["pm", "Window task has ended. This is the PM's terminal."]);
+  // Another PM took over: that is still the PM.
+  screen.problem.hidden = true;
+  screen.pmOf = () => ({ now: "task", earlier: ["pm"] });
+  screen.receive(list("pm"));
+  assert.deepEqual([screen.shown, screen.problem.hidden], ["task", true]);
+});
+
+/// The PM's terminal and one of a task, each with how it is.
+const both = (pm, task) => {
+  const all = project("task", "pm");
+  const status = { pm, task };
+  all.workspace.tabs[0].workspace.windows = all.workspace.tabs[0].workspace.windows.filter(({ id }) => status[id]);
+  for (const pane of all.workspace.tabs[0].workspace.windows) pane.status = status[pane.id];
+  return all;
+};
+
+test("when the PM's terminal ends, nothing meant for the PM goes to an agent", () => {
+  const { screen, sent, write, send } = open();
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", "running"));
+  screen.pick("pm");
+  screen.receive(both(null, "running"));
+  screen.receive(both(null, "waiting"));
+  assert.equal(screen.shown, null);
+  assert.match(screen.view.textContent, /The PM's terminal has ended/);
+  assert.equal(screen.choose.hidden, false, "the person can choose the other one");
+  assert.equal(screen.line.readOnly, true);
+  write("hello PM");
+  screen.cameAt -= 1_000;
+  send();
+  screen.type("y");
+  assert.deepEqual(sent, []);
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "pm", "it comes back");
+  // The next one is told before its window is in the list.
+  screen.pmOf = () => ({ now: "next", earlier: ["pm"] });
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "pm", "nothing took its place yet");
+});
+
+test("a PM that is known to be gone before the list says so is still the PM", () => {
+  const { screen, sent, send, write } = open();
+  let now = "pm";
+  screen.pmOf = () => ({ now, earlier: [] });
+  screen.receive(both("running", "running"));
+  now = null;
+  screen.rename();
+  screen.receive(both(null, "running"));
+  screen.receive(both(null, "waiting"));
+  assert.equal(screen.shown, null);
+  assert.equal(screen.choose.value, "", "the other one can still be chosen");
+  write("deploy it");
+  send();
+  assert.deepEqual(sent, []);
+  assert.equal(screen.isAwaited("task"), true);
+  assert.equal(screen.isAwaited("pm"), false);
+});
+
+for (const atDesk of [false, true]) {
+  test(`keys wait after the terminal in view ended and another came${atDesk ? ", also at a computer" : ""}`, () => {
+    const { screen, sent } = open(keptWords(), atDesk);
+    screen.pmOf = () => ({ now: "pm", earlier: [] });
+    screen.receive(both("running", "running"));
+    screen.pick("task");
+    screen.receive(both("running", null));
+    screen.cameAt -= 1_000;
+    screen.type("y");
+    assert.deepEqual([screen.shown, sent], ["pm", []]);
+    assert.match(screen.problem.textContent, /^PM is shown now/);
+    assert.equal(Boolean(screen.problem.closest("[hidden]")), false, "it can be read");
+    screen.view.onclick();
+    screen.type("y");
+    assert.deepEqual(sent, [["pm", "y"]]);
+  });
+}
+
+test("words for a terminal that ended while another computer was in front are still there", () => {
+  const kept = keptWords();
+  const before = open(kept);
+  before.screen.receive(both("running", "running"));
+  before.screen.pick("task");
+  before.write("long draft");
+  before.screen.dispose();
+  const { screen, write } = open(kept);
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", null));
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(node => node.textContent), ["PM", "Window task (ended)"]);
+  screen.pick("task");
+  assert.equal(screen.line.value, "long draft");
+  write("");
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(node => node.textContent), ["PM"]);
+});
+
+test("a terminal that is asked for before it is in the list opens once it is", () => {
+  const { screen } = open();
+  const shown = [];
+  screen.onShow = () => shown.push(screen.shown);
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", null));
+  assert.equal(screen.pick("task"), false, "nothing is sized for it");
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "task");
+  assert.deepEqual(shown, ["pm", "task"], "the computer is told of each");
 });
 
 test("a phone draws the signs of a terminal as text, also one that comes in two parts", () => {
@@ -617,7 +753,9 @@ test("a finger tells a program what the wheel at the computer tells it", () => {
   assert.deepEqual([own.terminal.buffer.active.viewportY, kept.screen.latest.hidden, own.turns, kept.sent], [97, false, [], []]);
 
   const ended = open();
-  const still = finger(ended.screen, { status: "stopped", mouse: "vt200" });
+  const still = finger(ended.screen, { mouse: "vt200" });
+  ended.write("and now?");
+  ended.screen.receive(project());
   still.move(-100);
   assert.deepEqual([still.turns, ended.sent], [[], []], "a program that ended hears nothing");
 });

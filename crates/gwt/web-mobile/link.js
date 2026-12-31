@@ -605,6 +605,8 @@ export class Connection {
     this.prove = prove;
     this.sequence = 0n;
     this.partial = null;
+    /// When anything came last.
+    this.heardAt = performance.now();
     this.onEvent = () => {};
     this.onEnd = () => {};
     /// Whether nothing arrives for now, though the connection may come back.
@@ -632,14 +634,14 @@ export class Connection {
     const received = async longest => {
       const stats = await Promise.race([this.peer.getStats(), pause(longest)]);
       if (!stats) return null;
-      const pairs = [...stats.values()].filter(({ type }) => type === "candidate-pair");
-      return new Map(pairs.map(({ id, bytesReceived = 0 }) => [id, bytesReceived]));
+      const pairs = [...stats.values()].filter(({ type, bytesReceived }) => type === "candidate-pair" && Number.isFinite(bytesReceived));
+      return new Map(pairs.map(({ id, bytesReceived }) => [id, bytesReceived]));
     };
     // What had arrived before the page was stopped is no answer.
     await pause(LEFT_MS);
     const before = await received(ms);
     // A browser that does not even tell this says nothing about the computer.
-    if (!before) return true;
+    if (!before || !before.size) return true;
     this.send({ type: "project_open" });
     let last = performance.now();
     for (let waited = 0; waited < ms && !this.ended; ) {
@@ -658,6 +660,7 @@ export class Connection {
   }
 
   receive(text) {
+    this.heardAt = performance.now();
     let event;
     try {
       const frame = JSON.parse(text);
@@ -707,6 +710,12 @@ export class Connection {
   /// Give one pane this phone's size. A PC that cannot do it does nothing.
   size(window, { cols, rows }) {
     this.send({ type: "terminal_size", window, cols, rows });
+  }
+
+  /// Of the terminals only this one is on the screen, or none is. An earlier
+  /// gwt does not know this, and sends what is in all of them.
+  watch(window) {
+    this.send({ type: "terminal_watch", window });
   }
 
   resync() {

@@ -270,6 +270,29 @@ test("shows which phone is connected, and when the others last were", async () =
   assert.match(line("Old phone"), /Last connected/);
 });
 
+// mobile-remote-access FR-060: the same phone, added twice.
+test("tells two phones of one name apart, and ends the access of the one that was chosen", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const device = { name: "iPhone", project: "p", expires_at: soon(), revoked: false };
+  const old = { ...device, device_id: "old", added_at: now - 5 * 86_400 }, used = { ...device, device_id: "used", added_at: now - 2 * 86_400 };
+  const presence = { old: { connected: 0, last: now - 3 * 86_400 }, used: { connected: 1, last: now } };
+  const screen = setUp(state({ devices: [old, used], presence }));
+  await screen.open();
+  const rows = () => [...screen.container.querySelectorAll(".settings-row")].filter(row => row.textContent.includes("iPhone"));
+  assert.deepEqual(rows().map(row => Boolean(row.querySelector(".phone-now"))), [true, false], "the newest is first");
+  for (const row of rows()) assert.match(row.textContent, /Added \w+ \d+, \d{4}, \d+:\d\d [AP]M\. /);
+  assert.match(screen.container.textContent, /here once for each time you added it/);
+  const names = rows().map(row => row.querySelector("button").getAttribute("aria-label"));
+  assert.equal(new Set(names).size, 2);
+  rows()[1].querySelector("button").click();
+  await screen.settle();
+  assert.match(rows()[1].textContent, /End the access of the iPhone you added on \w+ \d+/);
+  assert.deepEqual(screen.asked.length, 1, "nothing ended yet");
+  [...rows()[1].querySelectorAll("button")].at(-1).click();
+  await screen.settle();
+  assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "old" });
+});
+
 test("asks GitHub again at a press, but not before the time GitHub set", async () => {
   const problem = { github_problem: "GitHub could not be reached" };
   const screen = setUp(state({ link: problem }));

@@ -348,6 +348,8 @@ struct CachedConversation {
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
     skipped_records: bool,
+    /// See [`PmConversationReader::was_broken_off`].
+    broken_off: Option<bool>,
     work: Option<session::WorkLog>,
 }
 
@@ -452,6 +454,19 @@ impl PmConversationReader {
             })
     }
 
+    /// Whether the last turn of this session was broken off by a person, as far
+    /// as its record was read. No hook tells it.
+    pub fn was_broken_off(&mut self, session: &Session) -> bool {
+        let Some(cached) = &mut self.cached else {
+            return false;
+        };
+        if cached.broken_off.is_none() {
+            let broken_off = broken_off::in_record(&cached.path, &session.agent_id);
+            cached.broken_off = Some(broken_off);
+        }
+        cached.broken_off == Some(true)
+    }
+
     /// Call from a worker. Unchanged stores need only metadata; ordinary
     /// append reads begin at the last complete JSONL record, not at byte zero.
     pub fn read_for_session(&mut self, session: &Session) -> PmConversationSnapshot {
@@ -463,7 +478,16 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        self.read_page(session, 50, before)
+        let mut page = self.read_page(session, 50, before);
+        // The person reads what they wrote, not how the tool wrapped it. Every
+        // other reader compares it with what a hook was given.
+        let messages = page.latest.messages.iter_mut();
+        for message in messages.chain(&mut page.older_messages) {
+            if message.role == PmConversationRole::User {
+                message.text = as_written(std::mem::take(&mut message.text));
+            }
+        }
+        page
     }
 
     fn read_page(
@@ -563,6 +587,7 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
+            broken_off: None,
             work: (self.with_work
                 && matches!(
                     key.agent,
@@ -587,6 +612,7 @@ impl PmConversationReader {
         match parsed {
             Ok(bytes) => {
                 cached.offset += bytes;
+                cached.broken_off = None;
                 cached.stamp = stamp;
                 #[cfg(test)]
                 {
@@ -846,6 +872,15 @@ fn scan_records(
         }
     }
     Ok(complete_bytes)
+}
+
+/// A message without the marks that Claude Code puts round a pasted one.
+pub(crate) fn as_written(text: String) -> String {
+    let plain = crate::overall_pm::conversation::unwrapped(&text);
+    if plain == text {
+        return text;
+    }
+    plain.trim().to_owned()
 }
 
 pub(crate) fn internal_prompt(text: &str) -> bool {

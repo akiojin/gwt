@@ -2233,6 +2233,8 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) pm_sessions: HashMap<PathBuf, String>,
     /// One bounded append reader per Project; native file reads stay off tao.
     pub(crate) pm_conversation_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
+    /// What the person said to the PM and it has not read yet.
+    pub(crate) pm_words: Arc<Mutex<gwt::pm_words::PmWords>>,
     /// Apart from the PM's, so that reading an old Session does not make the
     /// PM conversation read its whole store again.
     pub(crate) session_history_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
@@ -2328,6 +2330,7 @@ pub(crate) fn initial_project_states(
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    pm_words: Default::default(),
                     session_history_reader: Arc::new(Mutex::new(
                         gwt::pm_conversation::PmConversationReader::for_sessions(),
                     )),
@@ -5601,6 +5604,7 @@ impl AppRuntime {
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    pm_words: Default::default(),
                     session_history_reader: Arc::new(Mutex::new(
                         gwt::pm_conversation::PmConversationReader::for_sessions(),
                     )),
@@ -12848,13 +12852,17 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
+                name,
             } => self.home_pm_send_events(
                 client_id,
                 &project_key,
                 &text,
                 request_id,
                 attachments,
-                None,
+                (
+                    name.filter(|name| gwt::pm_words::PmWords::is_name(name)),
+                    None,
+                ),
             ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
@@ -14434,7 +14442,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
-                    None,
+                    (None, None),
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },

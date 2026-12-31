@@ -1,0 +1,141 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+
+// task-site: a task is a building, and a project is a street of them. The gwt
+// side is a WebSocket that says what is on record; the pictures repeat it.
+
+// A photo of the page for the visual check.
+async function photo(page: Page, info: TestInfo, name: string) {
+  const path = info.outputPath(`${name}-${page.viewportSize()!.width}.png`);
+  await page.screenshot({ path });
+  await info.attach(name, { path, contentType: "image/png" });
+}
+
+async function open(page: Page, path: string, { built = 0, running = 1 } = {}) {
+  await page.addInitScript(({ key, built, running }) => {
+    const titles = ["feat: Split the output panel into tabs", "fix: Keep the last line", "docs: How to begin", "test: Walk through a day", "perf: Draw the list faster", "Tidy the settings"];
+    const agents = Array.from({ length: running }, (_, i) => ({ id: `w${i}`, title: "Claude Code", preset: "agent", geometry: { x: 80, y: 80, width: 560, height: 340 }, geometry_revision: 0, z_index: i + 1,
+      status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, purpose_title: null, dynamic_title: null, dynamic_title_detail: null,
+      agent_id: "claude", agent_name: "Claude Code", session_id: `s${i}`, agent_color: null, tab_group_id: null, tab_group_active: false,
+      placement: { kind: "canvas" }, linked_issue_number: 8231 + i }));
+    const entries = agents.map((_, i) => ({ number: 8231 + i, title: titles[i % titles.length], meta: "", labels: [], state: "open", linked_branch_count: 0 }));
+    const list = { id: "tasks", title: "Tasks", preset: "issue", geometry: { x: 0, y: 0, width: 1200, height: 800 }, geometry_revision: 0, z_index: 20, status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, tab_group_id: null, tab_group_active: false };
+    const notes: any = { entries: [] };
+    class Socket extends EventTarget {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+      readyState = 0;
+      constructor(readonly url: string) {
+        super();
+        const task = (i: number) => ({ id: `t${i}`, project_key: key, title: titles[i % titles.length], labels: [], state: "running", issue_number: 8231 + i, window_id: `w${i}`, agent_id: "claude", started_at_ms: 1, commits: i, record: null });
+        const latest = Array.from({ length: Math.min(built, 16) }, (_, i) => ({ issue_number: 8000 - i, title: titles[i % titles.length], labels: [], landed_at: new Date(Date.now() - i * 86_400_000).toISOString() }));
+        // What is on record of the first task, and what its agent asks.
+        const record = (row: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: running, max_active_agents: 4,
+          autonomous_issues: [{ issue_number: 8231, phase: "implementing", ...row }] } });
+        (window as any).__site = { record, ask: () => {
+          notes.question = { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", options: ["Keep it", "Close it"], recommendation: "Keep it" };
+          this.emit({ kind: "task_notes_changed" });
+        } };
+        setTimeout(() => {
+          this.readyState = 1;
+          this.dispatchEvent(new Event("open"));
+          this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{ id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
+            workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [...agents, list], not_resumed: [], launches: [] } }] } });
+          this.emit({ kind: "side_list", full: true, projects: [{ project_key: key, title: "Output tabs", project_root: "/fixture", running, town: { total: built, today: built ? 1 : 0, latest } }],
+            tasks: agents.map((_, i) => task(i)) });
+          record({});
+        });
+      }
+      send(raw: string) {
+        const message = JSON.parse(raw);
+        const reply = message.kind === "load_session_history" ? { kind: "session_history", history: { record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
+          conversation: { conversation_id: "c1", availability: "ready", older_messages: [], has_older: false, work: [],
+            messages: [{ id: "m1", role: "user", text: "Split the output panel into tabs.", timestamp: "2026-12-25T01:01:00Z" }, { id: "m2", role: "assistant", text: "Each tab keeps its scroll position.", timestamp: "2026-12-25T01:09:00Z" }] } } }
+          : /^(load|search)_knowledge_bridge$/.test(message.kind) ? { kind: "knowledge_entries", id: message.id, knowledge_kind: message.knowledge_kind, entries, selected_number: null, refresh_enabled: true }
+          : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...notes } : null;
+        if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
+      }
+      close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
+      emit(event: unknown) { setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }))); }
+    }
+    Object.defineProperty(window, "WebSocket", { configurable: true, value: Socket });
+  }, { key: APP_PROJECT_KEY, built, running });
+  await installEmbeddedRoutes(page);
+  await page.goto(`${APP_URL}${path}`);
+}
+const record = (page: Page, row: object) => page.evaluate(row => (window as any).__site.record(row), row);
+const fits = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+// Whatever moves now inside one of the pictures.
+const moving = (page: Page, inside: string) => page.locator(inside).evaluate(element => element.getAnimations({ subtree: true }).length);
+
+for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } })) {
+  test.describe(`the building site on a ${name}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+
+    // FR-004, FR-010, FR-016.
+    test("shows who has the work as the record changes, and the tape on a question alone", async ({ page }, info) => {
+      await open(page, "?issue=8231");
+      const site = page.locator(".site"), words = site.locator(".site__words b");
+      await expect(words).toHaveText("Writing code");
+      await expect(site.locator(".site-person[data-trade=foreman]")).toHaveCount(1);
+      await expect(site).not.toHaveAttribute("data-asks", /.*/);
+      await fits(page);
+      await photo(page, info, "site-writes");
+      await record(page, { conditions: { met: 1, total: 4 } });
+      await expect(site).toContainText("1 of 4 conditions met");
+      await record(page, { phase: "reviewing", conditions: { met: 2, total: 4 } });
+      await expect(words).toHaveText("Being checked");
+      await expect(site).toHaveAttribute("data-event", "met");
+      await expect(site).toContainText("2 of 4 conditions met");
+      await record(page, { phase: "implementing", conditions: { met: 2, total: 4 }, sent_back: 1, review_failure: { reviewed_sha: "0123456789" } });
+      await expect(words).toHaveText("Fixing what failed");
+      await expect(site).toHaveAttribute("data-event", "sent_back");
+      await expect(site).toContainText("Sent back once");
+      await photo(page, info, "site-sent-back");
+      await page.evaluate(() => (window as any).__site.ask());
+      await expect(words).toHaveText("Waits for your answer");
+      await expect(site).toHaveAttribute("data-asks", "true");
+      await fits(page);
+      await photo(page, info, "site-asks");
+    });
+
+    // FR-012, FR-013, AC-003.
+    test("keeps the street short, however much was built", async ({ page }, info) => {
+      await open(page, "?view=issues", { built: 312, running: 6 });
+      const town = page.locator(".tasks-screen .town");
+      await expect(town).toContainText("312 built");
+      await expect(town).toHaveAttribute("data-size", "3");
+      await expect(town.locator(".town__street > ul:first-of-type > li")).toHaveCount(4);
+      await expect(town.locator(".town__built > li")).toHaveCount(16);
+      await expect(town.locator(".town__built a").first()).toHaveAttribute("href", /issue=8000/);
+      await fits(page);
+      await photo(page, info, "town");
+    });
+  });
+}
+
+// FR-002: without the pictures the words and the marks are the same.
+test("the pictures can be left out", async ({ page }) => {
+  await open(page, "?view=issues&site=off", { built: 3 });
+  await expect(page.locator('.knowledge-row[data-issue-number="8231"], [data-side-task="t0"]').first()).toBeVisible();
+  await expect(page.locator(".site, .town, .site-window")).toHaveCount(0);
+});
+
+// NF-003, AC-005.
+test("nothing moves for a person who asked for less movement", async ({ page }) => {
+  await open(page, "?issue=8231");
+  await expect(page.locator(".site__words b")).toHaveText("Writing code");
+  expect(await moving(page, ".site")).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => moving(page, ".site")).toBe(0);
+  // What happens now is told by the picture as it stands.
+  await record(page, { phase: "reviewing" });
+  await expect(page.locator(".site__words b")).toHaveText("Being checked");
+  expect(await moving(page, ".site")).toBe(0);
+});
+
+test("the words stay readable with the person's own colors", async ({ page }, info) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await open(page, "?issue=8231");
+  await expect(page.locator(".site__words b")).toBeVisible();
+  await photo(page, info, "site-forced-colors");
+});

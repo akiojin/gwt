@@ -924,6 +924,41 @@ fn home_reads_older_pages_by_message_id_without_reparsing_the_transcript() {
     );
 }
 
+/// Issue #6476: Claude Code keeps a long message as a pasted one.
+#[test]
+fn a_page_shows_a_long_message_as_it_was_written() {
+    let _env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
+    let dir = home.path().join("projects/project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pasted =
+        "\n\n<pasted_content id=\"c676\">\nFirst\n\nSecond\n</pasted_content id=\"c676\">\n";
+    let records = [
+        claude_message("1", "user", json!(pasted)),
+        claude_message("2", "user", json!(" Short ")),
+    ];
+    std::fs::write(dir.join("conversation.jsonl"), lines(&records)).unwrap();
+    let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".to_owned());
+    let mut reader = PmConversationReader::default();
+    let native: Vec<_> = (reader.read_for_session(&session).messages.into_iter())
+        .map(|message| message.text)
+        .collect();
+    let shown: Vec<_> = (reader
+        .read_home_page(&session, None)
+        .latest
+        .messages
+        .into_iter())
+    .map(|message| message.text)
+    .collect();
+    assert_eq!(shown[0], "First\n\nSecond");
+    assert_eq!(shown[1], native[1]);
+    assert!(native[0].contains("<pasted_content"), "{native:?}");
+}
+
 /// Issue #8086: Claude records a message submitted while the PM is mid-turn
 /// as a `queued_command` attachment instead of a `user` record. It is the
 /// owner's turn, so every reader of the native history shows it; generated
