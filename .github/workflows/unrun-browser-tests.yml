@@ -14,14 +14,14 @@ jobs:
       max-parallel: 5
       matrix:
         half: [1, 2]
-        time: [1, 2, 3, 4, 5]
+        time: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: c4bc67d119536b836d2d465a0ee4c1e4919900d3
+          ref: 43c8c34ed12388877cd36318b42dfd660e7d6329
       - name: Snapshot real HOME project stores
         id: home-guard
         run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
