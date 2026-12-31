@@ -110,7 +110,14 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
 
   const rig = {
     home, project, env, at, until, lines: name => lines(at(name)),
-    github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
+    // A look that is cut off changed nothing, so it is taken once more. The log
+    // keeps why, as nobody knows yet what cuts it off.
+    github: async (change, name = projects[0]) => {
+      const url = `${github}/__state/${name}`;
+      if (change) return (await fetch(url, { method: "POST", body: JSON.stringify(change) })).json();
+      const look = async () => (await fetch(url)).json();
+      return look().catch(error => { console.log(`# a look at the stand-in GitHub was cut off: ${error.cause ?? error}`); return look(); });
+    },
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
     // As `/login` does: the maker takes it again, and the sign-in is written anew.
     signIn: () => { rig.weather({}); signIn(); },

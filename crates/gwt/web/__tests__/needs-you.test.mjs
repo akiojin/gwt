@@ -67,6 +67,15 @@ test("a waiting question shows why, its choices and what each one changes, and i
   assert.deepEqual([last("home_answer_decision").decision_id, last("home_answer_decision").answer], ["list", "2. Change it"]);
 });
 
+// decision-queue FR-036: which question is old is the queue's to say.
+test("an old question says how long it waits, and stands behind the newer ones", async () => {
+  const { card, document } = await page({ decisions: [question("old", { created_at: at(50 * 24 * 60), asked_days_ago: 50 }), question("new")] });
+  assert.deepEqual([...document.querySelectorAll("article[data-home-topic]")].map(node => node.getAttribute("data-home-topic").split(":")[1]), ["new", "old"]);
+  assert.equal(card("old").querySelector("[data-need-old]").textContent, "Asked 50 days ago. It may not matter any more.");
+  assert.equal(card("old").querySelectorAll("[data-home-option]").length, 2, "it is answered as before");
+  assert.equal(card("new").querySelector("[data-need-old]"), null);
+});
+
 test("a question is answered in the person's own words, without leaving the card", async () => {
   const { card, press, type, last } = await page({ decisions: [question("name")] });
   await press(card("name").querySelector("[data-need-own]"));

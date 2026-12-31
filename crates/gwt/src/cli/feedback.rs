@@ -33,8 +33,6 @@ pub enum FeedbackCommand {
 /// Options of the Decide card that holds a feedback send (Issue #8083).
 const FEEDBACK_SEND: &str = "Send — file it on akiojin/gwt";
 const FEEDBACK_KEEP_LOCAL: &str = "Keep it local — do not send";
-const WITHHELD_REFILE: &str = "Re-file it with Autonomous mode off to review the full text";
-const WITHHELD_DISCARD: &str = "Discard it";
 
 fn feedback_target(id: &str) -> String {
     format!("{}{id}", gwt_core::decision_queue::FEEDBACK_TARGET_PREFIX)
@@ -133,44 +131,6 @@ fn decide_consent(root: &Path, id: &str, prompt: &str) -> Result<Option<bool>, S
             feedback_decision(root, id, prompt).map_err(|error| error.to_string())?;
             Ok(None)
         }
-    }
-}
-
-/// A withheld automatic report waits visibly in Decide instead of
-/// disappearing (Issue #8083). Only closed-vocabulary fields are shown.
-fn surface_withheld(root: &Path, record: &AutoFeedbackRecord) {
-    if record.state != FeedbackState::Withheld {
-        return;
-    }
-    let id = record.snapshot.id();
-    let target = feedback_target(&id);
-    if !matches!(
-        gwt_core::decision_queue::latest_for_target(root, &target),
-        Ok(None)
-    ) {
-        return;
-    }
-    let reason = record
-        .error
-        .and_then(|reason| serde_json::to_value(reason).ok())
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "unknown".into());
-    let materials = format!(
-        "Request: {id}\nSummary: {}\nWithheld because: {reason}\nNothing was sent to akiojin/gwt.",
-        record.snapshot.report().title()
-    );
-    if let Err(error) = gwt_core::decision_queue::register_owner_decision(
-        root,
-        &gwt_core::decision_queue::OwnerDecision {
-            target: &target,
-            question: "A gwt feedback report was withheld instead of sent. What should happen to it?",
-            materials: &materials,
-            options: &[WITHHELD_REFILE, WITHHELD_DISCARD],
-            reason: "Autonomous mode sends only a closed-vocabulary summary and drops free text; this report could not be sent.",
-        },
-        false,
-    ) {
-        tracing::warn!(request = %id, %error, "withheld feedback Decide card was not registered");
     }
 }
 
@@ -362,7 +322,6 @@ fn run_auto_create<E: super::CliEnv>(
     } else {
         record
     };
-    surface_withheld(env.repo_path(), &record);
     render_auto_result(store, &record, out)
 }
 
@@ -432,7 +391,6 @@ fn run_auto_existing<E: super::CliEnv>(
         }
         FeedbackCommand::Create(_) => unreachable!(),
     };
-    surface_withheld(&root, &record);
     render_auto_result(store, &record, out)
 }
 
@@ -2026,34 +1984,51 @@ mod tests {
         }
     }
 
-    /// Issue #8083 AC-7: a withheld automatic report waits visibly in Decide.
+    /// auto-feedback-structured-reporting FR-011, decision-queue FR-038: nobody
+    /// has to decide about a report gwt wrote itself. History still names it.
     #[test]
-    fn withheld_auto_feedback_is_visible_as_a_waiting_decision() {
+    fn a_withheld_automatic_report_asks_nobody_and_stays_in_history() {
+        let _guard = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let dir = tempfile::tempdir().unwrap();
-        let store = FeedbackStore::new(dir.path().join("feedback"));
+        let root = dir.path();
+        let store = FeedbackStore::new(
+            gwt_core::paths::gwt_project_dir_for_repo_path(root).join("feedback"),
+        );
         let (record, _) = store
             .submit_auto(
                 SafeAutoReport::current(KnownOperation::VerifyRun),
                 UtcTimestamp::now(),
             )
             .unwrap();
-        let result = process_auto_with(
-            &store,
-            &record.snapshot.id(),
-            || Ok(false),
-            |_| panic!("withheld report cannot send"),
-        )
-        .unwrap();
-        surface_withheld(dir.path(), &result);
-        surface_withheld(dir.path(), &result);
-        let snapshot = gwt_core::decision_queue::snapshot(dir.path()).unwrap();
-        assert_eq!(snapshot.waiting_count, 1);
-        let card = &snapshot.items[0];
-        assert_eq!(card.target, feedback_target(&record.snapshot.id()));
-        assert!(card.materials.contains("Withheld because: policy_revoked"));
-        assert!(card.materials.contains("Nothing was sent"));
+        let mut env = crate::cli::TestEnv::new(root.to_path_buf());
+        let id = record.snapshot.id();
+        let mut out = String::new();
+        // Work without asking is off, so the report must not leave.
+        for command in [
+            FeedbackCommand::Process { id: id.clone() },
+            FeedbackCommand::Status { id },
+        ] {
+            run_auto_existing(&mut env, &store, command, &mut out).unwrap();
+        }
+        assert!(out.contains("\"withheld\""), "{out}");
+        assert_eq!(
+            gwt_core::decision_queue::snapshot(root)
+                .unwrap()
+                .waiting_count,
+            0
+        );
+        let user_report::BugReportReply::Opened { reports, .. } =
+            user_report::answer(root, user_report::BugReportRequest::Open)
+        else {
+            panic!("the history opens");
+        };
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].state, user_report::ReportState::NotSent);
+        assert!(reports[0].reason.is_some());
     }
 
     #[test]

@@ -822,7 +822,10 @@ pub fn compute_plan(
     // so the PM gets its own reminder rather than a settlement notice.
     let is_resident_pm =
         crate::cli::hook::is_resident_pm_session(&session.worktree_path, Some(&session.id));
-    let emit_work_state_reminders = !suppress_work_state_reminders && !is_resident_pm;
+    // launch-wizard FR-198: the Host keeps no record that this one may write.
+    let has_no_record = works_without_a_record(session);
+    let emit_work_state_reminders =
+        !suppress_work_state_reminders && !is_resident_pm && !has_no_record;
 
     let mut plan = plan_reminder(ReminderInputs {
         event: intent_event,
@@ -840,6 +843,8 @@ pub fn compute_plan(
         plan.output = replace_with_terminal_settlement_reminder(plan.output, intent_event);
     } else if is_resident_pm {
         plan.output = replace_with_pm_reminder(plan.output);
+    } else if has_no_record {
+        plan.output = without_work_updates(plan.output, intent_event);
     }
     if intent_event == IntentBoundaryEvent::Stop
         && emit_work_state_reminders
@@ -965,6 +970,43 @@ fn terminal_work_state_reminders_suppressed(resolved_worktree: &Path, session_id
             record.primary_session_id == session_id
                 && record.status != crate::cli::execution_state::ExecutionControlStatus::Active
         })
+}
+
+/// Whether a person started this agent without an Issue. Then the Host refuses
+/// `pane.name` and `workspace.update` each time, and gwt has named the work.
+fn works_without_a_record(session: &Session) -> bool {
+    session.linked_issue_number.is_none()
+        && session.execution_binding.is_none()
+        && matches!(
+            crate::daemon_runtime::HookForwardTarget::from_env_strict(),
+            Ok(Some(_))
+        )
+}
+
+/// The base reminder without the lines that ask for a write to Work.
+fn without_work_updates(output: HookOutput, event: IntentBoundaryEvent) -> HookOutput {
+    if event == IntentBoundaryEvent::Stop {
+        return replace_base_reminders(output, texts::NO_RECORD_STOP_REMINDER);
+    }
+    let HookOutput::HookSpecificAdditionalContext { event, text } = output else {
+        return output;
+    };
+    // Only gwt's own words: a post of another agent may speak of them too.
+    let mut text = [
+        texts::USER_PROMPT_REMINDER,
+        texts::USER_PROMPT_REMINDER_SHORT,
+    ]
+    .into_iter()
+    .fold(text, |text, base| {
+        let kept: String = base
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("workspace.update"))
+            .collect();
+        text.replace(base, &kept)
+    });
+    text.push_str("\n\n");
+    text.push_str(texts::NO_RECORD_REMINDER);
+    HookOutput::hook_specific_additional_context(event, text)
 }
 
 /// SPEC-3431 FR-064: swap the implementation-agent reminder for the PM's.
@@ -2723,6 +2765,74 @@ mod tests {
         assert!(!text.contains("old post before last inject"));
         assert!(text.contains("brand new post"));
         assert_eq!(plan.next_reminders.last_injected_at, Some(now));
+    }
+
+    /// launch-wizard FR-198: the Host refuses these writes without an Issue, so
+    /// nothing asks for them.
+    #[test]
+    fn work_without_an_issue_is_not_asked_for_what_the_host_refuses() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let env = gwt_core::test_support::ScopedEnvOverride::set;
+        let _url = env(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            "http://127.0.0.1:1/internal/hook-live",
+        );
+        let _token = env(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let one_off = make_session(&repo, "work/one-off", "Codex");
+        let mut of_an_issue = make_session(&repo, "work/issue-42", "Codex");
+        of_an_issue.linked_issue_number = Some(42);
+        let unassigned = |session: &Session| {
+            let state = WorkspaceAgentAffiliationStatus::Unassigned;
+            let agent = workspace_agent(&session.id, None, state);
+            WorkspaceAgentSummary {
+                title_summary: None,
+                ..agent
+            }
+        };
+        save_projection(&repo, vec![unassigned(&one_off), unassigned(&of_an_issue)]);
+
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+            let text = |session| {
+                let plan = compute_plan(event, session, UtcTimestamp::now()).unwrap();
+                match plan.unwrap().output {
+                    HookOutput::HookSpecificAdditionalContext { text, .. } => text,
+                    HookOutput::SystemMessage(text) => text,
+                    other => panic!("{event}: {other:?}"),
+                }
+            };
+            let asks = |text: &str| {
+                let text = text.replace(texts::NO_RECORD_REMINDER, "");
+                ["workspace.update", "workspace.ensure", "pane.name"]
+                    .into_iter()
+                    .find(|operation| text.contains(operation))
+            };
+            let said = text(&one_off);
+            assert_eq!(asks(&said), None, "{event}: {said}");
+            assert!(said.contains("Board"), "{event}: {said}");
+            assert!(asks(&text(&of_an_issue)).is_some(), "{event}");
+        }
+        // What another agent wrote on the Board stays whole.
+        let said = "The Host refused workspace.update after the rename.";
+        let mut post = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "Other",
+            gwt_core::coordination::BoardEntryKind::Status,
+            said,
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        post.origin_session_id = Some("another".into());
+        gwt_core::coordination::post_entry(&repo, post).unwrap();
+        let plan = compute_plan("SessionStart", &one_off, UtcTimestamp::now()).unwrap();
+        assert!(additional_context(&plan.unwrap().output).contains(said));
     }
 
     #[test]

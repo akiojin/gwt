@@ -344,7 +344,7 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
     // What a task of this project does now, and when that changes.
     taskAsked: {
       of: number => sideList.stateOf(currentKey, number),
-      subscribe: change => sideList.store.subscribeFrame(({ tasks, more }) => JSON.stringify([...tasks, ...more]
+      subscribe: change => sideList.store.subscribeFrame(({ tasks, more, old }) => JSON.stringify([...tasks, ...more, ...old]
         .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.stateLabel])), change),
     },
     // The task that a window works on, in any open project, or null.

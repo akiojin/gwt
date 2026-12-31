@@ -396,11 +396,13 @@ function withUnconfirmed(state, requestId) {
   return { ...state, pending: null, failure: { topicId: pending.topicId, message: COPY.notConfirmed } };
 }
 
+// An old question stands behind every newer one, whichever project asks it.
 function decisionsOf(state) {
-  return queuesOf(state).flatMap(project => project.decisions.map(queued => {
+  const waiting = queuesOf(state).flatMap(project => project.decisions.map(queued => {
     const item = decisionItemFromQueue(queued);
     return { id: topicId(project.key, item.id), project, item, queued };
   }));
+  return waiting.sort((a, b) => (a.item.askedDaysAgo !== null) - (b.item.askedDaysAgo !== null));
 }
 
 // Whether gwtd still takes an answer back: not once it allowed one exact step

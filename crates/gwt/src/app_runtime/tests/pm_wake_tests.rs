@@ -1565,11 +1565,16 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     assert!(saved.inbox.is_empty());
     let standing = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let criteria = std::cell::RefCell::new(None);
+    let old = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let reason = |state, gone: [u64; 1]| {
         let mut rows = vec![pm_wake_inbox_item(42, state)];
         rows[0].criteria_change = criteria.borrow().clone();
         let now = "2026-12-27T00:00:00Z";
-        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || {
+        let premises = gwt::decision_premises::Premises {
+            gone_issues: gone.into(),
+            old: old.borrow().clone(),
+        };
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &premises, now, || {
             standing.borrow().clone()
         });
         let reason = tick.reason(&repo, now);
@@ -1597,6 +1602,10 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     }
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    // Questions that got old are told together, once (decision-queue FR-036).
+    *old.borrow_mut() = ["one:1".to_string(), "two:1".to_string()].into();
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), None);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work
@@ -2608,11 +2617,25 @@ fn a_question_whose_issue_closed_wakes_the_pm_once() {
     runtime
         .project_state_mut(&context)
         .expect("project state")
-        .gone_question_issues = [45].into();
+        .question_premises
+        .gone_issues = [45].into();
     let wake = runtime
         .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
         .expect("the closed Issue is news");
     assert!(wake.prompt.contains("question_gone:45"), "{}", wake.prompt);
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .question_premises
+        .old = ["asked-in-november:1".to_string()].into();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:30:00Z")
+        .expect("a question that got old is news");
+    assert!(
+        wake.prompt.contains("question_old:asked-in-november"),
+        "{}",
+        wake.prompt
+    );
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
@@ -2711,7 +2734,8 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
         runtime
             .project_state(&context)
             .expect("project state")
-            .gone_question_issues,
+            .question_premises
+            .gone_issues,
         [45].into()
     );
 }
