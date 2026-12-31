@@ -6367,6 +6367,12 @@ body.route-body {
   font-size: var(--type-xs);
 }
 
+.gwt-hub__off {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+}
+
 .gwt-hub__facts:empty {
   display: none;
 }

@@ -133,6 +133,39 @@ impl AppRuntime {
             .map(|entry| entry.path.clone())
     }
 
+    /// project-list-screen FR-018: `listed` is false for a closed project that
+    /// leaves the list. Its entry, its records and its page stay as they are,
+    /// and opening it brings it back.
+    pub(super) fn set_closed_project_listed_events(
+        &mut self,
+        key: &str,
+        listed: bool,
+    ) -> Vec<OutboundEvent> {
+        let open = self
+            .project_contexts()
+            .iter()
+            .any(|context| context.project_key.as_str() == key);
+        let keys = &self.project_route.recent_keys;
+        // Two folders of one repository are one project to the person.
+        let mut changed = false;
+        for entry in self.recent_projects.iter_mut().filter(|entry| {
+            !open
+                && keys
+                    .get(&entry.path)
+                    .is_some_and(|known| known.as_str() == key)
+        }) {
+            changed |= entry.off_list == listed;
+            entry.off_list = !listed;
+        }
+        if changed {
+            if let Err(error) = self.persist() {
+                tracing::warn!(%error, "failed to persist the list of closed projects");
+            }
+        }
+        // Also when nothing changed: the page that asked had an old list.
+        vec![self.hub_state_broadcast()]
+    }
+
     /// Resolve every uncached Recent key off the tao thread. Returns `false`
     /// when nothing needed resolving.
     fn spawn_recent_project_key_resolution(&self, route: Option<ProjectRouteRequest>) -> bool {
