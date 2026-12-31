@@ -273,8 +273,9 @@ test("only what a person wrote is taken along from a terminal nobody reads", () 
 });
 
 test("app.js takes text typed into an ended agent to its conversation before it is sent", () => {
+  assert.match(appSource, /const deliverInput = \(data\) => \{\s*if \(!writeInConversation\(windowId, data\)\) send\(\{ kind: "terminal_input", id: windowId, data \}\);/);
   const onData = appSource.indexOf("terminal.onData((data) =>");
-  assert.match(appSource.slice(onData), /if \(!writeInConversation\(windowId, settled\.data\)\) send\(\{ kind: "terminal_input"/);
+  assert.match(appSource.slice(onData, onData + 4000), /deliverInput\(settled\.data\);/);
   assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
   assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
 });
@@ -301,7 +302,7 @@ function createField() {
   helper.updateCompositionElements = () => {};
   gate.attach(field);
   const api = {
-    sent, gate, parent,
+    sent, gate, parent, field,
     idle: () => new Promise(done => setTimeout(done, 5)),
     start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
     write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
@@ -319,7 +320,7 @@ function createField() {
       field.value += letter;
     },
     key(data, keyCode = 13) {
-      const event = { eventPhase: 1, key: data };
+      const event = { eventPhase: 1, key: data, keyCode };
       parent.dispatch("keydown", "capture", event);
       // xterm stops the event of a key it takes: nobody hears of it after that.
       if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
@@ -466,6 +467,31 @@ test("only a key that went down in the terminal is typed into it", () => {
   press.eventPhase = 0;
   field.typed();
   assert.deepEqual(typed, [false, true, true, false, false]);
+});
+
+test("what a conversion or a software keyboard sends from a timer is typed too", async () => {
+  const field = createField(), typed = [];
+  field.typed = () => typed.push(field.gate.typing());
+  field.start();
+  field.write("いいえ");
+  field.end();
+  await field.idle();
+  field.key("\r");
+  assert.deepEqual([field.sent, typed], [["いいえ", "\r"], [true, true]]);
+  await field.idle();
+  field.typed();
+  field.parent.dispatch("keydown", "capture", { eventPhase: 0, key: "Unidentified", keyCode: 229 });
+  field.typed();
+  assert.deepEqual(typed.slice(2), [false, true]);
+});
+
+test("a key of before the focus went elsewhere is no key of this terminal", () => {
+  const { gate, parent, field } = createField();
+  const down = (key, repeat) => parent.dispatch("keydown", "capture", { eventPhase: 1, key, repeat });
+  down("Enter", false);
+  field.dispatch("blur", "bubble");
+  down("Enter", true);
+  assert.equal(gate.typing(), false);
 });
 
 test("a key that is held while the terminal opens is not typed into it", () => {

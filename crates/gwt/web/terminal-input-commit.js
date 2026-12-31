@@ -145,6 +145,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     const onKeydownBubble = () => {
       key = null;
     };
+    const onBlur = () => {
+      lastDown = null;
+    };
     const onKeypressCapture = (event) => {
       press = event;
     };
@@ -163,6 +166,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     };
     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
     target.addEventListener("keydown", onKeydownBubble, false);
+    target.addEventListener("blur", onBlur);
     keydownRoot.addEventListener("keypress", onKeypressCapture, true);
     target.addEventListener("paste", onPasteCapture, true);
     target.addEventListener("paste", onPasteBubble, false);
@@ -171,6 +175,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return () => {
       keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
       target.removeEventListener("keydown", onKeydownBubble, false);
+      target.removeEventListener("blur", onBlur);
       keydownRoot.removeEventListener("keypress", onKeypressCapture, true);
       target.removeEventListener("paste", onPasteCapture, true);
       target.removeEventListener("paste", onPasteBubble, false);
@@ -204,12 +209,14 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return { forward: true, data: text };
   }
 
-  // Whether a key that went down in this field is what sends now. A key that
-  // went down elsewhere and moved the focus here is not typed into it, however
-  // long it is held.
-  const typing = () => !heldFromElsewhere && (inKeydown() || Boolean(press?.eventPhase) && press.key === lastDown?.key);
+  // Whether a key that went down in this field, or a conversion that began in
+  // it, is what sends now. xterm sends both a conversion and the letter of a
+  // software keyboard (229) from a timer. A key that went down elsewhere and
+  // moved the focus here is not typed into it, however long it is held.
+  const typing = () => !heldFromElsewhere && (inKeydown() || Boolean(unsent) || lastDown?.keyCode === 229
+    || Boolean(press?.eventPhase) && press.key === lastDown?.key);
 
-  return { attach, accept, typing };
+  return { attach, accept, typing, pasting: () => inPaste };
 }
 
 // What a person typed or pasted, without the keys that only a running program

@@ -1079,15 +1079,26 @@ const TYPED_EARLY_MS = 2_000;
 
 /** Holds what a person typed into `runtime` before it was ready. */
 export function holdTypedEarly(runtime, data, now = performance.now()) {
-  runtime.typedEarly ??= { since: now, data: "" };
-  runtime.typedEarly.data += data;
+  runtime.typedEarly ??= { since: now, data: [] };
+  runtime.typedEarly.data.push(data);
 }
 
-/** What was typed into `runtime` before it was ready, once and whole, or nothing when it is old. */
+/** A paste before the first fit is not held, so what is typed around it is only a part. */
+export function dropTypedEarly(runtime) {
+  runtime.typedEarly = { since: -Infinity, data: [] };
+}
+
+/**
+ * What was typed into `runtime` before it was ready, key by key and whole. It
+ * is nothing when it is old, and when it holds no letter: Enter and the arrows
+ * alone would choose in a question that nobody has seen yet.
+ */
 export function takeTypedEarly(runtime, now = performance.now()) {
   const typed = runtime.typedEarly;
   runtime.typedEarly = null;
-  return typed && now - typed.since <= TYPED_EARLY_MS ? typed.data : "";
+  if (!typed || now - typed.since > TYPED_EARLY_MS) return [];
+  // eslint-disable-next-line no-control-regex
+  return typed.data.some(data => /^[^\x00-\x1f\x7f]/.test(data)) ? typed.data : [];
 }
 
 const SMALLEST_LETTERS = 5;

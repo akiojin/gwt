@@ -152,6 +152,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         decodeTerminalSnapshotBoundary,
         elementHasLayoutBox,
         gateTerminalInputForReadiness,
+        dropTypedEarly,
         holdTypedEarly,
         takeTypedEarly,
         mergeTerminalActivationIntent,
@@ -3364,6 +3365,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         terminal.registerLinkProvider?.(createTerminalLinkProvider(terminal, openTerminalAddress));
         terminal.open(terminalContainer);
         const commitGate = createTerminalInputCommitGate();
+        const deliverInput = (data) => {
+          if (!writeInConversation(windowId, data)) send({ kind: "terminal_input", id: windowId, data });
+        };
         const detachCommitGate = terminal.textarea
           ? commitGate.attach(terminal.textarea)
           : () => {};
@@ -3388,13 +3392,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (terminalMap.get(windowId)?.readOnly === true) {
             return;
           }
-          // Issue #2924: drop pre-ready onData firings — see
+          // Issue #2924: drop pre-ready onData firings that nobody typed — see
           // gateTerminalInputForReadiness in terminal-viewport-reflow.js
           // for the contract. The runtime is fetched fresh each firing so
           // a late teardown/dispose race resolves cleanly.
           const current = terminalMap.get(windowId);
           const gate = gateTerminalInputForReadiness({ runtime: current, data, typed: commitGate.typing() });
           if (!gate.forward && !gate.hold) {
+            if (commitGate.pasting()) dropTypedEarly(current);
             console.debug("[gwt_input_trace:onData:dropped]", {
               seq: inputTraceSeq,
               windowId,
@@ -3414,7 +3419,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             return;
           }
           if (gate.hold) {
-            holdTypedEarly(current, settled.data);
+            // As in `send`: without a connection it is lost, and nothing of it is sent later.
+            if (wsState === WebSocket.OPEN) holdTypedEarly(current, settled.data);
+            else {
+              dropTypedEarly(current);
+              connectionOverlay.reportInputDropped();
+            }
             return;
           }
           console.debug("[gwt_input_trace:onData]", {
@@ -3422,9 +3432,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowId,
             wsState,
           });
-          if (!writeInConversation(windowId, settled.data)) send({ kind: "terminal_input", id: windowId, data: settled.data });
+          deliverInput(settled.data);
         });
         const runtime = {
+          deliverInput,
           nativeIdentity,
           terminal,
           fitAddon: phoneGrids.fitAddon(windowId, terminal, fitAddon),
@@ -3636,7 +3647,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         runtime.initialFitCancel = null;
         startupMetrics.onTerminalReady(windowId, runtime);
         const typed = takeTypedEarly(runtime);
-        if (typed && !writeInConversation(windowId, typed)) send({ kind: "terminal_input", id: windowId, data: typed });
+        if (!runtime.readOnly) typed.forEach(runtime.deliverInput);
 
         if (pendingSnapshotMap.has(windowId)) {
           runtime.snapshotWriteCoordinator.start();
