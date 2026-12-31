@@ -1480,6 +1480,17 @@ impl AppRuntime {
             if self.pending_startup_pm_tabs.contains(&tab_id) {
                 continue;
             }
+            // Its wait after a crash is not over.
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+            let waits = prefs
+                .as_ref()
+                .filter(|prefs| prefs.settings.auto_start)
+                .and_then(|prefs| prefs.registration.as_ref())
+                .is_some_and(|registration| !pm_registry::pm_respawn_allowed(registration, &now));
+            if waits {
+                self.pending_pm_launch_retry_tabs.push(tab_id);
+                continue;
+            }
             // Another account can have room before the time that was named, and
             // that time can move.
             if self.pm_start_waits(&root).is_some() {
@@ -3940,10 +3951,52 @@ impl AppRuntime {
         );
         self.project_pm_starting(context, &mut status);
         let mut events = vec![OutboundEvent::project(context.project_key.clone(), status)];
-        if outcome.respawn {
+        if outcome.conversation_is_gone {
+            events.extend(self.start_pm_after_a_lost_conversation(context, &outcome.session_id));
+        } else if outcome.respawn {
             events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, PmEnsureTrigger::Explicit));
+        } else if outcome.prefs.registration.is_some() {
+            // It waits after a crash, and nobody else brings it back.
+            self.retry_pm_later(&context.tab_id);
         }
         events
+    }
+
+    /// The tool does not have the conversation any more, so opening it again
+    /// would only end the same way. The next one starts a new conversation and
+    /// reads what gwt keeps of this one.
+    fn start_pm_after_a_lost_conversation(
+        &mut self,
+        context: &super::ProjectContext,
+        session: &str,
+    ) -> Vec<OutboundEvent> {
+        let window = self.project_window_of_session(&context.project_key, session);
+        let Some(state) = self.project_state_mut(context) else {
+            return Vec::new();
+        };
+        state.failed_pm_windows.extend(window);
+        let restarts = &mut state.pm_fallback_restarts;
+        restarts.left_behind = Some(session.to_owned());
+        let starts_now = restarts.admit(Instant::now());
+        tracing::warn!(
+            project_root = %context.project_root.display(),
+            session_id = session,
+            starts_now,
+            "the tool of the Project Manager does not have its conversation any more; starting a new one"
+        );
+        if starts_now {
+            let trigger = PmEnsureTrigger::RestartFallback(CONVERSATION_GONE.into());
+            return self.ensure_pm_agent_for_tab(&context.tab_id, trigger);
+        }
+        self.retry_pm_later(&context.tab_id);
+        Vec::new()
+    }
+
+    fn retry_pm_later(&mut self, tab_id: &str) {
+        let tabs = &mut self.pending_pm_launch_retry_tabs;
+        if !tabs.iter().any(|tab| tab == tab_id) {
+            tabs.push(tab_id.to_owned());
+        }
     }
 
     /// The next start takes the place of the ones that failed.
