@@ -15,7 +15,7 @@ pub(super) const UNKNOWN_RESET_FIRST_RETRY: time::Duration = time::Duration::min
 const UNKNOWN_RESET_LAST_RETRY: time::Duration = time::Duration::hours(4);
 
 /// Doubles with every refused try, up to the ceiling.
-pub(super) fn unknown_reset_retry_after(retries: u32) -> time::Duration {
+pub(crate) fn unknown_reset_retry_after(retries: u32) -> time::Duration {
     (UNKNOWN_RESET_FIRST_RETRY * 2_i32.pow(retries.min(8))).min(UNKNOWN_RESET_LAST_RETRY)
 }
 
