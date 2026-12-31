@@ -452,6 +452,7 @@ class IssueTtlTests(unittest.TestCase):
             db = runner.resolve_db_path(args["repo_hash"], None, "issues", db_root=args["db_root"])
             pointer_before = runner.active_pointer_path(db).read_bytes()
             meta_before = (db / runner.META_FILENAME).read_bytes()
+            self._write_cached_issue(cache, 1, "Changed", "body", [])
             replace = os.replace
             error = PermissionError("[WinError 5] staging handle is still open")
 
@@ -670,9 +671,8 @@ class IssueTtlTests(unittest.TestCase):
             self.assertEqual(result["indexed"], 40, result)
             self.assertEqual(result["newly_embedded"], 2, result)
             self.assertEqual(sum(copied), 0, "no unchanged record may be copied into the delta")
-            self.assertEqual(validations.count(40), 2,
-                             "only pre-health and fresh post-publication scan every payload")
-            self.assertLessEqual(sum(validations), 2 * 40 + 2 * 2, validations)
+            self.assertEqual(validations.count(40), 1, "only pre-health scans every payload")
+            self.assertLessEqual(sum(validations), 40 + 2 * 2, validations)
 
             # The preceding snapshot retains exact membership, while the pool
             # contains both versions. Physical count is not logical count.
@@ -717,8 +717,8 @@ class IssueTtlTests(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual(sum(copied), 0, "earlier delta members must not be copied again")
             self.assertEqual(result["newly_embedded"], 1, result)
-            self.assertEqual(validations.count(40), 2, validations)
-            self.assertLessEqual(sum(validations), 2 * 40 + 2, validations)
+            self.assertEqual(validations.count(40), 1, validations)
+            self.assertLessEqual(sum(validations), 40 + 2, validations)
             members = runner._active_issue_members(db)
             self.assertEqual(inserted, [members["5"]])
             self.assertTrue(previous_store.is_dir())
@@ -733,8 +733,7 @@ class IssueTtlTests(unittest.TestCase):
             self.assertTrue(unchanged["ok"], unchanged)
             self.assertEqual(inserted, [])
             self.assertEqual(unchanged["newly_embedded"], 0)
-            self.assertEqual(validations.count(40), 2, validations)
-            self.assertEqual(sum(validations), 2 * 40, validations)
+            self.assertEqual(sum(validations), 40, validations)
 
     @contextlib.contextmanager
     def _issue_index(self):
@@ -854,6 +853,113 @@ class IssueTtlTests(unittest.TestCase):
             self.assertTrue(embedded and all("new text" in text for text in embedded), embedded)
             self.assertEqual(result["newly_embedded"] + result["vectors_copied"],
                              len(self._issue_records(args)), result)
+
+    def test_source_change_that_touches_no_record_writes_no_generation(self):
+        """#6979: a closed Issue, text beyond the indexed part and an unindexed
+        SPEC section move the source revision, but nothing readers search."""
+        def close_another(cache):
+            meta = cache / "3/meta.json"
+            meta.write_text(json.dumps({**json.loads(meta.read_text()), "labels": ["late"]}))
+
+        def edit_beyond_the_indexed_text(cache):
+            body = cache / "1/body.md"
+            body.write_text(body.read_text() + " more")
+
+        def edit_the_plan(cache):
+            (cache / "2/sections/plan.md").write_text("another plan")
+
+        for change in (close_another, edit_beyond_the_indexed_text, edit_the_plan):
+            with self.subTest(change=change.__name__), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "Open", "x" * 2500, [])
+                self._write_cached_issue(cache, 2, "Spec", "<!-- gwt-spec id=x version=1 -->", [])
+                (cache / "2/sections").mkdir()
+                (cache / "2/sections/spec.md").write_text("## Alpha\nrequirements")
+                self._write_cached_issue(cache, 3, "Closed", "body", [])
+                meta = cache / "3/meta.json"
+                meta.write_text(json.dumps({**json.loads(meta.read_text()), "state": "closed"}))
+                (cache / "source-revision").write_text(str(uuid.uuid4()))
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+                pointer = runner.active_pointer_path(db).read_bytes()
+                records = self._issue_records(args)
+                embedded.clear()
+
+                change(cache)
+                revision = str(uuid.uuid4())
+                (cache / "source-revision").write_text(revision)
+                with mock.patch.object(runner, "_publish_generation") as publish:
+                    result = runner.action_index_issues_v2(**args, mode="incremental", qos="background")
+                self.assertTrue(result["ok"], result)
+                self.assertTrue(result["unchanged"], result)
+                publish.assert_not_called()
+                self.assertEqual(embedded, [])
+                self.assertEqual(runner.active_pointer_path(db).read_bytes(), pointer)
+                self.assertEqual(self._issue_records(args), records)
+                self.assertEqual(runner._read_issue_meta(db)["source_cache_revision"], revision)
+                self.assertFalse((db / "repair.json").exists())
+                self.assertTrue(runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])["healthy"])
+
+    def test_source_with_every_issue_closed_writes_no_further_generation(self):
+        with self._issue_index() as (cache, args, _):
+            self._write_cached_issue(cache, 1, "Closed", "body", [])
+            meta = cache / "1/meta.json"
+            meta.write_text(json.dumps({**json.loads(meta.read_text()), "state": "closed"}))
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            meta.write_text(json.dumps({**json.loads(meta.read_text()), "labels": ["late"]}))
+            self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
+
+    def test_source_that_returns_after_an_interrupted_publication_is_built_again(self):
+        """The pointer already names the new records while meta and manifest
+        still describe the old ones, so health alone sees nothing wrong."""
+        for interrupted in ("_write_issue_meta", "write_manifest"):
+            with self.subTest(interrupted=interrupted), self._issue_index() as (cache, args, _):
+                self._write_cached_issue(cache, 1, "First", "body", [])
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                self._write_cached_issue(cache, 1, "Changed", "body", [])
+                with (mock.patch.object(runner, interrupted, side_effect=KeyboardInterrupt),
+                      self.assertRaises(KeyboardInterrupt)):
+                    runner.action_index_issues_v2(**args)
+                if interrupted == "_write_issue_meta":
+                    self._write_cached_issue(cache, 1, "First", "body", [])
+                    wanted = "First\nbody"
+                else:
+                    wanted = "Changed\nbody"
+                result = runner.action_index_issues_v2(**args)
+                self.assertTrue(result["ok"], result)
+                self.assertNotIn("unchanged", result)
+                self.assertEqual(self._issue_records(args)["1"][0], wanted)
+                db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+                self.assertEqual({entry["path"]: entry["content_hash"] for entry in runner.read_manifest(db, "issues")},
+                                 runner._active_issue_members(db))
+                self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
+
+    def test_acknowledgement_that_cannot_be_written_is_tried_again(self):
+        with self._issue_index() as (cache, args, _):
+            self._write_cached_issue(cache, 1, "First", "body", [])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            with mock.patch.object(runner, "_write_issue_meta", side_effect=PermissionError("in use")):
+                result = runner.action_index_issues_v2(**args)
+            self.assertEqual(result["error_code"], "PUBLISH_FAILED", result)
+            self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
+
+    def test_unchanged_source_still_repairs(self):
+        for damaged, repair in ((True, False), (True, True), (False, True)):
+            with self.subTest(damaged=damaged, repair=repair), self._issue_index() as (cache, args, embedded):
+                self._write_cached_issue(cache, 1, "First", "body", [])
+                self._write_cached_issue(cache, 2, "Second", "body", [])
+                self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+                db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+                record_id = runner._active_issue_members(db)["1"]
+                client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+                try:
+                    if damaged:
+                        collection.update(ids=[record_id], documents=["damaged"], embeddings=[[1.0] * 32])
+                finally:
+                    runner._close_chroma_client(client)
+                result = runner.action_index_issues_v2(**args, mode="incremental", repair=repair)
+                self.assertTrue(result["ok"], result)
+                self.assertNotIn("unchanged", result)
+                self.assertEqual(self._issue_records(args)["1"][0], "First\nbody")
 
     def test_changed_text_is_always_embedded_again(self):
         changes = {
@@ -1112,7 +1218,7 @@ class IssueTtlTests(unittest.TestCase):
                 self.assertEqual(runner._prune_issue_record_pool(db), len(orphans) - len(first_unused))
             self.assertEqual(self._visible_issue_records(db), {"1":"Retained\nbody"})
             self.assertEqual([call.kwargs for call in gc_read.call_args_list], [
-                {"limit": 128, "offset": 0, "include": []},
+                {"limit": runner.INDEX_ID_PAGE, "offset": 0, "include": []},
             ])
 
     def test_explicit_repair_quarantines_an_unreadable_issue_pool(self):

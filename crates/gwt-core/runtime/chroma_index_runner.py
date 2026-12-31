@@ -1526,6 +1526,8 @@ CANONICAL_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 FILE_INDEX_V2_VECTOR_BATCH = 16
 # Membership/document reads do not fetch vectors or run the model.
 INDEX_RECORD_READ_BATCH = 128
+# Listing IDs by offset passes over all earlier rows again for every page.
+INDEX_ID_PAGE = 1024
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -3746,8 +3748,8 @@ def _file_members_exist(collection, ids: Sequence[str]) -> bool:
 
 def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
     """Page ID reads while retaining the 16-ID delete boundary."""
-    for offset in range(0, collection.count(), INDEX_RECORD_READ_BATCH):
-        ids = collection.get(limit=INDEX_RECORD_READ_BATCH, offset=offset, include=[])["ids"]
+    for offset in range(0, collection.count(), INDEX_ID_PAGE):
+        ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
         for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
             unused = [
                 record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
@@ -9163,6 +9165,7 @@ def _close_chroma_client(client) -> None:
 def _scope_document_count(
     db_path: Path, scope: str,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> tuple[bool, int]:
     try:
         # Acquiring the scope lock creates its directory; a status probe must not.
@@ -9173,7 +9176,8 @@ def _scope_document_count(
             if (scope not in ("issues", "specs") or _active_issue_members(db_path) is None):
                 if not (store / "chroma.sqlite3").exists():
                     return False, 0
-            return True, _layered_document_count(db_path, scope, verified_issue_records)
+            return True, _layered_document_count(
+                db_path, scope, verified_issue_records, proven_issue_ids)
     except Exception:
         return False, 0
 
@@ -9181,16 +9185,25 @@ def _scope_document_count(
 def _layered_document_count(
     db_path: Path, scope: str,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> int:
-    """Documents visible through the active layers. Caller holds a lock."""
+    """Documents visible through the active layers. Caller holds a lock.
+
+    `proven_issue_ids` are record addresses whose payload the running build has
+    already verified. Nothing rewrites a record under its address, so they only
+    have to be there still; every other member is read and verified.
+    """
     members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
     if members is not None:
         client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
         try:
-            verified = _verified_issue_members(collection, members)
+            unproven = {logical_id: record_id for logical_id, record_id in members.items()
+                        if record_id not in proven_issue_ids}
+            verified = _verified_issue_members(collection, unproven)
             if verified_issue_records is not None:
                 verified_issue_records.update(verified)
-            if len(verified) != len(members):
+            if len(verified) != len(unproven) or not _file_members_exist(
+                    collection, sorted(proven_issue_ids.intersection(members.values()))):
                 raise ValueError("missing Issue generation member")
             return len(members)
         finally:
@@ -9517,6 +9530,7 @@ def _issue_status_v2(
     source: Optional[Dict[str, Any]] = None,
     check_repair: bool = True,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> Dict[str, Any]:
     db_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
     meta = _read_issue_meta(db_path) or {}
@@ -9524,7 +9538,8 @@ def _issue_status_v2(
     exists = (resolve_active_store(db_path) / "chroma.sqlite3").exists() or (
         db_path / META_FILENAME
     ).is_file()
-    count_ok, document_count = _scope_document_count(db_path, "issues", verified_issue_records)
+    count_ok, document_count = _scope_document_count(
+        db_path, "issues", verified_issue_records, proven_issue_ids)
 
     reason = "ready"
     healthy = True
@@ -9699,7 +9714,7 @@ def _index_issues_v2_locked(
                 "repair": previous_failure, "mode": previous_failure.get("mode", mode)}
     # The build lock excludes other writers for this request. Reuse only the
     # actual hash-verified payloads read by pre-health; status remains fresh
-    # outside this request, and publication gets its own full verification.
+    # outside this request, and publication checks that every member is there.
     preverified: Dict[str, Dict[str, Any]] = {}
     health = _issue_status_v2(repo_hash, db_root=db_root, source=source,
                               verified_issue_records=preverified)
@@ -9719,6 +9734,30 @@ def _index_issues_v2_locked(
                         "ttl_remaining_seconds": int(ttl_minutes * 60 - age)}
     if not records and not allow_empty and not source["all_closed"]:
         return _issue_build_failure(db_path, fingerprint, mode, "EMPTY_CORPUS", 0, 0)
+    new_entries = [{"path": record["id"],
+                    "content_hash": _record_source_fingerprint([record])} for record in records]
+    # Record identity includes the complete persisted input (logical ID,
+    # document and metadata). The versioned pool fixes the embedding contract.
+    members = {entry["path"]: entry["content_hash"] for entry in new_entries}
+
+    def issue_meta() -> Dict[str, Any]:
+        return {
+            "schema_version": INDEX_SCHEMA_VERSION,
+            "record_layout": ISSUE_RECORD_LAYOUT,
+            "mode": mode,
+            "last_full_refresh": _now_utc().isoformat(),
+            "ttl_minutes": ttl_minutes,
+            "document_count": len(records),
+            "source_cache_fingerprint": source["fingerprint"],
+            "issue_cache_fingerprint": issue_cache_fingerprint,
+            **({"source_cache_revision": source_revision} if source_revision is not None else {}),
+            **({"source_content_fingerprint": source_content_fingerprint}
+               if source_content_fingerprint is not None else {}),
+            "source_document_count": source["document_count"],
+            **({"source_all_closed": True} if source["all_closed"] else {}),
+            "source_cache_refresh_at": source.get("cache_refresh_at"),
+        }
+
     old_entries = read_manifest(db_path, scope="issues")
     # Reuse only a self-consistent previous generation; source drift is expected.
     manifest_valid = (
@@ -9729,12 +9768,25 @@ def _index_issues_v2_locked(
     )
     if repair or not manifest_valid or not (health.get("healthy") or health.get("source_drift")):
         mode = "full"
-    new_entries = [{"path": record["id"],
-                    "content_hash": _record_source_fingerprint([record])} for record in records]
-    new_hashes = {entry["path"]: entry["content_hash"] for entry in new_entries}
-    # Record identity includes the complete persisted input (logical ID,
-    # document and metadata). The versioned pool fixes the embedding contract.
-    members = new_hashes
+    # Many cache changes touch nothing that is indexed: a closed Issue, a body
+    # beyond the indexed text, a SPEC section other than spec.md. Pre-health
+    # just verified every active record, so only acknowledge the new source.
+    # A manifest that disagrees was left by an interrupted publication.
+    if (not repair and health.get("healthy") and old_entries == new_entries
+            and _active_issue_members(db_path) == members):
+        try:
+            with acquire_lock(db_path, exclusive=True):
+                _write_issue_meta(db_path, issue_meta())
+            (db_path / "repair.json").unlink(missing_ok=True)
+        except OSError as error:
+            # Nothing was built, so no repair stop: the next request tries again.
+            return {"ok": False, "scope": "issues", "error_code": "PUBLISH_FAILED",
+                    "error": f"failed to acknowledge the Issue source: {error}",
+                    "mode": mode, "retryable": True}
+        emit_progress({"phase": "complete", "scope": "issues", "mode": mode,
+                       "indexed": len(records), "total": len(records)})
+        return {"ok": True, "scope": "issues", "unchanged": True, "indexed": len(records),
+                "newly_embedded": 0, "vectors_copied": 0, "mode": mode}
     staging_fingerprint = f"{ISSUE_RECORD_PROTOCOL}:{fingerprint}"
 
     # Persist before staging. The held build lock distinguishes a live build
@@ -9898,26 +9950,7 @@ def _index_issues_v2_locked(
             # Meta (TTL / source fingerprint) is only advanced once the new
             # generation is actually active (FR-390), inside the same
             # publication lock as the pointer swap.
-            _write_issue_meta(
-                db_path,
-                {
-                    "schema_version": INDEX_SCHEMA_VERSION,
-                    "record_layout": ISSUE_RECORD_LAYOUT,
-                    "mode": mode,
-                    "last_full_refresh": _now_utc().isoformat(),
-                    "ttl_minutes": ttl_minutes,
-                    "document_count": len(records),
-                    "source_cache_fingerprint": source["fingerprint"],
-                    "issue_cache_fingerprint": issue_cache_fingerprint,
-                    **({"source_cache_revision": source_revision} if source_revision is not None else {}),
-                    **({"source_content_fingerprint": source_content_fingerprint}
-                       if source_content_fingerprint is not None else {}),
-                    "source_document_count": source["document_count"],
-                    **({"source_all_closed": True} if source["all_closed"] else {}),
-                    "source_cache_refresh_at": source.get("cache_refresh_at"),
-                },
-            )
-
+            _write_issue_meta(db_path, issue_meta())
             write_manifest(db_path, scope="issues", entries=new_entries)
         except Exception as error:
             # The shared publisher suppresses callback errors after swapping
@@ -9946,7 +9979,8 @@ def _index_issues_v2_locked(
 
         # Verify the published generation against the exact source we embedded.
         # A concurrent cache refresh must not turn this check into source drift.
-        published_health = _issue_status_v2(repo_hash, db_root=db_root, source=source, check_repair=False)
+        published_health = _issue_status_v2(repo_hash, db_root=db_root, source=source, check_repair=False,
+                                            proven_issue_ids=frozenset(staged_ids))
         if published_health.get("reason") == "cancelled":
             return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
         if not published_health.get("healthy") and not (

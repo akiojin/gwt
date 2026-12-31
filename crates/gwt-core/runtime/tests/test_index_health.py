@@ -350,6 +350,9 @@ class IndexHealthTests(unittest.TestCase):
                 pointer = runner.active_pointer_path(db_path).read_bytes()
                 pool = runner._issue_record_pool(db_path)
 
+                # An unchanged source opens no pool for writing.
+                spec = next(cache_root.glob("*/sections/spec.md"))
+                spec.write_text(spec.read_text(encoding="utf-8") + "\nchanged", encoding="utf-8")
                 with mock.patch.object(runner, "_make_chroma_collection", failed_make):
                     result = runner.action_index_specs_v2(**args)
                 self.assertFalse(result["ok"], result)
@@ -366,7 +369,7 @@ class IndexHealthTests(unittest.TestCase):
                     db_root=db_root, repair=True,
                 )
                 self.assertTrue(repaired["ok"], repaired)
-                self.assertEqual(repaired["newly_embedded"], 0, repaired)
+                self.assertLessEqual(repaired["newly_embedded"], 1, "only the changed section is new")
 
 
 if __name__ == "__main__":
