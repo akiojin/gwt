@@ -5273,7 +5273,7 @@ def _issue_generation_held(db_path: Path) -> Iterator[None]:
 
     Publishing and pruning need the exclusive scope lock. Under the shared one
     the active members stay, and nothing rewrites a stored record to other
-    content (a repair can only put lost ones back), so a search over both
+    content (a build can only restore lost or damaged ones), so a search over both
     record kinds may reuse what its first step verified.
     Loading a model takes long; do that before.
     """
@@ -5289,9 +5289,12 @@ def _issue_generation_held(db_path: Path) -> Iterator[None]:
 def _issue_generation_can_be_held(db_path: Path) -> bool:
     """Whether a pool generation is published and served. Creates nothing."""
     pointer = _read_active_pointer(db_path) if db_path.is_dir() else None
+    # A running build records its own failure in advance; searches go on.
+    repair = _read_issue_repair(db_path)
+    stopped = repair.get("failures", 0) and repair.get("last_error") != "BUILD_INCOMPLETE"
     return (pointer is not None and pointer["schema_version"] == 2
             and not (db_path / "cancel-requested").exists()
-            and not _read_issue_repair(db_path).get("failures", 0)
+            and not stopped
             and (_issue_record_pool(db_path) / "chroma.sqlite3").is_file())
 
 

@@ -1037,6 +1037,8 @@ class IssueTtlTests(unittest.TestCase):
             repair = db / "repair.json"
             repair.write_text(json.dumps({"schema_version": 1, "failures": 1}))
             self.assertFalse(runner._issue_generation_can_be_held(db))
+            repair.write_text(json.dumps({"schema_version": 1, "failures": 1, "last_error": "BUILD_INCOMPLETE"}))
+            self.assertTrue(runner._issue_generation_can_be_held(db), "a build is running")
             repair.unlink()
             self.assertTrue(runner._issue_generation_can_be_held(db))
 
