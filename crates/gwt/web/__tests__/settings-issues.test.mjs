@@ -466,7 +466,7 @@ test("the branch changes are merged into can be chosen, and a refusal keeps what
   assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: null });
 });
 
-// agent-management FR-263 and AC-1921-263.
+// agent-management FR-263 and AC-1921-264.
 test("a yes about the files of the project can be taken back, and one that gwt never got is not shown", async () => {
   const { surface, body, show, sent } = createSettings();
   show(body);

@@ -248,6 +248,9 @@ fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What a start says of a computer whose terminals are all in use.
+pub const NO_TERMINAL_LEFT: &str = "this computer has no terminal left";
+
 /// Issue #4142 AC-5: descriptor exhaustion is a process-wide budget failure,
 /// not a fault of the pane that happened to ask next. The bare OS message
 /// ("Too many open files") names neither how many descriptors are open nor
@@ -258,7 +261,7 @@ fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
     if reason_is_pty_exhaustion(&reason) {
         let open = open_pty_count().map_or(String::new(), |open| format!(" ({open} are open)"));
         return format!(
-            "{reason} [this computer has no terminal left{open}: close terminals you do not use, then try again]"
+            "{reason} [{NO_TERMINAL_LEFT}{open}: close terminals you do not use, then try again]"
         );
     }
     if !reason_is_fd_exhaustion(&reason) {
