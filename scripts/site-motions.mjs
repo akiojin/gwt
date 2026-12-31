@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Writes crates/gwt/web/styles/site-motions.css: how the people of the building site
-// move (specs/gui/task-site.md). Everything changes on one beat, so that the page is
+// move (task-site). Everything changes on one beat, so that the page is
 // drawn at most once for all of them, however many there are.
 //
 //   node scripts/site-motions.mjs         writes the style sheet

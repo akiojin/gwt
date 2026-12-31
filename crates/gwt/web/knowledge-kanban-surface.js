@@ -3620,7 +3620,7 @@ export function createKnowledgeKanbanSurface({
 
       const onReview = (entry, target) => Boolean((agentActivityModel?.read().byIssue[entry.number] || []).find(agent => agent.window_id === target.id)?.review_dispatch);
 
-      // Who has the work of the task now (specs/gui/task-site.md).
+      // Who has the work of the task now (task-site).
       function workerFor(entry, agents, state) {
         const target = agents.find(agent => !onReview(entry, agent)) ?? agents[0];
         if (!target) return null;
