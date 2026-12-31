@@ -51,6 +51,7 @@ const COPY = {
   worktrees: {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
+    clearable: "What can be cleared",
     selectMerged: count => `Select ${count} merged`,
     picked: count => `${count} selected`,
     clear: "Clear selection",
@@ -317,6 +318,7 @@ function Worktrees({ view, side, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
+          <button type="button" data-repo-clearable onClick={actions.openClearable}>{copy.clearable}</button>
           {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>

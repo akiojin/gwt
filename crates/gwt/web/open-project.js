@@ -1,6 +1,7 @@
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { sizeInWords } from "./size-format.js";
 import { formatElapsed } from "./time-format.js";
 import { accountChoice } from "./project-execution-environments.js";
 
@@ -115,12 +116,6 @@ const COPY = {
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
 
-function size(bytes) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const at = bytes > 0 ? Math.min(Math.floor(Math.log10(bytes) / 3), units.length - 1) : 0;
-  return `${(bytes / 1000 ** at).toFixed(at < 3 ? 0 : 1)} ${units[at]}`;
-}
-
 function repositoryOf(url) {
   const match = String(url).trim().match(/^(?:https?:\/\/|git@)?github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
   return match ? `${match[1]}/${match[2]}` : null;
@@ -148,7 +143,7 @@ function factsOf(found) {
   facts.push(["Instructions for agents", !found.instructions ? unread
     : found.instructions.length ? found.instructions.join(", ") : "None. The Project Manager can propose one."]);
   if (folder?.uncommitted) facts.push(["Changes not committed", `${folder.uncommitted}. They stay as they are.`]);
-  if (folder?.space) facts.push(["Space for the backup", `${size(folder.space.needed_bytes)} needed, ${size(folder.space.free_bytes)} free`]);
+  if (folder?.space) facts.push(["Space for the backup", `${sizeInWords(folder.space.needed_bytes)} needed, ${sizeInWords(folder.space.free_bytes)} free`]);
   return facts.map(([label, value]) => ({ label, value }));
 }
 
@@ -217,7 +212,7 @@ function confirmView(state) {
   const locked = (shape === "checkout" && found.folder.locked) || [];
   const place = target.path ? "" : `${state.parent}/${target.name}`;
   const accounts = accountsToChoose(state);
-  const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
+  const blocked = short ? copy.noSpace(sizeInWords(space.needed_bytes), sizeInWords(space.free_bytes))
     : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place)
       : accounts && !accounts.same && !accounts.rows.some(row => row.on) ? copy.accountsGone : "";
   const bases = basesToChoose(state);
