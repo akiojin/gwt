@@ -42,23 +42,28 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
         let mut record = claude_message(id, "assistant", json!([{"type":"text","text":text}]));
         record["isApiErrorMessage"] = json!(true);
         record["error"] = json!(error);
+        record["timestamp"] = json!("2026-12-30T12:00:00Z");
         record
     };
     let limit = "You've hit your 5-hour limit · resets 3:05pm (UTC)";
+    let dated = "You've hit your weekly limit · resets Dec 31 at 6am (UTC)";
+    let key = "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";
     let busy = "API Error: Server is temporarily limiting requests (not your usage limit)";
     let result = parse(
         AgentId::ClaudeCode,
         &[
             claude_message("asked", "user", json!("How is it going?")),
             refused("limit", "rate_limit", limit),
+            refused("dated", "rate_limit", dated),
             refused("busy", "rate_limit", busy),
+            refused("key", "invalid_request", key),
             refused("sign-in", "authentication_failed", "Please run /login"),
             claude_message("quoted", "assistant", json!([{"type":"text","text":limit}])),
         ],
     );
     assert_eq!(result.availability, PmConversationAvailability::Ready);
     let shown: Vec<_> = result.messages.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(shown, ["asked", "busy", "sign-in", "quoted"]);
+    assert_eq!(shown, ["asked", "busy", "key", "sign-in", "quoted"]);
 }
 
 #[test]

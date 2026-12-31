@@ -1251,7 +1251,7 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     persisted.windows.push(window);
     persisted.next_z_index = 2;
     let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    tab.workspace = WindowRegistry::from_persisted(persisted);
+    tab.workspace = WindowRegistry::from_persisted(persisted.clone());
     let (mut runtime, _raised) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, _tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -1347,7 +1347,17 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     assert!(!starts(&mut runtime));
     assert_eq!(runtime.pm_start_waits(&repo).is_some(), auto_start);
     if !auto_start {
-        // It was open once more when gwt closed.
+        // It was open once more when gwt closed, and the person closes it.
+        runtime.restore_open_project_windows("tab-1");
+        assert_eq!(restored(&mut runtime), (false, true));
+        assert!(!starts(&mut runtime));
+        assert!(runtime.pm_start_waits(&repo).is_some());
+        runtime.close_window_events(window);
+        assert!(!starts(&mut runtime));
+        assert!(runtime.pm_start_waits(&repo).is_none());
+
+        // And once more, and it stays.
+        runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
         runtime.restore_open_project_windows("tab-1");
         assert_eq!(restored(&mut runtime), (false, true));
         assert!(!starts(&mut runtime));

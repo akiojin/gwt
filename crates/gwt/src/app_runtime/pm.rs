@@ -865,6 +865,7 @@ impl AppRuntime {
             if let Some(registration) = &prefs.registration {
                 let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
                 if !pm_registry::pm_respawn_allowed(registration, &now) {
+                    self.retry_pm_later(tab_id);
                     return Vec::new();
                 }
             }
@@ -1037,6 +1038,21 @@ impl AppRuntime {
             session.is_some() && state.pm_to_bring_back.as_ref() == session
         };
         prefs.settings.auto_start || self.project_state_for_root(root).is_some_and(comes_back)
+    }
+
+    /// The person closed the window of a PM that waits to come back.
+    pub(super) fn keep_closed_pm_away(&mut self, context: &super::ProjectContext, id: &str) {
+        let session = id
+            .strip_prefix(&format!("{}::", context.tab_id))
+            .and_then(|window| self.tab(&context.tab_id)?.workspace.window(window))
+            .and_then(|window| window.session_id.clone());
+        if let Some(state) = self
+            .project_state_mut(context)
+            .filter(|state| session.is_some() && state.pm_to_bring_back == session)
+        {
+            state.pm_to_bring_back = None;
+            state.pm_start_waits_until = None;
+        }
     }
 
     fn pm_start_now(
@@ -1395,7 +1411,7 @@ impl AppRuntime {
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
             let waits = prefs
                 .as_ref()
-                .filter(|prefs| prefs.settings.auto_start)
+                .filter(|prefs| self.pm_starts_by_itself(&root, prefs))
                 .and_then(|prefs| prefs.registration.as_ref())
                 .is_some_and(|registration| !pm_registry::pm_respawn_allowed(registration, &now));
             if waits {
