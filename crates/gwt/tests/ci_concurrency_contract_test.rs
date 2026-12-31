@@ -795,7 +795,7 @@ fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
         std::env::var("PATH").unwrap()
     );
     let merges = |started: &str, now: &str| {
-        std::process::Command::new("bash")
+        gwt_core::process::hidden_command("bash")
             .args(["-e", "-o", "pipefail", "-c", step["run"].as_str().unwrap()])
             .env("PATH", &path)
             .env("GITHUB_REPOSITORY", "owner/repo")
