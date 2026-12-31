@@ -66,11 +66,11 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
 #[test]
 fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = status_strip_jsx();
-    assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
+    assert!(strip.contains("connected ? say`Connected` : say`Disconnected`"));
     for label in ["Project", "Run automatically", "Load"] {
         assert!(
             strip.contains(&format!(
-                "<span className=\"op-status-strip__label\">{label}</span>"
+                "<span className=\"op-status-strip__label\">{{say`{label}`}}</span>"
             )),
             "status strip must label `{label}` in plain words"
         );
@@ -79,7 +79,7 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     // They count tasks, with the words the navigation has for them.
     for label in ["Running", "Needs you", "Error", "Idle"] {
         assert!(
-            strip.contains(&format!("label=\"{label}\"")),
+            strip.contains(&format!("label={{say`{label}`}}")),
             "status strip must name `{label}` in plain words"
         );
     }
@@ -599,8 +599,8 @@ fn embedded_web_terminal_context_menu_pastes_text_and_images() {
         "expected Paste to use async clipboard text and item APIs",
     );
     assert!(
-        include_str!("../web-react/src/surfaces/TerminalParts.jsx").contains(">Paste</MenuItem>"),
-        "terminal context menu user-facing action must be English",
+        include_str!("../web-react/src/surfaces/TerminalParts.jsx").contains("say`Paste`"),
+        "terminal context menu user-facing action must go through say",
     );
     assert!(
         context_menu_source.contains("readClipboardItems")
@@ -1117,6 +1117,7 @@ fn embedded_web_static_asset_manifest_is_complete() {
     let expected: &[(&str, &str, Option<&str>)] = &[
         ("/", "text/html; charset=utf-8", MUTABLE),
         ("/app.js", JS, MUTABLE),
+        ("/words.js", JS, MUTABLE),
         ("/favicon.ico", "image/x-icon", IMMUTABLE),
         ("/assets/xterm/xterm.mjs", JS, None),
         ("/assets/xterm/addon-fit.mjs", JS, None),
@@ -1579,14 +1580,14 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
     // used to collapse into a single "Issue" badge, so an open window could not
     // say which face it was. Each face now carries its own label.
     assert!(
-        js.contains(r#"issue: "Tasks""#)
-            && js.contains(r#"issue_monitor: "Scheduler""#)
+        js.contains(r#"issue: say`Tasks`"#)
+            && js.contains(r#"issue_monitor: say`Scheduler`"#)
             && js.contains(r#"spec: "SPEC""#),
         "expected the three Issue-family presets to carry distinguishable role labels",
     );
     // SPEC-3885: legacy Work presets now open the Issue surface.
     assert!(
-        js.contains(r#"work: "Tasks""#) && js.contains(r#"workspace: "Tasks""#),
+        js.contains(r#"work: say`Tasks`"#) && js.contains(r#"workspace: say`Tasks`"#),
         "expected legacy Work presets to identify the Issue surface",
     );
     assert!(
@@ -2457,7 +2458,7 @@ fn embedded_web_profile_surface_uses_config_backed_contract() {
         "expected Profile surface to expose selection, CRUD, active-switch, and save events",
     );
     assert!(
-        view.contains("aria-level={3}>Environment variables")
+        view.contains("aria-level={3}>{say`Environment variables`}")
             && view.contains("Variables in ")
             && view.contains("Not passed")
             && view.contains("From this computer")
@@ -3326,7 +3327,7 @@ fn embedded_web_issue_related_work_resume_is_correlated_and_recoverable() {
         "the shipped Related Work producer must create one canonical Resume operation identity",
     );
     let pending_identity = regex::Regex::new(
-        r#"(?s)launchPending\.begin\(\s*knowledgeRelatedWorkPendingKey\(sessionId\),\s*"Resume",\s*operationId,?\s*\)"#,
+        r#"(?s)launchPending\.begin\(\s*knowledgeRelatedWorkPendingKey\(sessionId\),\s*say`Resume`,\s*operationId,?\s*\)"#,
     )
     .expect("pending identity regex");
     assert!(

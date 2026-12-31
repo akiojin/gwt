@@ -1,4 +1,4 @@
-// Reads gwt's own screens for their words (SPEC screen-languages FR-008): the
+// Reads gwt's own screens for their words (SPEC screen-languages AC-001): the
 // sentences that go through `say`, and those that should and do not.
 import { Parser } from "acorn";
 import jsx from "acorn-jsx";

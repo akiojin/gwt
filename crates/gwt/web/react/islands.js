@@ -209,6 +209,7 @@ module.exports = __toCommonJS(say_exports);
 const SLOT = /\{(\d+)(!?)\}/;
 const CONTEXT = /##[^#]*$/;
 const MOST_KNOWN = 4e3;
+const FEW = 8;
 const partsOf = (text) => text.split(SLOT).reduce((parts, piece, index, pieces) => {
   if (index % 3 === 0) parts.push(piece);
   if (index % 3 === 1) parts.push({ slot: Number(piece), own: pieces[index + 1] === "!" });
@@ -216,7 +217,7 @@ const partsOf = (text) => text.split(SLOT).reduce((parts, piece, index, pieces) 
 }, []);
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const letters = (text) => (text.match(/\p{L}/gu) || []).length;
-function createWords({ lang: lang2 = "en", words = {} } = {}) {
+function createWords({ lang: lang2 = "en", words = {}, sent = {} } = {}) {
   const has = (key) => Object.hasOwn(words, key);
   const plans = /* @__PURE__ */ new WeakMap();
   const known = /* @__PURE__ */ new Map();
@@ -234,18 +235,20 @@ function createWords({ lang: lang2 = "en", words = {} } = {}) {
     const pieces = planOf(strings).map((part) => typeof part === "string" ? part : part.own ? said2(values[part.slot]) : values[part.slot]);
     return values.some((value) => value !== null && typeof value === "object") ? pieces.filter((piece) => piece !== "") : pieces.map(String).join("");
   }
-  const matchers = () => patterns ??= Object.keys(words).filter((key) => SLOT.test(key)).map((key) => {
+  const matchers = () => patterns ??= Object.keys(sent).filter((key) => SLOT.test(key)).map((key) => {
     const parts = partsOf(key.replace(CONTEXT, "")), texts = parts.filter((part) => typeof part === "string");
+    const count = letters(texts.join(""));
     return {
       key,
-      count: letters(texts.join("")),
+      count,
       // The longest piece says at once that most sentences are another one.
       hint: texts.reduce((longest, text) => text.length > longest.length ? text : longest, ""),
       slots: parts.filter((part) => typeof part !== "string").map((part) => part.slot),
-      form: new RegExp(`^${parts.map((part) => typeof part === "string" ? escaped(part) : "(.+?)").join("")}$`, "s")
+      form: new RegExp(`^${parts.map((part) => typeof part === "string" ? escaped(part) : count < FEW ? "([\\d.,]+)" : "(.+?)").join("")}$`, "s")
     };
-  }).filter(({ count }) => count >= 5).sort((left, right) => right.count - left.count);
+  }).sort((left, right) => right.count - left.count);
   function sentence(text) {
+    if (Object.hasOwn(sent, text)) return sent[text];
     if (has(text)) return words[text];
     for (const { key, hint, slots, form } of matchers()) {
       const found = text.includes(hint) && form.exec(text);
@@ -254,7 +257,7 @@ function createWords({ lang: lang2 = "en", words = {} } = {}) {
       slots.forEach((slot, index) => {
         values[slot] = found[index + 1];
       });
-      return partsOf(words[key]).map((part) => typeof part === "string" ? part : part.own ? said2(values[part.slot]) : values[part.slot]).join("");
+      return partsOf(sent[key]).map((part) => typeof part === "string" ? part : part.own ? said2(values[part.slot]) : values[part.slot]).join("");
     }
     return null;
   }
@@ -267,14 +270,18 @@ function createWords({ lang: lang2 = "en", words = {} } = {}) {
       if (index % 2 === 0) return { ...read, gap: piece };
       const next = sentence(piece);
       const gap = read.gap === " " && next !== null && read.translated ? "" : read.gap;
-      return { text: read.text + gap + (next ?? piece), gap: "", translated: next !== null };
-    }, { text: first, gap: "", translated: true }).text;
+      return { text: read.text + gap + (next ?? piece), gap: "", translated: next !== null, all: read.all && next !== null };
+    }, { text: first, gap: "", translated: true, all: true });
+  }
+  function look(text) {
+    const parts = sentences(text);
+    return parts?.all ? parts.text : sentence(text) ?? parts?.text ?? text;
   }
   function said2(text) {
     if (lang2 === "en" || typeof text !== "string" || !text) return text;
     let answer = known.get(text);
     if (answer === void 0) {
-      answer = sentence(text) ?? sentences(text) ?? text;
+      answer = look(text);
       if (known.size >= MOST_KNOWN) known.clear();
       known.set(text, answer);
     }
