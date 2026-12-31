@@ -1528,6 +1528,9 @@ FILE_INDEX_V2_VECTOR_BATCH = 16
 INDEX_RECORD_READ_BATCH = 128
 # Listing IDs by offset passes over all earlier rows again for every page.
 INDEX_ID_PAGE = 1024
+# Only a change of an indexed Issue publishes, so each publication removes what
+# such changes left behind, a bulk change in several steps.
+ISSUE_PRUNE_LIMIT = 256
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -3748,8 +3751,8 @@ def _file_members_exist(collection, ids: Sequence[str]) -> bool:
 
 def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
     """Page ID reads while retaining the 16-ID delete boundary."""
-    for offset in range(0, collection.count(), INDEX_ID_PAGE):
-        ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
+    for offset in range(0, collection.count(), INDEX_RECORD_READ_BATCH):
+        ids = collection.get(limit=INDEX_RECORD_READ_BATCH, offset=offset, include=[])["ids"]
         for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
             unused = [
                 record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
@@ -5516,7 +5519,16 @@ def _prune_issue_record_pool(db_path: Path) -> int:
             return 0
         client, collection = _open_chroma_collection(pool, V2_ISSUES_COLLECTION)
         try:
-            return _prune_unreferenced_record_block(collection, marks)
+            unused: List[str] = []
+            for offset in range(0, collection.count(), INDEX_ID_PAGE):
+                ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
+                unused += [record_id for record_id in ids if record_id not in marks]
+                if len(unused) >= ISSUE_PRUNE_LIMIT:
+                    break
+            unused = unused[:ISSUE_PRUNE_LIMIT]
+            if unused:
+                collection.delete(ids=unused)
+            return len(unused)
         finally:
             _close_chroma_client(client)
     except Exception:
@@ -6658,9 +6670,15 @@ def _read_issue_meta(db_path: Path) -> Optional[Dict[str, Any]]:
 
 def _write_issue_meta(db_path: Path, payload: Dict[str, Any]) -> None:
     db_path.mkdir(parents=True, exist_ok=True)
-    (db_path / META_FILENAME).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    temporary = db_path / f".{META_FILENAME}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Status probes read the meta without a lock, which Windows refuses to
+        # replace for that moment.
+        _replace_staging_generation(temporary, db_path / META_FILENAME)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def _now_utc() -> datetime.datetime:
