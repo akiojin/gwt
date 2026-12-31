@@ -5540,7 +5540,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
-            applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
+            applyMachineSettings(!event.only_tasks_at_once && projectsFolder.receive(event) ? { ...event, error: undefined } : event);
             break;
           case "setup_checks":
           case "first_run_setup_error":

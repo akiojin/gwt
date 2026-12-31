@@ -615,7 +615,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
     if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
     if (event?.kind === "bypass_notice") { bypassQuestions.update(() => event); return; }
-    if (event?.kind === "machine_settings") {
+    if (event?.kind === "machine_settings" && !event.only_tasks_at_once) {
       projectsFolder.receive(event);
       machineResults.update(() => event);
     }

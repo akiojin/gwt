@@ -21,9 +21,9 @@ const Press = ({ primary = false, onClick, children, ...rest }) =>
   <button type="button" className={`wizard-button${primary ? " primary" : ""}`} onClick={onClick} {...rest}>{children}</button>;
 
 /// A step that disconnects somebody asks once more in place.
-function Guarded({ title, help, question, label, keep, onConfirm }) {
+function Guarded({ title, name = title, help, question, label, keep, onConfirm }) {
   const [asking, setAsking] = useState(false);
-  if (!asking) return <Row title={title} help={help}><Press onClick={() => setAsking(true)} aria-label={`${label}: ${title}`}>{label}</Press></Row>;
+  if (!asking) return <Row title={title} help={help}><Press onClick={() => setAsking(true)} aria-label={`${label}: ${name}`}>{label}</Press></Row>;
   return <Row title={title} help={question}>
     <Press onClick={() => setAsking(false)}>{keep}</Press>
     <Press primary autoFocus onClick={() => { setAsking(false); onConfirm(); }}>{label}</Press>
@@ -157,13 +157,27 @@ function Keys({ allowed, link, actions }) {
     label="Remove all keys" keep="Keep" onConfirm={actions.removeKeys} />;
 }
 
+/// One allowed phone. One that was added twice stands here twice under one
+/// name, so when it was added and whether it is connected tell the two apart.
+function Phone({ device, presence, shared, now, actions }) {
+  const added = device.added_at ? moment(device.added_at, now) : "";
+  const which = shared && added ? `the ${device.name} you added ${day(device.added_at) === day(now) ? "at" : "on"} ${added}` : "";
+  return <Guarded name={which || device.name}
+    title={<>{device.name}{presence?.connected ? <span className="phone-now">Connected now</span> : null}</>}
+    help={`${added && `Added ${added}. `}${presenceOf(presence, now)}Access ends on ${day(device.expires_at)}.`}
+    question={`End ${which ? `the access of ${which}` : "this phone’s access"}?${which && presence?.connected ? " It is connected now." : ""} It is cut off at once and needs a new code to connect again.`}
+    label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />;
+}
+
 function Phones({ devices, presence, link, enabled = false, now, actions }) {
-  const allowed = devices.filter(device => !device.revoked);
+  // The one that was added last is most often the one in use.
+  const allowed = devices.filter(device => !device.revoked).sort((one, other) => (other.added_at || 0) - (one.added_at || 0));
+  const named = name => allowed.filter(device => device.name === name).length;
+  const twice = allowed.some(device => named(device.name) > 1);
   return <>
     <h4>Allowed phones ({allowed.length})</h4>
-    {allowed.map(device => <Guarded key={device.device_id} title={device.name} help={`${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`}
-      question="End this phone’s access? It is cut off at once and needs a new code to connect again."
-      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
+    {twice && <Help>A phone is here once for each time you added it, also for another project. You can end the access of a line that you no longer use.</Help>}
+    {allowed.map(device => <Phone key={device.device_id} device={device} presence={presence?.[device.device_id]} shared={named(device.name) > 1} now={now} actions={actions} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
     <Withdrawals link={link} enabled={enabled} now={now} />
     <Keys allowed={allowed.length} link={link} actions={actions} />

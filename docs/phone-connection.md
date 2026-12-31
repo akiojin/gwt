@@ -22,8 +22,24 @@ tasks there and write to their agents, with photos and files. A fifth tab, **Mor
 opens the specs, the branches with their files, the agent history and the project's
 settings. With an earlier gwt on the computer, the phone shows the four tabs above.
 
-Some things stay on the computer: allowing a phone, sign-ins, updates, gwt's own
-settings, and questions whose answer lets gwt act or publish something.
+In **PM**, a sign beside each message that you sent says what became of it, as on the
+computer:
+
+| Sign | What it says |
+| --- | --- |
+| a clock | It is on its way. |
+| a check | It is in the PM's terminal. The PM reads it when it is done with what it is on. |
+| **Read** | The PM read it. |
+| **Not sent**, with the reason | Tap **Send again**. The PM gets it once, however often you do. |
+
+Three dots at the end of the talk mean that the PM is at work.
+
+**Tasks at once** on the **Tasks** screen opens the number of tasks that this computer
+runs at the same time, for all its projects. You change it there, or ask the PM and
+allow its question under **Needs you**.
+
+Some things stay on the computer: allowing a phone, sign-ins, updates, the rest of
+gwt's own settings, and other questions whose answer lets gwt act or publish something.
 
 ## What you need
 
@@ -76,7 +92,7 @@ on** again on the computer. Your phones stay allowed and need no new code.
 
 1. On the other computer, or in the other project, follow the steps above until the QR
    code shows.
-2. On the phone, tap **‹** at the top left to open the list **Your computers**, then tap
+2. On the phone, tap **‹ Computers** at the top left to open the list **Your computers**, then tap
    **Add a computer**.
 3. Scan the code and allow the phone as before.
 
@@ -122,7 +138,9 @@ change a router.
 - **One phone:** under **Allowed phones** on the computer, press **End access**. The
   phone is cut off at once. Each line there stands for one time you allowed a phone: one
   that you added for two projects, or that scanned a new code, has several lines with the
-  same name. End all of them, on every computer the phone was added to.
+  same name. Each line says when you added it and when it was last connected, and the
+  one in use says **Connected now**. To stop the phone, end all of them, on every
+  computer it was added to.
 - **All phones for now:** press **Turn off** beside **Connect from your phone**.
 - **A lost phone:** press **End access** for it on every computer, then **Remove all
   keys** on one of them. Every phone then needs a new code on each computer.

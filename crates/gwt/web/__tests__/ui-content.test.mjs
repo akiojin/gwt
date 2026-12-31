@@ -46,6 +46,21 @@ test('the model type selects the shared renderer and never injects host HTML', (
 });
 
 
+test('an address that stands in the words as it is becomes a link', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const links = (...children) => [...renderUiContent(document, { type: 'markdown_tree', nodes: [{ type: 'paragraph', children }], body: '' }).querySelectorAll('a')]
+    .map(link => [link.textContent, link.getAttribute('href')]);
+  const text = words => ({ type: 'text', text: words });
+  const same = href => [href, href];
+  assert.deepEqual(links(text('See https://example.com/a_(b). Then (https://example.com/c), https://example.com/dを見て')),
+    ['https://example.com/a_(b)', 'https://example.com/c', 'https://example.com/d'].map(same));
+  assert.deepEqual(links(text('https://example.com/wiki/京都 と https://example.com/を')), [same('https://example.com/')], 'not to another page');
+  assert.deepEqual(links(text('https://example.com/pkg/'), { type: 'strong', children: [text('init')] }, text('.py')), []);
+  assert.deepEqual(links({ type: 'strong', children: [text('https://example.com/x')] }), [same('https://example.com/x')]);
+  assert.deepEqual(links({ type: 'link', href: 'https://example.com/y', children: [text('https://example.com/z')] }), [['https://example.com/z', 'https://example.com/y']]);
+  assert.deepEqual(links({ type: 'code', text: 'https://example.com' }, text('nohttps://example.com ftp://example.com')), []);
+});
+
 // SPEC #5016 AC-019 (T-HTML-3): Knowledge sends a typed Markdown tree that the
 // shared renderer maps to elements without parsing any HTML string.
 test('markdown_tree content renders host nodes as elements and keeps raw HTML literal', () => {

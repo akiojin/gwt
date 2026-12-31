@@ -209,6 +209,10 @@ impl DeviceRecord {
     pub fn project(&self) -> &str {
         &self.project
     }
+    /// When the person allowed it.
+    pub fn issued_at(&self) -> u64 {
+        self.issued_at
+    }
     pub fn expires_at(&self) -> u64 {
         self.expires_at
     }
