@@ -520,7 +520,7 @@ export class ProjectScreen {
     if (!words) return [];
     const { outbox } = this.kept;
     const again = () => {
-      this.forget(name);
+      this.forgetMessage(name);
       outbox.add(text, [], this.view.messages);
       this.redraw();
       this.toEnd();
@@ -532,13 +532,13 @@ export class ProjectScreen {
   /// The person is done with one that did not get there.
   dismiss(name) {
     this.kept.outbox.drop(name);
-    this.forget(name);
+    this.forgetMessage(name);
     this.redraw();
   }
 
   /// The computer shows it no more either. If it does not hear of this, it says
   /// so again and the person can say it again.
-  forget(name) {
+  forgetMessage(name) {
     this.ask({ ask: "forget", name }).catch(() => {});
     this.view = { ...this.view, messages: this.view.messages.filter(message => message.name !== name || message.sent === "read") };
   }
@@ -702,7 +702,7 @@ export class ProjectScreen {
   edit({ name }) {
     const { kept } = this;
     const { text, files } = kept.outbox.take(name);
-    if (kept.outbox.once) this.forget(name);
+    if (kept.outbox.once) this.forgetMessage(name);
     this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files]);
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));

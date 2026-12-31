@@ -13,6 +13,7 @@ import { HUB_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const key = (index: number) => index.toString(16).padStart(16, "0");
+const onePixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH6cAAAAASUVORK5CYII=", "base64");
 const project = (index: number, title: string) => ({ id: `tab-${index}`, project_key: key(index), title, kind: "git" });
 const alpha = project(1, "Alpha");
 const beta = project(2, "Beta");
@@ -179,7 +180,11 @@ async function installHomeBackend(page: Page, backend: Backend) {
 
 async function openHome(page: Page, theme: string, backend: Backend, beforeNavigation?: () => Promise<void>, baseUrl = process.env.GWT_PLAYWRIGHT_BASE_URL) {
   await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
-  if (!baseUrl) await installEmbeddedRoutes(page);
+  if (!baseUrl) {
+    await installEmbeddedRoutes(page);
+    // gwt's own copy of a picture that went to the PM.
+    await page.route("**/pm-pictures/**", route => route.fulfill({ contentType: "image/png", body: onePixel }));
+  }
   await installHomeBackend(page, backend);
   await beforeNavigation?.();
   await page.goto(baseUrl ? new URL(new URL(HUB_URL).pathname, baseUrl).href : HUB_URL);
@@ -230,7 +235,8 @@ for (const width of [1440, 390]) {
     const card = home.locator("[data-decision-waiting]");
     await expect(card.locator("[data-home-option]").first()).toContainText("RecommendedOnly books lent from now on change.");
     await expect(card.getByRole("button", { name: "Open task #7742" })).toBeVisible();
-    await expect(home.locator(".gwt-home__attachments li")).toHaveText(["plan for spring.pdf", "top.png"]);
+    await expect(home.locator(".gwt-home__attachments li")).toHaveText(["plan for spring.pdf"]);
+    await expect(home.locator('[data-picture="top.png"] img')).toBeVisible();
     await expect(home.locator(".gwt-home__msg", { hasText: "Use the white photo" })).toContainText("Overall Project Manager");
     await fits();
     await page.screenshot({ path: info.outputPath(`home-chat-question-${width}.png`) });
@@ -932,7 +938,6 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const errors = collectBrowserErrors(page);
     const theme = themeOf(info.project.name);
-    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH6cAAAAASUVORK5CYII=", "base64");
     const project = { project_key: alpha.project_key, title: alpha.title, pm_available: true, decisions: [] };
     await openHome(page, theme, { projects: [alpha], conversation: [project] }, async () => {
       if (!process.env.GWT_PLAYWRIGHT_BASE_URL) {
@@ -962,7 +967,7 @@ for (const width of [1440, 390]) {
       const transfer = new DataTransfer();
       transfer.items.add(new File([new Uint8Array(bytes)], "clipboard.png", { type: "image/png" }));
       node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
-    }, [...png]);
+    }, [...onePixel]);
     const list = home.getByRole("list", { name: "Files to send" });
     await expect(list.getByRole("listitem")).toHaveCount(4);
     await list.getByRole("button", { name: "Remove remove.txt" }).click();

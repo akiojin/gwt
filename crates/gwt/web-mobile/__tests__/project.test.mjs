@@ -107,6 +107,24 @@ test("a message stands in the talk at once, and says what became of it", async (
   assert.deepEqual(own(screen).map(({ sign }) => sign), ["Read"]);
 });
 
+test("a page that is open over plain http can send too", t => {
+  const { randomUUID } = crypto;
+  crypto.randomUUID = undefined;
+  t.after(() => { crypto.randomUUID = randomUUID; });
+  const { screen, asked } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  assert.match(asked[0].ask.name, /^[0-9a-f]{32}$/);
+});
+
+test("nothing old stays when the computer says nothing new", () => {
+  const { screen } = open();
+  screen.forget();
+  assert.equal(screen.view, null);
+  assert.equal(screen.nav.hidden, true);
+  assert.equal(screen.node.dataset.screen, "terminal");
+});
+
 test("several messages go one after the other, and each stays", async () => {
   const { screen, asked, settle } = open({ view: view(quiet) });
   screen.offer([], true, true);

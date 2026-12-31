@@ -5,6 +5,10 @@
 
 import { withoutFiles } from "./composer-files.js";
 
+/// A page that is open over plain http has no `randomUUID`.
+const nameOfItsOwn = () => crypto.randomUUID?.()
+  ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+
 /// How long one may be without any word of gwt before the person is
 /// told and decides.
 const PATIENCE_MS = 30_000;
@@ -39,7 +43,7 @@ export class Outbox {
   }
 
   /// `more` is what else the page has to know of it.
-  add(text, files, messages = [], name = crypto.randomUUID(), more = {}) {
+  add(text, files, messages = [], name = nameOfItsOwn(), more = {}) {
     this.items.push({
       ...more,
       name,
