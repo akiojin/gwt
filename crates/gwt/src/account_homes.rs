@@ -1585,21 +1585,23 @@ pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> 
 /// account, and the usual home is only read.
 fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
     let path = home.join(".claude.json");
-    let mut state = match fs::read(&path) {
-        // A file that Claude Code can't read either is left to it.
-        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(Value::Object(state)) => state,
-            _ => return Ok(()),
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(error) => return Err(error),
-    };
     let Some(usual) = read_json(&user_home.join(".claude.json")) else {
         return Ok(());
     };
-    let welcome = skip_the_welcome_seen_before(&usual, &mut state);
-    let trust = trust_what_was_trusted_before(&usual, &mut state, folder);
-    if !welcome && !trust {
+    let take_over = |state: &mut serde_json::Map<String, Value>| {
+        let welcome = skip_the_welcome_seen_before(&usual, state);
+        trust_what_was_trusted_before(&usual, state, folder) || welcome
+    };
+    if path.exists() {
+        // Claude Code asks in the terminal what it is not told here. A file
+        // that it can't read either is left to it.
+        if let Err(error) = change_claude_state(&path, take_over) {
+            tracing::warn!(path = %path.display(), %error, "an added account may ask again");
+        }
+        return Ok(());
+    }
+    let mut state = serde_json::Map::new();
+    if !take_over(&mut state) {
         return Ok(());
     }
     let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
@@ -1719,41 +1721,51 @@ pub(crate) fn tell_claude_what_is_trusted(
     folder: &Path,
     made_by_gwt: bool,
 ) -> io::Result<bool> {
-    let path = match dunce::canonicalize(path) {
-        Ok(path) => path,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let changed = || -> io::Result<Option<Value>> {
-        let before: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let Value::Object(mut state) = before.clone() else {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let room = made_by_gwt
+        .then(|| dunce::canonicalize(folder))
+        .transpose()?;
+    change_claude_state(path, |state| {
+        let before = Value::Object(state.clone());
+        let Some(room) = &room else {
+            return trust_what_was_trusted_before(&before, state, folder);
+        };
+        // Here `false` is only "not accepted yet": Claude Code writes it with
+        // other settings of a folder, and a No is never saved.
+        match answer_for(before["projects"].as_object(), room) {
+            Some((_, true)) => false,
+            Some((key, false)) => write_trust(state, key.clone()),
+            None => claude_key(room).is_some_and(|key| write_trust(state, key)),
+        }
+    })
+}
+
+/// Change the file in which Claude Code keeps its answers, when `change` says
+/// that there is something to write. Every running Claude Code writes it too,
+/// so it is read again under the lock they share.
+fn change_claude_state(
+    path: &Path,
+    change: impl Fn(&mut serde_json::Map<String, Value>) -> bool,
+) -> io::Result<bool> {
+    // The lock goes by the name the file has here, also when that is a link.
+    let file = dunce::canonicalize(path)?;
+    let changed = || -> io::Result<Option<serde_json::Map<String, Value>>> {
+        let Value::Object(mut state) = serde_json::from_slice(&fs::read(&file)?)? else {
             return Ok(None);
         };
-        let told = if made_by_gwt {
-            // Here `false` is only "not accepted yet": older versions wrote it
-            // before they asked, and a No is never saved.
-            let folder = dunce::canonicalize(folder)?;
-            match answer_for(before["projects"].as_object(), &folder) {
-                Some((_, true)) => false,
-                Some((key, false)) => write_trust(&mut state, key.clone()),
-                None => claude_key(&folder).is_some_and(|key| write_trust(&mut state, key)),
-            }
-        } else {
-            trust_what_was_trusted_before(&before, &mut state, folder)
-        };
-        Ok(told.then_some(Value::Object(state)))
+        Ok(change(&mut state).then_some(state))
     };
     if changed()?.is_none() {
         return Ok(false);
     }
-    // Every running Claude Code writes this file too, so it is read again under
-    // the lock they share.
-    let _lock = ClaudeStateLock::take(&path)?;
+    let _lock = ClaudeStateLock::take(path)?;
     let Some(state) = changed()? else {
         return Ok(false);
     };
     let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
-    gwt_core::atomic_file::write_atomic_private(&path, &body)?;
+    gwt_core::atomic_file::write_atomic_private(&file, &body)?;
     Ok(true)
 }
 
@@ -1773,16 +1785,17 @@ impl ClaudeStateLock {
                 Ok(()) => return Ok(Self(lock)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     let left = lock.symlink_metadata().and_then(|lock| lock.modified());
-                    if left.is_ok_and(|at| {
+                    let left_behind = left.is_ok_and(|at| {
                         at.elapsed()
                             .is_ok_and(|elapsed| elapsed > NOBODY_HOLDS_IT_AFTER)
-                    }) {
-                        let _ = fs::remove_dir(&lock);
-                    } else if Instant::now() > until {
-                        return Err(error);
-                    } else {
-                        std::thread::sleep(Duration::from_millis(25));
+                    });
+                    if left_behind && fs::remove_dir(&lock).is_ok() {
+                        continue;
                     }
+                    if Instant::now() > until {
+                        return Err(error);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(error) => return Err(error),
             }
@@ -2255,9 +2268,50 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
         assert!(lock.exists());
 
+        // One left behind is taken away, unless something keeps it there.
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+        let left_behind = |lock: &Path| {
+            fs::File::open(lock)
+                .and_then(|lock| lock.set_modified(long_ago))
+                .is_ok()
+        };
+        fs::write(lock.join("kept"), "").unwrap();
+        if left_behind(&lock) {
+            assert!(tell().is_err());
+            assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+            fs::remove_file(lock.join("kept")).unwrap();
+            assert!(left_behind(&lock));
+            assert!(tell().unwrap());
+            assert!(!lock.exists());
+        }
+
         fs::write(&file, "not json").unwrap();
         assert!(tell().is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
+    }
+
+    /// Claude Code locks the name it opens, also when that is a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_claude_file_is_locked_under_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let (home, kept) = (root.join("home"), root.join("dotfiles"));
+        for folder in [&home, &kept] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let file = home.join(".claude.json");
+        fs::write(kept.join("claude.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(kept.join("claude.json"), &file).unwrap();
+        fs::create_dir(home.join(".claude.json.lock")).unwrap();
+        assert!(tell_claude_what_is_trusted(&file, &root, true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+        fs::remove_dir(home.join(".claude.json.lock")).unwrap();
+        assert!(tell_claude_what_is_trusted(&file, &root, true).unwrap());
+        assert!(file.symlink_metadata().unwrap().is_symlink());
+        assert!(fs::read_to_string(kept.join("claude.json"))
+            .unwrap()
+            .contains(TRUSTED));
     }
 
     /// agent-management FR-259: a yes for the folder that held the repository
