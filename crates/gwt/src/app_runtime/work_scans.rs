@@ -622,8 +622,8 @@ fn finished_worktrees(roots: &WatchRoots, listed: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// What to watch for the roots at `paths`. Where folders are shared, one that
-/// holds many worktrees is watched too when most of them are `finished`: they
-/// cost nothing there. None of these is watched itself.
+/// holds many worktrees is watched too, however many of them are `finished`:
+/// they cost nothing there. No finished one is watched itself.
 fn folders_to_watch_beside(
     paths: &[&Path],
     finished: &[PathBuf],
@@ -1936,6 +1936,14 @@ mod tests {
             let watched = folders_to_watch_beside(&roots, &finished, &[16, 4, 2]);
             assert_eq!(watched.unwrap(), roots);
         }
+        let app = PathBuf::from("/Users/person/code/app");
+        let within = (0..20).map(|n| app.join(format!("n{n}")));
+        let finished: Vec<_> = within.chain([app.clone()]).collect();
+        assert_eq!(beside(&finished, &[16, 4, 2]), shared);
+        // With these it would be one more than the system is asked for.
+        let crowded = (0..MAX_SHARED_FOLDERS).flat_map(|n| many(&format!("s{n}"), 16));
+        let crowded: Vec<_> = crowded.collect();
+        assert_eq!(beside(&crowded, &[16, 4, 2]), shared);
         let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
         let there: Vec<_> = (0..20).map(|n| temporary.join(format!("n{n}"))).collect();
         assert_eq!(beside(&there, &[16, 4, 2]), shared);
