@@ -106,7 +106,8 @@
 @keyframes site-shown { from, to { visibility: visible; } }
 
 .site__building [data-told="rises"] { animation: site-rises 960ms steps(16); }
-.site__building [data-told="goes"] { clip-path: inset(0 0 100% 0); animation: site-goes 960ms steps(16); }
+.site__building :is([data-told="goes"], [data-told="over"]) { clip-path: inset(0 0 100% 0); }
+.site__building [data-told="goes"] { animation: site-goes 960ms steps(16); }
 @keyframes site-rises { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
 @keyframes site-goes { from { clip-path: inset(0); } to { clip-path: inset(0 0 100% 0); } }
 .site__building[data-told="shakes"] { animation: site-shakes 120ms step-end 4; }
@@ -142,7 +143,8 @@
 .town h2 span { color: var(--color-text-faint); font-weight: 400; }
 .town h2 .town__total { margin-left: auto; }
 .town h2 a { color: inherit; }
-.town__street { display: flex; overflow: hidden; padding-inline-start: var(--town-side, 0px); image-rendering: pixelated; }
+/* What does not fit is reached by a finger, and by the keyboard. */
+.town__street { display: flex; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline-start: var(--town-side, 0px); image-rendering: pixelated; }
 .town__street::before { content: ""; position: absolute; inset: 0 0 auto; height: 84px; background: var(--px-backdrop) 0 calc(var(--size, 0) * -84px) / 408px 420px repeat-x; }
 .town__street > ul { position: relative; }
 /* The street is as wide as the page, and begins where the page's text does. */

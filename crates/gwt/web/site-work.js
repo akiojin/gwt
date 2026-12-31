@@ -95,10 +95,11 @@ function happened(before, after) {
 export function createSite() {
   let last = null;
   return {
-    follow(site) {
+    // Until the record was read it is not `known` what is new in it.
+    follow(site, known = true) {
       if (!site) { last = null; return null; }
-      const event = happened(last, site), same = last?.key === site.key;
-      last = { ...site, event: event ?? (same ? last.event : null), turn: event ? last.turn + 1 : same ? last.turn : 0,
+      const event = last?.known ? happened(last, site) : null, same = last?.key === site.key;
+      last = { ...site, known, event: event ?? (same ? last.event : null), turn: event ? last.turn + 1 : same ? last.turn : 0,
         from: event ? { house: last.house, height: last.height, crew: last.crew } : same ? last.from : null };
       return last;
     },

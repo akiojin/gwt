@@ -91,6 +91,12 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(site).toHaveAttribute("data-event", "sent_back");
       await expect(site).toContainText("Sent back once");
       await photo(page, info, "site-sent-back");
+      // FR-011: what was told is not told again.
+      await page.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(site).toHaveCount(0);
+      await page.getByRole("button", { name: "Conversation", exact: true }).click();
+      await expect(words).toHaveText("Fixing what failed");
+      await expect(site).not.toHaveAttribute("data-event", /.*/);
       await page.evaluate(() => (window as any).__site.ask());
       await expect(words).toHaveText("Waits for your answer");
       await expect(site).toHaveAttribute("data-asks", "true");
@@ -109,6 +115,10 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(town.locator(".town__built a").first()).toHaveAttribute("href", /issue=8000/);
       await fits(page);
       await photo(page, info, "town");
+      // What does not fit beside the others is still there to be opened.
+      await town.locator(".town__built a").last().scrollIntoViewIfNeeded();
+      await expect(town.locator(".town__built a").last()).toBeInViewport();
+      await fits(page);
     });
   });
 }

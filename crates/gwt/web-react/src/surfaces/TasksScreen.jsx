@@ -134,8 +134,6 @@ function ViewsMenu({ capacity, reloaded, reloading, actions }) {
   );
 }
 
-// Who works on a task stands in its row.
-const WORKS = new Set(["running", "waiting", "checking", "error"]);
 // Opening a task redraws only the rows whose mark changes.
 const Row = memo(function Row({ row, current, actions }) {
   return (

@@ -9175,7 +9175,6 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
   :root[data-theme] .task-switch:not([aria-checked="true"])::before { background-color: var(--px-off); }
 }
 .tasks-screen .knowledge-row-select { position: relative; padding-left: 24px; column-gap: var(--space-3); }
-.task-row__slot { display: grid; place-items: center; width: 40px; align-self: center; }
 .task-row__state { display: inline-flex; align-items: center; gap: var(--space-2); }
 .task-row__state:has([data-state="waiting"]) { color: var(--color-state-needs-input); }
 .tasks-screen .knowledge-row-select:is(:hover, :focus-visible, [aria-current]) { background: var(--color-surface-elevated); }
