@@ -724,7 +724,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const beyond = (folders, known) => folders.filter(folder => !known.includes(folder));
       assert.deepEqual(beyond(person, trusted), []);
       assert.deepEqual(beyond(trusted, [...person, room(greeter), "~/work/greeter/greeter.git"]), []);
-      assert.deepEqual(beyond(codex, [room(clock), `~/work/greeter/work/issue-${task}`]), []);
+      assert.deepEqual(beyond(codex, [room(clock), "~/work/greeter/.intake", `~/work/greeter/work/issue-${task}`]), []);
     });
   }));
 });
