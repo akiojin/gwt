@@ -11,7 +11,7 @@ const SCOPE_NAMES = {
   issues: say`issues##scope`, specs: say`specs##scope`, board: say`board##scope`, discussions: say`discussions##scope`, works: say`works##scope`,
   reports: say`reports##scope`, memory: say`memory##scope`, files: say`files##scope`, "files-docs": say`files-docs##scope`,
 };
-export const scopeName = scope => SCOPE_NAMES[scope] ?? scope;
+const scopeName = scope => SCOPE_NAMES[scope] ?? scope;
 
 function scopeLabel(scope, worktreeHash, worktrees) {
   if (!worktreeHash) return scopeName(scope);
@@ -65,7 +65,7 @@ export function buildIndexHealthSummary(status) {
 export function indexSettingsProps({ status, projectRoot, send }) {
   return {
     key: projectRoot, projectRoot, status, summary: buildIndexHealthSummary(status),
-    shared: REPO_SHARED_SCOPES, perWorktree: PER_WORKTREE_SCOPES,
+    shared: REPO_SHARED_SCOPES, perWorktree: PER_WORKTREE_SCOPES, nameOf: scopeName,
     refresh: () => send?.({ kind: "refresh_index_status", project_root: projectRoot }),
     rebuild(scope, hash) {
       const message = { kind: "rebuild_index_cell", project_root: projectRoot, scope };

@@ -1820,8 +1820,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // window's title unable to say which face it was.
           issue: say`Tasks`,
           issue_monitor: say`Scheduler`,
-          board: say`Board`,
-          index: say`Index`,
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.

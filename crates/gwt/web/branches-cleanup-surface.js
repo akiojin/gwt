@@ -12,7 +12,7 @@
 // - renderWorkspaceWindows(): late-bound Workspace Overview re-render.
 import { createUiStateStore } from "/ui-state-store.js";
 import { renderBranchCleanupModal as renderBranchCleanupModalView } from "/branch-cleanup-modal.js";
-import { say } from "./say.js";
+import { say } from "/say.js";
 
 const WORKSPACE_CLEANUP_WINDOW_ID = "__workspace_cleanup__";
 

@@ -6,7 +6,7 @@
 import { buildIndexHealthSummary, indexSettingsProps } from "/index-settings-panel.js";
 import { mountIsland } from "/react/islands.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { say, said } from "./say.js";
+import { say, said } from "/say.js";
 
 // Issue #7729 AC-3 (SPEC #7007 item 15): the nine scopes, in the order
 // of INDEX_SCOPE_IDS, which the health summary counts over.

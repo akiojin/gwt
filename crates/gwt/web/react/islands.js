@@ -177,88 +177,6 @@ function reasoningName(step) {
 }
 });
 
-define("../web/index-settings-panel.js", (module, require) => {
-var index_settings_panel_exports = {};
-__export(index_settings_panel_exports, {
-  INDEX_SCOPE_IDS: () => INDEX_SCOPE_IDS,
-  buildIndexHealthSummary: () => buildIndexHealthSummary,
-  indexSettingsProps: () => indexSettingsProps,
-  scopeName: () => scopeName
-});
-module.exports = __toCommonJS(index_settings_panel_exports);
-var import_say = require("../web/say.js");
-const REPO_SHARED_SCOPES = ["issues", "specs", "board", "discussions", "works", "reports", "memory"];
-const PER_WORKTREE_SCOPES = ["files", "files-docs"];
-const INDEX_SCOPE_IDS = Object.freeze([...REPO_SHARED_SCOPES, ...PER_WORKTREE_SCOPES]);
-const SCOPE_NAMES = {
-  issues: import_say.say`issues##scope`,
-  specs: import_say.say`specs##scope`,
-  board: import_say.say`board##scope`,
-  discussions: import_say.say`discussions##scope`,
-  works: import_say.say`works##scope`,
-  reports: import_say.say`reports##scope`,
-  memory: import_say.say`memory##scope`,
-  files: import_say.say`files##scope`,
-  "files-docs": import_say.say`files-docs##scope`
-};
-const scopeName = (scope) => SCOPE_NAMES[scope] ?? scope;
-function scopeLabel(scope, worktreeHash, worktrees) {
-  if (!worktreeHash) return scopeName(scope);
-  const meta = worktrees?.[worktreeHash] || {};
-  return `${scopeName(scope)} · ${meta.branch || meta.path || worktreeHash}`;
-}
-function healthViewReady(view) {
-  return Boolean(view && view.healthy === true && !view.repair_required);
-}
-function healthViewDegraded(view) {
-  return Boolean(view && !healthViewReady(view));
-}
-function buildIndexHealthSummary(status) {
-  const summary = {
-    available: Boolean(status),
-    state: String(status?.state || "unknown"),
-    detail: String(status?.detail || "").trim(),
-    scopeTotal: INDEX_SCOPE_IDS.length,
-    scopeReadyCount: 0,
-    attentionScopes: []
-  };
-  if (!status) return summary;
-  const scopes = status.scopes || {};
-  const worktrees = status.worktrees || {};
-  for (const scope of INDEX_SCOPE_IDS) {
-    const perWorktree = PER_WORKTREE_SCOPES.includes(scope);
-    const reported = scopes[scope] || null;
-    const cells = !reported ? [] : perWorktree ? Object.keys(reported).sort().filter((hash) => reported[hash]).map((hash) => [hash, reported[hash]]) : [["", reported]];
-    if (cells.length === 0) {
-      summary.attentionScopes.push({ scope, label: import_say.say`${scopeName(scope)} (status unavailable)` });
-      continue;
-    }
-    const degraded = cells.filter(([, view]) => healthViewDegraded(view));
-    if (degraded.length === 0) summary.scopeReadyCount += 1;
-    for (const [worktreeHash] of degraded) {
-      summary.attentionScopes.push({ scope, label: scopeLabel(scope, worktreeHash, worktrees) });
-    }
-  }
-  return summary;
-}
-function indexSettingsProps({ status, projectRoot, send }) {
-  return {
-    key: projectRoot,
-    projectRoot,
-    status,
-    summary: buildIndexHealthSummary(status),
-    shared: REPO_SHARED_SCOPES,
-    perWorktree: PER_WORKTREE_SCOPES,
-    refresh: () => send?.({ kind: "refresh_index_status", project_root: projectRoot }),
-    rebuild(scope, hash) {
-      const message = { kind: "rebuild_index_cell", project_root: projectRoot, scope };
-      if (hash) message.worktree_hash = hash;
-      send(message);
-    }
-  };
-}
-});
-
 define("../web/recent.js", (module, require) => {
 var recent_exports = {};
 __export(recent_exports, {
@@ -8972,7 +8890,6 @@ __export(IndexSettings_exports, {
 module.exports = __toCommonJS(IndexSettings_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_say = require("../web/say.js");
-var import_index_settings_panel = require("../web/index-settings-panel.js");
 const STATES = {
   ready: import_say.say`ready`,
   skipped: import_say.say`skipped##index`,
@@ -9013,7 +8930,7 @@ function HealthCell({ scope, hash, view, span, rebuild, work, failure }) {
     )
   ] }) });
 }
-function IndexSettings({ projectRoot, status, summary, shared, perWorktree, refresh, rebuild }) {
+function IndexSettings({ projectRoot, status, summary, shared, perWorktree, nameOf, refresh, rebuild }) {
   if (!projectRoot || !status) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-help settings-index-empty", "data-role": "index-settings-empty", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: import_say.say`Status unavailable.` }),
     " ",
@@ -9066,7 +8983,7 @@ function IndexSettings({ projectRoot, status, summary, shared, perWorktree, refr
         const repo = shared.includes(scope);
         return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { "data-scope": scope, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("th", { scope: "row", children: [
-            (0, import_index_settings_panel.scopeName)(scope),
+            nameOf(scope),
             (repo || hashes.length > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
               "button",
               {

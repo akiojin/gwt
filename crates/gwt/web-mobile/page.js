@@ -13,7 +13,7 @@ import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 import { Uploads } from "./uploads.js";
-import { say } from "./say.js";
+import { lang, say } from "./say.js";
 
 const root = document.getElementById("page");
 document.documentElement.lang = lang;

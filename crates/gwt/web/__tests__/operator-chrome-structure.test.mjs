@@ -9,6 +9,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { operatorPage, shownPage } from "./operator-page.mjs";
 import { createWorkspaceWindow } from "../workspace-window.js";
+import { say } from "../say.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -882,8 +883,8 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
 });
 
 test("An agent window is titled by its current purpose, whoever works in it", () => {
-  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE",
-    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager");
+  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE", "say",
+    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager", say);
   const data = { preset: "agent", agent_id: "codex", title: "Codex", purpose_title: "Initial task", dynamic_title: "Fix cache" };
   assert.equal(displayTitle({ ...data, agent_name: "Lumen" }), "Fix cache");
   assert.equal(displayTitle(data), "Fix cache");
@@ -1655,9 +1656,9 @@ test("Dynamically-created form fields without surrounding <label> have aria-labe
   // (input/textarea) or the first option (select). This audit covers
   // the profile editor surface.
   const expected = [
-    { source: profileWindowSource, selector: 'aria-label="Environment variable key"', desc: "env var key" },
-    { source: profileWindowSource, selector: 'aria-label=\{`Set value for ', desc: "profile env value" },
-    { source: profileWindowSource, selector: 'aria-label="Name of a variable not to pass"', desc: "variable not to pass" },
+    { source: profileWindowSource, selector: 'aria-label=\{say`Environment variable key`', desc: "env var key" },
+    { source: profileWindowSource, selector: 'say`Set value for ', desc: "profile env value" },
+    { source: profileWindowSource, selector: 'aria-label=\{say`Name of a variable not to pass`', desc: "variable not to pass" },
   ];
   for (const { source, selector, desc } of expected) {
     assert.match(

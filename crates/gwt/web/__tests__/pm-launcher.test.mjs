@@ -17,6 +17,7 @@ import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createFooterInfo } from "../footer-info.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { projectManagerState } from "../pm-settings-panel.js";
+import { say } from "../say.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -27,8 +28,8 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("Issue #3823: PM titles use only their own typed operation activity", () => {
   const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
     appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  const { title, tooltip } = new Function("PM_WINDOW_TITLE", `${definitions};
-    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager");
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "say", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", say);
   const foreign = {
     is_pm: true, agent_name: "Maple", title: "Another agent failed",
     dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",
@@ -131,7 +132,7 @@ test("FR-020: PM ウィンドウは『何であるか』を文字で名乗る", 
     /function windowDisplayTitle\(windowData\)\s*\{[\s\S]*?windowData\?\.is_pm/,
     "PM 窓のタイトルは PM だと分かる文字列にする",
   );
-  assert.match(appJs, /PM_WINDOW_TITLE\s*=\s*"Project Manager"/);
+  assert.match(appJs, /PM_WINDOW_TITLE\s*=\s*say`Project Manager`/);
   // role badge は agent 名ではなく PM を出す。
   assert.match(
     appJs,

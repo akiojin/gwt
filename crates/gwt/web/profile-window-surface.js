@@ -8,7 +8,7 @@
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 import { createUiStateStore } from "/ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "/react/islands.js";
-import { say, said } from "./say.js";
+import { say, said } from "/say.js";
 
 const PROFILE_ENV_KEY_TAKEN =
   say`Another variable in this set already has this name. Choose a different name.`;

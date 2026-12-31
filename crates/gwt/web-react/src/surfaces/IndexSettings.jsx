@@ -1,5 +1,4 @@
 import { say, said } from "../../../web/say.js";
-import { scopeName } from "../../../web/index-settings-panel.js";
 
 const STATES = {
   ready: say`ready`, skipped: say`skipped##index`, error: say`error`, repairing: say`repairing`, repair_required: say`repair required`, unknown: say`unknown`,
@@ -37,7 +36,7 @@ function HealthCell({ scope, hash, view, span, rebuild, work, failure }) {
   );
 }
 
-export function IndexSettings({ projectRoot, status, summary, shared, perWorktree, refresh, rebuild }) {
+export function IndexSettings({ projectRoot, status, summary, shared, perWorktree, nameOf, refresh, rebuild }) {
   if (!projectRoot || !status) return (
     <div className="settings-help settings-index-empty" data-role="index-settings-empty">
       <strong>{say`Status unavailable.`}</strong>{" "}
@@ -80,7 +79,7 @@ export function IndexSettings({ projectRoot, status, summary, shared, perWorktre
             const repo = shared.includes(scope);
             return (
               <tr key={scope} data-scope={scope}>
-                <th scope="row">{scopeName(scope)}
+                <th scope="row">{nameOf(scope)}
                   {(repo || hashes.length > 0) && <button type="button" className="settings-index-rebuild-all"
                     data-scope={scope} data-action="rebuild-scope" onClick={() => rebuild(scope)}>{say`Rebuild all`}</button>}
                 </th>

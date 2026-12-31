@@ -298,7 +298,7 @@ test("Issue Related Work Resume shares one canonical operation identity with pen
   );
   assert.match(
     resumeSource,
-    /launchPending\.begin\(\s*knowledgeRelatedWorkPendingKey\(sessionId\),\s*"Resume",\s*operationId,?\s*\)/,
+    /launchPending\.begin\(\s*knowledgeRelatedWorkPendingKey\(sessionId\),\s*say`Resume`,\s*operationId,?\s*\)/,
     "the pending entry must retain that exact operation identity",
   );
   assert.match(
