@@ -375,6 +375,32 @@ test("says why gwt cut every phone off, and offers to turn it on again", async (
   assert.match(text(), /Allowed phones/);
 });
 
+// mobile-remote-access FR-063
+test("comes back after a restart, says why when it cannot, and can be kept off", async () => {
+  const off = change => state({ enabled: false, ...change });
+  const screen = setUp(off({ resuming: { problem: null, again: true } }));
+  const text = () => screen.container.textContent;
+  await screen.open();
+  assert.match(text(), /Turning on again…/);
+  screen.answer(off({ resuming: { problem: "Another gwt on this computer still uses the phone connection.", again: true } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(text(), /was on before gwt restarted, but it could not turn on again\.Another gwt/);
+  screen.answer(off({ resuming: { problem: "Another gwt on this computer still uses the phone connection.", again: false } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(text(), /cannot connect until you turn it on again/);
+  assert.equal(screen.timers.length, 0, "nothing more happens by itself");
+  screen.answer(off({ unsaved_choice: "Read-only file system" }));
+  await screen.press("Keep off");
+  assert.deepEqual(screen.asked.at(-1), { action: "disable" });
+  assert.match(text(), /may turn on again when gwt restarts\.Read-only file system/);
+  screen.answer(state());
+  await screen.press("Turn on");
+  assert.match(text(), /On, also after gwt restarts or updates, until you turn it off\./);
+  assert.equal(screen.container.querySelector("[role=alert]"), null);
+});
+
 test("draws codes of the known size and refuses a text that does not fit", () => {
   // 230 characters: version 9 (53 modules a side) at level L.
   const rows = qrModules("x".repeat(230));

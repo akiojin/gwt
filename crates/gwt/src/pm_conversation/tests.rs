@@ -936,9 +936,15 @@ fn a_page_shows_a_long_message_as_it_was_written() {
     std::fs::create_dir_all(&dir).unwrap();
     let pasted =
         "\n\n<pasted_content id=\"c676\">\nFirst\n\nSecond\n</pasted_content id=\"c676\">\n";
+    // gwt typed behind words that waited in the input line.
+    let id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+    let tick = crate::pm_registry::protected_pm_delivery_prompt(id, "Look at #4.").unwrap();
+    let both = format!("Where is it?{}", tick.trim_end());
     let records = [
         claude_message("1", "user", json!(pasted)),
         claude_message("2", "user", json!(" Short ")),
+        claude_message("3", "user", json!(both)),
+        claude_message("4", "user", json!(tick)),
     ];
     std::fs::write(dir.join("conversation.jsonl"), lines(&records)).unwrap();
     let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
@@ -956,6 +962,7 @@ fn a_page_shows_a_long_message_as_it_was_written() {
     .collect();
     assert_eq!(shown[0], "First\n\nSecond");
     assert_eq!(shown[1], native[1]);
+    assert_eq!(shown[2..], ["Where is it?"]);
     assert!(native[0].contains("<pasted_content"), "{native:?}");
 }
 

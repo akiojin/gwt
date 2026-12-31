@@ -231,7 +231,7 @@ test("an earlier gwt gets nothing twice, and what it read is found by its words"
 
 // mobile-remote-access FR-058
 test("gwt's own error is not shown, and goes once the message stands in the talk", async () => {
-  const PTY = "PTY I/O error: The text that gwt typed is not in the agent's input line, so gwt did not press Enter. Look at its terminal.";
+  const PTY = "PTY I/O error: lock poisoned: another thread";
   for (const once of [false, true]) {
     const { screen, asked, press, settle } = open({ view: view(quiet) });
     screen.offer([], true, once);
@@ -252,6 +252,53 @@ test("gwt's own error is not shown, and goes once the message stands in the talk
   }
 });
 
+// agent-interruption-lifecycle FR-093
+test("words that wait in the PM's terminal go away with one press, and the message goes", async () => {
+  const HELD = "The PM's terminal holds words that were not sent.";
+  const typed = [], soon = [];
+  for (const why of [
+    "PTY I/O error: The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.",
+    "PTY I/O error: The text that gwt typed is not in the agent's input line, so gwt did not press Enter. Look at its terminal.",
+  ]) {
+    const { screen, asked, press, settle } = open({ view: view({ ...quiet, pm_window: "pm" }), typeInto: (...keys) => typed.push(keys), soon: send => soon.push(send) });
+    screen.offer([], true, true);
+    say(screen, "Go on");
+    asked[0].reject(Object.assign(new Error(why), { refused: true }));
+    await settle();
+    assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: `Not sent. ${HELD}`, ways: ["Clear them and send", "Edit", "Dismiss"] }]);
+    assert.equal(typed.length, 0, "nothing goes away by itself");
+    press("Clear them", screen.log);
+    press("Clear them", screen.log);
+    // No key that sends, stops the PM's work or ends it.
+    assert.deepEqual(typed.splice(0), [["pm", "\x7f".repeat(1000)]]);
+    assert.equal(asked.length, 1, "the keys are there first");
+    assert.equal(soon.length, 1);
+    soon.pop()();
+    assert.deepEqual(asked[1].ask, asked[0].ask, "the same message, once");
+    asked[1].resolve();
+    await settle();
+    assert.deepEqual(own(screen).map(({ note }) => note), [null]);
+    // Another page of the person hears of it from the computer's list.
+    screen.receive(view({ ...quiet, pm_window: "pm", messages: [mine("From the PC", "refused", "n9", { why })] }));
+    const [other] = own(screen).filter(({ text }) => text === "From the PC");
+    assert.deepEqual([other.note, other.ways], [`Not sent. ${HELD}`, ["Clear them and send", "Dismiss"]]);
+    // The PM started again in the meantime.
+    screen.receive(view({ ...quiet, pm_window: "pm2", messages: [mine("From the PC", "refused", "n9", { why })] }));
+    press("Clear them", screen.log);
+    assert.equal(typed.splice(0)[0][0], "pm2");
+    soon.pop()();
+    assert.deepEqual(asked.map(({ ask }) => ask.ask), ["tell", "tell", "forget", "tell"]);
+    // The person is done with one before its turn came.
+    screen.receive(view({ ...quiet, pm_window: "pm2", messages: [mine("Another", "refused", "n10", { why })] }));
+    const row = [...screen.log.querySelectorAll(".mine")].find(node => node.textContent.includes("Another"));
+    press("Clear them", row);
+    typed.length = 0;
+    press("Dismiss", row);
+    soon.pop()();
+    assert.deepEqual(asked.slice(4).map(({ ask }) => ask.ask), ["forget"], "it is not sent any more");
+  }
+});
+
 // The PM read it although gwt said that it did not go.
 test("one that was refused and is read goes from what waits here", async () => {
   const { screen, asked, settle } = open({ view: view(quiet) });
@@ -261,6 +308,22 @@ test("one that was refused and is read goes from what waits here", async () => {
   await settle();
   screen.receive(view({ ...quiet, messages: [mine("Go on", "read", asked[0].ask.name, { id: "m1" })] }));
   assert.deepEqual(own(screen), [{ text: "Go on", sign: "Read", note: null, ways: [] }]);
+});
+
+// mobile-remote-access FR-058: as a PM reports, from a gwt that sends words alone.
+test("a heading and a table with signs are drawn from plain words", () => {
+  const text = "- v9：未配布\n\n### 開発の進捗\n\n| 内容 | 状況 |\n|---|---|\n| 起動しない問題 | 🟢 検査合格・取り込み待ち |\n| 余計な発言を減らす改善 | 🔴 起動待ち |\n| 使用量の表示 | ⚪ 未着手 |\n\n**次は**、候補版。";
+  const { screen } = open({ view: view({ ...quiet, messages: [{ id: "m1", pm: true, text, at: at(9) }] }) });
+  const words = screen.said.querySelector(".words");
+  assert.equal([1, 2, 3, 4, 5, 6].map(level => words.querySelector(`h${level}`)?.textContent ?? "").join(""), "開発の進捗");
+  assert.deepEqual([...words.querySelectorAll("tr")].map(row => [...row.children].map(cell => cell.textContent)), [
+    ["内容", "状況"],
+    ["起動しない問題", "🟢 検査合格・取り込み待ち"],
+    ["余計な発言を減らす改善", "🔴 起動待ち"],
+    ["使用量の表示", "⚪ 未着手"],
+  ]);
+  assert.deepEqual([words.querySelector("li").textContent, words.querySelector("strong").textContent], ["v9：未配布", "次は"]);
+  assert.doesNotMatch(words.textContent, /###|\||\*\*/);
 });
 
 // mobile-remote-access FR-062

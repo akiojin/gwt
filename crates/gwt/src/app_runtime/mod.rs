@@ -171,6 +171,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileResync(_)
         | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobileResume { .. }
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }

@@ -8749,7 +8749,7 @@ function HomeScreen({ store, actions, side }) {
   if (view.decisionsOnly) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_NeedsYou.NeedsYou, { view, actions });
   const chat = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_HomeConversation.HomeConversation, { store, actions, drafts, side });
   if (view.inProject) return chat;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", "data-needs": view.waitingIn.length ? "" : void 0, children: [
     chat,
     view.waitingIn.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Waiting, { projects: view.waitingIn }) : null
   ] });
@@ -13087,6 +13087,24 @@ const STOPPED = {
   allowed_phone: "Stopped. Turn it on again and add the phone once more.",
   removed_keys: "Stopped. Turn it on again and press “Remove all keys” once more. Until then, phones may be allowed again."
 };
+function Unsaved({ on, cause }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: on ? "gwt could not save that this is on, so it turns off when gwt restarts." : "gwt could not save that this is off, so it may turn on again when gwt restarts." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: cause })
+  ] });
+}
+function Resuming({ resuming: { problem, again }, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "This was on before gwt restarted, but it could not turn on again." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: problem })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: again ? "Turning on again…" : "Off. Your phones cannot connect until you turn it on again.", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.turnOff, children: "Keep off" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" })
+    ] })
+  ] });
+}
 function Stopped({ stopped: { unsaved, cause }, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
@@ -13225,7 +13243,7 @@ function Connections({ view, qr, now, actions }) {
       Guarded,
       {
         title: "Connect from your phone",
-        help: "On. It turns off when gwt restarts.",
+        help: "On, also after gwt restarts or updates, until you turn it off.",
         question: "Turn this off? Every phone is disconnected until you turn it on again.",
         label: "Turn off",
         keep: "Keep on",
@@ -13238,8 +13256,9 @@ function PhoneConnection({ store, actions }) {
   const { view, qr, error, now } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-connection", children: [
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
+    view?.unsaved_choice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unsaved, { on: view.enabled, cause: view.unsaved_choice }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
+      view.resuming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Resuming, { resuming: view.resuming, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
       (view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
@@ -20686,7 +20705,7 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
         "aria-label": `Select task #${row.number}`
       }
     ) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", "data-worker": row.worker ? "" : void 0, title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
       row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Worker, { ...row.worker }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__title", children: [
@@ -20700,7 +20719,7 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
           row.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", "data-failed": row.failed || void 0, children: row.reason }) : null
         ] }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__state", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__state", "data-mark": row.mark, children: [
         row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark, still: true }) : null,
         row.state
       ] })
