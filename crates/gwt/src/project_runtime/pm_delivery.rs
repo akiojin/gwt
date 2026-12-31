@@ -1058,6 +1058,9 @@ pub(crate) fn deliver_pm_wake(
                     {
                         return Err("PM wake target generation changed".into());
                     }
+                    // Words in the input line can hold this up for a second, and
+                    // the reservation knows itself when its pane is gone.
+                    drop(current);
                     reservation
                         .write_input_authorized(bytes, |commit| {
                             let fail = |details: &str| gwt_terminal::TerminalError::PtyIoError {
