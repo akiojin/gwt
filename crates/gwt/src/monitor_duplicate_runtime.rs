@@ -2572,7 +2572,7 @@ mod stop_tests {
                 agent_switch_intents: [("switch".to_string(), intent)].into(),
                 ..waits
             };
-            assert_eq!(carried(switching), [request.clone()]);
+            assert_eq!(carried(switching), vec![request.clone()]);
         });
     }
 
