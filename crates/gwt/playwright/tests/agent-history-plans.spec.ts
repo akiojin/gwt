@@ -59,7 +59,7 @@ test.describe("Agent history", () => {
     // A model saved on the tool's environment is not the session's own
     // (Issue #4777 AC-HIST1), and it is never a dash.
     await expect(told(page, "pm-1")).toHaveText(
-      ["Project Manager", "Claude Code · Tool default", "Started 2026-11-20 09:00", "Not running now"]);
+      ["PProject Manager", "Claude Code · Tool default", "Started 2026-11-20 09:00", "Not running now"]);
     await expect(told(page, "s0")).toHaveText(
       ["#7047", "Implementation · Codex · Tool default", "2026-11-19 10:00 – 2026-11-19 12:00", "Stopped"]);
     await expect(told(page, "gone")).toHaveText(

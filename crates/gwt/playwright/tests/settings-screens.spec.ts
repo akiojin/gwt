@@ -667,6 +667,7 @@ test.describe("Machine settings", () => {
     for (let press = 0; press < 12; press += 1) await stage.press("ArrowLeft");
     await expect(stage.locator("img")).toHaveCSS("left", "0px");
     await card.getByRole("button", { name: "Use this picture", exact: true }).click();
+    await expect.poll(async () => (await sent(page, "set_pm_look")).length).toBe(3);
     const saved = await sent(page, "set_pm_look");
     expect(saved.slice(0, 2)).toEqual([{ kind: "set_pm_look", name: "Test Pilot" }, { kind: "set_pm_look", icon: { kind: "drawing", id: "fox" } }]);
     const png = Buffer.from(saved[2].icon.png, "base64");

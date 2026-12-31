@@ -92,7 +92,7 @@ test.describe("Agent history and Project Manager", () => {
     const result = (id: string) => row(page, id).locator(".agent-history__result");
     await expect(result("s-one")).toHaveText("Working");
     await expect(row(page, "s-two").locator(".agent-history__task")).toContainText("#4001");
-    await expect(row(page, "s-pm").locator(".agent-history__tool")).toContainText("Project Manager");
+    await expect(row(page, "s-pm").locator(".agent-history__task")).toContainText("Project Manager");
     await page.screenshot({ path: info.outputPath("issue-6362-background-busy.png") });
     // What is not known now is told as it was recorded.
     await page.evaluate(() => (window as any).__agentsFixture.census(null));

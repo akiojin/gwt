@@ -1,5 +1,6 @@
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { pmFace, pmText } from "./pm-look.js";
+import { createProjectOperationId } from "./project-execution-policy-model.js";
 
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const OVER = ["completed", "cancelled", "failed"];
@@ -90,7 +91,7 @@ export function createAgentsSurface({ document, rosterModel, activityModel, wind
         sync();
         return;
       }
-      const operationId = globalThis.crypto.randomUUID();
+      const operationId = createProjectOperationId();
       pendingSource = { operationId, issue: agent.issue_number };
       onSwitch({ kind: "request", operation_id: operationId, member_id: memberId,
         expected_roster_revision: snapshot.roster_revision, target_issue_number: issue.issue_number });

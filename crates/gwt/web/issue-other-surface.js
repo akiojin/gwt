@@ -867,9 +867,9 @@ function sessionView(agent, session, isPending) {
 function workView(work, remoteOnly, isPending) {
   const agents = Array.isArray(work.agents) ? work.agents : [], named = displayedWorkAgents(agents), shown = named.length ? named : [work];
   const id = String(work.id || "").trim(), lifecycle = String(work.lifecycle_state || "active").toLowerCase();
-  const over = ["done", "discarded"].includes(lifecycle), title = work.work_summary || work.title || shown[0].display_name || "Work";
+  const over = ["done", "discarded"].includes(lifecycle);
   return {
-    id, color: shown[0].agent_color || "gray", title,
+    id, color: shown[0].agent_color || "gray", title: work.work_summary || work.title || shown[0].display_name || "Work",
     lifecycle: remoteOnly ? null : lifecycleOf(work.lifecycle_state),
     proceed: id && work.discarded !== true && lifecycle !== "discarded" ? { pending: isPending(`continue:${id}`) } : null,
     close: id && !over && (work.manual_close_allowed || work.close_blocked_reason)
@@ -877,7 +877,7 @@ function workView(work, remoteOnly, isPending) {
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
-      return { name: shown.length > 1 || agent.display_name !== title ? agent.display_name || "" : "",
+      return { name: shown.length > 1 ? agent.display_name || "" : "",
         session: sessions.length ? sessionView(agent, sessions.find(session => session?.is_active) || sessions.at(-1), isPending) : null };
     }),
     counted: agents.length,
