@@ -16,7 +16,7 @@ mod worktree_status;
 
 pub(super) use worktree_status::WorktreeStatusCache;
 
-use gwt::project_work_events::store_watch::StoreWatch;
+use gwt::project_work_events::store_watch::{is_of_the_store, worktrees_listed, StoreWatch};
 use notify::Watcher;
 use sha2::{Digest, Sha256};
 
@@ -62,6 +62,10 @@ pub(super) struct WorkScanInputs {
     changes: Arc<Mutex<StatusChanges>>,
     /// What moved in the event stores, for the intake of the Work history.
     stores: Option<WatchedStores>,
+    /// Worktrees whose status nobody asks for, mostly of finished work. Their
+    /// event stores are still in every pass of the intake, so they are told of
+    /// to `stores` where the watches cover them anyway.
+    finished: Vec<PathBuf>,
 }
 
 /// Ends with the watches that tell it what moved.
@@ -256,9 +260,11 @@ impl WorkScanInputs {
             self.clear();
             return None;
         };
+        let finished = finished_worktrees(&roots, &worktrees_listed(project_root));
         let watched = self.watcher_revision().is_some();
         let lost = self.status_changes().lost.clone();
         if watched && lost.is_empty() && self.roots.as_ref() == Some(&roots) {
+            self.cover_finished(finished);
             return self.watcher_revision();
         }
         if !(watched && self.follow(&roots, &lost)) {
@@ -277,8 +283,8 @@ impl WorkScanInputs {
             self.watched = Arc::new(RwLock::new(Some(Arc::new(roots.index()))));
             let stores = StoreWatch::begin(project_root);
             self.stores = Some(WatchedStores(Arc::clone(&stores)));
-            let paths = roots.stamps.iter().map(|stamp| stamp.path.as_path());
-            let folders = folders_to_watch(&outermost(paths), SHARED_FOLDER_FROM);
+            let paths: Vec<_> = roots.stamps.iter().map(|it| it.path.as_path()).collect();
+            let folders = folders_to_watch_beside(&paths, &finished, SHARED_FOLDER_FROM);
             let Some(watcher) = folders.as_ref().and_then(|folders| self.watch(folders)) else {
                 self.clear();
                 return None;
@@ -288,7 +294,39 @@ impl WorkScanInputs {
             self.watchers = vec![watcher];
             self.watching = stamps_of_folders(folders.unwrap_or_default());
         }
+        self.cover_finished(finished);
         self.watcher_revision()
+    }
+
+    /// Tell `stores` of the `finished` worktrees below a watched folder. No
+    /// watch begins for them.
+    fn cover_finished(&mut self, mut finished: Vec<PathBuf>) {
+        // A folder with none of the roots in it may have been replaced, and
+        // nobody else looks: its watch says nothing about the new one.
+        self.watching
+            .retain(|folder| RootStamp::capture(folder.path.clone()).as_ref() == Some(folder));
+        let (Some(WatchedStores(stores)), Some(roots)) = (&self.stores, &self.roots) else {
+            return;
+        };
+        finished.retain(|worktree| self.is_below_a_watch(worktree));
+        let added: Vec<_> = (finished.iter())
+            .filter(|worktree| stores.newest_change(worktree).is_none())
+            .cloned()
+            .collect();
+        if added.is_empty() && finished == self.finished {
+            return;
+        }
+        // First the roots, so that no notice of them is left out.
+        *self.watched.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(roots.index().with_finished(&finished)));
+        stores.cover(&added, &[&roots.worktrees[..], &finished].concat());
+        self.finished = finished;
+    }
+
+    fn is_below_a_watch(&self, worktree: &Path) -> bool {
+        let covers =
+            |folder: &RootStamp| folder.path != *worktree && worktree.starts_with(&folder.path);
+        self.watching.iter().any(covers)
     }
 
     /// Take over `roots` without giving up the watches on what stays. `false`
@@ -334,11 +372,7 @@ impl WorkScanInputs {
             .map(|stamp| stamp.path.as_path())
             .filter(|path| !before.contains_key(*path) || lost.contains(*path))
             .filter(|path| !path.starts_with(&roots.common))
-            .filter(|path| {
-                let covers =
-                    |folder: &RootStamp| folder.path != *path && path.starts_with(&folder.path);
-                !self.watching.iter().any(covers)
-            });
+            .filter(|path| !self.is_below_a_watch(path));
         let added = watched_folders(&outermost(added), None);
         if !added.is_empty() && self.watchers.len() > MAX_ADDED_WATCHES {
             return false;
@@ -349,9 +383,14 @@ impl WorkScanInputs {
             .filter(|worktree| !known.worktrees.contains(worktree) || lost.contains(*worktree))
             .cloned()
             .collect();
+        // Those that are taken up again are among the roots now.
+        let mut finished = std::mem::take(&mut self.finished);
+        finished.retain(|worktree| {
+            self.is_below_a_watch(worktree) && !roots.worktrees.contains(worktree)
+        });
         // First the roots, so that no notice of the new watch is misread.
         *self.watched.write().unwrap_or_else(PoisonError::into_inner) =
-            Some(Arc::new(roots.index()));
+            Some(Arc::new(roots.index().with_finished(&finished)));
         if !added.is_empty() {
             let Some(watcher) = self.watch(&added) else {
                 return false;
@@ -367,8 +406,9 @@ impl WorkScanInputs {
             changes.lost.retain(|root| !lost.contains(root));
         }
         if let Some(WatchedStores(stores)) = &self.stores {
-            stores.cover(&new_worktrees, &roots.worktrees);
+            stores.cover(&new_worktrees, &[&roots.worktrees[..], &finished].concat());
         }
+        self.finished = finished;
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.roots = Some(roots.clone());
         true
@@ -432,6 +472,7 @@ impl WorkScanInputs {
         self.roots = None;
         self.external = None;
         self.stores = None;
+        self.finished.clear();
     }
 }
 
@@ -519,7 +560,7 @@ impl NoticeSieve {
         let Some(folder) = path.parent().filter(|_| !hidden) else {
             return true;
         };
-        if roots.is_root(path) || roots.above.contains(path) {
+        if roots.is_root(path) || roots.above.contains(path) || roots.concerns_finished(path) {
             return true;
         }
         let known = self.elsewhere.as_ref();
@@ -529,7 +570,20 @@ impl NoticeSieve {
         if folder.ancestors().any(|folder| roots.is_root(folder)) {
             return true;
         }
-        self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        // Of finished work only the event store counts, which a file beside
+        // this one may be in.
+        let in_store = |path: &Path| {
+            let mut around = path.ancestors();
+            let worktree = around.find(|folder| roots.finished.contains(*folder));
+            let place = worktree.and_then(|worktree| path.strip_prefix(worktree).ok());
+            place.is_some_and(is_of_the_store)
+        };
+        if in_store(path) {
+            return true;
+        }
+        if !in_store(folder) {
+            self.elsewhere = Some((Arc::clone(roots), folder.to_path_buf()));
+        }
         false
     }
 }
@@ -558,6 +612,40 @@ fn outermost<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<&'a Path> {
         .collect()
 }
 
+/// The `listed` worktrees that are none of the `roots`, canonical.
+fn finished_worktrees(roots: &WatchRoots, listed: &[PathBuf]) -> Vec<PathBuf> {
+    let known: HashSet<_> = roots.worktrees.iter().collect();
+    let listed = listed.iter().filter(|path| !known.contains(path));
+    let there = listed.filter_map(|path| dunce::canonicalize(path).ok());
+    let finished: BTreeSet<_> = there.filter(|path| !known.contains(path)).collect();
+    finished.into_iter().collect()
+}
+
+/// What to watch for the roots at `paths`. Where folders are shared, one that
+/// holds many worktrees is watched too, however many of them are `finished`:
+/// they cost nothing there. No finished one is watched itself.
+fn folders_to_watch_beside(
+    paths: &[&Path],
+    finished: &[PathBuf],
+    shared_from: &[usize],
+) -> Option<Vec<PathBuf>> {
+    let folders = folders_to_watch(&outermost(paths.iter().copied()), shared_from)?;
+    let finished: Vec<_> = finished.iter().map(PathBuf::as_path).collect();
+    let all: Vec<_> = paths.iter().chain(&finished).copied().collect();
+    let temporary = dunce::canonicalize(std::env::temp_dir()).ok();
+    let shared = shared_folders(&all, shared_from.first().copied());
+    let shared = shared.into_iter().filter(|folder| {
+        // Every program writes to the folder of temporary files.
+        !finished.contains(folder) && temporary.as_deref() != Some(*folder)
+    });
+    let beside: BTreeSet<_> = folders.iter().map(PathBuf::as_path).chain(shared).collect();
+    let beside = outermost(beside.into_iter());
+    if beside.len() > MAX_SHARED_FOLDERS {
+        return Some(folders);
+    }
+    Some(beside.into_iter().map(Path::to_path_buf).collect())
+}
+
 /// What to watch for `paths`; `None` when it would be too much for the system.
 fn folders_to_watch(paths: &[&Path], shared_from: &[usize]) -> Option<Vec<PathBuf>> {
     if shared_from.is_empty() {
@@ -580,19 +668,27 @@ fn folders_to_watch(paths: &[&Path], shared_from: &[usize]) -> Option<Vec<PathBu
 /// `paths`, with a folder in place of those directly in it when there are
 /// `shared_from` or more. Nobody's home and no volume is watched as a whole.
 fn watched_folders(paths: &[&Path], shared_from: Option<usize>) -> Vec<PathBuf> {
-    let mut siblings: HashMap<&Path, usize> = HashMap::new();
-    for parent in paths.iter().filter_map(|path| path.parent()) {
-        *siblings.entry(parent).or_default() += 1;
-    }
-    let shared = |parent: &&Path| {
-        shared_from.is_some_and(|from| siblings[parent] >= from) && parent.components().count() > 4
-    };
+    let shared = shared_folders(paths, shared_from);
+    let shared = |parent: &&Path| shared.contains(parent);
     let folders: BTreeSet<_> = paths
         .iter()
         .map(|path| path.parent().filter(shared).unwrap_or(path))
         .collect();
     let folders = outermost(folders.into_iter());
     folders.into_iter().map(Path::to_path_buf).collect()
+}
+
+/// The folders with `shared_from` or more of `paths` directly in them.
+fn shared_folders<'a>(paths: &[&'a Path], shared_from: Option<usize>) -> BTreeSet<&'a Path> {
+    let mut siblings: BTreeMap<&Path, usize> = BTreeMap::new();
+    for parent in paths.iter().filter_map(|path| path.parent()) {
+        *siblings.entry(parent).or_default() += 1;
+    }
+    let shared = |(parent, count): &(&Path, usize)| {
+        shared_from.is_some_and(|from| *count >= from) && parent.components().count() > 4
+    };
+    let shared = siblings.into_iter().filter(shared);
+    shared.map(|(parent, _)| parent).collect()
 }
 
 /// Git discovers its own includes and path interpolation once. Subsequent
@@ -1108,6 +1204,8 @@ impl WatchRoots {
             checkouts: self.git_dirs.keys().cloned().collect(),
             worktrees: self.worktrees.iter().cloned().collect(),
             above: above.map(Path::to_path_buf).collect(),
+            finished: HashSet::new(),
+            above_finished: HashSet::new(),
         }
     }
 }
@@ -1124,9 +1222,23 @@ struct RootIndex {
     worktrees: HashSet<PathBuf>,
     /// Every folder that a root is somewhere below.
     above: HashSet<PathBuf>,
+    /// `WorkScanInputs::finished`: no status hangs on what happens there.
+    finished: HashSet<PathBuf>,
+    above_finished: HashSet<PathBuf>,
 }
 
 impl RootIndex {
+    fn with_finished(mut self, finished: &[PathBuf]) -> Self {
+        let above = finished.iter().flat_map(|path| path.ancestors().skip(1));
+        self.above_finished = above.map(Path::to_path_buf).collect();
+        self.finished = finished.iter().cloned().collect();
+        self
+    }
+
+    fn concerns_finished(&self, path: &Path) -> bool {
+        self.finished.contains(path) || self.above_finished.contains(path)
+    }
+
     fn is_root(&self, path: &Path) -> bool {
         path == self.common || self.linked.contains_key(path) || self.worktrees.contains(path)
     }
@@ -1390,6 +1502,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use gwt::project_work_events::store_watch::note_listed;
     use gwt_core::test_support::ScopedGwtHome;
 
     use super::*;
@@ -1728,6 +1841,139 @@ mod tests {
             .expect("watch again");
         assert!(stores(&inputs).position().is_some());
         assert!(first.position().is_none());
+    }
+
+    /// Issue #8631: on a busy host a third of the worktrees was of finished
+    /// work. Nobody watched them, so every pass of the intake looked at them.
+    #[test]
+    fn a_worktree_of_finished_work_is_told_of_where_a_watch_covers_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let apart = temp.path().join("apart");
+        let below = one.join("homes/below");
+        for finished in [&apart, &below] {
+            fs::create_dir_all(finished).unwrap();
+        }
+        let apart = dunce::canonicalize(apart).unwrap();
+        let below = dunce::canonicalize(below).unwrap();
+        let list = |paths: &[&PathBuf]| {
+            let paths: Vec<_> = paths.iter().map(|path| (*path).clone()).collect();
+            note_listed(&repo, paths.into_iter());
+        };
+        list(&[&one, &apart, &below]);
+        let mut inputs = WorkScanInputs::default();
+        let first = std::slice::from_ref(&one);
+        let revision = inputs.observe_roots(&repo, first).expect("watch");
+        let stores = Arc::clone(&inputs.stores.as_ref().unwrap().0);
+        let change = |path: &Path| stores.newest_change(path);
+        assert_eq!(change(&apart), None, "no watch begins for it");
+        let covered = change(&below).expect("covered by the watch of `one`");
+        assert_eq!(inputs.roots.as_ref().unwrap().worktrees, first);
+        assert_eq!(inputs.observe_roots(&repo, first), Some(revision));
+        assert_eq!(change(&below), Some(covered));
+
+        // A new worktree says nothing about those that stay.
+        inputs
+            .observe_roots(&repo, &[one.clone(), two.clone()])
+            .expect("follow the new worktree");
+        assert!(change(&two) > Some(covered));
+        assert_eq!(change(&below), Some(covered));
+
+        fs::create_dir_all(below.join(".gwt/work/events/0a")).unwrap();
+        // test-hygiene: allow-wall-clock-deadline Real OS notify integration must prove delivery; this only bounds a hung probe.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while change(&below) == Some(covered) {
+            // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+            assert!(Instant::now() < deadline, "the write was not told");
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        // Taken away, and there again: noticed from then on.
+        fs::remove_dir_all(&below).unwrap();
+        fs::create_dir_all(&below).unwrap();
+        inputs.observe_roots(&repo, &[one.clone(), two.clone()]);
+        assert!(change(&below) > Some(covered));
+
+        list(&[&one, &two]);
+        inputs.observe_roots(&repo, &[one, two]).expect("watch");
+        assert_eq!(change(&below), None);
+        assert!(inputs.finished.is_empty());
+    }
+
+    #[test]
+    fn folders_are_shared_with_the_worktrees_of_finished_work() {
+        let home = PathBuf::from("/Users/person/code/project");
+        let many = |folder: &str, count: usize| -> Vec<_> {
+            let folder = home.join(folder);
+            (0..count).map(|n| folder.join(format!("n{n}"))).collect()
+        };
+        let roots = many("work", 20);
+        let roots: Vec<_> = roots.iter().map(PathBuf::as_path).collect();
+        let beside = |finished: &[PathBuf], shared_from: &[usize]| {
+            folders_to_watch_beside(&roots, finished, shared_from).unwrap()
+        };
+        let shared = [home.join("work")];
+        assert_eq!(beside(&[], &[16, 4, 2]), shared);
+        assert_eq!(
+            beside(&many("", 20), &[16, 4, 2]),
+            std::slice::from_ref(&home)
+        );
+        // A few of them get no watch of their own.
+        assert_eq!(beside(&many("other", 3), &[16, 4, 2]), shared);
+        // Nor any where each watch costs, or where they would be too many.
+        assert_eq!(beside(&many("", 20), &[]).len(), 20);
+        let spread: Vec<_> = (0..300).flat_map(|n| many(&format!("s{n}/x"), 2)).collect();
+        assert_eq!(beside(&spread, &[16, 4, 2]), shared);
+
+        // The checkout around the common Git directory is as large as the work
+        // in it, and it may be somebody's home.
+        for checkout in ["/Users/person/code/app", "/Users/person"].map(PathBuf::from) {
+            let git = checkout.join(".git");
+            let roots = [git.as_path(), roots[0]];
+            let finished = [vec![checkout], many("other", 3)].concat();
+            let watched = folders_to_watch_beside(&roots, &finished, &[16, 4, 2]);
+            assert_eq!(watched.unwrap(), roots);
+        }
+        let app = PathBuf::from("/Users/person/code/app");
+        let within = (0..20).map(|n| app.join(format!("n{n}")));
+        let finished: Vec<_> = within.chain([app.clone()]).collect();
+        assert_eq!(beside(&finished, &[16, 4, 2]), shared);
+        // With these it would be one more than the system is asked for.
+        let crowded = (0..MAX_SHARED_FOLDERS).flat_map(|n| many(&format!("s{n}"), 16));
+        let crowded: Vec<_> = crowded.collect();
+        assert_eq!(beside(&crowded, &[16, 4, 2]), shared);
+        let temporary = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        let there: Vec<_> = (0..20).map(|n| temporary.join(format!("n{n}"))).collect();
+        assert_eq!(beside(&there, &[16, 4, 2]), shared);
+    }
+
+    /// macOS: no root is in a folder that is watched for finished work alone.
+    #[test]
+    fn a_folder_that_was_replaced_is_not_taken_for_the_watched_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let [one, _] = linked_worktrees(temp.path(), &repo);
+        let shared = temp.path().join("shared");
+        fs::create_dir_all(shared.join("done")).unwrap();
+        let shared = dunce::canonicalize(shared).unwrap();
+        let done = shared.join("done");
+        note_listed(&repo, [one.clone(), done.clone()].into_iter());
+        let mut inputs = WorkScanInputs::default();
+        let roots = std::slice::from_ref(&one);
+        inputs.observe_roots(&repo, roots).expect("watch");
+        inputs.watching.extend(RootStamp::capture(shared.clone()));
+        inputs.observe_roots(&repo, roots).expect("watch");
+        let stores = Arc::clone(&inputs.stores.as_ref().unwrap().0);
+        assert!(stores.newest_change(&done).is_some());
+
+        fs::rename(&shared, temp.path().join("away")).unwrap();
+        fs::create_dir_all(&done).unwrap();
+        inputs.observe_roots(&repo, roots).expect("watch");
+        assert_eq!(stores.newest_change(&done), None);
+        assert!(inputs.finished.is_empty());
     }
 
     /// Issue #8121: one seat writes to its worktree all day, and every write
@@ -2241,6 +2487,27 @@ mod tests {
             &["repo/a.rs".to_owned(), "another".to_owned()],
         ];
         assert_eq!(left_out, expected.concat());
+
+        // What is finished concerns the stores alone.
+        let index = WatchRoots::capture(&repo, &paths[..1]).unwrap().index();
+        let index = index.with_finished(&[root.join("two")]);
+        *inputs.watched.write().unwrap() = Some(Arc::new(index));
+        for (name, kept) in [
+            ("two", true),
+            ("two/a", false),
+            ("two/.gwt", true),
+            ("two/target/a", false),
+            ("two/target/b", false),
+            ("two/.gwt/notes", false),
+            ("two/.gwt/work/events/0a/0b.jsonl", true),
+        ] {
+            assert_eq!(sieve.keeps(&created(&root.join(name))), kept, "{name}");
+            let before = heard();
+            reader.read(created(&root.join(name)));
+            assert_eq!(heard(), before, "{name}");
+        }
+        let index = WatchRoots::capture(&repo, &paths[..1]).unwrap().index();
+        *inputs.watched.write().unwrap() = Some(Arc::new(index));
 
         // Once it is a root, nothing below it is left out.
         let first = root.join("two/.gwt/work/events/0a/0b.jsonl");

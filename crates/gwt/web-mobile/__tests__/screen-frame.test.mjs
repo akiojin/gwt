@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { screenPage } from "../build.mjs";
 import { phoneStorage } from "./phone-storage.mjs";
 import { ScreenFrame, forgetFiles } from "../screen-frame.js";
+import { Uploads } from "../uploads.js";
 
 const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
 /// A busy computer takes its time.
@@ -48,8 +49,9 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
     }
     return node;
   };
+  const uploads = new Uploads();
   const screens = new ScreenFrame(element, document.getElementById("host"), {
-    place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
+    uploads, place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
     open: address => opened.push(address),
   });
   const connection = {
@@ -66,6 +68,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
   };
   const page = message => shown.at(-1).port.postMessage(message);
   const start = async () => {
+    uploads.follows(connection.send);
     screens.follows(connection);
     screens.show();
     await until(() => shown.length);
@@ -73,7 +76,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
   };
   const note = () => (screens.note.hidden ? "" : screens.note.textContent);
   open.push(screens);
-  return { screens, connection, sent, opened, heard, shown, page, start, note, storage };
+  return { screens, uploads, connection, sent, opened, heard, shown, page, start, note, storage };
 }
 
 test("the computer's screens run in a frame without this page's origin", async () => {
@@ -175,7 +178,7 @@ test("a screen that is chosen opens once the pages are there, and only one the c
 });
 
 test("files go one after the other, in parts, and stop when they are taken back or the connection ends", async () => {
-  const { screens, page, heard, sent, start } = phone();
+  const { screens, uploads, page, heard, sent, start } = phone();
   await start();
   page({ connect: true });
   await until(() => heard.length);
@@ -187,13 +190,13 @@ test("files go one after the other, in parts, and stop when they are taken back 
   await until(() => parts(1).length === 16);
   assert.deepEqual(sent.find(({ type }) => type === "screen_upload"), { type: "screen_upload", id: 1, name: "a.png", mime_type: "image/png", size: 200_000 });
   assert.ok(sent.every(frame => JSON.stringify(frame).length <= 16 * 1024));
-  screens.receive({ type: "screen_upload", id: 1, written: 12_000 });
+  uploads.receive({ type: "screen_upload", id: 1, written: 12_000 });
   await settle();
   assert.equal(parts(1).length, 16, "the computer has not written the rest");
-  screens.receive({ type: "screen_upload", id: 1, written: 192_000 });
+  uploads.receive({ type: "screen_upload", id: 1, written: 192_000 });
   await until(() => parts(1).length === 17);
   assert.deepEqual(Buffer.concat(parts(1).map(({ data_base64 }) => Buffer.from(data_base64, "base64"))), Buffer.from(bytes));
-  screens.receive({ type: "screen_uploaded", id: 1, upload_id: "kept" });
+  uploads.receive({ type: "screen_uploaded", id: 1, upload_id: "kept" });
   await until(() => parts(2).length === 1);
   await until(() => told().length === 3);
   assert.deepEqual(told(), [{ id: "a", written: 12_000 }, { id: "a", written: 192_000 }, { id: "a", kept: "kept" }]);

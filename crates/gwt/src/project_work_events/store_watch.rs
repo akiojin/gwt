@@ -43,6 +43,8 @@ struct State {
     /// Every folder a watched worktree is somewhere below.
     above: HashSet<PathBuf>,
     looked_at: HashMap<String, LookedAt>,
+    /// The last change that concerned several stores at once, for the log.
+    wide: Option<String>,
 }
 
 /// What a pass found in one store.
@@ -60,6 +62,24 @@ fn watches() -> MutexGuard<'static, Watches> {
     static WATCHES: OnceLock<Mutex<Watches>> = OnceLock::new();
     let watches = WATCHES.get_or_init(Default::default);
     watches.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The worktrees of each project, as Git listed them for its last pass.
+fn listed() -> MutexGuard<'static, HashMap<PathBuf, Arc<[PathBuf]>>> {
+    static LISTED: OnceLock<Mutex<HashMap<PathBuf, Arc<[PathBuf]>>>> = OnceLock::new();
+    let listed = LISTED.get_or_init(Default::default);
+    listed.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A pass looks at the stores of `worktrees`. Whoever watches need not know all
+/// of them for what it does itself.
+pub fn note_listed(project_root: &Path, worktrees: impl Iterator<Item = PathBuf>) {
+    listed().insert(project_root.to_path_buf(), worktrees.collect());
+}
+
+/// What [`note_listed`] was told last.
+pub fn worktrees_listed(project_root: &Path) -> Arc<[PathBuf]> {
+    listed().get(project_root).cloned().unwrap_or_default()
 }
 
 /// The watch on the worktrees of `project_root`, if there is one.
@@ -109,6 +129,14 @@ impl StoreWatch {
         state.above = above.map(Path::to_path_buf).collect();
     }
 
+    /// The number of the newest change in `worktree`, canonical; `None` where
+    /// changes are not noticed.
+    pub fn newest_change(&self, worktree: &Path) -> Option<u64> {
+        let state = self.state();
+        let newest = state.moved.get(worktree).copied();
+        newest.filter(|_| state.stands_in_place(worktree))
+    }
+
     /// What the operating system told. `rescans_are_local` where it names the
     /// folder in which it dropped changes, and goes on watching.
     pub fn note(&self, event: &notify::Result<notify::Event>, rescans_are_local: bool) {
@@ -139,6 +167,10 @@ impl StoreWatch {
         }
         state.latest += 1;
         let latest = state.latest;
+        if moved.len() > 1 {
+            let (stores, kind) = (moved.len(), event.kind);
+            state.wide = Some(format!("{stores} by {kind:?} at {:?}", event.paths));
+        }
         for worktree in moved {
             // The watch of a folder that went away says nothing about another one
             // in its place, until that is covered in its turn.
@@ -165,6 +197,26 @@ impl StoreWatch {
         let looked_at = state.looked_at.get(name)?;
         let stood_still = state.stood_still_since(&worktree, looked_at.position);
         stood_still.then(|| looked_at.revision.clone())
+    }
+
+    /// Why [`Self::unchanged`] does not vouch for a store.
+    pub(super) fn doubt(&self, name: &str, worktree: &Path) -> &'static str {
+        let worktree = dunce::canonicalize(worktree).unwrap_or_default();
+        let state = self.state();
+        match (state.moved.get(&worktree), state.looked_at.get(name)) {
+            _ if state.ended => "the watch ended",
+            (None, _) => "not watched",
+            (_, None) => "not kept by a pass",
+            (Some(moved), Some(looked_at)) if *moved > looked_at.position => "moved",
+            _ if !state.stands_in_place(&worktree) => "another folder",
+            _ => "not in the history",
+        }
+    }
+
+    /// The last change that concerned several stores, if one came since this
+    /// was asked.
+    pub(super) fn take_wide_change(&self) -> Option<String> {
+        self.state().wide.take()
     }
 
     /// A pass that began at `position` found `revision` in a store, and the
@@ -214,8 +266,12 @@ impl StoreWatch {
 
 impl State {
     fn stood_still_since(&self, worktree: &Path, position: u64) -> bool {
-        self.moved.get(worktree).is_some_and(|at| *at <= position)
-            && self.folders.get(worktree) == FolderId::of(worktree).as_ref()
+        self.moved.get(worktree).is_some_and(|at| *at <= position) && self.stands_in_place(worktree)
+    }
+
+    /// Whether the folder there is the one that is watched.
+    fn stands_in_place(&self, worktree: &Path) -> bool {
+        self.folders.get(worktree) == FolderId::of(worktree).as_ref()
     }
 
     /// The worktrees whose event store a change at `path` may concern.
@@ -300,7 +356,7 @@ impl FolderId {
 }
 
 /// Whether `place` in a worktree is in its event store, or a folder that holds it.
-fn is_of_the_store(place: &Path) -> bool {
+pub fn is_of_the_store(place: &Path) -> bool {
     let store = Path::new(EVENTS_TREE_DIR);
     place.starts_with(store)
         || store.starts_with(place)
@@ -517,6 +573,33 @@ mod tests {
         let first = watched.unchanged(&names);
         assert_eq!(first[..LOOKED_AT_AGAIN], [false; LOOKED_AT_AGAIN]);
         assert!(first[LOOKED_AT_AGAIN..].iter().all(|known| *known));
+    }
+
+    #[test]
+    fn it_says_why_it_does_not_vouch_for_a_store() {
+        let watched = Watched::new(&["home/a", "home/b"]);
+        let doubt = |name: &str| watched.watch.doubt(name, &watched.path(name));
+        assert_eq!(doubt("home/a"), "not in the history");
+        assert_eq!(watched.watch.take_wide_change(), None);
+        watched.note(CREATED, "home/a/.gwt/work/events/0a");
+        assert_eq!(doubt("home/a"), "moved");
+        assert_eq!(watched.watch.take_wide_change(), None);
+        watched.note(CREATED, "home");
+        assert_eq!(doubt("home/b"), "moved");
+        let wide = watched.watch.take_wide_change().unwrap();
+        assert!(wide.starts_with("2 by Create(Any) at "), "{wide}");
+        assert_eq!(watched.watch.take_wide_change(), None);
+        std::fs::create_dir(watched.path("c")).unwrap();
+        assert_eq!(doubt("c"), "not watched");
+        let all = ["c", "home/a", "home/b"].map(|name| watched.path(name));
+        watched.watch.cover(&all[..1], &all);
+        assert_eq!(doubt("c"), "not kept by a pass");
+        watched.look("c");
+        std::fs::rename(watched.path("c"), watched.path("away")).unwrap();
+        std::fs::create_dir(watched.path("c")).unwrap();
+        assert_eq!(doubt("c"), "another folder");
+        watched.watch.end();
+        assert_eq!(doubt("c"), "the watch ended");
     }
 
     #[test]
