@@ -490,9 +490,15 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
 }
 
 /// After a crash of gwt, what the last PM had started can outlive it for a
-/// moment. The next look finds it gone and the conversation goes on.
-fn pm_may_still_run(detail: &str) -> bool {
-    detail.contains("PM conversation retains live or unknown runtime evidence")
+/// moment, or its older window is looked at first. The next look finds the
+/// place free, and the conversation goes on.
+fn pm_place_may_be_taken(detail: &str) -> bool {
+    [
+        "PM conversation retains live or unknown runtime evidence",
+        "The saved Session worktree already has a live or pending owner pane",
+    ]
+    .iter()
+    .any(|refusal| detail.contains(refusal))
 }
 
 /// Who asked for the PM.
@@ -1153,7 +1159,7 @@ impl AppRuntime {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
         }
-        if pm_may_still_run(detail) {
+        if pm_place_may_be_taken(detail) {
             // It can also be another gwt that keeps it, so look less and less often.
             if let Some(state) = self.project_state_mut(context) {
                 state.pm_fallback_restarts.admit(Instant::now());
@@ -1350,7 +1356,7 @@ impl AppRuntime {
         // A tool that is not installed says nothing about the conversation,
         // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
-            || pm_may_still_run(detail)
+            || pm_place_may_be_taken(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
             || Self::missing_tool(detail).is_some()
         {

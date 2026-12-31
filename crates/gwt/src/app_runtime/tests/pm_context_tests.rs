@@ -3686,12 +3686,13 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     // What a crash left behind ends by itself. The first look comes at once,
     // the later ones less often.
     let left = "Registered PM conversation retains live or unknown runtime evidence";
+    let taken = "The saved Session worktree already has a live or pending owner pane";
     runtime.pending_startup_pm_tabs.clear();
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
-    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", taken));
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
