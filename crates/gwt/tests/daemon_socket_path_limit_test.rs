@@ -116,11 +116,13 @@ impl LongPathFixture {
         // SPEC #4740: the child inherits load mode (`GWT_TEST_SHRINK_BUDGETS`)
         // on purpose, so a budget dependency inside `gwtd` stays visible. This
         // test is about the socket path, not about how fast the daemon takes
-        // its startup lease, so it pins that budget for the child explicitly.
-        command.env(
+        // its startup lease, so it pins both budgets for the child explicitly.
+        for budget in [
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
-            HANG_GUARD.as_millis().to_string(),
-        );
+            "GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS",
+        ] {
+            command.env(budget, HANG_GUARD.as_millis().to_string());
+        }
         command
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
