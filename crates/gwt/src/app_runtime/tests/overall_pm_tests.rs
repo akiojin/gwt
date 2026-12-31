@@ -1358,6 +1358,7 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
 
         // And once more, and it stays.
         runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+        runtime.rebuild_window_lookup();
         runtime.restore_open_project_windows("tab-1");
         assert_eq!(restored(&mut runtime), (false, true));
         assert!(!starts(&mut runtime));
