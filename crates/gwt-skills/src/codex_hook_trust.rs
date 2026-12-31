@@ -169,6 +169,8 @@ impl CodexHookTrustReport {
 pub struct CodexProjectTrustReport {
     pub config_path: PathBuf,
     pub project_path: PathBuf,
+    /// Whether registering it changed what the config said about it.
+    pub changed: bool,
 }
 
 pub fn collect_codex_managed_hook_trust_entries(
@@ -828,6 +830,26 @@ pub fn revoke_codex_managed_project_trust(
     revoke_codex_managed_project_trust_with_writer(worktree, config_path, write_text_atomically)
 }
 
+/// Remove the `trusted` value of one folder that stays. Its hooks, which a
+/// person may have reviewed, and every other value are left as they are.
+pub fn forget_codex_project_trust(folder: &Path, config_path: &Path) -> io::Result<()> {
+    with_codex_config_lock(config_path, |resolved| {
+        let mut root = read_codex_config(resolved)?;
+        let project_path = codex_project_path_for_revocation(folder)?;
+        let Some(root_table) = root.as_table_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Codex config root must be a TOML table",
+            ));
+        };
+        if revoke_codex_project_trust_level(root_table, &project_path)? == 0 {
+            return Ok(());
+        }
+        let rendered = render_codex_config(resolved, &root)?;
+        write_text_atomically(resolved, &rendered)
+    })
+}
+
 /// Revoke project trust and complete the caller's filesystem cleanup while
 /// holding the same config-scoped lock used by project and hook registration.
 ///
@@ -868,6 +890,7 @@ fn revoke_codex_managed_project_trust_with_writer(
         Ok(CodexProjectTrustReport {
             config_path: config_path.to_path_buf(),
             project_path,
+            changed: true,
         })
     })
 }
@@ -1069,15 +1092,15 @@ fn register_codex_project_trust_with_writer(
     config_path: &Path,
     write_config: impl FnOnce(&Path, &str) -> io::Result<()>,
 ) -> io::Result<CodexProjectTrustReport> {
-    let project_path = update_codex_config_with_writer(
+    let (project_path, changed) = update_codex_config_with_writer(
         config_path,
         |root_table| {
             refuse_untrusted_origin(root_table, made_from)?;
             let canonical_worktree = fs::canonicalize(worktree)?;
             let project_path =
                 gwt_core::paths::normalize_windows_child_process_path(&canonical_worktree);
-            ensure_codex_project_trust_level(root_table, &project_path)?;
-            Ok(project_path)
+            let changed = ensure_codex_project_trust_level(root_table, &project_path)?;
+            Ok((project_path, changed))
         },
         write_config,
     )?;
@@ -1085,6 +1108,7 @@ fn register_codex_project_trust_with_writer(
     Ok(CodexProjectTrustReport {
         config_path: config_path.to_path_buf(),
         project_path,
+        changed,
     })
 }
 
@@ -1094,10 +1118,11 @@ enum ExistingCodexProjectTrust {
     Trusted,
 }
 
+/// Returns whether it was not `trusted` before.
 fn ensure_codex_project_trust_level(
     root_table: &mut toml::Table,
     project_path: &Path,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let project_key = project_path.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1195,7 +1220,7 @@ fn ensure_codex_project_trust_level(
         "trust_level".to_string(),
         toml::Value::String("trusted".to_string()),
     );
-    Ok(())
+    Ok(observed_trust != Some(ExistingCodexProjectTrust::Trusted))
 }
 
 fn revoke_codex_project_trust_level(
@@ -2465,7 +2490,8 @@ mod tests {
         let second = register_codex_managed_project_trust(&worktree, &config_path).unwrap();
         let second_config = fs::read_to_string(&config_path).unwrap();
 
-        assert_eq!(second, first);
+        assert!(first.changed && !second.changed);
+        assert_eq!(second.project_path, first.project_path);
         assert_eq!(second_config, first_config);
     }
 

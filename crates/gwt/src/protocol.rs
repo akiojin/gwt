@@ -1654,6 +1654,13 @@ pub enum FrontendEvent {
         #[serde(default)]
         branch: Option<String>,
     },
+    /// What the person answered about the files of this project, or with
+    /// `take_back` that they take a yes back (agent-management FR-263).
+    /// Answered by [`BackendEvent::ProjectTrust`].
+    ProjectTrust {
+        #[serde(default)]
+        take_back: bool,
+    },
     /// The pictures in this project's repository that look like its icon.
     /// Answered by [`BackendEvent::ProjectPictures`].
     ListProjectPictures,
@@ -1782,6 +1789,11 @@ pub enum FrontendEvent {
     SetAccountUsed {
         account_id: String,
         on: bool,
+    },
+    /// Forget what the person answered to Claude Code's notice for one account,
+    /// so that gwt asks again (agent-management FR-262).
+    TakeBackBypassAnswer {
+        account_id: String,
     },
     /// Rename one sign-in of a tool.
     RenamePoolAccount {
@@ -2492,6 +2504,10 @@ pub struct FoundFolderView {
     /// That project is open now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
+    /// The person took back that they trust its files, so gwt asks before it
+    /// opens (agent-management FR-263).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_trust: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3931,6 +3947,10 @@ pub struct ExecutionAccountView {
     pub sign_in_identity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_blocked_reason: Option<String>,
+    /// Whether Claude Code may run on it without asking first
+    /// (agent-management FR-262).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bypass_notice: Option<crate::bypass_notice::BypassStateView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_blocked_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4282,6 +4302,13 @@ pub enum BackendEvent {
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProjectTrust {
+        /// Unset where gwt never got a yes for this project.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trust: Option<crate::project_trust::TrustView>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -7032,6 +7059,7 @@ impl BackendEvent {
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
+            BackendEvent::ProjectTrust { .. } => "project_trust",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

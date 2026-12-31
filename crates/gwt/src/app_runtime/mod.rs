@@ -13094,6 +13094,7 @@ impl AppRuntime {
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
             | FrontendEvent::SetAccountUsed { .. }
+            | FrontendEvent::TakeBackBypassAnswer { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }
@@ -14597,6 +14598,9 @@ impl AppRuntime {
             FrontendEvent::GetProjectBaseBranch => {
                 self.project_base_branch_events(context, client_id, None)
             }
+            FrontendEvent::ProjectTrust { take_back } => {
+                self.project_trust_events(context, client_id, take_back)
+            }
             FrontendEvent::SetProjectBaseBranch { branch } => {
                 self.project_base_branch_events(context, client_id, Some(branch))
             }
@@ -14863,6 +14867,7 @@ impl AppRuntime {
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
             | FrontendEvent::SetAccountUsed { .. }
+            | FrontendEvent::TakeBackBypassAnswer { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }

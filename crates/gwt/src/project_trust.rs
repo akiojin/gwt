@@ -3,10 +3,11 @@
 //!
 //! Only a yes is kept, with the repository it was given for. The start of a
 //! tool passes it on (agent-management FR-260), so no other project, folder or
-//! account is named anywhere before it is used.
+//! account is named anywhere before it is used. What it wrote for that is kept
+//! with the yes, so that taking the yes back takes it out again (FR-263).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -18,15 +19,69 @@ use std::{
 use gwt_core::repo_hash::{linked_worktree_roots, repository_common_dir};
 use serde::{Deserialize, Serialize};
 
-use crate::account_homes::{claude_trusts, folder_before_the_layout_changed};
+use crate::account_homes::{
+    claude_trusts, folder_before_the_layout_changed, forget_that_claude_trusts,
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 struct TrustedFiles {
     /// See [`place_of`].
     place: PathBuf,
-    /// See [`MARK`].
+    /// See [`MARK`]. Empty once the yes was taken back, so that an earlier gwt,
+    /// which knows no more than this, does not count it either.
     mark: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark_before: Option<String>,
     answered_at: String,
+    /// The files of the tools that say so because of this yes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    told: Vec<Told>,
+    /// The person took the yes back. It counts for nothing any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_back_at: Option<String>,
+}
+
+/// Where gwt passed a yes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tool", rename_all = "snake_case")]
+pub(crate) enum Told {
+    Claude { state: PathBuf, place: PathBuf },
+    Codex { config: PathBuf, folder: PathBuf },
+}
+
+impl Told {
+    fn take_out(&self) -> io::Result<()> {
+        match self {
+            Self::Claude { state, place } => forget_that_claude_trusts(state, place),
+            Self::Codex { config, folder } => match config.exists() {
+                true => gwt_skills::forget_codex_project_trust(folder, config),
+                false => Ok(()),
+            },
+        }
+    }
+
+    fn file(&self) -> &Path {
+        match self {
+            Self::Claude { state, .. } => state,
+            Self::Codex { config, .. } => config,
+        }
+    }
+}
+
+/// What the settings of a project say about its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrustView {
+    /// Otherwise the person took their yes back.
+    pub trusted: bool,
+    /// When they said it, or took it back.
+    pub at: String,
+    /// The files that could not be changed when it was taken back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// The tools that still have a yes gwt did not write, once it was taken
+    /// back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_yes: Vec<&'static str>,
 }
 
 /// One file for each place, so that another copy of the same repository keeps
@@ -138,14 +193,17 @@ pub fn noes_so_far() -> u64 {
 /// an earlier yes away, also one that is still on its way: a yes counts only
 /// while no other answer for the same place came after `noes`.
 pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
+    if !trusted && matches!(record_of(project_root), Ok(Some(_))) {
+        // The settings of the project show what is left in the tools.
+        if let Some(error) = withdraw(project_root)? {
+            tracing::warn!(%error, "a tool still trusts a project");
+        }
+        return Ok(());
+    }
     let mut last_no = LAST_NO.lock().unwrap_or_else(PoisonError::into_inner);
     if !trusted {
-        let Some(place) = place_of(project_root) else {
-            return Ok(());
-        };
-        let before = folder_before_the_layout_changed(&place);
         let now = NOES.fetch_add(1, Ordering::SeqCst) + 1;
-        for place in std::iter::once(place).chain(before) {
+        for place in places_of(project_root) {
             let gone = fs::remove_file(answer_path(&place));
             last_no.insert(place, now);
             match gone {
@@ -158,51 +216,236 @@ pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
     let place = own_place(project_root)
         .ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
     if last_no.get(&place).is_some_and(|no| *no > noes) {
-        return Err(io::Error::other(
-            "it was answered again. Answer once more",
-        ));
+        return Err(io::Error::other("it was answered again. Answer once more"));
     }
     let path = answer_path(&place);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+    // One that could not be taken out before goes with the next one.
+    let before = record_of(project_root).ok().flatten();
+    let told = before.map_or_else(Vec::new, |kept| kept.told);
     let answer = TrustedFiles {
         place,
         mark: leave_mark(project_root)?,
-        answered_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+        mark_before: None,
+        answered_at: now(),
+        told,
+        taken_back_at: None,
     };
-    let body = serde_json::to_vec_pretty(&answer).map_err(io::Error::other)?;
-    gwt_core::atomic_file::write_atomic(&path, &body)
+    keep(&answer)
+}
+
+fn now() -> String {
+    gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()
+}
+
+fn keep(answer: &TrustedFiles) -> io::Result<()> {
+    let body = serde_json::to_vec_pretty(answer).map_err(io::Error::other)?;
+    gwt_core::atomic_file::write_atomic(&answer_path(&answer.place), &body)
+}
+
+/// A tool says now that the repository `folder` is in may run code, because the
+/// person said so here. `false` when they took it back meanwhile: then it is
+/// taken out again.
+pub(crate) fn passed_on(folder: &Path, told: Told) -> io::Result<bool> {
+    if note(folder, &told, true)? {
+        return Ok(true);
+    }
+    match told.take_out() {
+        Ok(()) => Ok(false),
+        // It is shown with what else is left.
+        Err(error) => note(folder, &told, false).and(Err(error)),
+    }
+}
+
+/// Keep where a yes stands now, for one that counts (`trusted`) or one that was
+/// taken back.
+fn note(folder: &Path, told: &Told, trusted: bool) -> io::Result<bool> {
+    let _one_at_a_time = LAST_NO.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = record_of(folder)?;
+    let Some(mut kept) = kept.filter(|kept| kept.taken_back_at.is_none() == trusted) else {
+        return Ok(false);
+    };
+    if !kept.told.contains(told) {
+        kept.told.push(told.clone());
+        keep(&kept)?;
+    }
+    Ok(true)
+}
+
+/// Whether a yes that was taken back still stands in a file of a tool. Nothing
+/// is made from it then.
+pub(crate) fn is_left_in_a_tool(folder: &Path) -> bool {
+    matches!(record_of(folder), Ok(Some(kept)) if kept.taken_back_at.is_some() && !kept.told.is_empty())
+}
+
+/// Whether gwt itself wrote the yes of this repository into `state`, a file of
+/// Claude Code.
+pub(crate) fn told_claude(folder: &Path, state: &Path) -> bool {
+    record_of(folder).ok().flatten().is_some_and(|kept| {
+        kept.told
+            .iter()
+            .any(|told| matches!(told, Told::Claude { state: known, .. } if known == state))
+    })
+}
+
+/// The person takes their yes back. No start passes it on any more, and what
+/// gwt wrote for it into the files of the tools goes. Asked again, it goes on
+/// with what could not be taken out.
+pub fn take_back(project_root: &Path) -> io::Result<()> {
+    withdraw(project_root)?.map_or(Ok(()), Err)
+}
+
+/// An answer inside is about a file that still says yes; the yes itself is gone.
+fn withdraw(project_root: &Path) -> io::Result<Option<io::Error>> {
+    let kept = {
+        let mut last_no = LAST_NO.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut kept) = record_of(project_root)? else {
+            return Ok(None);
+        };
+        // One that is on its way was said before.
+        let no = NOES.fetch_add(1, Ordering::SeqCst) + 1;
+        last_no.extend(places_of(project_root).into_iter().map(|place| (place, no)));
+        if kept.taken_back_at.is_none() {
+            kept.taken_back_at = Some(now());
+            kept.mark_before = Some(std::mem::take(&mut kept.mark));
+            keep(&kept)?;
+        }
+        kept
+    };
+    // A file can be locked by its tool for a while, and other starts go on.
+    let mut problem = None;
+    let mut out = Vec::new();
+    for told in &kept.told {
+        match told.take_out() {
+            Ok(()) => out.push(told),
+            Err(error) => {
+                let file = crate::home_path::shown(told.file());
+                problem = Some(io::Error::new(
+                    error.kind(),
+                    format!("gwt no longer passes your yes on, but it could not take it out of {file}: {error}"),
+                ));
+            }
+        }
+    }
+    let _one_at_a_time = LAST_NO.lock().unwrap_or_else(PoisonError::into_inner);
+    // Unless they said yes again meanwhile.
+    if let Some(mut now) =
+        record_of(project_root)?.filter(|now| now.taken_back_at == kept.taken_back_at)
+    {
+        now.told.retain(|told| !out.contains(&told));
+        keep(&now)?;
+    }
+    Ok(problem)
+}
+
+/// Unset where the person never said yes here.
+pub fn view(project_root: &Path) -> io::Result<Option<TrustView>> {
+    Ok(record_of(project_root)?.map(|kept| {
+        let trusted = kept.taken_back_at.is_none();
+        let left: BTreeSet<_> = kept.told.iter().map(Told::file).collect();
+        TrustView {
+            trusted,
+            left: match trusted {
+                true => Vec::new(),
+                false => left.into_iter().map(crate::home_path::shown).collect(),
+            },
+            own_yes: match trusted {
+                true => Vec::new(),
+                false => tools_with_a_yes_of_their_own(&kept, project_root),
+            },
+            at: kept.taken_back_at.unwrap_or(kept.answered_at),
+        }
+    }))
+}
+
+/// The person, or an earlier gwt that kept no note of it, said yes there.
+fn tools_with_a_yes_of_their_own(kept: &TrustedFiles, folder: &Path) -> Vec<&'static str> {
+    let Some(home) = gwt_config::home::user_home() else {
+        return Vec::new();
+    };
+    let is_ours = |file: &Path| kept.told.iter().any(|told| told.file() == file);
+    let accounts = crate::execution_environments::load().map_or_else(
+        |_| Vec::new(),
+        |store| {
+            let homes = store.accounts.into_iter();
+            homes
+                .filter(|account| account.tool == "claude")
+                .filter_map(|account| account.credential_home)
+                .map(|home| Path::new(&home).join(".claude.json"))
+                .collect()
+        },
+    );
+    let mut claude = std::iter::once(home.join(".claude.json")).chain(accounts);
+    let codex = home.join(".codex/config.toml");
+    // It can be under either name of the repository.
+    let places = places_of(folder);
+    let says_yes = |state: &Path| {
+        let mut places = places.iter();
+        places.any(|place| claude_trusts(state, place) == Some(true))
+    };
+    let mut tools = Vec::new();
+    if claude.any(|state| !is_ours(&state) && says_yes(&state)) {
+        tools.push("Claude Code");
+    }
+    if codex.exists()
+        && !is_ours(&codex)
+        && places
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([folder])
+            .any(|folder| gwt_skills::codex_project_is_trusted(folder, &codex).unwrap_or(false))
+    {
+        tools.push("Codex");
+    }
+    tools
+}
+
+/// Whether the person took their yes back, so that gwt asks again when they
+/// open the project.
+pub fn was_taken_back(folder: &Path) -> bool {
+    matches!(record_of(folder), Ok(Some(kept)) if kept.taken_back_at.is_some())
 }
 
 /// Whether the person said yes for the repository that `folder` is in, also
 /// from before gwt changed its layout.
 pub fn is_trusted(folder: &Path) -> io::Result<bool> {
-    // Most projects have no answer here, and those look at nothing else.
+    Ok(record_of(folder)?.is_some_and(|kept| kept.taken_back_at.is_none()))
+}
+
+/// The place of the repository `folder` is in, and the one it had before gwt
+/// changed its layout.
+fn places_of(folder: &Path) -> Vec<PathBuf> {
     let Some(place) = place_of(folder) else {
-        return Ok(false);
+        return Vec::new();
     };
     let before = folder_before_the_layout_changed(&place);
-    let mut places = vec![place];
-    places.extend(before);
+    std::iter::once(place).chain(before).collect()
+}
+
+fn record_of(folder: &Path) -> io::Result<Option<TrustedFiles>> {
+    // Most projects have no answer here, and those look at nothing else.
+    let mut places = places_of(folder);
     places.retain(|place| answer_path(place).exists());
     if places.is_empty() || own_place(folder).is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let mark = mark_of(folder)?;
     for place in places {
         match fs::read(answer_path(&place)) {
             Ok(body) => {
                 let kept: TrustedFiles = serde_json::from_slice(&body)?;
-                if kept.place == place && mark.as_ref() == Some(&kept.mark) {
-                    return Ok(true);
+                let its_mark = kept.mark_before.as_ref().unwrap_or(&kept.mark);
+                if kept.place == place && mark.as_ref() == Some(its_mark) {
+                    return Ok(Some(kept));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Whether to ask about a project that gwt has no record of. Nothing is asked again when every tool
@@ -212,8 +455,10 @@ pub fn asks(folder: &Path, user_home: &Path) -> bool {
     let Some(place) = own_place(folder) else {
         return false;
     };
-    if is_trusted(folder).unwrap_or(false) {
-        return false;
+    match record_of(folder) {
+        // They wanted to be asked again, whatever a tool still says.
+        Ok(Some(kept)) => return kept.taken_back_at.is_some(),
+        Ok(None) | Err(_) => {}
     }
     let codex = user_home.join(".codex/config.toml");
     let answers = [
@@ -309,7 +554,10 @@ mod tests {
         assert!(is_trusted(&work).unwrap());
 
         answer(&project, false).unwrap();
-        assert!(!is_trusted(&work).unwrap(), "from before the layout changed");
+        assert!(
+            !is_trusted(&work).unwrap(),
+            "from before the layout changed"
+        );
         answer(&project, true).unwrap();
         assert!(is_trusted(&work).unwrap());
         // The way Git writes it with `worktree.useRelativePaths`.
@@ -324,7 +572,13 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         let other = root.join("other");
         git(
-            &["clone", "-q", "--bare", other.to_str().unwrap(), "project.git"],
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                other.to_str().unwrap(),
+                "project.git",
+            ],
             &project,
         );
         assert!(!is_trusted(&project).unwrap());

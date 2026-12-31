@@ -988,6 +988,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 },
             )
         }
+        FrontendEvent::TakeBackBypassAnswer { .. } => {
+            FrontendUserActionLog::new("take_back_bypass_answer", "accounts")
+        }
+        FrontendEvent::ProjectTrust { take_back: true } => {
+            FrontendUserActionLog::new("take_back_project_trust", "project")
+        }
         FrontendEvent::SetProjectMark { mark, picture } => {
             FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
                 "picture"
@@ -1146,6 +1152,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::ListProjectPictures
         | FrontendEvent::GetProjectBaseBranch
+        | FrontendEvent::ProjectTrust { take_back: false }
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks

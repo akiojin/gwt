@@ -338,7 +338,8 @@ fn prefs_path(source: &ProjectSource) -> PathBuf {
 }
 
 /// first-run-setup FR-052: a project is asked about once, when gwt has no record
-/// of it yet, and only once it is under Git.
+/// of it yet, and only once it is under Git. Whoever took their yes back is asked
+/// again (agent-management FR-263).
 fn asks_trust(
     source: &ProjectSource,
     shape: Option<gwt::project_inspection::FolderShape>,
@@ -354,12 +355,15 @@ fn asks_trust(
             !prefs.exists() && !store.is_some_and(|store| store.join("workspace.json").exists())
         }
         // The one that opens, also when a folder inside it was chosen.
-        ProjectSource::Folder(folder) => crate::resolve_project_target(folder).is_ok_and(|target| {
-            let root = target.project_root;
-            !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
-                && !gwt::workspace_state_path(&root).exists()
-                && gwt::project_trust::asks(&root, home)
-        }),
+        ProjectSource::Folder(folder) => {
+            crate::resolve_project_target(folder).is_ok_and(|target| {
+                let root = target.project_root;
+                let is_new = !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
+                    && !gwt::workspace_state_path(&root).exists();
+                (is_new || gwt::project_trust::was_taken_back(&root))
+                    && gwt::project_trust::asks(&root, home)
+            })
+        }
     }
 }
 
@@ -487,5 +491,11 @@ mod tests {
             assert!(!asks_trust(&folder(name), checkout, &home), "{name}");
         }
         assert!(!asks_trust(&github, None, &home));
+        // Whoever took their yes back is asked again.
+        gwt::project_trust::answer(&root, true, gwt::project_trust::noes_so_far()).unwrap();
+        gwt::project_trust::take_back(&root).unwrap();
+        for name in ["", "src"] {
+            assert!(asks_trust(&folder(name), checkout, &home), "{name}");
+        }
     }
 }

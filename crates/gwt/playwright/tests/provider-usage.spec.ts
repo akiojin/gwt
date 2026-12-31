@@ -247,6 +247,31 @@ test.describe("Accounts", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // agent-management FR-262.
+  test("the answer about running without asking is on the account's page, and can be taken back", async ({ page }, info) => {
+    const errors = captureUsageErrors(page);
+    await open(page);
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    const part = surface(page).getByRole("region", { name: "Running without asking first" }), button = part.getByRole("button", { name: "Take my answer back" });
+    await expect(part).toContainText("You said yes");
+    for (const state of ["yes", "open"]) {
+      for (const [width, height] of [[1440, 900], [390, 844]]) {
+        await page.setViewportSize({ width, height });
+        await part.scrollIntoViewIfNeeded();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `fits at ${width}px`).toBe(true);
+        await page.screenshot({ path: info.outputPath(`account-without-asking-${state}-${width}.png`) });
+      }
+      if (state === "yes") await button.click();
+      await expect(part).toContainText("Not answered yet");
+      await expect(button).toHaveCount(0);
+    }
+    await surface(page).getByRole("button", { name: "← Accounts" }).click();
+    await surface(page).getByRole("button", { name: "Details for Codex 1" }).click();
+    await expect(part).toHaveCount(0);
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("usage is shown nowhere else: no status-strip summary, and Settings leads to the accounts (AC-3)", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
@@ -611,7 +636,8 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     const SERVICE_NAMES: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "xAI", agy: "Google" };
     const environmentState = {
       accounts: [
-        { id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1", sign_in: "signed_in" },
+        { id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1", sign_in: "signed_in",
+          bypass_notice: { in_claude_code: false, accepted: true, answered_at: "2026-12-31T03:00:00Z" } as any },
         { id: "codex", tool: "codex", tool_name: "Codex", name: "Codex 1", sign_in: "signed_in" },
         // Issue #7841: a second account in the Claude pool and a tool without
         // an official usage source.
@@ -693,6 +719,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           if (message.runtime) environment.runtime = message.runtime;
           break;
         }
+        case "take_back_bypass_answer":
+          environmentState.accounts.find(account => account.id === message.account_id)!.bypass_notice = { in_claude_code: false };
+          break;
         case "delete_execution_environment":
           environmentState.environments = environmentState.environments.filter(item => item.id !== message.environment_id);
           environmentState.list = environmentState.list.filter(id => id !== message.environment_id);

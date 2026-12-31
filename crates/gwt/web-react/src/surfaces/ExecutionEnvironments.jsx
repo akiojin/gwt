@@ -168,8 +168,32 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
   );
 }
 
+// agent-management FR-262: what the person answered when gwt asked, once, and
+// the way back to the question.
+function WithoutAsking({ state, on, saving, onTakeBack }) {
+  const answered = typeof state.accepted === "boolean", at = answered && localTimeLabel(state.answeredAt);
+  const when = at ? <>{" ("}<time dateTime={state.answeredAt}>{at}</time>{")"}</> : null;
+  return (
+    <section className="exec-env__detail" aria-label="Running without asking first" data-without-asking={answered ? (state.accepted ? "yes" : "no") : state.inClaudeCode ? "claude-code" : "open"}>
+      <h2>Running without asking first</h2>
+      {answered ? (
+        <>
+          <p>{state.accepted ? <>You said yes{when}. What gwt starts on this account changes files and runs commands without asking about each one.</>
+            : <>You said no{when}. Claude Code asks in its terminal, and the Project Manager and tasks wait there.</>}</p>
+          <p className="exec-env__hint">{state.inClaudeCode ? "You also accepted this in Claude Code itself. gwt does not change that, so Claude Code does not ask."
+            : !on ? "Take your answer back and gwt asks again once this account is turned on."
+              : "Take your answer back and gwt asks again on Home. Until you answer, it starts nothing by itself on this account. What runs now goes on."}</p>
+          <div className="exec-env__actions"><button type="button" disabled={saving} onClick={onTakeBack}>Take my answer back</button></div>
+        </>
+      ) : <p>{state.inClaudeCode ? "You accepted this in Claude Code itself, so it does not ask. gwt does not change that."
+        : !on ? "Not answered yet. gwt asks once this account is turned on."
+          : "Not answered yet. gwt asks on Home, and starts nothing by itself on this account until you answer."}</p>}
+    </section>
+  );
+}
+
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onTakeBackAnswer, onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
   if (!row) {
     return (
@@ -243,6 +267,7 @@ function Detail({ model, row, headingRef, actions }) {
           </>
         )}
       </section>
+      {account?.withoutAsking ? <WithoutAsking state={account.withoutAsking} on={place ? place.on : true} saving={model.saving} onTakeBack={() => onTakeBackAnswer(account.id)} /> : null}
       {account ? (
         <UsageAndLimits usage={usage} toolName={row.toolName} getAccountUsage={getAccountUsage} onSetUsageCollection={onSetUsageCollection} />
       ) : null}
@@ -307,7 +332,7 @@ export function ExecutionEnvironments({
   onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
-  onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
+  onDeletePoolAccount = nothing, onTakeBackAnswer = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
 }) {
   const model = useStoreSelector(store, selectModel, { frame: true }) || {};
   const view = model.view || { name: "environments", key: null };
@@ -362,7 +387,7 @@ export function ExecutionEnvironments({
         </LocalModel>
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onUseForPm, onTakeBackAnswer, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (

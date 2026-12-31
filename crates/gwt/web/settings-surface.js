@@ -183,6 +183,7 @@ export function createSettingsSurface({
   const projectPicturesModel = createUiStateStore({ pictures: null, error: "" });
   // The branch this project's work starts from, as the backend last said.
   const projectBaseModel = createUiStateStore({ root: "", pending: false, error: "" });
+  const projectTrustModel = createUiStateStore({ root: "", trust: null, pending: false, error: "" });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -191,7 +192,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel,
     environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
-    projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, side: sideStore,
+    projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, projectTrust: projectTrustModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -354,6 +355,15 @@ export function createSettingsSurface({
     projectBaseModel.update(({ root }) => ({ root, branch, automatic, branches, error, pending: false }));
   }
 
+  // Whether the person trusts the files of a project; `takeBack` ends it.
+  function requestProjectTrust(root, takeBack = false) {
+    projectTrustModel.update(state => ({ trust: state.root === root ? state.trust : null, root, pending: true, error: "" }));
+    if (projectSend(root)({ kind: "project_trust", take_back: takeBack }) === "unavailable") applyProjectTrust({ trust: projectTrustModel.read().trust, error: "gwt is not connected." });
+  }
+  function applyProjectTrust({ trust = null, error = "" }) {
+    projectTrustModel.update(({ root }) => ({ root, trust, error: error || "", pending: false }));
+  }
+
   function listProjectPictures(root) {
     projectPicturesModel.update(() => ({ pictures: null, error: "" }));
     if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: "gwt is not connected." });
@@ -472,6 +482,8 @@ export function createSettingsSurface({
       }
       const base = projectBaseModel.read();
       if (base.pending) requestBaseBranch(base.root);
+      const trust = projectTrustModel.read();
+      if (trust.pending) requestProjectTrust(trust.root);
     }
     // One that waited for the connection goes out now; one that was on its way
     // is never answered.
@@ -562,6 +574,7 @@ export function createSettingsSurface({
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       chooseBaseBranch: branch => requestBaseBranch(project.root, branch),
+      takeBackTrust: () => requestProjectTrust(project.root, true),
       cleanMark,
       setProjectMark: chosen => setProjectMark(project.root, chosen),
       listPictures: () => listProjectPictures(project.root),
@@ -578,6 +591,7 @@ export function createSettingsSurface({
       if (!phone) {
         send({ kind: "get_project_environment_set" });
         projectHooks?.check();
+        requestProjectTrust(project.root);
       }
       requestBaseBranch(project.root);
       projectMemory?.check();
@@ -671,6 +685,7 @@ export function createSettingsSurface({
     applyProjectMark,
     applyProjectPictures,
     applyProjectBaseBranch,
+    applyProjectTrust,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,

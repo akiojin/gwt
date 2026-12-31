@@ -239,6 +239,7 @@ pub(crate) fn execution_environments_view(
                 },
                 sign_in_identity: None,
                 sign_in_blocked_reason: None,
+                bypass_notice: None,
                 delete_blocked_reason: None,
                 delete_impact: None,
             })
@@ -807,6 +808,7 @@ impl AppRuntime {
                         account.credential_home.as_deref().map(Path::new),
                     )
                     .filter(|_| !account.uses_api_key());
+                    row.bypass_notice = gwt::bypass_notice::state_of(&store, account);
                     row.sign_in_blocked_reason =
                         account_homes::pool_login_refusal(account).map(str::to_owned);
                     row.delete_blocked_reason = store
@@ -1208,6 +1210,15 @@ impl AppRuntime {
             FrontendEvent::SetAccountUsed { account_id, on } => {
                 return self.refresh_execution_environments_after(client_id, context, move || {
                     environments::set_account_used(&account_id, on)
+                });
+            }
+            FrontendEvent::TakeBackBypassAnswer { account_id } => {
+                let proxy = self.proxy.clone();
+                return self.refresh_execution_environments_after(client_id, context, move || {
+                    gwt::bypass_notice::take_back(&account_id)?;
+                    // Home asks again, in every window.
+                    proxy.send(UserEvent::BypassNoticeAnswered);
+                    Ok(())
                 });
             }
             FrontendEvent::RenamePoolAccount { account_id, name } => {

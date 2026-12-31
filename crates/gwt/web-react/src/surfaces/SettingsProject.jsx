@@ -9,6 +9,7 @@ import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { localTimeLabel } from "./time-labels.js";
 import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -97,8 +98,26 @@ function Mark({ side, store, pictures, actions }) {
   </div>;
 }
 
+// agent-management FR-263: what the person said when gwt asked about the files
+// of this project. Where it never asked, there is nothing to take back.
+function Trust({ store, root, actions }) {
+  const { root: of, trust, pending, error } = useStoreSelector(store, selectState);
+  if (of !== root || !trust && !error) return null;
+  const at = trust && localTimeLabel(trust.at);
+  const when = at ? <>{" ("}<time dateTime={trust.at}>{at}</time>{")"}</> : null;
+  const left = trust?.left || [], own = trust?.own_yes || [];
+  const note = error || (left.length ? `gwt could not take your yes out of ${left.join(" and ")}, so a tool may not ask here.` : own.length ? `${own.join(" and ")} ${own.length === 1 ? "has a yes of its" : "have a yes of their"} own for this project, which gwt does not change, so ${own.length === 1 ? "it does" : "they do"} not ask here.` : "");
+  return <SettingsRow title="Files of this project" data-project-trust={trust ? (trust.trusted ? "yes" : "taken-back") : "unknown"}
+    help={!trust ? undefined : trust.trusted
+      ? <>You trust them{when}, so settings, hooks and scripts in this project run without asking you first. Take it back and gwt also removes the yes that it wrote for Claude Code and Codex. What runs now goes on.</>
+      : <>You took your yes back{when}. A tool that asks waits in its own terminal for your answer. Codex and Antigravity CLI do not ask in the folders that gwt makes for tasks. To answer in gwt instead, choose this folder again under Open a project.</>}
+    details={<Help className="settings-help settings-row-attention" role="status" hidden={!note}>{note}</Help>}>
+    {trust?.trusted || left.length ? <SettingsButton data-action="take-back-trust" disabled={pending} onClick={actions.takeBackTrust}>{trust.trusted ? "Take it back" : "Try again"}</SettingsButton> : null}
+  </SettingsRow>;
+}
+
 // Where this project is. New projects have their own setting, for every project.
-const Place = ({ project, actions }) => <div data-settings-place="">
+const Place = ({ project, trust, actions }) => <div data-settings-place="">
   <h3 className="settings-card-title">Place</h3>
   <div className="settings-card">
     <SettingsRow title="Folder of this project" details={<>
@@ -107,6 +126,7 @@ const Place = ({ project, actions }) => <div data-settings-place="">
     </>}>
       <SettingsCopy text={project.root} onCopy={actions.copyText} aria-label="Copy the folder of this project" />
     </SettingsRow>
+    <Trust store={trust} root={project.root} actions={actions} />
   </div>
 </div>;
 
@@ -225,7 +245,7 @@ export function SettingsProject({ windowId, active, project, phone, reportsNote,
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
     {project.root && !phone ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
-    {project.root && !phone ? <Place project={project} actions={actions} /> : null}
+    {project.root && !phone ? <Place project={project} trust={stores.projectTrust} actions={actions} /> : null}
     <HowWorkRuns active={active} project={project} phone={phone} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
     <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />

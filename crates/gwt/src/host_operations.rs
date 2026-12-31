@@ -586,6 +586,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
     ),
     (
+        "ProjectTrust",
+        "Only the person takes back that they trust the files of a project, in gwt's Settings, under This project.",
+    ),
+    (
         "PutUnderGit",
         "Choose the folder under Open a project in gwt, then where to keep it: also on GitHub, or only on this computer.",
     ),
@@ -688,6 +692,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "Team",
         "Stop the questions between PMs or let them go on, and show or hide how far the work is, in gwt's Settings, under Team.",
+    ),
+    (
+        "TakeBackBypassAnswer",
+        "Only the person takes this answer back, on the page of the account in gwt's list of accounts.",
     ),
     ("TestAgentBackendConnection", ENTER_KEY),
     ("TestBackendConnection", ENTER_KEY),
