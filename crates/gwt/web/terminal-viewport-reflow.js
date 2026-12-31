@@ -1083,6 +1083,10 @@ export function holdTypedEarly(runtime, data, now = performance.now()) {
   runtime.typedEarly.data.push(data);
 }
 
+/** The contaminant of #2924. Whatever else is dropped before the first fit is of a person. */
+// eslint-disable-next-line no-control-regex
+export const isOneAsciiByte = data => /^[\x00-\x7f]$/.test(data);
+
 /** A paste before the first fit is not held, so what is typed around it is only a part. */
 export function dropTypedEarly(runtime) {
   runtime.typedEarly = { since: -Infinity, data: [] };
@@ -1090,7 +1094,7 @@ export function dropTypedEarly(runtime) {
 
 /**
  * What was typed into `runtime` before it was ready, key by key and whole. It
- * is nothing when it is old, and when it holds no letter: Enter and the arrows
+ * is nothing when it is old, and when it holds no text: Enter and the arrows
  * alone would choose in a question that nobody has seen yet.
  */
 export function takeTypedEarly(runtime, now = performance.now()) {

@@ -29,6 +29,7 @@ import {
   gateTerminalInputForReadiness,
   dropTypedEarly,
   holdTypedEarly,
+  isOneAsciiByte,
   takeTypedEarly,
   rearmRefreshOnVisible,
   runTerminalActivationSequence,
@@ -2710,8 +2711,10 @@ test("a key typed before the first fit is held on its own terminal, sent once, a
   assert.deepEqual(takeTypedEarly(next, 7_200), []);
   // app.js holds it on that runtime alone, and sends it when it is ready.
   assert.match(appSource, /if \(gate\.hold\) \{[^}]*if \(wsState === WebSocket\.OPEN\) holdTypedEarly\(current, settled\.data\);\s*else \{\s*dropTypedEarly\(current\);\s*connectionOverlay\.reportInputDropped\(\);\s*\}\s*return;/);
-  assert.match(appSource, /if \(commitGate\.pasting\(\)\) dropTypedEarly\(current\);/);
-  assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);\s*if \(!runtime\.readOnly\) typed\.forEach\(runtime\.deliverInput\);/);
+  // So is what comes from a menu, a list of emoji or dictation. The contaminant is one byte.
+  assert.deepEqual(["\r", "a", "ab", "あ", "🙂"].map(isOneAsciiByte), [true, true, false, false, false]);
+  assert.match(appSource, /if \(commitGate\.pasting\(\) \|\| !isOneAsciiByte\(data\)\) dropTypedEarly\(current\);/);
+  assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);\s*if \(typed\.length && !runtime\.readOnly && !writeInConversation\(windowId, draftOfKeys\(typed\)\)\) \{\s*for \(const data of typed\) send\(\{ kind: "terminal_input", id: windowId, data \}\);/);
 });
 
 test("gateTerminalInputForReadiness forwards onData firings once the runtime is ready", () => {

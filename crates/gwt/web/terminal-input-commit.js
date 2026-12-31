@@ -213,11 +213,14 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   // it, is what sends now. xterm sends both a conversion and the letter of a
   // software keyboard (229) from a timer. A key that went down elsewhere and
   // moved the focus here is not typed into it, however long it is held.
-  const typing = () => !heldFromElsewhere && (inKeydown() || Boolean(unsent) || lastDown?.keyCode === 229
+  const typing = () => !inPaste && !heldFromElsewhere && (inKeydown() || Boolean(unsent) || lastDown?.keyCode === 229
     || Boolean(press?.eventPhase) && press.key === lastDown?.key);
 
   return { attach, accept, typing, pasting: () => inPaste };
 }
+
+/** What a person typed key by key, as one text. */
+export const draftOfKeys = keys => keys.map(typedText).filter(text => text !== null).join("");
 
 // What a person typed or pasted, without the keys that only a running program
 // understands. Enter alone is an empty text, and null is nothing to pass on.

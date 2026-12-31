@@ -154,6 +154,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         gateTerminalInputForReadiness,
         dropTypedEarly,
         holdTypedEarly,
+        isOneAsciiByte,
         takeTypedEarly,
         mergeTerminalActivationIntent,
         observeTerminalFontMetricsReady,
@@ -168,7 +169,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/terminal-viewport-reflow.js";
       // Issue #7702: drop the compositionend echo of an IME commit xterm
       // already sent from keydown. Registered below, after terminal.open().
-      import { createTerminalInputCommitGate, typedText } from "/terminal-input-commit.js";
+      import { createTerminalInputCommitGate, draftOfKeys, typedText } from "/terminal-input-commit.js";
 
       import {
         createProjectionSpliceReceiver,
@@ -3365,9 +3366,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         terminal.registerLinkProvider?.(createTerminalLinkProvider(terminal, openTerminalAddress));
         terminal.open(terminalContainer);
         const commitGate = createTerminalInputCommitGate();
-        const deliverInput = (data) => {
-          if (!writeInConversation(windowId, data)) send({ kind: "terminal_input", id: windowId, data });
-        };
         const detachCommitGate = terminal.textarea
           ? commitGate.attach(terminal.textarea)
           : () => {};
@@ -3399,7 +3397,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           const current = terminalMap.get(windowId);
           const gate = gateTerminalInputForReadiness({ runtime: current, data, typed: commitGate.typing() });
           if (!gate.forward && !gate.hold) {
-            if (commitGate.pasting()) dropTypedEarly(current);
+            if (commitGate.pasting() || !isOneAsciiByte(data)) dropTypedEarly(current);
             console.debug("[gwt_input_trace:onData:dropped]", {
               seq: inputTraceSeq,
               windowId,
@@ -3419,7 +3417,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             return;
           }
           if (gate.hold) {
-            // As in `send`: without a connection it is lost, and nothing of it is sent later.
+            // Without a connection it is lost, and nothing of it is sent later.
             if (wsState === WebSocket.OPEN) holdTypedEarly(current, settled.data);
             else {
               dropTypedEarly(current);
@@ -3432,10 +3430,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowId,
             wsState,
           });
-          deliverInput(settled.data);
+          if (!writeInConversation(windowId, settled.data)) send({ kind: "terminal_input", id: windowId, data: settled.data });
         });
         const runtime = {
-          deliverInput,
           nativeIdentity,
           terminal,
           fitAddon: phoneGrids.fitAddon(windowId, terminal, fitAddon),
@@ -3647,7 +3644,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         runtime.initialFitCancel = null;
         startupMetrics.onTerminalReady(windowId, runtime);
         const typed = takeTypedEarly(runtime);
-        if (!runtime.readOnly) typed.forEach(runtime.deliverInput);
+        if (typed.length && !runtime.readOnly && !writeInConversation(windowId, draftOfKeys(typed))) {
+          for (const data of typed) send({ kind: "terminal_input", id: windowId, data });
+        }
 
         if (pendingSnapshotMap.has(windowId)) {
           runtime.snapshotWriteCoordinator.start();

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { createTerminalInputCommitGate, typedText } from "../terminal-input-commit.js";
+import { createTerminalInputCommitGate, draftOfKeys, typedText } from "../terminal-input-commit.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
@@ -252,7 +252,7 @@ test("an earlier textarea capture keydown still arms the commit through the pare
 test("app.js filters terminal input through the commit gate after the readiness gate", () => {
   assert.match(
     appSource,
-    /import \{ createTerminalInputCommitGate, typedText \} from "\/terminal-input-commit\.js";/,
+    /import \{ createTerminalInputCommitGate, draftOfKeys, typedText \} from "\/terminal-input-commit\.js";/,
   );
   const opened = appSource.indexOf("terminal.open(terminalContainer);");
   const attached = appSource.indexOf("commitGate.attach(");
@@ -268,14 +268,15 @@ test("only what a person wrote is taken along from a terminal nobody reads", () 
   assert.equal(typedText("a"), "a");
   assert.equal(typedText("修正して"), "修正して");
   assert.equal(typedText("\r"), "");
+  // Each call of the conversation begins a text of its own, so many keys are one.
+  assert.equal(draftOfKeys(["a", "\x1b[D", "\x7f", "b", "修正", "\r"]), "ab修正");
   assert.equal(typedText("\x1b[200~first\r\nsecond\x1b[201~"), "first\nsecond");
   for (const key of ["\x1b[A", "\x1b", "\x03", "\x7f", "\x1b[<0;1;1M"]) assert.equal(typedText(key), null, JSON.stringify(key));
 });
 
 test("app.js takes text typed into an ended agent to its conversation before it is sent", () => {
-  assert.match(appSource, /const deliverInput = \(data\) => \{\s*if \(!writeInConversation\(windowId, data\)\) send\(\{ kind: "terminal_input", id: windowId, data \}\);/);
   const onData = appSource.indexOf("terminal.onData((data) =>");
-  assert.match(appSource.slice(onData, onData + 4000), /deliverInput\(settled\.data\);/);
+  assert.match(appSource.slice(onData), /if \(!writeInConversation\(windowId, settled\.data\)\) send\(\{ kind: "terminal_input"/);
   assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
   assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
 });
@@ -482,7 +483,10 @@ test("what a conversion or a software keyboard sends from a timer is typed too",
   field.typed();
   field.parent.dispatch("keydown", "capture", { eventPhase: 0, key: "Unidentified", keyCode: 229 });
   field.typed();
-  assert.deepEqual(typed.slice(2), [false, true]);
+  field.field.dispatch("paste", "capture");
+  field.typed();
+  field.field.dispatch("paste", "bubble");
+  assert.deepEqual(typed.slice(2), [false, true, false]);
 });
 
 test("a key of before the focus went elsewhere is no key of this terminal", () => {
