@@ -1001,6 +1001,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 "automatic"
             })
         }
+        FrontendEvent::SetPmLook { name, icon } => {
+            FrontendUserActionLog::new("set_pm_look", "settings").mode(match (name, icon) {
+                (Some(_), Some(_)) => "name_and_icon",
+                (_, Some(_)) => "icon",
+                _ => "name",
+            })
+        }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
                 "on"

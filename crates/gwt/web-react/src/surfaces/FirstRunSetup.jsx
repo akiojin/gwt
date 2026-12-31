@@ -105,26 +105,10 @@ export function FirstRunSetup({ store, actions }) {
         {title(pm.title)}
         <p className="gwt-setup__lead">{pm.lead}</p>
         <div className="gwt-setup__group">
-          <div className="gwt-setup__row gwt-setup__row--choice" data-setup-pm>
+          <div className="gwt-setup__row" data-setup-pm>
             <div className="gwt-setup__row-text">
-              <span className="gwt-setup__row-title" id="gwt-setup-pm-label">{pm.row}</span>
+              <span className="gwt-setup__row-title">{pm.row}</span>
               <span className="gwt-setup__row-detail">{pm.rowDetail}</span>
-            </div>
-            <div className="gwt-setup__choices">
-              {pm.naming ? (
-                // Uncontrolled, so an IME composition is never interrupted.
-                <input
-                  type="text"
-                  className="gwt-setup__name"
-                  data-setup-pm-name
-                  aria-label={pm.name}
-                  placeholder={pm.namePlaceholder}
-                  maxLength={pm.nameMax}
-                  autoComplete="off"
-                  defaultValue={pm.nameValue}
-                  onInput={event => actions.rename(event.currentTarget.value)}
-                />
-              ) : null}
             </div>
           </div>
         </div>
@@ -134,12 +118,10 @@ export function FirstRunSetup({ store, actions }) {
             className="wizard-button primary"
             data-setup-next
             disabled={!pm.canSave}
-            aria-describedby={pm.reason ? "gwt-setup-reason" : undefined}
           >
             {pm.next}
           </button>
         </Buttons>
-        {pm.reason ? <p className="gwt-setup__reason" id="gwt-setup-reason" data-setup-reason>{pm.reason}</p> : null}
       </form>
     );
   } else if (view.step === "project") {

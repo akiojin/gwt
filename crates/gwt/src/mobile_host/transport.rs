@@ -2153,6 +2153,7 @@ mod tests {
         assert_eq!(asked, project);
         let view = MobileProjectView {
             pm: MobilePm::Ready,
+            pm_look: Default::default(),
             messages: Vec::new(),
             questions: Vec::new(),
             problem: None,

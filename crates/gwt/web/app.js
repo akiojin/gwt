@@ -95,6 +95,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
+      import { createPmLookSettings } from "/pm-look-settings.js";
       import { createPmOverview, createPmReview, createStandingInstructions } from "/pm-overview.js";
       import { createProjectCleanup } from "/project-cleanup.js";
       import { setPlaceNames } from "/home-path.js";
@@ -707,8 +708,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           appendRenderKeyPart(parts, windowData?.purpose_title || "");
           appendRenderKeyPart(parts, "agent_id");
           appendRenderKeyPart(parts, windowData?.agent_id || "");
-          appendRenderKeyPart(parts, "agent_name");
-          appendRenderKeyPart(parts, windowData?.agent_name || "");
           appendRenderKeyPart(parts, "display_title");
           appendRenderKeyPart(parts, windowDisplayTitle(windowData));
           appendRenderKeyPart(parts, "session_id");
@@ -766,8 +765,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appendRenderKeyPart(parts, windowData.purpose_title || "");
         appendRenderKeyPart(parts, "agent_id");
         appendRenderKeyPart(parts, windowData.agent_id || "");
-        appendRenderKeyPart(parts, "agent_name");
-        appendRenderKeyPart(parts, windowData.agent_name || "");
         appendRenderKeyPart(parts, "agent_color");
         appendRenderKeyPart(parts, windowData.agent_color || "");
         appendRenderKeyPart(parts, "worktree_form");
@@ -1639,6 +1636,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubConnectionLost();
           updateCtaController.connectionLost();
             projectChat?.connectionLost();
+          pmLookSettings.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;
@@ -4519,6 +4517,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           chat: key => (key === routeProjectKey ? openSurface("chat") : openPage(`${projectUrlPath(key)}?view=chat`)),
           fix: key => openPage(`${projectUrlPath(key)}?view=pm-settings`),
         } });
+      const pmLookSettings = createPmLookSettings({ window, send, side: appChrome.side });
       const pmReviewReplyModel = createUiStateStore(null);
       const pmReview = createPmReview({ send, replies: pmReviewReplyModel });
       const standingReplyModel = createUiStateStore(null);
@@ -4585,6 +4584,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         copyText: text => writeClipboardText(text),
         developerMode,
         teamSettings,
+        pmLookSettings,
         pmOverview,
         pmReview,
         standingInstructions,
@@ -4886,6 +4886,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         limited => footerInfo.setProjectManager({ limited }));
       appChrome.side.subscribe(({ own }) => JSON.stringify(own), own => projectPageMetadata.applyTasks(JSON.parse(own)));
       projectPageMetadata.applyTasks(appChrome.side.read().own);
+      appChrome.side.subscribe(({ pmLook }) => pmLook, look => projectChat?.setPmLook(look));
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
         picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
@@ -5531,6 +5532,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "project_mark":
             applyProjectMark(event);
             break;
+          case "pm_look":
+            pmLookSettings.receive(event);
+            break;
           case "project_base_branch":
             applyProjectBaseBranch(event);
             break;
@@ -5818,14 +5822,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pmSettingsPanel.applyExecutionStatus(execution);
       });
 
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel: agentTools.customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, rosterModel, scheduleModel, switchModel, sideModel: appChrome.side, activityModel: agentActivityModel, windowCatalogModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onSwitch: requestAgentSwitch,
         onOpenSavedWork: () => openTasks(),
         onContinueSavedWork: (workId) => continueWorkDispatcher.dispatch(workId),
         isContinuePending: (workId) => launchPending.isPending(`continue:${workId}`),
-        onReassign: requestAgentSchedule,
-        onRefreshSchedule: () => { requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch(); },
         onOpenWork: openAssignedWork,
       });
       const setRosterHost = hostedScreen(agentsSurface.element, shown => {

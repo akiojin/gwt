@@ -638,6 +638,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("SetAgentExecutionEnvironments", ACCOUNT_ORDER),
     ("SetPmExecutionEnvironments", ACCOUNT_ORDER),
     (
+        "SetPmLook",
+        "Choose the name and the icon in gwt's Settings, under PM.",
+    ),
+    (
         "SetPmLaunchProfile",
         "The PM always runs the strongest model of the first account that has usage left. To change it, move an account up in gwt's list of accounts.",
     ),

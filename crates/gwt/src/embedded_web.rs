@@ -244,6 +244,8 @@ root_js_modules! {
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
     "pm-notices.js" => "pmState",
+    "pm-look.js" => "pmWho",
+    "pm-look-settings.js" => "createPmLookSettings",
     "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
     "recent.js" => "isPast",
@@ -319,7 +321,7 @@ root_js_modules! {
     // Issue #7635 — the avatar part every Agent display shares. app-chrome.js
     // and agents-surface.js import it at module top level, so the asset MUST
     // be registered or the ES module load 404s and the splash hangs.
-    "agent-avatar.js" => "agentAvatar",
+    "agent-avatar.js" => "knownToolName",
     "agents-surface.js" => "createAgentsSurface",
     // Imported by task-sessions.js at module top level.
     "monitor-issues.js" => "issueRecord",

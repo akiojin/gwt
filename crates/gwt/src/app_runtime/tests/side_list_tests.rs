@@ -607,6 +607,120 @@ fn a_chosen_mark_is_saved_for_its_project_and_sent_to_every_page() {
     assert_eq!(saved().into_values().collect::<Vec<_>>(), ["🗓️"]);
 }
 
+/// work-slots FR-002: the name and icon of the PM are one for this computer,
+/// reach every page with the list, and go back to the role alone.
+#[test]
+fn the_name_and_icon_of_the_pm_reach_every_page_and_can_be_taken_back() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    assert_eq!(
+        change(&mut runtime).unwrap()["pm_look"],
+        serde_json::json!({"name": ""})
+    );
+    // Home has no project; a project's page asks the same.
+    let project = ClientScope::Project(runtime.project_key_for_tab("a").unwrap().clone());
+    let set = |runtime: &mut AppRuntime, scope: &ClientScope, chosen: serde_json::Value| {
+        let mut event = serde_json::json!({"kind": "set_pm_look"});
+        (event.as_object_mut().unwrap()).extend(chosen.as_object().unwrap().clone());
+        let events: Vec<_> = runtime
+            .handle_frontend_event_in_scope(
+                "page".into(),
+                serde_json::from_value(event).unwrap(),
+                scope,
+            )
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .collect();
+        assert_eq!(events[0]["kind"], "pm_look");
+        let look = events.get(1).map(|list| list["pm_look"].clone());
+        (events[0]["error"].clone(), look)
+    };
+    let (error, look) = set(
+        &mut runtime,
+        &ClientScope::Hub,
+        serde_json::json!({"name": " Test  Pilot "}),
+    );
+    assert!(error.is_null(), "{error}");
+    assert_eq!(look.unwrap(), serde_json::json!({"name": "Test Pilot"}));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(128, 128, image::Rgba([1, 90, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = STANDARD.encode(png.into_inner());
+    let (_, look) = set(
+        &mut runtime,
+        &project,
+        serde_json::json!({"icon": {"kind": "picture", "png": png}}),
+    );
+    let look = look.unwrap();
+    assert_eq!(look["name"], "Test Pilot", "what is left out stays");
+    let kept = || {
+        std::fs::read_dir(gwt::project_pictures::directory())
+            .unwrap()
+            .count()
+    };
+    assert!(look["picture"]
+        .as_str()
+        .unwrap()
+        .starts_with("/project-pictures/"));
+    assert_eq!(kept(), 1);
+    // A refusal says why and changes nothing.
+    let (error, look) = set(
+        &mut runtime,
+        &project,
+        serde_json::json!({"name": "a".repeat(41)}),
+    );
+    assert!(error.as_str().unwrap().contains("40 characters"));
+    assert!(look.is_none());
+    assert_eq!(runtime.pm_look().name, "Test Pilot");
+    // Read again after a restart.
+    runtime.pm_look = Default::default();
+    assert_eq!(runtime.pm_look().name, "Test Pilot");
+    let (_, look) = set(
+        &mut runtime,
+        &project,
+        serde_json::json!({"name": "", "icon": {"kind": "initial"}}),
+    );
+    assert_eq!(look.unwrap(), serde_json::json!({"name": ""}));
+    assert_eq!(kept(), 0, "gwt's copy leaves with it");
+}
+
+/// Settings that cannot be read for a while neither bring an older look back
+/// nor leave a picture behind that nothing uses.
+#[test]
+fn an_unreadable_settings_file_changes_nothing_about_the_pm() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let choose = |runtime: &mut AppRuntime, name: Option<&str>, icon: serde_json::Value| {
+        let events =
+            runtime.set_pm_look_events("page", name, Some(serde_json::from_value(icon).unwrap()));
+        serde_json::to_value(&events[0].event).unwrap()["error"].clone()
+    };
+    let owl = serde_json::json!({"kind": "drawing", "id": "owl"});
+    assert!(choose(&mut runtime, Some("Test Pilot"), owl.clone()).is_null());
+    let path = gwt_core::paths::gwt_config_path();
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "[").unwrap();
+    runtime.pm_look = Default::default();
+    assert_eq!(*runtime.pm_look(), Default::default());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(128, 128, image::Rgba([1, 90, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let picture = serde_json::json!({"kind": "picture", "png": STANDARD.encode(png.into_inner())});
+    assert!(choose(&mut runtime, None, picture).is_string());
+    let left = std::fs::read_dir(gwt::project_pictures::directory()).unwrap();
+    assert_eq!(left.count(), 0);
+    // Repaired, the name that was chosen before is still there.
+    std::fs::write(&path, saved).unwrap();
+    assert!(choose(&mut runtime, None, owl).is_null());
+    assert_eq!(runtime.pm_look().name, "Test Pilot");
+}
+
 /// FR-046: a chosen picture is kept as gwt's own copy, reaches every page with
 /// the list, and leaves with its copy once letters or the automatic mark come back.
 #[test]

@@ -325,7 +325,7 @@ export async function sendLiveGwtEvent(page: Page, payload: unknown): Promise<vo
 
 // Issue #8553: the Hub creates the device's dedicated PM. Reopening setup
 // must reuse it across projects and must never promote a regular worker.
-export async function openLiveDedicatedPm(page: Page, name: string): Promise<string> {
+export async function openLiveDedicatedPm(page: Page): Promise<void> {
   const hub = await page.context().newPage();
   const errors: string[] = [];
   hub.on("pageerror", error => errors.push(error.message));
@@ -335,21 +335,12 @@ export async function openLiveDedicatedPm(page: Page, name: string): Promise<str
     const setup = hub.locator("[data-setup]");
     await expect(setup.locator("[data-setup-pm]")).toBeVisible();
     await expect(setup.locator(".gwt-setup__status")).toBeEmpty();
-    const field = setup.locator("[data-setup-pm-name]");
-    if (await field.isVisible()) {
-      await field.fill(name);
-      await setup.locator("[data-setup-next]").click();
-      await expect(setup.locator("[data-setup-open-folder]")).toBeVisible();
-    }
+    await setup.locator("[data-setup-next]").click();
+    await expect(setup.locator("[data-setup-open-folder]")).toBeVisible();
   } finally {
     await hub.close();
   }
   expect(errors).toEqual([]);
-  await sendLiveGwtEvent(page, { kind: "agent_roster", action: { kind: "read" } });
-  await page.locator('.project-screens [data-surface="agents"]').click();
-  const pm = page.locator(".agents-surface .roster-fixed-pm .roster-row");
-  await expect(pm).toHaveCount(1);
-  return (await pm.getAttribute("data-member-id"))!;
 }
 
 /**

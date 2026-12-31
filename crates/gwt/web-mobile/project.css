@@ -11,6 +11,17 @@
 .tabs button:focus-visible { outline-offset: -3px; }
 .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--color-state-needs-input); color: var(--color-surface); font-size: 12px; line-height: 20px; text-align: center; }
 
+.pm-who { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.pm-who small { color: var(--color-text-muted); }
+.pm-face { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; width: 28px; height: 28px; border-radius: 50%; background: var(--color-surface-elevated); font-weight: 600; }
+.pm-face canvas { width: 100%; height: 100%; }
+.pm-face[data-pm-color] { background: var(--pm-color); color: var(--color-canvas); }
+[data-pm-color="1"] { --pm-color: var(--agent-claude); }
+[data-pm-color="2"] { --pm-color: var(--agent-codex); }
+[data-pm-color="3"] { --pm-color: var(--agent-hermes); }
+[data-pm-color="4"] { --pm-color: var(--agent-opencode); }
+[data-pm-color="5"] { --pm-color: var(--agent-copilot); }
+[data-pm-color="6"] { --pm-color: var(--agent-custom); }
 .talk { position: relative; display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
 .said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
 .said.mine { align-items: flex-end; align-self: flex-end; }

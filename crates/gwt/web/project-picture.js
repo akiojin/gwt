@@ -48,29 +48,24 @@ const load = (window, address) => new Promise((resolve, reject) => {
 });
 
 // A browser refuses to give back some images it can show, so this can throw.
-async function draw(window, image) {
-  const { naturalWidth: width, naturalHeight: height } = image;
-  if (!width || !height) throw new Error(UNREADABLE);
+// `place` puts the image on the square, `room` pixels wide.
+async function drawSquare(window, place) {
   const canvas = new window.OffscreenCanvas(SIDE, SIDE);
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.imageSmoothingQuality = "high";
-  const place = room => {
-    const scale = room / Math.max(width, height);
-    context.drawImage(image, (SIDE - width * scale) / 2, (SIDE - height * scale) / 2, width * scale, height * scale);
-  };
-  place(SIDE);
+  place(context, SIDE);
   const ground = groundFor(context.getImageData(0, 0, SIDE, SIDE).data);
   if (ground) {
     context.fillStyle = ground === "light" ? "white" : "black";
     context.fillRect(0, 0, SIDE, SIDE);
-    place(SIDE * 0.78);
+    place(context, SIDE * 0.78);
   }
   return readAsAddress(window, await canvas.convertToBlob({ type: "image/png" }));
 }
 
-// The picture as a small square PNG, as a `data:` address. `source` is a file,
-// or the `data:` address of one. Rejects with a sentence for the reader.
-export async function drawPicture(window, source) {
+// The image of a file, or of the `data:` address of one. Rejects with a
+// sentence for the reader.
+export async function openPicture(window, source) {
   let address = source;
   if (typeof source !== "string") {
     if (!KINDS.includes(source.name.split(".").at(-1).toLowerCase())) throw new Error("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
@@ -78,5 +73,37 @@ export async function drawPicture(window, source) {
     address = await readAsAddress(window, source);
   }
   const image = await load(window, address);
-  try { return await draw(window, image); } catch { throw new Error(UNREADABLE); }
+  if (!image.naturalWidth || !image.naturalHeight) throw new Error(UNREADABLE);
+  return image;
+}
+
+// The whole picture as a small square PNG, as a `data:` address.
+export async function drawPicture(window, source) {
+  const image = await openPicture(window, source), { naturalWidth: width, naturalHeight: height } = image;
+  try {
+    return await drawSquare(window, (context, room) => {
+      const scale = room / Math.max(width, height);
+      context.drawImage(image, (SIDE - width * scale) / 2, (SIDE - height * scale) / 2, width * scale, height * scale);
+    });
+  } catch { throw new Error(UNREADABLE); }
+}
+
+// The square of an image that a person chose: `zoom` from 1, the whole of its
+// shorter side, and the middle at `x` and `y`, from 0 to 1. It never leaves the
+// image.
+export function cropOf({ width, height }, { zoom = 1, x = 0.5, y = 0.5 } = {}) {
+  const side = Math.min(width, height) / Math.max(1, zoom);
+  const within = (middle, length) => Math.min(Math.max(middle * length, side / 2), length - side / 2);
+  const [middleX, middleY] = [within(x, width), within(y, height)];
+  return { left: middleX - side / 2, top: middleY - side / 2, side, x: middleX / width, y: middleY / height };
+}
+
+export async function drawCrop(window, image, chosen) {
+  const { left, top, side } = cropOf({ width: image.naturalWidth, height: image.naturalHeight }, chosen);
+  try {
+    return await drawSquare(window, (context, room) => {
+      const edge = (SIDE - room) / 2;
+      context.drawImage(image, left, top, side, side, edge, edge, room, room);
+    });
+  } catch { throw new Error(UNREADABLE); }
 }

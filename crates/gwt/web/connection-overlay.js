@@ -22,10 +22,10 @@ const LIVE_ONLY = new Set([
   "reorder_issue_monitor_issues", "issue_monitor_requeue",
   "start_by_hand", "continue_work", "resume_workspace_agent", "close_work",
   "stop_window", "close_window", "restart_window", "restart_pm_agent", "start_overall_pm", "change_container", "set_pm_auto_start", "set_pm_loop_interval",
-  "run_branch_cleanup", "run_workspace_cleanup", "restore_workspace_state_copy", "set_closed_project_listed",
+  "run_branch_cleanup", "run_workspace_cleanup", "restore_workspace_state_copy", "set_closed_project_listed", "set_pm_look",
 ]);
 // The screens of these say themselves that nothing was sent.
-const SAID_THERE = new Set(["start_by_hand", "restart_pm_agent", "start_overall_pm", "change_container", "run_branch_cleanup", "run_workspace_cleanup"]);
+const SAID_THERE = new Set(["start_by_hand", "restart_pm_agent", "start_overall_pm", "change_container", "run_branch_cleanup", "run_workspace_cleanup", "set_pm_look"]);
 export const NOT_SENT = "gwt is not connected, so nothing changed. Try again once it is connected.";
 
 // What to do with `message` on a lost connection: "refuse", "refuse-aloud"

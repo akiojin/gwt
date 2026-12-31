@@ -103,7 +103,11 @@ fn ensure_dedicated_pm(launching: bool) -> io::Result<()> {
                     .members
                     .iter()
                     .any(|m| m.name.trim().to_lowercase() == name.trim().to_lowercase())
-            });
+            })
+            // Nobody named it, so it is called by its role (work-slots FR-002).
+            .or(Some(crate::pm_look::ROLES[0]).filter(|name| {
+                !(roster.members.iter()).any(|m| m.name.trim().eq_ignore_ascii_case(name))
+            }));
         add_dedicated_pm(roster, &profile.agent_id, name)?;
         let traits = &mut roster.members[0].traits;
         let mut inherited = prior.map(|pm| pm.traits).unwrap_or_default();

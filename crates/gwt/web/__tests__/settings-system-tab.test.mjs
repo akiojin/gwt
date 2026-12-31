@@ -313,7 +313,8 @@ test("one speed for this computer, and paying for one is asked apart", () => {
   assert.equal(earlier.hidden, true);
   surface.applyMachineSettings({ ...MACHINE, earlier_personalities: [{ name: "Cedar", text: "Measure first." }] });
   assert.equal(earlier.hidden, false);
-  assert.match(earlier.textContent, /no longer registers agents.*CedarMeasure first\.Copy/s);
+  assert.match(earlier.textContent, /no longer registers agents.*Text 1Measure first\.Copy/s);
+  assert.doesNotMatch(earlier.textContent, /Cedar/, "the text is kept, the name it was written for is not told");
 });
 
 // core/work-slots FR-004 and FR-005: one number and one switch for this computer.

@@ -40,7 +40,7 @@ fn maintenance_reply(events: &[OutboundEvent]) -> serde_json::Value {
 fn unused_tools_update_while_another_tool_is_live_and_launches_are_pending() {
     let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let tab = starting_agent_tab("claude", "小田 洋平", 7744);
+    let tab = starting_agent_tab("claude", "Sample Worker", 7744);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -72,12 +72,13 @@ fn unused_tools_update_while_another_tool_is_live_and_launches_are_pending() {
     }
 }
 
-// Issue #7744 AC-2: the refusal names who is using the tool.
+// Issue #7744 AC-2: the refusal says what uses the tool, by its task and
+// never by the name an agent was once given (work-slots FR-002).
 #[test]
-fn maintenance_of_a_tool_in_use_names_the_agent_and_issue_using_it() {
+fn maintenance_of_a_tool_in_use_says_what_is_open_and_for_which_issue() {
     let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let tab = starting_agent_tab("codex", "小田 洋平", 7744);
+    let tab = starting_agent_tab("codex", "Sample Worker", 7744);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -87,9 +88,10 @@ fn maintenance_of_a_tool_in_use_names_the_agent_and_issue_using_it() {
         assert_eq!(reply["success"], false);
         let message = reply["message"].as_str().unwrap();
         assert!(
-            message.contains("Codex") && message.contains("小田 洋平") && message.contains("#7744"),
+            message.contains("Codex") && message.contains("#7744"),
             "{message}"
         );
+        assert!(!message.contains("Sample Worker"), "{message}");
     }
     assert!(tasks.lock().unwrap().is_empty());
     // An agent gwt cannot map to a catalog tool may be running any of them.
@@ -648,7 +650,7 @@ fn startup_skips_only_the_tools_in_use() {
             startup_fixture(temp.path(), Some("1.2.3"), "1.2.4", false);
         runtime
             .tabs
-            .push(starting_agent_tab(tool_in_use, "小田 洋平", 7744));
+            .push(starting_agent_tab(tool_in_use, "Sample Worker", 7744));
         runtime.start_agent_auto_update();
         assert!(runtime.agent_maintenance.busy, "{tool_in_use}");
         assert_eq!(
@@ -1042,7 +1044,7 @@ fn startup_does_not_install_missing_current_or_unknown_version_agents_and_failur
 fn startup_disabled_or_unidentified_live_agent_does_not_schedule_updates() {
     let temp = tempdir().unwrap();
     let _gwt_home = ScopedGwtHome::set(temp.path());
-    let tab = starting_agent_tab("my-custom-agent", "小田 洋平", 7744);
+    let tab = starting_agent_tab("my-custom-agent", "Sample Worker", 7744);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     runtime.set_window_status("tab-1", "agent", WindowProcessStatus::Stopped);
     let (spawner, tasks) = BlockingTaskSpawner::queued();

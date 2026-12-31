@@ -438,7 +438,7 @@ export function notesOf(number, entries, { disagreements = [], conclusions = [],
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
   const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
-  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
+  const said = entry => ({ author: knownToolName(entry.author) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
   return [...threads].map(([id, posts]) => {
     const root = byId.get(id), end = closed.get(id);
     const replies = posts.filter(entry => entry.id !== id);

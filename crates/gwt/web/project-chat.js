@@ -25,6 +25,7 @@ export function createProjectChat({ document, window, projectKey, send, sendToPr
       read();
     },
     connectionLost: home.connectionLost,
+    setPmLook: home.setPmLook,
     pmStartRefused: home.pmStartRefused,
     dispose: home.dispose,
     // The PM started or stopped: say so now, not at the next read.

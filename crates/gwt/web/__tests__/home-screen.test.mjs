@@ -18,7 +18,7 @@ const decision = (id, question, extra = {}) => ({ id, question, materials: quest
 const projectView = (key, title, decisions = [], messages = []) => ({ project_key: key, title, pm_available: true,
   waiting_count: decisions.length, decisions,
   conversation: { availability: "available", conversation_id: `c-${key}`, messages } });
-const pm = { name: "Tsumugi", avatar: null };
+const pm = { name: "" };
 const overall = (messages, extra = {}) => ({ pm_state: "running", replying: false, messages, before: null,
   waiting_total: 0, unreadable: [], error: null, ...extra });
 const owner = (id, minutes, text, extra = {}) => ({ id, at: at(minutes), author: "owner", text, cancelled: false,

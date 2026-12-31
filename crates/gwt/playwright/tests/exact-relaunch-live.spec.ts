@@ -17,6 +17,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { readLatestOwnActivity, readProcessState, startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchInvocation } from "./_helpers/exact-relaunch";
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
+import { historyRow } from "./_helpers/agent-history";
 import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openPmTerminal } from "./_helpers/pm-settings";
@@ -655,8 +656,8 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 60_000 }).toBe(1);
       const first = await liveCodexWindow(page, (await fixture.launches())[0].gwt_session_id!);
       await openAgents(page);
-      const firstRow = page.locator(`.roster-row[data-member-id="${memberId}"]`);
-      await expect(firstRow.locator("[data-assignment-project]")).toHaveCount(1);
+      const firstRow = historyRow(page, first.session_id);
+      await expect(firstRow).toHaveCount(1);
       await launchCodex(secondPage, fixture.branch, secondIssue);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 60_000 }).toBe(2);
       const second = await liveCodexWindow(secondPage, (await fixture.launches())[1].gwt_session_id!);
@@ -681,11 +682,10 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
           expect.objectContaining({ project_key: firstKey, session_id: first.session_id, issue_number: firstIssue }),
           expect.objectContaining({ project_key: secondKey, session_id: second.session_id, issue_number: secondIssue }),
         ]));
-        const row = target.locator(`.roster-row[data-member-id="${memberId}"]`);
-        await expect(row.locator(".roster-assignments [data-assignment-project]")).toHaveCount(1);
         // A page shows its own project's work only.
-        await expect(row.locator("[data-assignment-project]")).toHaveText(target === page
-          ? /^project · #43 · (Running|Idle|Waiting)$/ : /^project-b · #44 · (Running|Idle|Waiting)$/);
+        await expect(historyRow(target, session).locator(".agent-history__task")).toContainText(`#${issue}`);
+        await expect(historyRow(target, session).locator(".agent-history__result")).toHaveText(/^(Working|Waiting for input)$/);
+        await expect(historyRow(target, target === page ? second.session_id : first.session_id)).toHaveCount(0);
         await expect(target.locator("html")).toHaveAttribute("data-theme", theme);
         expect(await target.locator(".agents-surface").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
       }
@@ -693,9 +693,8 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await expect(firstRow).toBeVisible();
       await attachScreenshot(page, info, `shared-projects-${theme}`);
       await sendLiveGwtEvent(page, { kind: "close_window", id: first.id });
-      const secondRow = secondPage.locator(`.roster-row[data-member-id="${memberId}"]`);
-      await expect(secondRow.locator("[data-assignment-project]")).toHaveCount(1, { timeout: 20_000 });
-      await expect(secondRow.locator(`[data-assignment-project="${secondKey}"]`)).toHaveText(/^project-b · #44 · (Running|Idle|Waiting)$/);
+      await expect(firstRow.locator('[data-action="open-session"]')).toHaveCount(0, { timeout: 20_000 });
+      await expect(historyRow(secondPage, second.session_id).locator('[data-action="open-session"]')).toHaveCount(1);
       await expect.poll(async () => (await readRoster(page)).members.find(member => member.agent_member_id === memberId)?.assignment ?? null)
         .toBeNull();
       expect((await readRoster(secondPage)).members.find(member => member.agent_member_id === memberId)?.assignment)
@@ -1269,14 +1268,13 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
             expect(member).toMatchObject({ agent_id: expected.isPm ? "claude" : "codex" });
             if (expected.isPm) {
               expect(member).toMatchObject({ pm_eligible: true, pm_project_key: roster.project_key });
-              await expect(main.locator(`.roster-list .roster-row[data-member-id="${expected.memberId}"] .roster-purpose`)).toHaveText("Project Manager");
             } else expect(member).not.toHaveProperty("pm_project_key");
             if (member.assignment) expect(member.assignment).toMatchObject({ role: expected.isPm ? "pm" : "implementation" });
           }
-          const teamRows = main.locator(".roster-list .roster-row");
-          await expect(teamRows).toHaveCount(5);
-          expect((await teamRows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.memberId))).sort())
-            .toEqual(expectedMemberIds);
+          // Each running session is one row, the Project Manager's too.
+          await expect(main.locator(".agent-history__row[data-live]")).toHaveCount(5);
+          for (const window of await windows()) await expect(historyRow(page, window.session_id)).toHaveCount(1);
+          await expect(main.locator('.agent-history__row[data-live][data-role="pm"]')).toHaveCount(1);
         } else {
           // Every running agent opens its own terminal.
           for (const window of await windows()) {
@@ -1440,18 +1438,17 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         expect(currentWindow.agent_id).toBe("codex");
         const nativeHost = await openAgent(target, currentWindow.id);
         await chooseInNavigation(target, '.project-screens [data-surface="agents"]');
-        await target.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
-        await expect(target.locator(".roster-detail h3")).toHaveText(memberName);
+        const row = historyRow(target, sessionId);
+        await expect(row.locator(".agent-history__tool")).toContainText("Codex");
         await attachScreenshot(target, testInfo, `agents-real-${stage}-${theme}`);
         if (member.assignment?.session_id) {
           expect(member.assignment.session_id).toBe(sessionId);
-          await expect(target.locator(".roster-now button")).toBeVisible();
-          await target.locator(".roster-now button").press("Enter");
+          await row.locator('[data-action="open-session"]').press("Enter");
           await expect(nativeHost.locator(".xterm-helper-textarea")).toBeVisible();
           expect((await codexWindows(target)).find(window => window.id === currentWindow.id)?.session_id).toBe(sessionId);
         } else {
           // This is a manual launch: no Issue or current assignment is invented.
-          await expect(target.locator(".roster-now, .roster-detail .roster-open")).toHaveCount(0);
+          await expect(row.locator(".agent-history__issue")).toHaveCount(0);
         }
         await testInfo.attach(`member-links-${stage}`, { body: JSON.stringify({ member_id: memberId, name: memberName,
           session_id: sessionId, current_task_link: member.assignment?.session_id ? "exact assignment" : "n/a (manual launch has no current assignment)" }), contentType: "application/json" });
@@ -1471,8 +1468,8 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       const addedMember = added.members.find(member => !registeredBefore.has(member.agent_member_id))!;
       expect(addedMember?.name.trim()).toBeTruthy();
       expect(addedMember.agent_id).toBe("codex");
-      await page.locator(`.roster-row[data-member-id="${addedMember.agent_member_id}"]`).click();
-      await expect(page.locator(`[data-member-id="${addedMember.agent_member_id}"] .roster-state`)).toHaveText("Waiting");
+      // One that has done nothing yet has no row in the history.
+      await expect(page.locator(".agents-surface")).not.toContainText("Relaunch helper");
       const savedRosterIdentities = identities(added);
       await openAgent(page, firstWindow.id);
 

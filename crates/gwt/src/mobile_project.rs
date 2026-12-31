@@ -22,6 +22,7 @@ use crate::{
     mobile_screen::{MobileScreenRequest, ScreenFiles, ScreenUpload},
     pm_conversation::{PmConversationMessage, PmConversationRole},
     pm_hold::PmHold,
+    pm_look::PmLookView,
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
 
@@ -35,6 +36,8 @@ const SENT_CHARS: usize = 8_000;
 #[serde(tag = "kind", rename = "mobile_project")]
 pub struct MobileProjectView {
     pub pm: MobilePm,
+    /// What the PM is called and drawn as; its picture is in it.
+    pub pm_look: PmLookView,
     pub messages: Vec<MobileMessage>,
     pub questions: Vec<MobileQuestion>,
     /// Why the questions could not be read; then the list may be incomplete.
@@ -376,6 +379,7 @@ impl MobileProjectView {
         project: &ProjectKey,
         view: &HomeProjectConversationView,
         tasks: &[SideTaskView],
+        pm_look: PmLookView,
     ) -> Option<Self> {
         if view.project_key != project.as_str() {
             return None;
@@ -388,6 +392,7 @@ impl MobileProjectView {
                 None if view.pm_window_id.is_some() => MobilePm::Ready,
                 None => MobilePm::Stopped,
             },
+            pm_look,
             messages: talk(view)
                 .into_iter()
                 .chain(
@@ -567,7 +572,7 @@ mod tests {
                 access_ended,
             })
             .into();
-        let seen = MobileProjectView::new(&project, &view, &[]).unwrap();
+        let seen = MobileProjectView::new(&project, &view, &[], Default::default()).unwrap();
         let ids: Vec<_> = seen.messages.iter().map(|said| said.id.as_str()).collect();
         assert_eq!(ids, ["h1"], "what is not sent waits for nobody");
         assert!(seen.messages[0].waits && !seen.messages[0].pm);
@@ -578,7 +583,7 @@ mod tests {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let mut view = view(Vec::new());
         assert_eq!(
-            MobileProjectView::new(&project, &view, &[])
+            MobileProjectView::new(&project, &view, &[], Default::default())
                 .unwrap()
                 .pm_asks,
             None
@@ -597,8 +602,10 @@ mod tests {
             given("early", "user", "2026-12-26T08:00:00Z"),
         ]))
         .unwrap();
-        let seen =
-            serde_json::to_value(MobileProjectView::new(&project, &view, &[]).unwrap()).unwrap();
+        let seen = serde_json::to_value(
+            MobileProjectView::new(&project, &view, &[], Default::default()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             seen["pm_asks"],
             json!({"window": "a::pm", "detail": "Approval needed"})
@@ -617,8 +624,11 @@ mod tests {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let other = ProjectKey::parse("fedcba9876543210").unwrap();
         let tasks = [task(PROJECT, 1), task(other.as_str(), 2)];
-        assert!(MobileProjectView::new(&other, &view(Vec::new()), &tasks).is_none());
-        let seen = MobileProjectView::new(&project, &view(Vec::new()), &tasks).unwrap();
+        assert!(
+            MobileProjectView::new(&other, &view(Vec::new()), &tasks, Default::default()).is_none()
+        );
+        let seen = MobileProjectView::new(&project, &view(Vec::new()), &tasks, Default::default())
+            .unwrap();
         assert_eq!(seen.pm, MobilePm::Stopped);
         assert_eq!(seen.tasks.len(), 1);
         assert_eq!(seen.tasks[0].issue, Some(1));
@@ -641,7 +651,7 @@ mod tests {
                         "rows": [{"label": "Update gwt by itself", "before": "Off", "after": "On"}]}]}}),
             ),
         ];
-        let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
+        let seen = MobileProjectView::new(&project, &view(items), &[], Default::default()).unwrap();
         let sent = serde_json::to_value(&seen).unwrap();
         assert_eq!(sent["kind"], "mobile_project");
         assert_eq!(
@@ -684,7 +694,9 @@ mod tests {
             assert_eq!(refused, Err(MobileRefusal::OnComputer));
         }
         let project = ProjectKey::parse(PROJECT).unwrap();
-        let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+        let seen =
+            MobileProjectView::new(&project, &view(waiting.to_vec()), &[], Default::default())
+                .unwrap();
         assert!(seen.questions[0].on_computer);
     }
 
@@ -697,7 +709,9 @@ mod tests {
         let again = [item("name", json!({"earlier": [end]}))];
         let project = ProjectKey::parse(PROJECT).unwrap();
         let shown = |waiting: &[DecisionItem]| {
-            let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+            let seen =
+                MobileProjectView::new(&project, &view(waiting.to_vec()), &[], Default::default())
+                    .unwrap();
             seen.questions[0].id.clone()
         };
         let (old, new) = (shown(&before), shown(&again));

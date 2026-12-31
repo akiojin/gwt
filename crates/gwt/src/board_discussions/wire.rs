@@ -187,7 +187,8 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         title_summary: optional(&entry.title_summary),
         state: optional(&entry.state),
         agent: optional(&entry.origin_agent_id),
-        agent_name: optional(&entry.origin_agent_name),
+        // Agents have no names any more; an earlier gwt wrote one (work-slots FR-003).
+        agent_name: None,
         branch: optional(&entry.origin_branch),
         topics: mask_all(&entry.related_topics),
         owners: mask_all(&entry.related_owners),
@@ -218,7 +219,7 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         _ => "answer".to_string(),
     };
     // One App writes for everyone, so the heading says who spoke.
-    let author = heading(&mask(&entry.author_display_name()));
+    let author = heading(&mask(&entry.author));
     let session = entry
         .origin_session_id
         .as_deref()
