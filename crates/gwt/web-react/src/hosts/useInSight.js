@@ -27,8 +27,7 @@ export function useInSight(which = "") {
     observer.observe(element);
     return () => observer.unobserve(element);
   }, [which]);
-  // A new stance is a new motion. In a hidden window all of them are paused, and
-  // to give one its time would start it.
-  useEffect(() => { if (ref.current && !ref.current.ownerDocument.hidden) onOneBeat(ref.current); });
+  // A new stance is a new motion.
+  useEffect(() => { if (ref.current) onOneBeat(ref.current); });
   return ref;
 }

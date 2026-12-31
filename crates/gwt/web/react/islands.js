@@ -3363,7 +3363,7 @@ function useInSight(which = "") {
     return () => observer.unobserve(element);
   }, [which]);
   (0, import_react.useEffect)(() => {
-    if (ref.current && !ref.current.ownerDocument.hidden) (0, import_useTurningMark.onOneBeat)(ref.current);
+    if (ref.current) (0, import_useTurningMark.onOneBeat)(ref.current);
   });
   return ref;
 }
@@ -3637,21 +3637,18 @@ __export(useTurningMark_exports, {
 });
 module.exports = __toCommonJS(useTurningMark_exports);
 var import_react = require("react");
-const inSight = /* @__PURE__ */ new Set();
 let observer = null;
 let watchedDocument = null;
 function onOneBeat(element) {
   for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
-    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+    if (motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
   }
 }
 function turn(element, on) {
   if (on) {
-    inSight.add(element);
     element.dataset.turning = "true";
     onOneBeat(element);
   } else {
-    inSight.delete(element);
     delete element.dataset.turning;
   }
 }
@@ -3660,7 +3657,7 @@ function watchWindow(document) {
   watchedDocument = document;
   document.addEventListener("visibilitychange", () => {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
-    if (!document.hidden) for (const element of inSight) turn(element, true);
+    if (!document.hidden) onOneBeat(document.documentElement);
   });
 }
 function useTurningMark(turning) {

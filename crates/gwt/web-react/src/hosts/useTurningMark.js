@@ -3,7 +3,6 @@ import { useEffect, useRef } from "react";
 // The mark of a running task turns slowly, the same way on every screen. Only
 // `transform` moves (app.css), a mark out of sight or in a hidden window stands
 // still, and all marks go with the page's own time, so redrawing never jumps.
-const inSight = new Set();
 let observer = null;
 let watchedDocument = null;
 
@@ -12,17 +11,16 @@ let watchedDocument = null;
 // page is drawn costs more than how much moves on it.
 export function onOneBeat(element) {
   for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
-    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+    // To give one that stands still its time would start it.
+    if (motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
   }
 }
 
 function turn(element, on) {
   if (on) {
-    inSight.add(element);
     element.dataset.turning = "true";
     onOneBeat(element);
   } else {
-    inSight.delete(element);
     delete element.dataset.turning;
   }
 }
@@ -32,7 +30,7 @@ export function watchWindow(document) {
   watchedDocument = document;
   document.addEventListener("visibilitychange", () => {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
-    if (!document.hidden) for (const element of inSight) turn(element, true);
+    if (!document.hidden) onOneBeat(document.documentElement);
   });
 }
 
