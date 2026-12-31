@@ -644,13 +644,19 @@ impl AppRuntime {
             let answered = change
                 .as_ref()
                 .is_some_and(|change| change.bypass_answer.is_some());
+            let tasks_at_once = change
+                .as_ref()
+                .is_some_and(gwt::machine_settings::MachineSettingsChange::only_tasks_at_once);
             let event = match change {
                 Some(change) => gwt::machine_settings::update_event(&path, last_used, &change),
                 None => gwt::machine_settings::get_event(&path, last_used),
             };
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                client_id, event,
-            )]));
+            let mut events = vec![OutboundEvent::reply(client_id, event.clone())];
+            // Another screen can show it, on the computer and on a phone.
+            if tasks_at_once && matches!(event, BackendEvent::MachineSettings { error: None, .. }) {
+                events.push(OutboundEvent::broadcast(event));
+            }
+            proxy.send(UserEvent::Dispatch(events));
             if answered {
                 proxy.send(UserEvent::BypassNoticeAnswered);
             }

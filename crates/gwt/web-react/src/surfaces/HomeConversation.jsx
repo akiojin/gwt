@@ -27,7 +27,11 @@ const selectView = state => state;
 const COPY = {
   conversation: "Conversation with the Project Manager",
   you: "You",
-  replyWaiting: "Project Manager is replying",
+  replyWaiting: "The Project Manager is thinking",
+  replyWaitsFor: "Still at work. It reads your message next.",
+  marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
+  sendAgain: "Send again",
+  edit: "Edit",
   to: project => `to ${project}`,
   asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
   putOff: "You put this off:",
@@ -149,10 +153,21 @@ const TaskLink = ({ topic, actions }) => (topic.issue && topic.projectKey
   ? <button type="button" className="text-button" data-home-task={topic.issue} aria-label={COPY.openTask(topic.issue)}
     onClick={() => actions.openTask(topic.projectKey, topic.issue)}>{`#${topic.issue}`}</button> : null);
 
+// What became of a message of the person (FR-072). One that was read says so in
+// letters; the signs before that are read out.
+const MARKS = { sending: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3", arrived: "m3.5 8.5 3 3 6-7" };
+function Mark({ is }) {
+  return (
+    <span className="gwt-home__mark" data-home-mark={is} title={COPY.marks[is]} role={MARKS[is] ? "img" : undefined} aria-label={MARKS[is] ? COPY.marks[is] : undefined}>
+      {MARKS[is] ? <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={MARKS[is]} /></svg> : COPY.marks[is]}
+    </span>
+  );
+}
+
 // One message, in the shape a task's conversation has: who speaks and when stand
 // above, the balloon holds the words alone, and someone who goes on speaking is
 // not named again. What can be done with it shows when it is pointed at.
-function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, continued = false, highlighted = false, place, children, ...box }) {
+function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, place, children, ...box }) {
   return (
     <article className={`gwt-home__msg gwt-home__msg--${side}${highlighted ? " is-highlighted" : ""}`} data-continued={continued ? "" : undefined}
       aria-label={continued ? name : undefined} tabIndex={-1} ref={place} {...box}>
@@ -163,7 +178,8 @@ function Message({ side = "pm", avatar, name, about = null, at = null, tools = n
           {tools ? <span className="gwt-home__tools">{tools}</span> : null}
         </p>
         {quote}
-        {words ? <div className="gwt-home__words">{words}</div> : null}
+        {mark ? <div className="gwt-home__own"><div>{words ? <div className="gwt-home__words">{words}</div> : null}{files}</div><Mark is={mark} /></div>
+          : <>{words ? <div className="gwt-home__words">{words}</div> : null}{files}</>}
         {children}
       </div>
     </article>
@@ -272,12 +288,14 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
   </>;
 }
 
-// The files of a sent message: pictures while this page still has them, names after.
+// The files of a sent message. A picture that is no longer there has its name.
 function Attachments({ attachments }) {
+  const [gone, setGone] = useState([]);
   if (!attachments?.length) return null;
-  const pictures = attachments.filter(({ preview }) => preview), others = attachments.filter(({ preview }) => !preview);
+  const isPicture = ({ preview }) => preview && !gone.includes(preview);
+  const pictures = attachments.filter(isPicture), others = attachments.filter(file => !isPicture(file));
   return <>
-    {pictures.length ? <Pictures pictures={pictures} /> : null}
+    {pictures.length ? <Pictures pictures={pictures} onGone={({ preview }) => setGone(all => [...all, preview])} /> : null}
     {others.length ? <ul className="gwt-home__attachments" aria-label="Attachments">{others.map(({ name, id }) => <li key={id}>{name}</li>)}</ul> : null}
   </>;
 }
@@ -345,7 +363,7 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
 }
 
 // What the person or a PM said.
-function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump }) {
+function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump, onEdit }) {
   const [asking, setAsking] = useState(false);
   const { route } = topic, fromPm = topic.kind === "pm-message";
   // Only the PM's words name a task, and only where its project is known.
@@ -355,20 +373,23 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
     : <>{view.inProject || !topic.project || fromPm && !view.overall ? null : <span>{fromPm ? topic.project : COPY.to(topic.project)}</span>}{fromPm ? <TaskLink topic={topic} actions={actions} /> : null}</>;
   return (
     <Message side={fromPm || topic.author ? "pm" : "me"} avatar={topic.author?.avatar ?? view.pm.avatar} name={topic.author?.name ?? (fromPm ? speaker(view, topic) : COPY.you)}
-      about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} data-home-sent={topic.status ? topic.id : undefined}
+      about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} data-home-sent={topic.name || topic.status ? topic.id : undefined} mark={topic.mark} files={<Attachments attachments={topic.attachments} />}
       tools={fromPm ? <ReplyButton id={topic.id} label={COPY.replyMessage} onReply={onReply} />
         : route?.cancellable && !asking ? <button type="button" className="text-button" data-home-cancel disabled={view.busy}
           onClick={() => (route.passedTo.length ? setAsking(true) : cancel())}>{COPY.cancelMessage}</button> : null}
       quote={topic.quote ? <Quote quote={topic.quote} onJump={onJump} /> : null}
       words={topic.textTree?.length ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} onTask={onTask} taskLabel={COPY.openTask} />
         : topic.lines.length ? <Lines lines={topic.lines} onTask={onTask} /> : null}>
-      <Attachments attachments={topic.attachments} />
       {asking && route.cancellable ? <ConfirmCancel passedTo={route.passedTo} busy={view.busy} onKeep={() => setAsking(false)} onCancel={cancel} /> : null}
       {route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
       {topic.sourceUrl ? <a className="text-button gwt-home__source" data-home-source href={topic.sourceUrl}>{COPY.report(topic.project)}</a> : null}
       {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
       {topic.held ? <button type="button" className="text-button" data-home-held-cancel disabled={view.busy} onClick={() => actions.cancelMessage(topic.held, true)}>{COPY.cancelMessage}</button> : null}
       {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
+      {topic.again ? <div className="gwt-home__again">
+        <button type="button" className="text-button" data-home-send-again onClick={() => actions.sendAgain(topic.id)}>{COPY.sendAgain}</button>
+        {topic.edit ? <button type="button" className="text-button" data-home-edit onClick={() => onEdit(topic.id)}>{COPY.edit}</button> : null}
+      </div> : null}
     </Message>
   );
 }
@@ -520,6 +541,14 @@ export function HomeConversation({ store, actions, drafts }) {
     focusElement(draftRef.current);
   };
 
+  // One that did not go, back in the box after what stands there.
+  const edit = id => {
+    const words = actions.takeBack(id);
+    if (words === null) return;
+    setDraft(typed => [typed, words].filter(Boolean).join("\n\n"));
+    focusElement(draftRef.current);
+  };
+
   // Where a new message goes: the project it names, else the one chosen, else
   // the only open project. Never a silent pick among several.
   const projects = composer.projects;
@@ -539,7 +568,11 @@ export function HomeConversation({ store, actions, drafts }) {
   const drop = useFileDrop(actions.addFiles);
   const submit = event => {
     event?.preventDefault();
-    if (canSend) actions.submit(draft, target.key);
+    if (!canSend) return;
+    // What was just sent is seen, wherever the person was reading.
+    following.current = true;
+    setWindowEnd(null);
+    actions.submit(draft, target.key);
   };
   const onDraftKeyDown = event => {
     if (sendsOnEnter(event)) submit(event);
@@ -606,8 +639,8 @@ export function HomeConversation({ store, actions, drafts }) {
             <Time iso={topic.createdAt} /> <b>{topic.text}</b>{topic.why ? <span className="chat-notice__why">{topic.why}</span> : null}
           </p>
         ) : topic.kind === "reply-waiting" ? (
-          <Message key={topic.id} role="status" aria-label={COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} continued data-home-replying=""
-            words={<span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>} />
+          <Message key={topic.id} role="status" aria-label={topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} continued data-home-replying=""
+            words={<span className="gwt-home__thinking"><span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>{topic.waits ? <small>{COPY.replyWaitsFor}</small> : null}</span>} />
         ) : topic.kind === "decision" ? (
           <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
         ) : topic.kind === "answered" || topic.kind === "withdrawn" ? (
@@ -616,7 +649,7 @@ export function HomeConversation({ store, actions, drafts }) {
           <NothingNew key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
         ) : (
           <Said key={topic.id} topic={topic} view={view} continued={continues(topics[index - 1], topic)} highlighted={highlight === topic.id} place={place(topic.id)}
-            actions={actions} onReply={reply} onJump={jumpTo} />
+            actions={actions} onReply={reply} onJump={jumpTo} onEdit={edit} />
         ))}
         {view.notes.map(notice => <Notice key={notice.id} notice={notice} onAction={actions.noticeAction} />)}
       </div>

@@ -14,11 +14,45 @@
 .talk { position: relative; display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
 .said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
 .said.mine { align-items: flex-end; align-self: flex-end; }
-.words { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+:is(.words, .thinks) { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .mine .words { border-color: var(--color-focus-ring); border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-accent-soft); color: var(--color-text-strong); }
 :is(.words, .card) code { padding: 1px 4px; border-radius: var(--radius-sm); background: var(--color-surface-elevated); color: var(--color-text-strong); font: 0.92em/1.4 var(--font-mono), monospace; }
 .about { padding: 0 var(--space-1); color: var(--color-text-muted); font-size: 14px; overflow-wrap: anywhere; }
-.said time { padding: 0 var(--space-1); font-size: 12px; }
+.lines { display: contents; }
+.when { display: flex; gap: var(--space-1); align-items: center; padding: 0 var(--space-1); font-size: 12px; }
+.sign { display: inline-flex; align-items: center; }
+.sign svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
+.trouble { display: flex; flex-wrap: wrap; justify-content: flex-end; text-align: right; }
+.trouble .note { flex-basis: 100%; padding: 0 var(--space-1); }
+.trouble button { min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+/* While the PM is in the middle of a turn. The dots only fade for who asked for less movement. */
+.thinks { display: flex; gap: var(--space-3); align-items: center; min-height: 42px; white-space: normal; }
+.thinks small { color: var(--color-text-muted); font-size: 14px; }
+.dots { display: flex; flex: none; gap: 5px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-muted); animation: dots 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.16s; }
+.dots i:nth-child(3) { animation-delay: 0.32s; }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: glow 2.4s ease-in-out infinite; } .dots i:nth-child(2) { animation-delay: 0.3s; } .dots i:nth-child(3) { animation-delay: 0.6s; } }
+/* The PM's words with lists, links and tables. */
+.words.drawn { max-width: 100%; white-space: normal; }
+.drawn > * + * { margin-top: var(--space-2); }
+.drawn > .who + * { margin-top: 0; }
+.drawn :is(p, li, h1, h2, h3, h4, h5, h6, td, th) { white-space: pre-line; }
+.drawn :is(h1, h2, h3, h4, h5, h6) { margin-bottom: 0; color: var(--color-text-strong); font-size: 16px; line-height: 1.45; letter-spacing: 0; }
+.drawn :is(ul, ol) { padding-left: 1.4em; }
+.drawn li + li, .drawn li > :is(ul, ol) { margin-top: var(--space-1); }
+.drawn strong { color: var(--color-text-strong); }
+.drawn a { color: var(--color-link); }
+.drawn blockquote { margin: 0; padding-left: var(--space-3); border-left: 3px solid var(--color-border-strong); }
+.drawn pre { overflow-x: auto; margin-bottom: 0; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
+.drawn pre code { padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.drawn table { display: block; overflow-x: auto; border-collapse: collapse; }
+.drawn :is(th, td) { padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border); text-align: left; }
+.drawn input { width: 16px; height: 16px; margin: 0 var(--space-1) 0 0; vertical-align: -2px; }
+.drawn hr { border: 0; border-top: 1px solid var(--color-border); }
+/* As the text around it, and still wide enough for a finger. */
+.number-link { position: relative; display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--color-link); font-weight: 600; }
+.number-link::after { position: absolute; inset: -11px -8px; content: ""; }
 .who { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
 .note { font-size: 14px; }
 .note.bad { color: var(--color-warning); }
@@ -35,6 +69,7 @@
 .files b { color: var(--color-text); font-size: 15px; font-weight: 600; }
 .files small { color: var(--color-text-muted); font-size: 13px; }
 .files button { flex: none; min-width: 48px; min-height: 48px; padding: 0 var(--space-2); }
+.words canvas { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; margin-top: var(--space-2); border-radius: var(--radius-sm); }
 .words .file { display: block; margin-top: var(--space-1); color: var(--color-text-muted); font-size: 14px; overflow-wrap: anywhere; }
 
 .list { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }

@@ -6,6 +6,10 @@
 // An `h.text(words)` may draw plain words its own way; the words of a link and
 // of code are never handed to it.
 
+// "#42" in the words of a PM is that task. A pull request has a number of the
+// same kind, and "#1a2b3c" is none.
+export const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
+
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 
 function inlines(nodes, h) {

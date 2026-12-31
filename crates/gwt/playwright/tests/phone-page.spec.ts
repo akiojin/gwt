@@ -11,6 +11,8 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
+  "outbox.js": "web/outbox.js",
+  "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -534,6 +536,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
     const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
     screen.receive(view);
     screen.offer([{ id: "specs", name: "Specs" }], true);
     Object.assign(window, { asked });

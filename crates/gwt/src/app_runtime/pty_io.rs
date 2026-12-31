@@ -430,6 +430,9 @@ impl AppRuntime {
         let pending = std::mem::take(&mut runtime.pending_input_commands);
         let mut events = Vec::new();
         if let Some((client_id, request_id)) = in_flight_reply {
+            if let Some(request) = request_id {
+                self.with_pm_words(|words| words.lose_track(&client_id, request));
+            }
             events.extend(self.remote_command_refusal(
                 id,
                 &super::RemoteRuntimeCommandKind::Input {
@@ -494,6 +497,11 @@ impl AppRuntime {
             request_id,
         } = kind
         {
+            if let Some(request) = *request_id {
+                self.with_pm_words(|words| {
+                    words.settle(client_id, request, false);
+                });
+            }
             return vec![OutboundEvent::reply(
                 client_id.clone(),
                 BackendEvent::PaneSendResult {
@@ -917,16 +925,26 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input {
                 reply_client: Some(client_id),
                 request_id,
-            } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::PaneSendResult {
-                    ok: true,
-                    window_id: Some(id.clone()),
-                    error: None,
-                    request_id,
-                    message_id: None,
-                },
-            )],
+            } => {
+                let mut message_id = None;
+                if let Some(request) = request_id {
+                    self.with_pm_words(|words| {
+                        if let Some(id) = words.settle(&client_id, request, true) {
+                            message_id = Some(id);
+                        }
+                    });
+                }
+                vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: Some(id.clone()),
+                        error: None,
+                        request_id,
+                        message_id,
+                    },
+                )]
+            }
             kind @ (super::RemoteRuntimeCommandKind::Stop
             | super::RemoteRuntimeCommandKind::ReleaseSeat) => {
                 if matches!(kind, super::RemoteRuntimeCommandKind::ReleaseSeat) {

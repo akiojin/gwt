@@ -296,7 +296,7 @@ impl AppRuntime {
         }
         if matches!(ask, MobileAsk::Tell { .. }) {
             return match ask.admit(&[]) {
-                Ok(MobileDeed::Tell { text, files }) => self.home_pm_send_events(
+                Ok(MobileDeed::Tell { text, files, name }) => self.home_pm_send_events(
                     client_id,
                     project.as_str(),
                     &format!("{text}\r"),
@@ -310,10 +310,13 @@ impl AppRuntime {
                             size: file.size,
                         })
                         .collect(),
-                    Some(FromPhone {
-                        device_id: phone,
-                        still_allowed: Box::new(still_allowed),
-                    }),
+                    (
+                        name,
+                        Some(FromPhone {
+                            device_id: phone,
+                            still_allowed: Box::new(still_allowed),
+                        }),
+                    ),
                 ),
                 Ok(_) => Vec::new(),
                 Err(refusal) => home_send_refusal(&client_id, id, &refusal.to_string()),

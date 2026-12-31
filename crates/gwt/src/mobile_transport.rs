@@ -192,6 +192,8 @@ struct Computer<'a> {
     screens: &'static [PhoneScreen],
     /// Its PMs take files from a phone.
     pm_files: bool,
+    /// It gives a message to its PM once, however often the phone sends it.
+    pm_once: bool,
 }
 
 #[derive(Serialize)]
@@ -559,6 +561,9 @@ pub struct MobileReadPump {
     asks: HashMap<u64, Instant>,
     /// An ask came to its end, so the view is probably old.
     asked: bool,
+    /// A terminal began or ended something, so the PM may have read, or
+    /// answered.
+    moved: bool,
     /// The page shows no terminal, so nothing of one is sent.
     quiet: bool,
     /// The panes of the newest projection and the size last sent for each.
@@ -583,6 +588,7 @@ impl MobileReadPump {
             sent_view: None,
             asks: HashMap::new(),
             asked: false,
+            moved: false,
             quiet: false,
             sized: HashMap::new(),
             next_snapshot: 0,
@@ -671,6 +677,10 @@ impl MobileReadPump {
                 }
             }
             if self.take_outcome(&payload) {
+                continue;
+            }
+            if payload.starts_with(TERMINAL_STATUS) {
+                self.moved = true;
                 continue;
             }
             if payload.starts_with(WORKSPACE_STATE) {
@@ -774,6 +784,7 @@ impl MobileReadPump {
             quiet: true,
             screens: &SCREENS,
             pm_files: true,
+            pm_once: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {
@@ -866,6 +877,8 @@ impl MobileReadPump {
 /// How a queued event starts that says the open windows changed. It is only a
 /// sign to ask the runtime again: what it carries never reaches the phone.
 const WORKSPACE_STATE: &str = r#"{"kind":"workspace_state""#;
+/// The same for one that says what a terminal does now.
+const TERMINAL_STATUS: &str = r#"{"kind":"terminal_status""#;
 
 /// The terminal events of the `BackendEvent` wire admitted from a queue payload.
 #[derive(Deserialize)]
@@ -1253,6 +1266,9 @@ const INPUT_OVERHEAD_BYTES: usize = 256;
 const VIEW_INTERVAL: Duration = Duration::from_secs(3);
 /// The same while it shows several computers and none of their terminals.
 const QUIET_VIEW_INTERVAL: Duration = Duration::from_secs(10);
+/// The shortest time between two of them when its terminals begin and end
+/// something.
+const MOVED_VIEW_INTERVAL: Duration = Duration::from_millis(500);
 /// How long the terminals wait for the page to say whether it shows them.
 const FIRST_WORD: Duration = Duration::from_millis(500);
 const MAX_WAITING_ASKS: usize = 8;
@@ -1973,9 +1989,15 @@ async fn run_session(
         } else {
             VIEW_INTERVAL
         };
+        let every = if pump.moved {
+            MOVED_VIEW_INTERVAL
+        } else {
+            every
+        };
         let old = viewed_at.is_none_or(|at: Instant| at.elapsed() >= every);
         if project_open && view.is_none() && (old || std::mem::take(&mut pump.asked)) {
             viewed_at = Some(Instant::now());
+            pump.moved = false;
             let (reply, received) = mpsc::channel(1);
             view = Some(received);
             request_project(MobileProjectRequest::View {

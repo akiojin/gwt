@@ -1132,7 +1132,7 @@ fn non_repo_view(kind: KnowledgeKind) -> KnowledgeBridgeView {
     }
 }
 
-fn knowledge_detail_section(
+pub(crate) fn knowledge_detail_section(
     title: impl Into<String>,
     body: impl Into<String>,
 ) -> KnowledgeDetailSection {

@@ -10,6 +10,7 @@ import { readPicture, scan } from "./camera.js";
 import { endConversion } from "./conversion.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
+import { Pictures, forgetPictures } from "./pictures.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 import { Uploads } from "./uploads.js";
@@ -567,6 +568,7 @@ function askToRemove(computer) {
         }
         together.drop(placeOf(computer));
         forgetFiles(placeOf(computer));
+        forgetPictures(placeOf(computer));
         computers = computers.filter(other => !samePlace(other, computer));
         kept.delete(placeOf(computer));
         troubles.delete(placeOf(computer));
@@ -988,10 +990,16 @@ function linkTo(computer) {
       link.view.use();
       link.view.focus();
     },
+    openTask: issue => {
+      if (!link.pcScreens) return;
+      link.project.show("tasks");
+      link.screens?.openTask(issue);
+    },
     openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
     openScreen: screen => showScreens(link, screen),
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
+    pictures: (words.pictures ??= new Pictures(place)),
     kept: words,
     atDesk,
   });
@@ -1062,6 +1070,9 @@ function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
   link.connectedAt = Date.now();
+  if (link.asks) project.follows(false);
+  link.asks?.end();
+  project.follows(true);
   link.asks = new Asks(frame => connection.send(frame));
   link.sends = frame => connection.send(frame);
   link.uploads.follows(link.sends);
@@ -1109,7 +1120,8 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
-      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true, event.pm_once === true);
+      project.numbers(Boolean(link.pcScreens));
       link.uploads.takes(event.pm_files === true);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
@@ -1132,6 +1144,7 @@ function follow(link, connection, quiet = false) {
     link.connection = null;
     away(true, link);
     learnt(link, false);
+    project.follows(false);
     link.asks.end();
     link.uploads.ended(link.sends);
     link.screens?.ended();

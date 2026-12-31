@@ -281,8 +281,8 @@ test("a PM timeout leaves delivery uncertain rather than claiming the message wa
   app.home.actions.submit("Please check", alpha.project_key);
   timers.at(-1)();
   await settle();
-  const status = home().querySelector(".gwt-home__composer-status").textContent;
-  assert.match(status, /Delivery was not confirmed.*may have.*Check/);
+  const status = home().querySelector('[data-home-sent] [role="alert"]').textContent;
+  assert.match(status, /^Not confirmed\./);
   assert.doesNotMatch(status, /Not sent/);
 });
 
@@ -299,8 +299,8 @@ test("Home keeps failed deferrals and PM sends actionable without exposing diagn
   app.home.actions.submit("Please check", alpha.project_key);
   socket.deliver({ kind: "pane_send_result", ok: false, error: "TypeError: pane_id", request_id: sends()[0].request_id });
   await settle();
-  const status = home().querySelector(".gwt-home__composer-status").textContent;
-  assert.match(status, /Not sent.*Project Manager.*Open/);
+  const status = home().querySelector('[data-home-sent] [role="alert"]').textContent;
+  assert.match(status, /Not sent.*Project Manager/);
   assert.doesNotMatch(status, /TypeError|pane_id/);
 });
 
@@ -372,32 +372,154 @@ test("a new message is sent to the chosen project and never to a silent pick", a
   socket.deliver({ kind: "pane_send_result", ok: true, window_id: "tab-b::pm", error: null, request_id: sends()[0].request_id });
   await settle();
   const sent = home().querySelector("[data-home-sent]");
-  assert.match(sent.textContent, /You.*to Beta.*Move the nightly update.*Delivered to the Project Manager of Beta\./);
+  assert.match(sent.textContent, /You.*to Beta.*Move the nightly update/);
+  assert.equal(sent.querySelector("[data-home-mark]").dataset.homeMark, "arrived");
 });
 
-test("native history replaces each confirmed local send once, including repeated text", async () => {
+// FR-072, AC-074. What stands in the chat of the person's own: the words, what
+// became of them and what can be done.
+const own = home => [...home().querySelectorAll(".gwt-home__msg--me")].map(node => ({
+  text: node.querySelector(".gwt-home__words")?.textContent ?? "", mark: node.querySelector("[data-home-mark]")?.dataset.homeMark ?? null,
+  note: node.querySelector('[role="alert"]')?.textContent ?? null, ways: [...node.querySelectorAll(".gwt-home__again button")].map(button => button.textContent),
+}));
+const words = (sends, index, state) => ({ id: sends()[index].name, text: sends()[index].text.trimEnd(), at: "2026-12-31T05:22:00Z", state });
+
+test("a message stands in the chat at once and says what became of it, also after a reload", async () => {
   const { app, home, load, sends, socket } = fixture();
-  const text = "Check the nightly update";
-  const native = id => ({ id, role: "user", text });
-  const loadHistory = messages => load([alpha], [project(alpha, [], { conversation: { messages } })]);
-  const receipts = () => home().querySelectorAll("[data-home-sent]").length;
-  loadHistory([native("older")]);
-  for (const answer of [text, text]) {
-    assert.ok(app.home.actions.submit(answer, alpha.project_key));
-    socket.deliver({ kind: "pane_send_result", request_id: sends().at(-1).request_id, ok: true });
+  const show = (at, change) => at.load([alpha], [project(alpha, [], change)]);
+  show({ load }, {});
+  app.home.actions.submit("One", alpha.project_key);
+  app.home.actions.submit("Two", alpha.project_key);
+  app.home.actions.submit("Three", alpha.project_key);
+  await settle();
+  assert.deepEqual(own(home).map(({ text, mark }) => [text, mark]), [["One", "sending"], ["Two", "sending"], ["Three", "sending"]]);
+  assert.equal(sends().length, 1, "one after the other");
+  for (const index of [0, 1, 2]) {
+    socket.deliver({ kind: "pane_send_result", request_id: sends()[index].request_id, ok: true });
+    await settle();
   }
+  // The PM is in the middle of a turn: its own record has none of them yet.
+  const waiting = { pm_working: true, sent: [0, 1, 2].map(index => words(sends, index, "arrived")) };
+  show({ load }, waiting);
   await settle();
-  assert.equal(receipts(), 2);
-  loadHistory([native("older"), native("first")]);
+  const seen = [["One", "arrived"], ["Two", "arrived"], ["Three", "arrived"]];
+  assert.deepEqual(own(home).map(({ text, mark }) => [text, mark]), seen);
+  // Another page, or this one after it went and came back.
+  const again = fixture();
+  show(again, waiting);
   await settle();
-  assert.equal(receipts(), 1);
-  loadHistory([native("older"), native("first")]);
+  assert.deepEqual(own(again.home).map(({ text, mark }) => [text, mark]), seen);
+  assert.equal(again.home().querySelectorAll("[data-home-replying]").length, 1, "one sign however many wait");
+  assert.match(again.home().querySelector("[data-home-replying]").textContent, /It reads your message next/);
+  // It took up the first one.
+  const history = [{ id: "u-1", role: "user", text: "One", timestamp: "2026-12-31T05:23:00Z" }];
+  const read = { ...waiting, sent: waiting.sent.slice(1), names: { "u-1": sends()[0].name }, conversation: { messages: history } };
+  for (const at of [{ load, home }, again]) {
+    show(at, read);
+    await settle();
+    assert.deepEqual(own(at.home).map(({ text, mark }) => [text, mark]).sort(), [["One", "read"], ["Three", "arrived"], ["Two", "arrived"]]);
+  }
+});
+
+test("the same words twice are two messages, whatever the PM's record held before", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  const native = id => ({ id, role: "user", text: "Go on" });
+  const show = change => load([alpha], [project(alpha, [], change)]);
+  show({ conversation: { messages: [native("older")] } });
+  for (const index of [0, 1]) {
+    app.home.actions.submit("Go on", alpha.project_key);
+    socket.deliver({ kind: "pane_send_result", request_id: sends()[index].request_id, ok: true });
+    await settle();
+  }
+  assert.deepEqual(own(home).map(({ mark }) => mark), ["read", "arrived", "arrived"]);
+  show({ conversation: { messages: [native("older"), native("first")] }, names: { first: sends()[0].name }, sent: [words(sends, 1, "arrived")] });
   await settle();
-  assert.equal(receipts(), 1);
-  loadHistory([native("older"), native("first"), native("second")]);
+  assert.deepEqual(own(home).map(({ mark }) => mark).sort(), ["arrived", "read", "read"]);
+  show({ conversation: { messages: [native("older"), native("first"), native("second")] }, names: { first: sends()[0].name, second: sends()[1].name } });
   await settle();
-  assert.equal(receipts(), 0);
-  assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 3);
+  assert.deepEqual(own(home).map(({ mark }) => mark), ["read", "read", "read"]);
+});
+
+test("one that did not go says so, goes again under its name, or comes back into the box", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  const show = change => load([alpha], [project(alpha, [], change)]);
+  show({});
+  app.home.actions.submit("Go on", alpha.project_key);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "No Project Manager is running for this project." });
+  await settle();
+  assert.deepEqual(own(home), [{ text: "Go on", mark: null, note: "Not sent. No Project Manager is running for this project.", ways: ["Send again", "Edit"] }]);
+  await click(home().querySelector("[data-home-send-again]"));
+  assert.deepEqual([sends().length, sends()[1].name], [2, sends()[0].name]);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[1].request_id, ok: false, error: "gone" });
+  await settle();
+  await click(home().querySelector("[data-home-edit]"));
+  assert.deepEqual(own(home), []);
+  assert.equal(handlers(home().querySelector(".gwt-home__draft")).value, "Go on");
+  // Its terminal ended before the PM read it, or nobody knows.
+  show({ sent: [{ id: "n-1", text: "Look here", at: "2026-12-31T05:22:00Z", state: "lost" }, { id: "n-2", text: "And there", at: "2026-12-31T05:23:00Z", state: "unsure" }] });
+  await settle();
+  assert.deepEqual(own(home).map(({ note, ways }) => [note, ways]), [
+    ["The PM ended before it read this.", ["Send again"]], ["Not confirmed. If the PM does not answer, send it again.", ["Send again"]]]);
+  await click(home().querySelectorAll("[data-home-send-again]")[0]);
+  assert.equal(sends()[2].name, "n-1");
+  assert.equal(own(home).length, 2, "it stands there once");
+});
+
+test("a connection that was lost brings a message to the PM once", async () => {
+  const { app, home, load, sends, sockets, timers } = fixture();
+  load([alpha], [project(alpha, [])]);
+  app.home.actions.submit("Go on", alpha.project_key);
+  const { name } = sends()[0], before = timers.length;
+  sockets[0].close();
+  sockets[0].handlers.close();
+  await settle();
+  assert.deepEqual(own(home).map(({ mark }) => mark), ["sending"]);
+  for (let index = before; sockets.length === 1; index += 1) timers[index]();
+  const socket = sockets.at(-1), sent = kind => socket.sent.filter(message => message.kind === kind);
+  socket.open();
+  const show = change => {
+    socket.deliver({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [alpha], recent_projects: [] } });
+    socket.deliver({ kind: "home_conversation", request_id: sent("load_home_conversation").at(-1).request_id, projects: [project(alpha, [], change)] });
+  };
+  show({});
+  await settle();
+  assert.deepEqual(sent("home_pm_send").map(message => message.name), [name], "gwt does not have it, so it goes again under its name");
+  show({ sent: [{ id: name, text: "Go on", at: "2026-12-31T05:22:00Z", state: "arrived" }] });
+  await settle();
+  assert.deepEqual(own(home).map(({ text }) => text), ["Go on"]);
+});
+
+// FR-020, AC-075.
+test("the sign that the PM is at work comes from its terminal and ends with it", async () => {
+  const { home, load } = fixture();
+  const signs = async change => {
+    load([alpha], [project(alpha, [], change)]);
+    await settle();
+    return home().querySelectorAll("[data-home-replying]").length;
+  };
+  assert.equal(await signs({}), 0);
+  assert.equal(await signs({ pm_working: true }), 1);
+  assert.equal(home().querySelector("[data-home-replying]").getAttribute("aria-label"), "The Project Manager is thinking");
+  assert.equal(await signs({ pm_working: true, pm_limit: { returns_at: null } }), 0, "it cannot answer now");
+  assert.equal(await signs({ pm_working: true, pm_available: false }), 0);
+  assert.equal(await signs({ pm_working: false }), 0);
+});
+
+// FR-063, AC-076.
+test("a picture that was sent is still seen after a reload, or its name when it is gone", async () => {
+  const { home, load } = fixture();
+  const upload = "0123456789abcdef0123456789abcdef";
+  load([alpha], [project(alpha, [], { conversation: { messages: [{ id: "m1", role: "user",
+    text: `Look\n\nFiles: ["/w/.gwt/drop-files/${upload}-a b.png", "/w/.gwt/drop-files/${upload}-notes.txt"]` }] } })]);
+  await settle();
+  const picture = home().querySelector("[data-picture] img");
+  assert.equal(picture.getAttribute("src"), `/pm-pictures/${alpha.project_key}/${upload}-a%20b.png`);
+  const names = () => home().querySelector(".gwt-home__msg--me .gwt-home__attachments").textContent;
+  assert.equal(names(), "notes.txt");
+  handlers(picture).onError();
+  await settle();
+  assert.equal(home().querySelector("[data-picture]"), null);
+  assert.equal(names(), "a b.pngnotes.txt");
 });
 
 test("AC-3: with no project the PM guides to the ways of adding one", async () => {
@@ -501,7 +623,9 @@ test("Issue #8086: every tab shows both sides of the PM conversation in order", 
   assert.ok(sender.app.home.actions.submit(text, alpha.project_key));
   sender.socket.deliver({ kind: "pane_send_result", ok: true, request_id: sender.sends()[0].request_id });
   await settle();
-  sender.load([alpha], conversation(history));
+  const read = conversation(history);
+  read[0].names = { "owner-1": sender.sends()[0].name };
+  sender.load([alpha], read);
   await settle();
   assert.equal(sender.home().querySelectorAll("[data-home-sent]").length, 0);
   const sent = timeline(sender);
@@ -651,8 +775,8 @@ test("each file says how it goes, and only what failed is tried again", async ()
   // It did not go: gwt takes each upload once, so both are added again.
   socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "gone" });
   await settle();
-  assert.deepEqual(rows().map(([, state]) => state), ["ready", "ready"]);
-  await submit();
+  assert.deepEqual(rows(), []);
+  await click(home().querySelector("[data-home-send-again]"));
   assert.deepEqual(sends()[1].attachments.map(({ upload_id }) => upload_id), ["id-4", "id-5"]);
   socket.deliver({ kind: "pane_send_result", request_id: sends()[1].request_id, ok: true });
   await settle();
@@ -660,7 +784,7 @@ test("each file says how it goes, and only what failed is tried again", async ()
   assert.match(home().querySelector("[data-home-sent] .gwt-home__attachments").textContent, /one\.txttwo\.txt/);
   // The PM's own record takes its place, also when it has no words.
   load([alpha], [project(alpha, [], { conversation: { messages: [{ id: "m1", role: "user",
-    text: 'Files: [".gwt/drop-files/id4-one.txt", ".gwt/drop-files/id5-two.txt"]' }] } })]);
+    text: 'Files: [".gwt/drop-files/id4-one.txt", ".gwt/drop-files/id5-two.txt"]' }] }, names: { m1: sends()[0].name } })]);
   await settle();
   assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 1);
 });

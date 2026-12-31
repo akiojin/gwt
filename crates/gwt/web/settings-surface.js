@@ -441,7 +441,11 @@ export function createSettingsSurface({
   }
 
   function requestSettingsSnapshots(recovering = false) {
-    if (phone) return void send({ kind: "list_issue_monitor" });
+    if (phone) {
+      send({ kind: "list_issue_monitor" });
+      send({ kind: "get_machine_settings" });
+      return;
+    }
     if (activeProjectTab()?.project_root) {
       send({ kind: "get_project_environment_set" });
       send({ kind: "list_issue_monitor" });
@@ -634,6 +638,8 @@ export function createSettingsSurface({
   }
 
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
+    // How much runs at once stands on the one screen that a phone has.
+    if (phone && target === "work") target = PHONE_SECTION;
     if (phone && (MOVED_SECTIONS[target] || target) !== PHONE_SECTION) return void phone.mayShow(target);
     if (Object.hasOwn(TOOL_SCREENS, target)) {
       onOpenTools(TOOL_SCREENS[target]);

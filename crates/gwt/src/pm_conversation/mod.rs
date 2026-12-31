@@ -348,6 +348,8 @@ struct CachedConversation {
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
     skipped_records: bool,
+    /// See [`PmConversationReader::was_broken_off`].
+    broken_off: Option<bool>,
     work: Option<session::WorkLog>,
 }
 
@@ -450,6 +452,19 @@ impl PmConversationReader {
                 file.read_exact(&mut record).ok()?;
                 serde_json::from_slice(&record).ok()
             })
+    }
+
+    /// Whether the last turn of this session was broken off by a person, as far
+    /// as its record was read. No hook tells it.
+    pub fn was_broken_off(&mut self, session: &Session) -> bool {
+        let Some(cached) = &mut self.cached else {
+            return false;
+        };
+        if cached.broken_off.is_none() {
+            let broken_off = broken_off::in_record(&cached.path, &session.agent_id);
+            cached.broken_off = Some(broken_off);
+        }
+        cached.broken_off == Some(true)
     }
 
     /// Call from a worker. Unchanged stores need only metadata; ordinary
@@ -563,6 +578,7 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
+            broken_off: None,
             work: (self.with_work
                 && matches!(
                     key.agent,
@@ -587,6 +603,7 @@ impl PmConversationReader {
         match parsed {
             Ok(bytes) => {
                 cached.offset += bytes;
+                cached.broken_off = None;
                 cached.stamp = stamp;
                 #[cfg(test)]
                 {

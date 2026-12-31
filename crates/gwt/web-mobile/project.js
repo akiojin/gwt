@@ -6,6 +6,9 @@
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
+import { TASK_NUMBER, domElementFactory, renderMarkdownTree } from "./markdown-tree.js";
+import { Outbox } from "./outbox.js";
+import { Pictures, pictureId } from "./pictures.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -38,11 +41,33 @@ export function timeLabel(iso, now = new Date()) {
     : at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+/// Why the PM cannot answer now, or nothing.
 export function pmNote(pm, now) {
-  if (pm.state === "stopped") return `The PM is not running. Start it on ${THERE}.`;
-  if (pm.state !== "limit") return "";
   const until = timeLabel(pm.until, now);
-  return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
+  return {
+    stopped: `The PM is not running. Start it on ${THERE}.${pm.reason ? ` Last time: ${pm.reason}` : ""}`,
+    limit: `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`,
+    starting: "The PM is starting.",
+    signed_out: `The PM cannot answer before ${pm.tool} is signed in to again on ${THERE}.`,
+    no_account: `The PM cannot answer. No account can go on with this conversation: ${pm.detail}`,
+  }[pm.state] ?? "";
+}
+
+/// What became of a message of the person: how it is drawn and how it is read
+/// out. One that the PM read says so in letters.
+const SIGNS = {
+  sending: ["Sending", "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3"],
+  arrived: [`Arrived at ${THERE}`, "m3.5 8.5 3 3 6-7"],
+  read: ["Read"],
+};
+function signOf(path) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(svg.namespaceURI, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
 }
 
 const MAX_FRAME_BYTES = 16 * 1024;
@@ -91,7 +116,7 @@ export class Asks {
 
 /// What is typed and not yet sent, and whether the terminal in use has this
 /// screen's size, and which one. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", files: [], answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map() });
 
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
@@ -113,8 +138,9 @@ export class ProjectScreen {
   /// back to the person's computers. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list. `upload` takes a
   /// file to the computer, for a message to the PM.
-  constructor(element, { ask, upload, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, upload, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
+  constructor(element, { ask, upload, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, upload, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures, atDesk, kept, now });
+    pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
     this.busy = new Set();
@@ -122,18 +148,33 @@ export class ProjectScreen {
     this.missed = false;
     this.seen = [];
     this.pmTakesFiles = false;
-    // The page may show no picture that is not its own, so none has a preview.
+    // The page may show no picture that is not its own, so none has a preview
+    // here: see `pictures.js`.
     kept.composer ??= createComposerFiles({
       upload: (file, signal) => kept.upload(file, signal),
-      read: () => kept.files,
-      write: (_, change) => {
-        kept.files = change(kept.files);
+      // Of the message that is being written, or of one in the outbox.
+      read: name => (name ? kept.outbox.find(name)?.files ?? [] : kept.files),
+      write: (name, change) => {
+        const item = name && kept.outbox.find(name);
+        if (item) {
+          item.files = change(item.files);
+          kept.outbox.sees(item);
+        } else if (!name) kept.files = change(kept.files);
         kept.drawFiles();
       },
       urls: { createObjectURL: () => null, revokeObjectURL() {} },
     });
-    kept.upload = (file, signal) => this.upload(file, signal);
-    kept.drawFiles = () => this.drawFiles();
+    kept.upload = async (file, signal) => {
+      const uploaded = await this.upload(file, signal);
+      this.pictures.take(uploaded.upload_id, file);
+      return uploaded;
+    };
+    kept.drawFiles = () => this.redraw();
+    kept.outbox.serves({
+      ask: ask => this.ask(ask),
+      again: (name, ids) => kept.composer.again(name, ids),
+      changed: () => this.redraw(),
+    });
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
@@ -153,7 +194,11 @@ export class ProjectScreen {
 
   build() {
     const { element } = this;
-    this.log = element("div", { className: "talk", tabIndex: -1 });
+    // Apart from the messages, which are drawn anew: it goes on moving.
+    this.thinks = element("p", { className: "thinks", role: "status" });
+    this.thinking = element("div", { className: "said", hidden: true }, this.thinks);
+    this.said = element("div", { className: "lines" });
+    this.log = element("div", { className: "talk", tabIndex: -1 }, this.said, this.thinking);
     this.pm = element("p", { className: "note", role: "status", hidden: true });
     this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
     this.older = element("p", { className: "note", hidden: true });
@@ -211,7 +256,7 @@ export class ProjectScreen {
       return { key, tab, count };
     });
     // Whose work this is stays in sight on every screen.
-    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, "‹");
+    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, element("i", { ariaHidden: "true" }, "‹"), "Computers");
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.head = element("header", { className: "session-head" }, this.back, this.title);
@@ -263,8 +308,9 @@ export class ProjectScreen {
   }
 
   /// The computer's own screens beside Tasks, each with its id and its name, and
-  /// whether its PM takes files from a phone.
-  offer(screens, pmTakesFiles = false) {
+  /// whether its PM takes files from a phone, and a message sent twice once.
+  offer(screens, pmTakesFiles = false, pmOnce = false) {
+    this.kept.outbox.once = pmOnce;
     this.others = new Set(screens.map(({ id }) => id));
     this.more.replaceChildren(...screens.map(({ id, name }) => {
       const row = this.element("button", { type: "button", className: "screen" }, name);
@@ -280,15 +326,20 @@ export class ProjectScreen {
     this.drawSend();
   }
 
+  /// Whether a task can be opened by its number.
+  numbers(areTasks) {
+    this.canOpenTasks = areTasks;
+    if (this.view) this.redraw();
+  }
+
   /// The files of the message that is being written, each until it is sent.
   drawFiles() {
     const { element, kept } = this;
-    const busy = this.busy.has("message");
     this.files.replaceChildren(...kept.files.map(({ id, name, state, error }) => {
-      const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}`, disabled: busy }, "×");
+      const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}` }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
-        kept.composer.sweep(kept.files);
+        this.sweep();
       };
       const again = element("button", { type: "button", className: "quiet" }, "Try again");
       again.onclick = () => kept.composer.retry(null, id);
@@ -296,15 +347,20 @@ export class ProjectScreen {
       return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
-    this.attach.disabled = busy;
     this.drawSend();
+  }
+
+  /// Let go of the files that neither the field nor a message on its way has.
+  sweep() {
+    const { composer, files, outbox } = this.kept;
+    composer.sweep([...files, ...outbox.items.flatMap(({ files }) => files)]);
   }
 
   /// What is still on its way to the computer cannot go with the message yet.
   drawSend() {
     const { files } = this.kept;
     const isMissing = files.length > 0 && !this.pmTakesFiles;
-    this.send.disabled = this.busy.has("message") || this.view?.pm.state === "stopped" || isMissing || files.some(({ state }) => state !== "ready");
+    this.send.disabled = this.view?.pm.state === "stopped" || isMissing || files.some(({ state }) => state !== "ready");
   }
 
   /// One of them, in the place where the Tasks are.
@@ -319,14 +375,17 @@ export class ProjectScreen {
     if (!this.panes.tasks.hidden) this.mark(this.others.has(id) ? "more" : "tasks");
   }
 
+  /// Its connection is there, or ended.
+  follows(linked) {
+    this.kept.outbox.follows(linked);
+  }
+
   receive(view) {
-    const last = list => list?.at(-1)?.id;
-    const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
-    const said = last(this.view?.messages) !== last(view.messages);
     const first = !this.view;
     this.view = view;
+    this.kept.outbox.receive(view.messages);
+    this.sweep();
     this.drawTalk();
-    if (atEnd && said) this.toEnd();
     this.drawQuestions();
     this.drawTasks();
     const { count } = this.tabs[1];
@@ -396,30 +455,150 @@ export class ProjectScreen {
     this.log.scrollTop = this.log.scrollHeight;
   }
 
+  /// The messages, then those that are still on their way from this phone.
   drawTalk() {
-    const { element, view } = this;
-    const now = this.now();
-    const messages = view.messages.map(({ pm, text, about, at, waits }) => {
-      const sent = pm ? null : withoutFiles(text);
-      const words = sent ? sent.text : text;
-      const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
-      return element(
-        "div",
-        { className: pm ? "said" : "said mine" },
-        ...(about ? [element("p", { className: "about" }, about)] : []),
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(words) : [words]),
-          ...(sent ? sent.files.map(name => element("small", { className: "file" }, name)) : [])),
-        ...(time ? [element("time", { dateTime: at }, time)] : []),
-      );
+    const { element, view, log } = this;
+    const { items } = this.kept.outbox;
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    // One that both have is drawn once. What this phone knows of it is newer.
+    const messages = view.messages.map(message => {
+      const item = items.find(({ seen }) => seen === message.id);
+      return item ? { item } : message;
     });
+    messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
     const asks = this.pmAsks(view);
     const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
-    this.log.replaceChildren(...(messages.length ? messages : none));
+    this.said.replaceChildren(...(messages.length ? messages.map(message => this.drawMessage(message)) : none));
     this.drawAsks(asks);
-    const note = pmNote(view.pm, now);
+    const { talk_problem: problem } = view;
+    const note = pmNote(view.pm, this.now()) || (problem === undefined ? "" : `What the PM says cannot be shown here. ${problem}`.trim());
     this.pm.textContent = note;
     this.pm.hidden = !note;
+    this.drawThinking(!asks && !note, messages);
     this.drawSend();
+    if (atEnd) this.toEnd();
+  }
+
+  /// One message with its time, and beside it what became of it.
+  drawMessage(message) {
+    if (message.item) return this.drawOwn(message.item);
+    const { pm, text, tree, about, at, waits, sent } = message;
+    const { element } = this;
+    const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
+    const head = about ? [element("p", { className: "about" }, about)] : [];
+    if (pm) {
+      const said = tree?.length ? this.block(...this.drawn(tree)) : element("p", { className: "words" }, this.who("PM: "), ...this.written(text));
+      return element("div", { className: "said" }, ...head, said, ...this.when(at, time));
+    }
+    const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
+    // An earlier gwt only sends what the PM read, or what waits for it.
+    const state = about ? null : sent ?? (waits ? "arrived" : "read");
+    return element("div", { className: "said mine" }, ...head, this.ownWords(words, files.map((name, index) => ({ name, id: places[index].match(/^[0-9a-f]{32}(?=-)/)?.[0] }))), ...this.when(at, time, state), ...this.notRead(message));
+  }
+
+  /// One that the computer's list does not hold yet.
+  drawOwn(item) {
+    const { element } = this;
+    const { name, text, files, at, state, why, sure } = item;
+    const isOut = state === "not";
+    const node = element("div", { className: "said mine" }, this.ownWords(text, files.map(({ name, uploaded }) => ({ name, id: uploaded && pictureId(uploaded.upload_id) }))),
+      ...this.when(at, timeLabel(at, this.now()), isOut ? null : state === "given" ? "arrived" : "sending"));
+    if (!isOut) return node;
+    const { outbox } = this.kept;
+    const words = [sure ? "Not sent." : outbox.once ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
+    // Only a computer that knows its name gives one to the PM once.
+    const again = sure || outbox.once ? [["Send again", () => outbox.resend(name)]] : [];
+    const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
+    node.append(this.trouble(words, [...again, ...edit]));
+    return node;
+  }
+
+  /// One that the PM's terminal lost, or that nobody knows to be there.
+  notRead({ text, sent, name }) {
+    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again." }[sent];
+    if (!words) return [];
+    const { outbox } = this.kept;
+    const again = () => {
+      outbox.add(text, [], this.view.messages, sent === "lost" ? name : undefined);
+      this.redraw();
+      this.toEnd();
+    };
+    // What was cut for this phone is not all of it.
+    return [this.trouble(words, text.endsWith("…") ? [] : [["Send again", again]])];
+  }
+
+  trouble(words, ways) {
+    const { element } = this;
+    return element("div", { className: "trouble" }, element("p", { className: "note bad", role: "alert" }, words), ...ways.map(([label, act]) => {
+      const button = element("button", { type: "button", className: "quiet" }, label);
+      button.onclick = act;
+      return button;
+    }));
+  }
+
+  who(words) {
+    return this.element("span", { className: "who" }, words);
+  }
+
+  ownWords(words, files) {
+    const { element } = this;
+    const drawn = files.map(({ name, id }) => {
+      const picture = this.pictures.show(id);
+      if (!picture) return element("small", { className: "file" }, name);
+      picture.setAttribute("role", "img");
+      picture.setAttribute("aria-label", name);
+      return picture;
+    });
+    return element("div", { className: "words" }, this.who("You: "), words, ...drawn);
+  }
+
+  /// The time of a message, and in the same line what became of it.
+  when(at, time, state) {
+    const { element } = this;
+    const [label, path] = SIGNS[state] ?? [];
+    if (!time && !label) return [];
+    const line = element("p", { className: "when" }, ...(time ? [element("time", { dateTime: at }, time)] : []));
+    if (label && !path) line.append(element("span", { className: "sign" }, label));
+    else if (label) line.append(element("span", { className: "sign" }, signOf(path), this.who(label)));
+    return [line];
+  }
+
+  /// One sign at the end, however many messages wait, for as long as the PM is
+  /// in the middle of a turn.
+  drawThinking(canAnswer, messages) {
+    const { view } = this;
+    const { now } = this.pmWindows();
+    const works = view.working ?? this.windows.some(({ id, status }) => id === now && status === "running");
+    const isOn = canAnswer && works;
+    this.thinking.hidden = !isOn;
+    const waits = messages.some(({ item, sent }) => (item ? item.state === "given" : sent === "arrived"));
+    const words = !isOn ? "" : waits ? "Still at work. It reads your message next." : "The PM is thinking";
+    if (this.thinks.dataset.words === words) return;
+    this.thinks.dataset.words = words;
+    const { element } = this;
+    this.thinks.replaceChildren(...(isOn ? [element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")), waits ? element("small", {}, words) : this.who(words)] : []));
+  }
+
+  /// The PM's words with their lists, names and links.
+  drawn(tree) {
+    const make = domElementFactory(document);
+    return renderMarkdownTree(tree, Object.assign((...parts) => make(...parts), { text: words => this.element("span", {}, ...this.numbered(words)) }));
+  }
+
+  block(...parts) {
+    return this.element("div", { className: "words drawn" }, this.who("PM: "), ...parts);
+  }
+
+  /// Words with each "#42" as a button to that task, where the computer has a
+  /// screen for it.
+  numbered(words) {
+    if (!this.canOpenTasks) return [words];
+    return words.split(TASK_NUMBER).map((part, index) => {
+      if (index % 2 === 0) return part;
+      const button = this.element("button", { type: "button", className: "number-link", ariaLabel: `Open task #${part}` }, `#${part}`);
+      button.onclick = () => this.openTask(Number(part));
+      return button;
+    }).filter(part => part !== "");
   }
 
   /// The PM reads nothing that is sent here before it has this answer.
@@ -445,10 +624,10 @@ export class ProjectScreen {
     const parts = [];
     let end = 0;
     for (const { 0: whole, 1: name, 2: weight, index } of text.matchAll(MARKS)) {
-      parts.push(text.slice(end, index), name === undefined ? this.element("b", {}, weight) : this.element("code", {}, name));
+      parts.push(...this.numbered(text.slice(end, index)), name === undefined ? this.element("b", {}, weight) : this.element("code", {}, name));
       end = index + whole.length;
     }
-    return [...parts, text.slice(end)].filter(part => part !== "");
+    return [...parts, ...this.numbered(text.slice(end))].filter(part => part !== "");
   }
 
   empty(title, text) {
@@ -468,7 +647,7 @@ export class ProjectScreen {
     if (this.busy.has(name)) return;
     this.busy.add(name);
     // The person's own press shows at once.
-    for (const part of [this.message, this.questions]) endConversion(part);
+    endConversion(this.questions);
     this.composing = false;
     this.note(name);
     this.redraw();
@@ -484,29 +663,41 @@ export class ProjectScreen {
   }
 
   redraw() {
-    this.message.readOnly = this.busy.has("message");
-    this.send.textContent = this.busy.has("message") ? "Sending…" : "Send";
     this.drawFiles();
     if (!this.view) return;
     this.drawTalk();
     this.drawQuestions();
   }
 
+  /// It stands in the talk at once, and the field is free for the next one.
   tell() {
     const text = this.message.value;
-    const { files, composer } = this.kept;
-    if ((!text.trim() && !files.length) || this.send.disabled) return;
-    const ids = files.map(({ id }) => id);
-    // An earlier gwt knows no message with files.
-    const ask = { ask: "tell", text, ...(files.length && { files: files.map(({ uploaded }) => uploaded) }) };
-    this.run("message", ask, () => {
-      this.kept.message = this.message.value = "";
-      this.kept.files = this.kept.files.filter(({ id }) => !ids.includes(id));
-      composer.sweep(this.kept.files);
-    }, () => {
-      // The computer may have used them up for the message that did not go.
-      composer.again(null, ids);
-    });
+    const { kept } = this;
+    if ((!text.trim() && !kept.files.length) || this.send.disabled) return;
+    const { files } = kept;
+    this.note("message");
+    this.fill("", []);
+    kept.outbox.add(text, files, this.view?.messages);
+    this.redraw();
+    this.toEnd();
+  }
+
+  /// What did not go, back in the field to be changed.
+  edit({ name }) {
+    const { kept } = this;
+    const { text, files } = kept.outbox.take(name);
+    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files]);
+    // The computer may have used them up for the message that did not go.
+    kept.composer.again(null, files.map(({ id }) => id));
+    this.redraw();
+    this.message.focus();
+  }
+
+  fill(text, files) {
+    // A field that is emptied in the middle of a conversion takes no more words.
+    endConversion(this.message);
+    this.kept.message = this.message.value = text;
+    this.kept.files = files;
   }
 
   drawQuestions() {

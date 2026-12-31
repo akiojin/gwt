@@ -18,11 +18,13 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
 use gwt_core::{repo_hash::ProjectKey, user_rule::RuleKind};
 use serde::Serialize;
+use serde_json::value::{to_raw_value, RawValue};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::{
     agent_names::AgentRosterAction,
+    knowledge_bridge::{knowledge_detail_section, KnowledgeDetailView},
     mobile_project::{MobileAccess, MobileProjectRequest},
     preset::WindowPreset,
     project_transport::{ClientHub, ClientQueue, DrainStep},
@@ -129,6 +131,10 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::ListScheduler | F::GetProjectBaseBranch
         | F::ProjectMemory { change: None, .. } => Reach::Read,
         F::StandingInstructions { request, .. } => standing(request),
+        // How much runs at once, and nothing else of the whole computer.
+        F::GetMachineSettings => Reach::Read,
+        F::UpdateMachineSettings { change } if change.only_tasks_at_once() => Reach::Act,
+        F::UpdateMachineSettings { .. } => Reach::Computer,
         F::SetSchedulerAutonomousMode { enabled: true } => Reach::Computer,
         // This Start would also let the agents work without asking.
         F::SetProjectAutonomy { automatic: true, .. } => Reach::Computer,
@@ -199,7 +205,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::UpdateAgentBackend { .. } | F::DeleteAgentBackend { .. } | F::TestAgentBackendConnection { .. }
         | F::UpdateBoardProviderConfig { .. } | F::UpdateBoardOauthPort { .. }
         | F::UpdateBoardDiscussions { .. } | F::UpdateProjectBoardConfig { .. }
-        | F::UpdateSystemSettings { .. } | F::UpdateMachineSettings { .. } | F::OpenReleaseNotes { .. }
+        | F::UpdateSystemSettings { .. } | F::OpenReleaseNotes { .. }
         | F::CloseWork { .. } => Reach::Later,
         F::RefreshOrphanDaemons | F::ProjectClientAttention { .. } | F::NativeNotificationPermission { .. }
         | F::GetNotificationSettings | F::RetryWorkspaceStateLoad | F::ProjectAggregateAck { .. }
@@ -220,7 +226,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::GetProjectEnvironmentSet | F::OpenScheduler | F::GetUpdateRestartImpact { .. }
         | F::ListAgentVersions { .. } | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
         | F::ListAgentBackends { .. } | F::GetSystemSettings | F::GetBoardAuthStatus
-        | F::GetProjectBoardConfig { .. } | F::GetMachineSettings | F::GetAutostartStatus
+        | F::GetProjectBoardConfig { .. } | F::GetAutostartStatus
         | F::SaveUiTrace { .. } => Reach::Quiet,
     }
 }
@@ -321,15 +327,36 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
             lists: lists.iter().filter(|list| list.scope == StandingScope::Project).cloned().collect(),
             error: error.clone(),
         })),
+        B::MachineSettings { worker_count, lower_when_busy, error, .. } =>
+            ForPhone::Own(Box::new(tasks_at_once(*worker_count, *lower_when_busy, error.clone()))),
+        // The text of every Issue is for the scheduler; no page shows it.
+        B::SchedulerInbox { items } => {
+            let mut items = items.clone();
+            for item in &mut items {
+                item.issue.body = None;
+            }
+            ForPhone::Own(Box::new(B::SchedulerInbox { items }))
+        }
+        B::KnowledgeDetail { id, knowledge_kind, request_id, detail } => match shorter_task(detail) {
+            Some(detail) => ForPhone::Own(Box::new(B::KnowledgeDetail {
+                id: id.clone(),
+                knowledge_kind: *knowledge_kind,
+                request_id: *request_id,
+                detail,
+            })),
+            None => ForPhone::AsIs,
+        },
+        // [`work_list`] takes the history out of the two lists of work, which
+        // come here as text most of the time.
         B::WorkspaceStateNotice { .. } | B::ProjectExecutionStatus { .. } | B::ProjectOwnerHealth { .. }
         | B::ProjectAgentAggregate { .. } | B::LocalAgentActivity { .. } | B::ActiveWorkProjection { .. }
         | B::ActiveWorkProjectionPatch { .. } | B::TerminalStatus { .. } | B::PaneSendResult { .. }
         | B::WindowCommandError { .. } | B::PmStatus { .. } | B::SchedulerStatus { .. } | B::Themes { .. }
         | B::TaskAdded { .. } | B::FinishedWork { .. } | B::ThemeError { .. } | B::RepositoryLabels { .. }
-        | B::SchedulerInbox { .. } | B::SchedulerQueueResult { .. } | B::SchedulerLaunchFailed { .. }
+        | B::SchedulerQueueResult { .. } | B::SchedulerLaunchFailed { .. }
         | B::SchedulerToast { .. } | B::WindowState { .. } | B::RemoteStartWorkBranches { .. }
         | B::KnowledgeEntries { .. } | B::KnowledgeRevision { .. } | B::KnowledgeSearchResults { .. }
-        | B::KnowledgeDetail { .. } | B::KnowledgeError { .. } | B::LaunchWizardOpenError { .. }
+        | B::KnowledgeError { .. } | B::LaunchWizardOpenError { .. }
         | B::SessionHistory { .. } | B::SessionWork { .. } | B::TaskTokens { .. } | B::TaskNotes { .. }
         | B::TaskNoteReply { .. } | B::StartByHandChoices { .. } | B::StartNote { .. }
         | B::MergedChecks { .. } | B::FollowUpTaskResult { .. } | B::StopTaskResult { .. }
@@ -403,13 +430,129 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::AgentBackendError { .. } | B::MigrationDetected { .. } | B::MigrationProgress { .. }
         | B::MigrationDone { .. } | B::MigrationError { .. } | B::UpdateSettings { .. } | B::HookDoctor { .. }
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
-        | B::UpdateRestartImpact { .. } | B::SystemSettings { .. } | B::MachineSettings { .. }
+        | B::UpdateRestartImpact { .. } | B::SystemSettings { .. }
         | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
         | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,
     }
+}
+
+/// Of the settings of the whole computer a phone gets how much runs at once.
+/// The rest is as on a computer where nobody chose anything.
+fn tasks_at_once(
+    worker_count: Option<usize>,
+    lower_when_busy: bool,
+    error: Option<String>,
+) -> BackendEvent {
+    BackendEvent::MachineSettings {
+        worker_count,
+        lower_when_busy,
+        error,
+        settings_directory: String::new(),
+        projects_folder: None,
+        projects_folder_note: None,
+        open_screen: Default::default(),
+        terminal_shell: None,
+        terminal_shells: Vec::new(),
+        measurement_enabled: true,
+        measurement_retention_days: 0,
+        worktree_cleanup: Default::default(),
+        daily_tokens_millions: None,
+        speed: crate::agent_names::TraitSpeed::Normal,
+        paid_speed_allowed: false,
+        registration_notice: false,
+        overall_pm_notice: false,
+        bypass_question: None,
+        earlier_personalities: Vec::new(),
+    }
+}
+
+/// The most text of one task that a phone gets. It comes twice, as it was
+/// written and as the page draws it.
+const MAX_TASK_TEXT_BYTES: usize = 2 * 1024 * 1024;
+
+/// A task whose comments are longer than that comes with the newest of them,
+/// and says how many there are before. Its own texts all come.
+fn shorter_task(detail: &KnowledgeDetailView) -> Option<KnowledgeDetailView> {
+    let bytes = |own: bool| {
+        let sections = detail.sections.iter();
+        let of_kind = sections.filter(move |section| section.comment.is_none() == own);
+        of_kind.map(|section| section.body.len())
+    };
+    let mut left = MAX_TASK_TEXT_BYTES.saturating_sub(bytes(true).sum());
+    let fits = |bytes: &usize| {
+        let fits = *bytes <= left;
+        left = left.saturating_sub(*bytes);
+        fits
+    };
+    let all = bytes(false).count();
+    let earlier = all - bytes(false).rev().take_while(fits).count();
+    if earlier == 0 {
+        return None;
+    }
+    let mut detail = detail.clone();
+    let mut before = earlier;
+    detail.sections.retain(|section| {
+        let goes = section.comment.is_some() && before > 0;
+        before -= usize::from(goes);
+        !goes
+    });
+    let title = match earlier {
+        1 => "1 earlier comment is not shown here".to_string(),
+        _ => format!("{earlier} earlier comments are not shown here"),
+    };
+    detail.sections.push(knowledge_detail_section(
+        title,
+        "This task is too long to show all of it here. Open it on the computer to read the rest.",
+    ));
+    Some(detail)
+}
+
+/// Work of the past that a phone gets, and only while there is none now.
+const PAST_WORK_SHOWN: usize = 50;
+/// The most that the list of work may hold.
+const MAX_WORK_LIST_BYTES: usize = 8 * 1024 * 1024;
+
+/// The list of work as the pages show it. It comes with everything that ever
+/// happened in the project, which is most of it and grows without end, and a
+/// page looks at that only while the project has no work now.
+fn work_list(payload: &str) -> Option<String> {
+    let mut event: BTreeMap<&str, &RawValue> = serde_json::from_str(payload).ok()?;
+    let projection = event.get("projection")?.get();
+    let mut projection: BTreeMap<&str, &RawValue> = serde_json::from_str(projection).ok()?;
+    // Both lists have the newest first.
+    let rows = |name: &str| -> Option<Vec<&RawValue>> {
+        serde_json::from_str(projection.get(name)?.get()).ok()
+    };
+    let now = rows("active_works")?;
+    let mut room = MAX_WORK_LIST_BYTES;
+    let shown = now.iter().take_while(|row| {
+        let fits = row.get().len() <= room;
+        room = room.saturating_sub(row.get().len());
+        fits
+    });
+    let shown = shown.count();
+    if shown < now.len() {
+        tracing::info!(
+            target: "gwt::mobile_screen",
+            shown, of = now.len(), bytes = payload.len(),
+            "a phone gets the newest part of the list of work"
+        );
+    }
+    let mut past = rows("works").unwrap_or_default();
+    past.truncate(if now.is_empty() { PAST_WORK_SHOWN } else { 0 });
+    let (now, past) = (to_raw_value(&now[..shown]).ok()?, to_raw_value(&past).ok()?);
+    let none = to_raw_value(&[(); 0]).ok()?;
+    projection.insert("active_works", &now);
+    projection.insert("works", &past);
+    if shown > 0 {
+        projection.insert("journal_entries", &none);
+    }
+    let projection = to_raw_value(&projection).ok()?;
+    event.insert("projection", &projection);
+    serde_json::to_string(&event).ok()
 }
 
 /// One admitted request on its way to its effect. `client_id` is the screen's
@@ -479,7 +622,9 @@ enum ScreenFrame<'a> {
     /// they follow under the id `files`.
     #[serde(rename = "screen_files")]
     Files { hash: &'a str, same: bool },
-    /// gwt did not do what the page asked. `why` is one of [`Reach::refusal`].
+    /// gwt did not do what the page asked: `why` is one of [`Reach::refusal`].
+    /// Or it is `too_long`: an event of that `kind`, or, without one, what the
+    /// page asked.
     #[serde(rename = "screen_refused")]
     Refused { kind: &'a str, why: &'static str },
     /// So much of the file with this `id` is written.
@@ -529,8 +674,8 @@ pub(crate) struct ScreenLane {
     upload_news: VecDeque<String>,
     next: u64,
     arriving: String,
-    /// The rest of a request that is too long is not kept.
-    too_long: bool,
+    /// The whole length of it. Once it is too long the rest is not kept.
+    arrived: usize,
     asked: VecDeque<Instant>,
     files: Option<(mpsc::Receiver<Arc<ScreenFiles>>, Option<String>)>,
     /// One file at a time.
@@ -570,7 +715,7 @@ impl ScreenLane {
         self.client = None;
         self.ready.clear();
         self.arriving.clear();
-        self.too_long = false;
+        self.arrived = 0;
         self.asked.clear();
     }
 
@@ -593,8 +738,8 @@ impl ScreenLane {
 
     fn admit(&mut self, part: &str, more: bool) -> Option<(String, FrontendEvent)> {
         let client_id = self.client.as_ref()?.id.clone();
-        self.too_long |= self.arriving.len() + part.len() > MAX_ASK_BYTES;
-        if self.too_long {
+        self.arrived = self.arrived.saturating_add(part.len());
+        if self.arrived > MAX_ASK_BYTES {
             self.arriving.clear();
         } else {
             self.arriving.push_str(part);
@@ -603,13 +748,15 @@ impl ScreenLane {
             return None;
         }
         let asked = std::mem::take(&mut self.arriving);
+        let bytes = std::mem::take(&mut self.arrived);
         self.asked.retain(|at| at.elapsed() < ASKS_SPAN);
         if self.asked.len() >= MAX_ASKS {
             self.end();
             return None;
         }
         self.asked.push_back(Instant::now());
-        if std::mem::take(&mut self.too_long) {
+        if bytes > MAX_ASK_BYTES {
+            tracing::warn!(target: "gwt::mobile_screen", bytes, "a request of a phone is too long");
             self.refuse("", "too_long");
             return None;
         }
@@ -733,9 +880,11 @@ impl ScreenLane {
             match self.client.as_ref()?.queue.try_next()? {
                 DrainStep::Closed(_) => self.end(),
                 DrainStep::Message { payload, kind, .. } => {
-                    if !self.push_event(&payload) {
-                        self.refuse(kind, "too_long");
-                    }
+                    let shorter = kind
+                        .starts_with("active_work_projection")
+                        .then(|| work_list(&payload))
+                        .flatten();
+                    self.push_event(kind, shorter.as_deref().unwrap_or(&payload));
                 }
             }
         }
@@ -752,23 +901,31 @@ impl ScreenLane {
         }
     }
 
-    fn push_event(&mut self, payload: &str) -> bool {
+    fn push_event(&mut self, kind: &str, payload: &str) {
         let bytes = payload.as_bytes();
-        if bytes.len() > MAX_EVENT_BYTES {
-            return false;
-        }
         self.next += 1;
         let id = format!("event-{}", self.next);
         if bytes.len() < PACK_FROM_BYTES {
-            self.ready.extend(chunks(&id, bytes, false));
-            return true;
+            return self.ready.extend(chunks(&id, bytes, false));
         }
-        match gzip(bytes, Compression::fast()) {
-            Ok(packed) if packed.len() <= MAX_PACKED_BYTES => {
+        let packed = (bytes.len() <= MAX_EVENT_BYTES)
+            .then(|| gzip(bytes, Compression::fast()).ok())
+            .flatten();
+        match packed {
+            Some(packed) if packed.len() <= MAX_PACKED_BYTES => {
                 self.ready.extend(chunks(&id, &packed, true));
-                true
             }
-            _ => false,
+            packed => {
+                // Its kind and how long it is, never what is in it.
+                tracing::warn!(
+                    target: "gwt::mobile_screen",
+                    kind,
+                    bytes = bytes.len(),
+                    packed_bytes = packed.map(|packed| packed.len()),
+                    "an event is too long for a phone and was not sent"
+                );
+                self.refuse(kind, "too_long");
+            }
         }
     }
 
@@ -961,6 +1118,64 @@ mod tests {
         }
     }
 
+    /// mobile-remote-access FR-059: how much runs at once, whatever else the
+    /// same settings hold.
+    #[test]
+    fn a_phone_changes_how_much_runs_at_once_and_nothing_else_of_the_computer() {
+        let change = |mut fields: serde_json::Value| {
+            fields["kind"] = "update_machine_settings".into();
+            asks(fields)
+        };
+        for allowed in [
+            json!({"worker_count": 5}),
+            json!({"lower_when_busy": false}),
+            json!({"worker_count": 5, "lower_when_busy": true}),
+        ] {
+            assert_eq!(change(allowed.clone()), Reach::Act, "{allowed}");
+        }
+        for other in [
+            json!({"speed": "fast"}),
+            json!({"paid_speed_allowed": true}),
+            json!({"terminal_shell": "/bin/sh"}),
+            json!({"projects_folder": "/tmp"}),
+            json!({"open_screen": "home"}),
+            json!({"measurement_enabled": false}),
+            json!({"measurement_retention_days": 7}),
+            json!({"worktree_cleanup": "auto"}),
+            json!({"daily_tokens_millions": 1}),
+            json!({"registration_notice_read": true}),
+            json!({"overall_pm_notice_read": true}),
+        ] {
+            assert_eq!(change(other.clone()), Reach::Computer, "{other}");
+            let mut mixed = other;
+            mixed["worker_count"] = 5.into();
+            assert_eq!(change(mixed.clone()), Reach::Computer, "{mixed}");
+        }
+        assert_eq!(change(json!({})), Reach::Computer);
+        for event in [
+            json!({"kind": "update_system_settings", "language": "en"}),
+            json!({"kind": "set_issue_monitor_autonomous_mode", "enabled": true}),
+        ] {
+            assert!(asks(event.clone()).refusal().is_some(), "{event}");
+        }
+    }
+
+    #[test]
+    fn a_phone_reads_how_much_runs_at_once_and_nothing_else_of_the_computer() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let said = crate::machine_settings::get_event(&temp.path().join("config.toml"), None);
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let ForPhone::Own(event) = for_phone(&said, &project) else {
+            panic!("the settings are not cut for the phone");
+        };
+        let sent = serde_json::to_value(&event).unwrap();
+        assert_eq!(sent["lower_when_busy"], true);
+        assert_eq!(sent["settings_directory"], "");
+        assert_eq!(sent["terminal_shells"], json!([]));
+        assert_eq!(sent.get("projects_folder"), None);
+    }
+
     #[test]
     fn the_rules_of_every_project_stay_on_the_computer() {
         let list = |scope| crate::standing_instructions::StandingList {
@@ -1044,6 +1259,222 @@ mod tests {
         assert!(lane.next_frame().unwrap().contains("screen_closed"));
         assert!(lane.admit(ask, false).is_none(), "until it connects again");
         assert_eq!(hub.scope("phone-screen-1"), None);
+    }
+
+    /// Everything that waits for the phone: the events as its page reads them,
+    /// and the frames that are none.
+    fn arrives(lane: &mut ScreenLane) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        use std::io::Read as _;
+        let (mut events, mut rest, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        while let Some(frame) = lane.next_frame().map(str::to_owned) {
+            lane.sent();
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            if frame["type"] != "screen_chunk" {
+                rest.push(frame);
+                continue;
+            }
+            parts.extend(
+                STANDARD
+                    .decode(frame["data_base64"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if frame["index"].as_u64().unwrap() + 1 < frame["count"].as_u64().unwrap() {
+                continue;
+            }
+            let packed = std::mem::take(&mut parts);
+            let mut text = String::new();
+            if frame["gzip"] == true {
+                flate2::read::GzDecoder::new(packed.as_slice())
+                    .read_to_string(&mut text)
+                    .unwrap();
+            } else {
+                text = String::from_utf8(packed).unwrap();
+            }
+            events.push(serde_json::from_str(&text).unwrap());
+        }
+        (events, rest)
+    }
+
+    fn phone_and_hub() -> (ClientHub, ProjectKey, ScreenLane) {
+        let hub = ClientHub::default();
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let mut lane = ScreenLane::default();
+        lane.open(&hub, "phone", &project);
+        lane.sent();
+        (hub, project, lane)
+    }
+
+    /// The list of work as the hub gets it, with rows of about `bytes` each.
+    fn work_sent(now: usize, past: usize, bytes: usize) -> serde_json::Value {
+        use crate::project_transport::{DispatchTarget, PreparedActiveWorkKind};
+        let (hub, project, mut lane) = phone_and_hub();
+        let rows = |name: &str, count: usize| -> Vec<_> {
+            let text = "work ".repeat(bytes / 5);
+            (0..count)
+                .map(|row| json!({"id": format!("{name}-{row}"), "summary": text}))
+                .collect()
+        };
+        let event = json!({"kind": "active_work_projection", "projection": {
+            "id": "one", "title": "\"Alpha\" 日本語", "active_work_count": now,
+            "active_works": rows("now", now), "works": rows("past", past),
+            "journal_entries": rows("journal", 1), "agents": [],
+        }});
+        hub.dispatch_prepared_active_work(
+            PreparedActiveWorkKind::Full,
+            Arc::from(event.to_string()),
+            DispatchTarget::Project(project),
+        );
+        let (mut events, rest) = arrives(&mut lane);
+        assert_eq!((events.len(), rest), (1, Vec::new()), "it arrives");
+        assert_eq!(events[0]["kind"], "active_work_projection");
+        assert_eq!(events[0]["projection"]["title"], "\"Alpha\" 日本語");
+        assert_eq!(events[0]["projection"]["active_work_count"], now);
+        events.remove(0)["projection"].take()
+    }
+
+    #[test]
+    fn a_long_past_does_not_keep_the_list_of_work_from_a_phone() {
+        // 2,000 works of the past with 10 kB each: longer than any event may be.
+        let sent = work_sent(3, 2_000, 10_000);
+        assert_eq!(sent["active_works"].as_array().unwrap().len(), 3);
+        assert_eq!(sent["active_works"][2]["id"], "now-2");
+        assert_eq!(sent["works"], json!([]));
+        assert_eq!(sent["journal_entries"], json!([]));
+
+        // Without work now the pages show the last of the past.
+        let sent = work_sent(0, 2_000, 10_000);
+        let past = sent["works"].as_array().unwrap();
+        assert_eq!(past.len(), PAST_WORK_SHOWN);
+        assert_eq!(past[0]["id"], "past-0", "the newest are first");
+        assert_eq!(sent["journal_entries"].as_array().unwrap().len(), 1);
+
+        // More work than fits: the newest of it.
+        let sent = work_sent(2_000, 0, 10_000);
+        let now = sent["active_works"].as_array().unwrap();
+        assert!((700..2_000).contains(&now.len()), "{}", now.len());
+        assert_eq!(now[0]["id"], "now-0");
+    }
+
+    #[test]
+    fn a_phone_gets_the_tasks_without_the_texts_of_their_issues() {
+        let items = serde_json::from_value(json!([{
+            "issue": {"number": 7, "title": "One", "labels": [], "state": "open", "body": "the whole text"},
+            "state": "queued", "claim_id": null, "blocked_by_owner": null,
+            "claim_expires_at": null, "launched_window_id": null,
+        }]))
+        .unwrap();
+        let (hub, project, mut lane) = phone_and_hub();
+        hub.dispatch(vec![crate::project_transport::OutboundEvent::project(
+            project,
+            BackendEvent::SchedulerInbox { items },
+        )]);
+        let (events, _) = arrives(&mut lane);
+        assert_eq!(events[0]["items"][0]["issue"]["title"], "One");
+        assert!(!events[0].to_string().contains("the whole text"));
+    }
+
+    fn task(comments: &[usize]) -> KnowledgeDetailView {
+        let mut detail: KnowledgeDetailView = serde_json::from_value(json!({
+            "number": 7, "title": "One", "subtitle": "", "state": "open", "labels": [],
+            "sections": [], "launch_issue_number": 7,
+        }))
+        .unwrap();
+        detail
+            .sections
+            .push(knowledge_detail_section("Description", "What it is about"));
+        for (index, bytes) in comments.iter().enumerate() {
+            let mut section =
+                knowledge_detail_section(format!("Comment {}", index + 1), "a".repeat(*bytes));
+            section.comment = Some(Default::default());
+            detail.sections.push(section);
+        }
+        detail
+    }
+
+    #[test]
+    fn a_long_task_comes_with_its_newest_comments() {
+        assert!(shorter_task(&task(&[1_000; 100])).is_none());
+        let titles = |comments: &[usize]| -> Vec<String> {
+            let detail = shorter_task(&task(comments)).unwrap();
+            detail.sections.into_iter().map(|one| one.title).collect()
+        };
+        let half = MAX_TASK_TEXT_BYTES / 2;
+        assert_eq!(
+            titles(&[1, half, half, half]),
+            [
+                "Description",
+                "Comment 4",
+                "3 earlier comments are not shown here"
+            ],
+            "none of the earlier ones comes out of its place"
+        );
+        assert_eq!(
+            titles(&[half * 2, half, 1]),
+            [
+                "Description",
+                "Comment 2",
+                "Comment 3",
+                "1 earlier comment is not shown here"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_too_long_is_told_and_only_its_length_is_logged() {
+        use tracing_subscriber::prelude::*;
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<String>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Log {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut log = self.0.lock().unwrap();
+                event.record(
+                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                        log.push_str(&format!("{field}={value:?} "));
+                    },
+                );
+            }
+        }
+
+        let log = Log::default();
+        let subscriber = tracing_subscriber::registry().with(log.clone());
+        let (hub, project, mut lane) = phone_and_hub();
+        let event = BackendEvent::ThemeError {
+            request_id: 1,
+            message: "secret ".repeat(MAX_EVENT_BYTES / 7 + 1),
+        };
+        let bytes = serde_json::to_string(&event).unwrap().len();
+        hub.dispatch(vec![crate::project_transport::OutboundEvent::project(
+            project, event,
+        )]);
+        let refused = |kind| json!({"type": "screen_refused", "kind": kind, "why": "too_long"});
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(
+                arrives(&mut lane),
+                (Vec::new(), vec![refused("theme_error")])
+            );
+            assert!(lane
+                .admit(&"secret ".repeat(MAX_ASK_BYTES), false)
+                .is_none());
+            assert_eq!(arrives(&mut lane), (Vec::new(), vec![refused("")]));
+            assert!(
+                lane.admit(r#"{"kind":"list_issue_monitor"}"#, false)
+                    .is_some(),
+                "the next one is short"
+            );
+        });
+        let log = log.0.lock().unwrap();
+        assert!(log.contains(r#"kind="theme_error""#), "{log}");
+        assert!(log.contains(&format!("bytes={bytes} ")), "{log}");
+        assert!(
+            log.contains(&format!("bytes={} ", MAX_ASK_BYTES * 7)),
+            "{log}"
+        );
+        assert!(!log.contains("secret"));
     }
 
     #[tokio::test]

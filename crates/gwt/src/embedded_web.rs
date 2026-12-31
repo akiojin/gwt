@@ -235,6 +235,7 @@ root_js_modules! {
     "task-sessions.js" => "taskOf",
     "task-answers.js" => "createTaskAnswers",
     "composer-files.js" => "createComposerFiles",
+    "outbox.js" => "class Outbox",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "screen-history.js" => "createScreenHistory",

@@ -4,13 +4,18 @@
 //! It is the PM of a repository gwt keeps for it, opened like a project and
 //! left out of what the person sees as projects.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::PoisonError,
+    time::{Duration, Instant},
+};
 
 use gwt::overall_pm::{
     self,
     delivery::{self, Delivery, Due},
     home::{self, PmState},
 };
+
+use gwt_core::timestamp::UtcTimestamp;
 
 use super::{
     home_conversation::{
@@ -56,7 +61,7 @@ pub(crate) struct ClaimedPmDelivery {
 struct HandingOut {
     started: Instant,
     /// The pane input that carries it, once it was sent.
-    input: Option<(u64, String)>,
+    input: Option<(u64, Delivery)>,
 }
 
 #[derive(Debug, Default)]
@@ -84,7 +89,7 @@ pub(crate) struct OverallPmRuntime {
 /// a worker.
 pub(super) fn send_observation(proxy: &AppEventProxy) {
     let observed = overall_pm::load().and_then(|state| {
-        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let now = UtcTimestamp::now();
         Ok(OverallPmObservation {
             enabled: state.enabled,
             due: if state.enabled {
@@ -432,10 +437,10 @@ impl AppRuntime {
         self.overall_pm.sequence += 1;
         let request_id = DELIVERY_REQUEST_BASE + self.overall_pm.sequence;
         self.overall_pm.handing_out.insert(
-            delivery.to,
+            delivery.to.clone(),
             HandingOut {
                 started: Instant::now(),
-                input: Some((request_id, delivery.id)),
+                input: Some((request_id, delivery)),
             },
         );
         self.queue_remote_runtime_command(
@@ -461,12 +466,22 @@ impl AppRuntime {
         else {
             return;
         };
-        let Some((_, id)) = handing_out.remove(&to).and_then(|handing| handing.input) else {
+        let Some((_, delivery)) = handing_out.remove(&to).and_then(|handing| handing.input) else {
             return;
         };
         if !written {
-            return self.put_back(id, false);
+            return self.put_back(delivery.id, false);
         }
+        if let (delivery::Content::Channel { text, .. }, Some(session)) =
+            (&delivery.content, &delivery.session)
+        {
+            if let Some(said) = self.pm_words_for_key(&to) {
+                said.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .handed_out(&delivery.id, session, text, UtcTimestamp::now());
+            }
+        }
+        let id = delivery.id;
         let _ = self.blocking_tasks.try_spawn(move || {
             if let Err(error) = delivery::written(&id) {
                 tracing::warn!(%error, "a PM delivery could not be recorded");
@@ -565,6 +580,7 @@ impl AppRuntime {
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
+        let said = self.pm_words_for_key(&key);
         let spawned = self.blocking_tasks.try_spawn(move || {
             let words = if attachments.is_empty() {
                 Ok(StagedMessage::words(text))
@@ -577,6 +593,13 @@ impl AppRuntime {
                     error.to_string()
                 })
             });
+            if let Some(said) = said {
+                let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
+                match &held {
+                    Ok(held) => said.held(&reply_to, request_id, &held.id),
+                    Err(_) => drop(said.settle(&reply_to, request_id, false)),
+                }
+            }
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(
                     &reply_to,

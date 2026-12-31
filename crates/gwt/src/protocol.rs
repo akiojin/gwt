@@ -905,6 +905,10 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         attachments: Vec<FileAttachment>,
+        /// What the page calls the message. It is the same when it is sent
+        /// again, so that the PM gets it once.
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Issue #7742: answer one waiting decision of an open project from Home.
     /// The queue belongs to the project, so no PM has to be running.
@@ -2840,6 +2844,16 @@ pub struct HomeProjectConversationView {
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
+    /// The PM is in the middle of a turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pm_working: bool,
+    /// What the person said to the PM and its conversation does not hold yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<crate::pm_words::SentWords>,
+    /// What the pages that sent them call messages of the conversation and
+    /// words in `held`, by their id.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub names: std::collections::HashMap<String, String>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2892,6 +2906,9 @@ impl HomeProjectConversationView {
             pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
+            pm_working: false,
+            sent: Vec::new(),
+            names: Default::default(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
