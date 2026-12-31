@@ -754,6 +754,17 @@ pub(crate) fn acknowledge_qa(repo: &Path, turn: &QaTurn, report_id: &str) -> io:
     })
 }
 
+/// What a held turn of the PM says next is one more message to the user, whose
+/// answer is there already (common-pm-per-terminal FR-038).
+pub(super) fn nothing_for_the_user() -> String {
+    format!(
+        "\n\nThe user has your answer already and does not see this check. Do not mention it, \
+         what you recorded or why you recorded nothing. Unless there is something new for the \
+         user, end the turn with exactly `{}`, which gwt does not show.",
+        gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+    )
+}
+
 pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput {
     let Some(session) = registered_pm_session(worktree, session) else {
         return HookOutput::Silent;
@@ -1769,6 +1780,48 @@ mod tests {
             );
             assert!(reporting_diagnostic(&worktree, "pm-session")["qa_report_id"].is_null());
         }
+    }
+
+    /// The answer is there already, so what comes after the check is one more
+    /// message to the user.
+    #[test]
+    fn a_held_pm_is_told_that_the_check_is_nothing_for_the_user() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let _native = native_human_fixture(home.path(), &worktree, "今の版は？");
+        let hook = |event: &str, input: serde_json::Value| {
+            super::super::event_dispatcher::handle_with_input(
+                event,
+                &input.to_string(),
+                &worktree,
+                Some("pm-session"),
+            )
+            .unwrap()
+        };
+        let context = hook(
+            "UserPromptSubmit",
+            serde_json::json!({"prompt": "今の版は？"}),
+        );
+        let HookOutput::HookSpecificAdditionalContext { text, .. } = context else {
+            panic!("the PM gets context");
+        };
+        let running = format!("gwt {} is running now.", env!("CARGO_PKG_VERSION"));
+        assert!(text.contains(&running), "{text}");
+
+        let answered = serde_json::json!({"last_assistant_message": "9.188.0 です。"});
+        let HookOutput::StopBlock { reason } = hook("Stop", answered) else {
+            panic!("the theme decision is asked for");
+        };
+        assert!(reason.contains("theme decision"), "{reason}");
+        assert_eq!(reason.matches(&nothing_for_the_user()).count(), 1);
     }
 
     #[test]

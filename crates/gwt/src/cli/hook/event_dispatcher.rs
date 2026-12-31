@@ -1062,6 +1062,7 @@ fn handle_stop(
     ];
     let mut stop_warnings = Vec::new();
     let mut stop_reasons = Vec::new();
+    let mut is_between_gwt_and_the_pm = false;
     for (handler, check) in stop_checks {
         // The PM loop continues a turn that has nothing left to settle, and
         // counts that continuation. It never joins another reason.
@@ -1070,7 +1071,13 @@ fn handle_stop(
         }
         match run_value(event, handler, check) {
             HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
-            HookOutput::StopBlock { reason } => stop_reasons.push(reason),
+            HookOutput::StopBlock { reason } => {
+                stop_reasons.push(reason);
+                is_between_gwt_and_the_pm |= matches!(
+                    handler,
+                    "pm-reporting-stop-check" | "pm-theme-stop-check" | "board-read-stop-check"
+                );
+            }
             _ => {}
         }
     }
@@ -1089,7 +1096,10 @@ fn handle_stop(
         }
         can_be_held
     });
-    if let Some(reason) = held {
+    if let Some(mut reason) = held {
+        if is_between_gwt_and_the_pm {
+            reason.push_str(&super::pm_reporting::nothing_for_the_user());
+        }
         run_step(event, "blocked-stop-runtime-state", || {
             crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
         })?;
@@ -1419,6 +1429,13 @@ fn append_pm_standing_context(
         output
     };
     let session = crate::cli::pm::ambient_session_id();
+    let running = matches!(
+        event,
+        IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit
+    )
+    .then(|| super::pm_told::running_gwt(session.as_deref(), env!("CARGO_PKG_VERSION")))
+    .flatten();
+    let output = append_additional_context(output, event, running);
     super::pm_request_intake::settle(event, worktree_root, session.as_deref());
     let current = session
         .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)
