@@ -2295,7 +2295,12 @@ fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
         config
     };
     let register = |config: &gwt_agent::LaunchConfig| {
-        super::super::trust_pm_room_for_codex(&main, config, Some(temp.path()))
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &main,
+            config,
+            Some(temp.path()),
+        )
     };
 
     let mut docker = start(gwt_agent::AgentId::Codex, &worktree);
@@ -2304,15 +2309,15 @@ fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
         docker,
         start(gwt_agent::AgentId::Codex, &main),
         start(gwt_agent::AgentId::Codex, &room),
-        start(gwt_agent::AgentId::ClaudeCode, &worktree),
+        start(gwt_agent::AgentId::GrokBuild, &worktree),
     ] {
-        assert!(register(&other).unwrap().is_none());
+        assert!(!register(&other).unwrap());
     }
     assert!(!file.exists());
 
     let pm = start(gwt_agent::AgentId::Codex, &worktree);
     assert!(!room.exists(), "the first start makes the folder");
-    assert!(register(&pm).unwrap().is_some());
+    assert!(register(&pm).unwrap());
     let first = fs::read_to_string(&file).unwrap();
     let known: toml::Value = toml::from_str(&first).unwrap();
     let known = known["projects"].as_table().unwrap();
@@ -2322,7 +2327,7 @@ fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
         known[name.to_str().unwrap()]["trust_level"].as_str(),
         Some("trusted")
     );
-    assert!(register(&pm).unwrap().is_some());
+    assert!(register(&pm).unwrap());
     assert_eq!(fs::read_to_string(&file).unwrap(), first);
 
     for folder in [&room, room.parent().unwrap(), &main, temp.path()] {
@@ -2334,6 +2339,119 @@ fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
         assert!(register(&pm).is_err(), "{}", folder.display());
         assert_eq!(fs::read_to_string(&file).unwrap(), before);
     }
+}
+
+/// agent-management FR-258, FR-259: Claude Code is told in the home it starts
+/// with, and Codex goes on with a yes from before gwt changed the layout.
+#[test]
+fn a_tool_goes_on_without_asking_what_was_answered() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    init_git_clone_with_origin(&project);
+    let pm = create_detached_pm_worktree_fixture(&project);
+    let start = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("HOME".into(), temp.path().display().to_string());
+        config
+    };
+    let tell = |config: &gwt_agent::LaunchConfig| {
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &project,
+            config,
+            Some(temp.path()),
+        )
+    };
+    let real = |path: &Path| dunce::canonicalize(path).unwrap();
+
+    let added = temp.path().join("added");
+    fs::create_dir_all(&added).unwrap();
+    for home in [temp.path(), &added] {
+        fs::write(home.join(".claude.json"), "{}").unwrap();
+    }
+    let mut claude = start(gwt_agent::AgentId::ClaudeCode, &pm);
+    claude
+        .env_vars
+        .insert("CLAUDE_CONFIG_DIR".into(), added.display().to_string());
+    assert!(tell(&claude).unwrap());
+    let told: serde_json::Value =
+        serde_json::from_slice(&fs::read(added.join(".claude.json")).unwrap()).unwrap();
+    let room = real(&pm.parent().unwrap().join("runtime"));
+    let room = room.to_str().unwrap().replace('\\', "/");
+    assert_eq!(
+        told,
+        serde_json::json!({"projects": {room: {"hasTrustDialogAccepted": true}}})
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join(".claude.json")).unwrap(),
+        "{}",
+        "only the home that this one starts with"
+    );
+    fs::write(added.join(".config.json"), "{}").unwrap();
+    assert!(tell(&claude).is_err());
+
+    // What the change of the layout leaves behind.
+    let moved = temp.path().join("moved");
+    let bare = moved.join("moved.git");
+    let work = moved.join("mine");
+    git_in(
+        temp.path(),
+        &[
+            "clone",
+            "--bare",
+            project.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    git_in(
+        &bare,
+        &["worktree", "add", "-b", "mine", work.to_str().unwrap()],
+    );
+    gwt_core::config::BareProjectConfig {
+        bare_repo_name: "moved.git".into(),
+        remote_url: None,
+        created_at: "2026-12-31T00:00:00Z".into(),
+        migrated_from: Some("normal".into()),
+    }
+    .save(&moved)
+    .unwrap();
+    let file = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let marked = |folder: &Path, level: &str| {
+        let folder = toml::Value::from(real(folder).to_str().unwrap());
+        fs::write(
+            &file,
+            format!("[projects.{folder}]\ntrust_level = \"{level}\"\n"),
+        )
+        .unwrap();
+        fs::read_to_string(&file).unwrap()
+    };
+    let codex = start(gwt_agent::AgentId::Codex, &work);
+    for (folder, level) in [
+        (moved.as_path(), "untrusted"),
+        (temp.path(), "trusted"),
+        (&project, "trusted"),
+    ] {
+        let before = marked(folder, level);
+        assert!(!tell(&codex).unwrap(), "{} {level}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+    marked(&moved, "trusted");
+    assert!(!tell(&start(gwt_agent::AgentId::Codex, &moved)).unwrap());
+    assert!(!tell(&start(gwt_agent::AgentId::Codex, &project)).unwrap());
+    assert!(tell(&codex).unwrap());
+    let known: toml::Value = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let known = known["projects"].as_table().unwrap();
+    assert_eq!(known.len(), 2);
+    assert_eq!(
+        known[real(&work).to_str().unwrap()]["trust_level"].as_str(),
+        Some("trusted")
+    );
 }
 
 #[test]
