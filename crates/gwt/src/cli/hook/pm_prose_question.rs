@@ -60,12 +60,16 @@ pattern!(
 // saw, did or has is a question for a conversation, however it is worded.
 macro_rules! steps {
     () => {
-        "(?:進め|止め|待ち|出し|し|消し|残し|直し|使い|取り込み|戻し|始め|入れ|分け|作り|続け|やめ|変え|急ぎ|見送り|延ばし|選び|行き|やり|閉じ)"
+        "(?:進め|止め|待ち|出し|し|消し|残し|直し|取り込み|戻し|始め|入れ|分け|作り|続け|やめ|変え|急ぎ|見送り|延ばし|行き|やり|閉じ)"
     };
 }
 macro_rules! asked_step {
     () => {
-        concat!(steps!(), "(?:ますか|ましょうか)")
+        concat!(
+            "(?:",
+            steps!(),
+            "(?:ますか|ましょうか)|(?:使い|選び)ましょうか)"
+        )
     };
 }
 // Two answers named in the question itself.
@@ -84,7 +88,7 @@ pattern!(
         asked_step!(),
         "|\\b(?:should|shall) (?:i|we)\\b.*\\bor\\b",
         "|\\b(?:do you want|would you (?:like|prefer)) me to\\b.*\\bor\\b",
-        "|\\b(?:would you (?:prefer|rather)|do you prefer)\\b.*\\bor\\b"
+        "|\\bwould you (?:prefer|rather)\\b.*\\bor\\b"
     )
 );
 // One of what is listed next to the question.
@@ -95,7 +99,7 @@ pattern!(
         asked_step!(),
         "|(?:どれ|どの(?:案|方|やり方|選択肢|順番?|形|進め方))(?:が|で)(?:よい|いい|良い|よろしい)(?:です|でしょう)か",
         "|(?:どれ|どの(?:案|方|やり方|選択肢|順番?|形|進め方))か?(?:に|で|を|から)(?:する|進める|選ぶ|始める|お選び|選んで|決めて)",
-        "|から(?:1 ?つ|一つ|どれか)?(?:を)?(?:お選び|選んで)|番号で",
+        "|から(?:1 ?つ|一つ|どれか)?(?:を)?(?:お選び|選んで)",
         "|\\bwhich (?:one|option|of these|of them|approach|way) (?:should (?:i|we)|do you (?:want|prefer)|would you)\\b",
         "|\\bwhich (?:do|would) you (?:want|prefer|like)\\b"
     )
@@ -108,17 +112,17 @@ pattern!(
 // Yes or no to a step the PM is about to take.
 pattern!(
     MAY_I,
-    r"(?i)(?:て|んで|案で|方針で|内容で|形で|順番で|方法で)も?(?:よい|いい|良い|よろしい|大丈夫)(?:です|でしょう)か|^\W*(?:(?:should|shall|may|can) i|do you want me to) (?:go ahead|proceed|start|merge|continue|delete|remove|release|close)\b|\bis it (?:ok|okay|fine|all right) (?:to|if i) (?:go ahead|proceed|start|merge|continue|delete|remove|release|close)\b"
+    r"(?i)(?:て|んで|案で|方針で|内容で|形で|順番で|方法で)も?(?:よい|いい|良い|よろしい|大丈夫)(?:です|でしょう)か|^\W*(?:(?:should|shall|may) i|do you want me to) (?:go ahead|proceed|start|merge|continue|delete|remove|release|close)\b|\bis it (?:ok|okay|fine|all right) (?:to|if i) (?:go ahead|proceed|start|merge|continue|delete|remove|release|close)\b"
 );
 // A request to the user, what happened, or a step that only may be wanted.
 pattern!(
     NO_CHOICE,
-    r"(?i)(?:もらって|貰って|いただいて|頂いて|くれて|聞いて|伺って|尋ねて|質問して|確認して|教えて|見せて|送って)も?(?:よい|いい|良い|よろしい|大丈夫)|(?:まし|でし)たか|てい?(?:ます|る)か|(?:時|場合|時に|場合に)は|たら|れば|なら|\b(?:did|does|was|were)\b|shouldn't|or anything|anything else|more detail|\bif you\b"
+    r"(?i)(?:もらって|貰って|いただいて|頂いて|くれて|聞いて|伺って|尋ねて|質問して|確認して|教えて|見せて|送って)も?(?:よい|いい|良い|よろしい|大丈夫)|(?:まし|でし)たか|てい?(?:ます|る)か|起き|出た|出る|見え|見たい|動かな|使って|近い物|普段|ふだん|社内|毎日|今の使い方|(?:文は|問い|前|今|asked|says?)\s*[、:：,]|(?:時|場合)(?:に)?は|たら|れば|なら|\b(?:did|does|was|were)\b|shouldn't|or anything|anything else|more detail|is this enough|me to (?:explain|look|show|keep|tell)\b|\bif you\b"
 );
 // The PM went on to say what it did about it.
 pattern!(
     SETTLED,
-    r"(?i)^と|(?:に|を|と|て|で|も)し(?:まし)?た|選びました|決めました|決まって|試し(?:て|ました)|[^待]って(?:い)?ます(?:。|$)|[^待っ]て(?:い)?ます(?:。|$)|\bso i\b|\bi (?:chose|picked|went|did)\b|\balready\b|\bit (?:was|is)\b|\bthe rule says\b"
+    r"(?i)^(?:と|→|->|です|はい|いいえ|大丈夫です|(?:yes|no|not yet|i'll|i will|merging)\b)|(?:で進め|に(?:し|答え))ます(?:。|$)|(?:答えて|にして)おきます|(?:に|を|と|て|で|も)し(?:まし)?た|選びました|決めました|決まって|試し(?:て|ました)|[^待]って(?:い)?ます(?:。|$)|[^待っ]て(?:い)?ます(?:。|$)|\bso i\b|\bi (?:chose|picked|went|did)\b|\balready\b|\bgoing ahead\b|\bit (?:was|is)\b|\bthe rule says\b"
 );
 // The question is on a card, and the text only speaks of it.
 pattern!(
@@ -161,7 +165,9 @@ pub(super) fn choice_in_prose(text: &str) -> Option<ProseQuestion> {
             .collect();
         let asked = |sentence: &&&str| asks_to_pick(sentence, list);
         let last = sentences.iter().rposition(|sentence| asked(&sentence))?;
-        let after = blocks[at + 1..].iter().filter(|block| !block.listed);
+        // A list has at least two; one item is the answer to a "Q.".
+        let after = blocks[at + 1..].iter();
+        let after = after.filter(|block| !block.listed || block.lines.len() == 1);
         let mut after = after.flat_map(|block| block.lines.iter().map(String::as_str));
         if sentences[last + 1..]
             .iter()
@@ -231,7 +237,7 @@ fn blocks(text: &str) -> Vec<Block> {
             open &= blocks.last().is_some_and(|block| block.listed);
             continue;
         }
-        if line.trim_start().starts_with('>') {
+        if line.trim_start().starts_with(['>', '|']) {
             open = false;
             continue;
         }
@@ -384,6 +390,13 @@ mod tests {
             "これで合っていますか、違いますか？",
             "見えている画面はどれですか？\n\n1. 赤い帯\n2. 何も出ない",
             "どのやり方で再現しましたか？\n\n1. 再起動\n2. 更新",
+            "直した所です。\n\n1. 起動\n2. 終了\n\n動かなかった所を番号で教えてください。",
+            "使っている PC を次から選んでください。\n\n- Mac\n- Windows",
+            "見たい物を番号で教えてください。\n\n1. 起動\n2. 終了",
+            "普段は Mac と Windows のどちらを使いますか？",
+            "データは毎日消しますか、それとも残しますか？",
+            "Do you prefer dark mode or light mode in your editor?",
+            "Do you want me to explain how it works or where it is?",
             "Which one of these did you see on your screen?\n\n- a red bar\n- nothing",
             // Nothing to pick.
             "どちらかが遅ければ教えてください。",
@@ -415,6 +428,18 @@ mod tests {
             "Should I or shouldn't I? Kidding, already merged.",
             "原因は記録の読み直しでしょうか、それとも画面の描き直しでしょうか。今、担当が測っています。",
             "なぜ遅いのでしょうか？ 同じ記録を 2 度読んでいたためです。",
+            "閉じてもいいですか？ → はい。",
+            "**閉じてもいいですか？**\n\nはい。続きから始まります。",
+            "閉じてもいいですか？\n\nいいえ、終わるまで開けておいてください。",
+            "どちらで進めますか？ A で進めます。",
+            "Q. 途中で閉じてもいいですか？\nA. はい。続きから始まります。",
+            "Can I close the window while it runs? Yes.",
+            "Should I start again? No, it reconnects by itself.",
+            "Should I merge or wait? Merging, since every check is green.",
+            // The words of a screen, without quotes.
+            "文は、消してもよいですか？ です。",
+            "| 確認 | 消してもよいですか？ |",
+            "#12 の問い: 消してよいですか？ 私が答えておきます。",
             // It is on a card already.
             "今日出すか待つか、判断カードを出しました。どちらにしますか？",
             "I registered a card on Home: should I merge or wait?",
