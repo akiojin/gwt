@@ -1709,15 +1709,14 @@ pub(crate) fn folder_before_the_layout_changed(common_dir: &Path) -> Option<Path
     .then(|| before.to_path_buf())
 }
 
-/// agent-management FR-258, FR-259: tell Claude Code, in the file it reads, what
-/// need not be asked: the Project Manager's own folder (`made_by_gwt`), or the
-/// place of a repository that was trusted before gwt changed its layout. A file
-/// that is not there yet is left to Claude Code, and an answer about a
-/// repository stays.
+/// agent-management FR-258 to FR-260: tell Claude Code, in the file it reads,
+/// what need not be asked: `known`, the Project Manager's own folder or the
+/// place of a project that the person trusted in gwt, or else the place of a repository that was trusted before gwt changed its layout. A
+/// file that is not there yet is left to Claude Code.
 pub(crate) fn tell_claude_what_is_trusted(
     path: &Path,
     folder: &Path,
-    made_by_gwt: bool,
+    known: Option<&Path>,
 ) -> io::Result<bool> {
     let path = match dunce::canonicalize(path) {
         Ok(path) => path,
@@ -1729,14 +1728,13 @@ pub(crate) fn tell_claude_what_is_trusted(
         let Value::Object(mut state) = before.clone() else {
             return Ok(None);
         };
-        let told = if made_by_gwt {
+        let told = if let Some(place) = known {
             // Here `false` is only "not accepted yet": older versions wrote it
             // before they asked, and a No is never saved.
-            let folder = dunce::canonicalize(folder)?;
-            match answer_for(before["projects"].as_object(), &folder) {
+            match answer_for(before["projects"].as_object(), place) {
                 Some((_, true)) => false,
                 Some((key, false)) => write_trust(&mut state, key.clone()),
-                None => claude_key(&folder).is_some_and(|key| write_trust(&mut state, key)),
+                None => claude_key(place).is_some_and(|key| write_trust(&mut state, key)),
             }
         } else {
             trust_what_was_trusted_before(&before, &mut state, folder)
@@ -1800,14 +1798,18 @@ impl Drop for ClaudeStateLock {
 /// its main folder, or under the bare repository. Elsewhere it is the folder.
 fn place_claude_trusts(folder: &Path) -> Option<PathBuf> {
     let folder = dunce::canonicalize(folder).ok()?;
-    if !folder.join(".git").exists() {
-        return Some(folder);
+    match folder.join(".git").exists() {
+        true => crate::project_trust::place_of(&folder),
+        false => Some(folder),
     }
-    let common = gwt_core::repo_hash::repository_common_dir(&folder)?;
-    match common.file_name().is_some_and(|name| name == ".git") {
-        true => common.parent().map(Path::to_path_buf),
-        false => Some(common),
-    }
+}
+
+/// Whether Claude Code has a yes for `place` in this file, when there is one.
+pub(crate) fn claude_trusts(path: &Path, place: &Path) -> Option<bool> {
+    let state = path.exists().then(|| read_json(path))?;
+    Some(state.is_some_and(|state| {
+        answer_for(state["projects"].as_object(), place).is_some_and(|(_, answer)| answer)
+    }))
 }
 
 fn private_claude_projects(user_home: &Path, home: &Path) -> io::Result<()> {
@@ -2209,7 +2211,7 @@ mod tests {
         let room = root.join("pm/runtime");
         fs::create_dir_all(&room).unwrap();
         let key = claude_key(&room).unwrap();
-        let tell = || tell_claude_what_is_trusted(&file, &room, true);
+        let tell = || tell_claude_what_is_trusted(&file, &room, Some(&room));
 
         assert!(!tell().unwrap(), "Claude Code makes its own file first");
         assert!(!file.exists());
@@ -2219,7 +2221,7 @@ mod tests {
             "projects": {"/work": {"allowedTools": ["Bash"], "lastCost": 0.25}},
         });
         fs::write(&file, said.to_string()).unwrap();
-        assert!(!tell_claude_what_is_trusted(&file, &room, false).unwrap());
+        assert!(!tell_claude_what_is_trusted(&file, &room, None).unwrap());
         assert!(tell().unwrap());
         said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": true});
         assert_eq!(read_json(&file), Some(said.clone()));
@@ -2317,7 +2319,7 @@ mod tests {
             fs::write(&usual, said).unwrap();
             let folder = project.join(folder);
             take_over_given_answers(&user, &home, &folder).unwrap();
-            tell_claude_what_is_trusted(&usual, &folder, false).unwrap();
+            tell_claude_what_is_trusted(&usual, &folder, None).unwrap();
             [&usual, &own].map(|home| {
                 let projects = read_json(home).unwrap_or_default()["projects"].clone();
                 (projects[&place] == yes, projects)

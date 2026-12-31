@@ -691,6 +691,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             accounts: None,
             base_branch: None,
             stopped: false,
+            trusts_files: false,
         },
     );
 
@@ -2452,6 +2453,89 @@ fn a_tool_goes_on_without_asking_what_was_answered() {
         known[real(&work).to_str().unwrap()]["trust_level"].as_str(),
         Some("trusted")
     );
+}
+
+/// agent-management FR-260: the yes that the person gave in gwt is passed on to
+/// the tool that starts, for that repository only.
+#[test]
+fn a_tool_is_told_what_the_person_trusted_in_gwt() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (project, other) = (temp.path().join("project"), temp.path().join("other"));
+    let mut works = Vec::new();
+    for root in [&project, &other] {
+        init_git_clone_with_origin(root);
+        let work = root.with_extension("work");
+        git_in(
+            root,
+            &["worktree", "add", "-b", "mine", work.to_str().unwrap()],
+        );
+        works.push(work);
+    }
+    let tell = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("HOME".into(), temp.path().display().to_string());
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &project,
+            &config,
+            Some(temp.path()),
+        )
+    };
+    let real = |path: &Path| dunce::canonicalize(path).unwrap();
+    let state = temp.path().join(".claude.json");
+    let file = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let forget = || {
+        fs::write(&state, "{}").unwrap();
+        fs::write(&file, "").unwrap();
+    };
+    let nothing_said = |folder: &Path| {
+        for agent in [gwt_agent::AgentId::ClaudeCode, gwt_agent::AgentId::Codex] {
+            assert!(!tell(agent, folder).unwrap(), "{}", folder.display());
+        }
+        assert_eq!(fs::read_to_string(&state).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    };
+
+    forget();
+    nothing_said(&works[0]);
+    gwt::project_trust::trust(&project).unwrap();
+    for folder in [other.as_path(), &works[1], temp.path()] {
+        nothing_said(folder);
+    }
+
+    let place = real(&project).to_str().unwrap().replace('\\', "/");
+    for folder in [&project, &works[0]] {
+        forget();
+        assert!(tell(gwt_agent::AgentId::ClaudeCode, folder).unwrap());
+        assert!(!tell(gwt_agent::AgentId::ClaudeCode, folder).unwrap());
+        let told: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        assert_eq!(
+            told,
+            serde_json::json!({"projects": {&place: {"hasTrustDialogAccepted": true}}})
+        );
+        assert!(tell(gwt_agent::AgentId::Codex, folder).unwrap());
+        let known: toml::Value = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let known = known["projects"].as_table().unwrap();
+        assert_eq!(known.len(), 1);
+        assert_eq!(
+            known[real(folder).to_str().unwrap()]["trust_level"].as_str(),
+            Some("trusted")
+        );
+    }
+
+    let name = toml::Value::from(real(&project).to_str().unwrap());
+    let before = format!("[projects.{name}]\ntrust_level = \"untrusted\"\n");
+    fs::write(&file, &before).unwrap();
+    for folder in [&project, &works[0]] {
+        assert!(!matches!(tell(gwt_agent::AgentId::Codex, folder), Ok(true)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
 }
 
 #[test]

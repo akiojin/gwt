@@ -5085,6 +5085,7 @@ mod tests {
                 accounts: None,
                 base_branch: None,
                 stopped: false,
+                trusts_files: false,
             }
         ));
 
@@ -8742,6 +8743,7 @@ mod tests {
                     accounts: None,
                     base_branch: None,
                     stopped: false,
+                    trusts_files: false,
                 },
             )
             .is_empty());

@@ -76,6 +76,14 @@ const COPY = {
       why: { secret: "It may hold a password or a key", made_again: "A tool makes it again", large: "Too large for GitHub", repository: "A Git repository of its own", unreadable: "It could not be read" },
       github: "Create and continue", local: "Continue", working: "Working…",
     },
+    trust: {
+      label: "Do you trust the files in this project?",
+      text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project.",
+      ways: [
+        { id: "yes", title: "Trust", text: "gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask." },
+        { id: "no", title: "Not now", text: "Each of those tools asks in its own terminal, and waits there until you answer." },
+      ],
+    },
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
     baseNote: "New tasks start from this branch and are merged back into it.",
     crew: "The same as on this computer.",
@@ -245,8 +253,9 @@ function confirmView(state) {
     back: copy.back,
     start: state.opening ? copy.starting : copy.start,
     again: short || locked.length ? copy.again : "",
-    canStart: !blocked && !state.opening && !state.pendingBase && state.connected && (Boolean(target.path) || Boolean(state.parent)),
+    canStart: !blocked && !state.opening && !state.pendingBase && state.connected && (!state.asksTrust || Boolean(state.trusts)) && (Boolean(target.path) || Boolean(state.parent)),
     showStart: true,
+    trust: state.asksTrust ? { ...copy.trust, value: state.trusts } : null,
     opening: state.opening,
     choosing: state.choosing,
   };
@@ -321,6 +330,9 @@ const EMPTY = Object.freeze({
   // it), and whether the person leaves a new one stopped.
   runs: null, stopped: false,
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, copied: false, at: "", error: "", existingUrl: "",
+  // Whether gwt asks if the person trusts the files here, and the answer: "yes",
+  // "no", or nothing yet. Nothing starts before there is one.
+  asksTrust: false, trusts: "",
   // This computer's accounts, the ones chosen for the project (null: the same
   // as this computer), and what was chosen before that.
   // `base` is the branch the person chose, once gwt has looked at it.
@@ -341,7 +353,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
   function inspect(target) {
     const requestId = nextRequest();
     const same = state.read().target?.name === target.name;
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, at: "", pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null, stopped: false }) });
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, at: "", pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null, stopped: false, trusts: "" }) });
     look(target, requestId, same ? state.read().base : null);
   }
   function look(target, requestId, base) {
@@ -400,12 +412,14 @@ export function createOpenProject({ document, send, events, definitions, chooseF
       look(target, requestId, base);
     },
     keep: keep => set({ keep, error: "" }),
+    trust: trusts => set({ trusts, error: "" }),
     nameOnGithub: name => set({ githubName: name.trim(), error: "" }),
     showAccounts: () => set({ showAccounts: !state.read().showAccounts }),
     useAccounts: accounts => state.update(current => ({ ...current, accounts, accountsBefore: current.accounts || current.accountsBefore })),
     start: () => {
-      const { target, parent, found, base, keep, githubName } = state.read();
-      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }), ...(state.read().stopped && { stopped: true }) };
+      const { target, parent, found, base, keep, githubName, stopped, asksTrust, trusts } = state.read();
+      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }), ...(stopped && { stopped: true }),
+        ...(asksTrust && trusts === "yes" && { trusts_files: true }) };
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, copied: false, error: "", existingUrl: "", requestId });
@@ -451,11 +465,11 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         }
         // The folder is under Git now, or stays on the screen that asked.
         if (mine && current.step === "confirm") {
-          set({ opening: false, ...(event.inspection ? { found: event.inspection } : { error: event.error || "The folder could not be put under Git." }) });
+          set({ opening: false, ...(event.inspection ? { found: event.inspection, asksTrust: Boolean(event.asks_trust) } : { error: event.error || "The folder could not be put under Git." }) });
           break;
         }
         if (!mine || current.step !== "check") break;
-        if (event.inspection) set({ step: "confirm", keep: "github", githubName: nameForGithub(current.target.name), found: event.inspection, chosenBefore: Boolean(event.environments_chosen), runs: event.runs ?? null,
+        if (event.inspection) set({ step: "confirm", keep: "github", githubName: nameForGithub(current.target.name), found: event.inspection, chosenBefore: Boolean(event.environments_chosen), runs: event.runs ?? null, asksTrust: Boolean(event.asks_trust),
           parent: current.parent || event.clone_parent || "",
           // Known only for the place gwt proposed.
           taken: Boolean(event.clone_exists) && (!current.parent || current.parent === event.clone_parent),

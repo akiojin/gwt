@@ -143,7 +143,7 @@ impl AppRuntime {
         };
         let answer = |request_id: String,
                       result: Result<_, String>,
-                      (environments_chosen, runs): (bool, Option<bool>),
+                      (environments_chosen, runs, asks_trust): (bool, Option<bool>, bool),
                       (clone_parent, clone_exists): (Option<String>, bool)| {
             let (inspection, error) = match result {
                 Ok(inspection) => (Some(Box::new(inspection)), None),
@@ -153,6 +153,7 @@ impl AppRuntime {
                 request_id,
                 environments_chosen,
                 runs,
+                asks_trust,
                 inspection,
                 error,
                 clone_parent,
@@ -190,12 +191,13 @@ impl AppRuntime {
                 .map(|found| {
                     let prefs = prefs_path(&source);
                     let chosen = super::execution_environments::environments_chosen(&prefs);
-                    (found, (chosen, runs(&prefs)))
+                    let asks_trust = asks_trust(&source, &prefs, &found, &home);
+                    (found, (chosen, runs(&prefs), asks_trust))
                 })
             });
             let (result, chosen) = match result {
                 Ok((found, chosen)) => (Ok(found), chosen),
-                Err(message) => (Err(message), (false, None)),
+                Err(message) => (Err(message), (false, None, false)),
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to,
@@ -208,7 +210,7 @@ impl AppRuntime {
                 answer(
                     request_id,
                     Err(error.to_string()),
-                    (false, None),
+                    (false, None, false),
                     (None, false),
                 ),
             )],
@@ -332,6 +334,25 @@ fn prefs_path(source: &ProjectSource) -> PathBuf {
         .join("project-state/issue-monitor.json"),
         ProjectSource::Folder(path) => gwt::scheduler_prefs_path_for_repo_path(path),
     }
+}
+
+/// first-run-setup FR-052: a project is asked about once, when gwt has no record
+/// of it yet, and only once it is under Git.
+fn asks_trust(
+    source: &ProjectSource,
+    prefs: &std::path::Path,
+    found: &gwt::project_inspection::ProjectInspection,
+    home: &std::path::Path,
+) -> bool {
+    use gwt::project_inspection::FolderShape;
+    let folder = match source {
+        ProjectSource::Folder(folder) => Some(folder.as_path()),
+        ProjectSource::Github(_) => None,
+    };
+    let store = prefs.ancestors().nth(2);
+    let known = prefs.exists() || store.is_some_and(|store| store.join("workspace.json").exists());
+    let shape = found.folder.as_ref().map(|folder| folder.shape);
+    !known && shape != Some(FolderShape::NoGit) && gwt::project_trust::asks(folder, home)
 }
 
 /// Whether tasks go on by themselves, for a project with a record.

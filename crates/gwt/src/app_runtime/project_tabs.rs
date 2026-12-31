@@ -350,6 +350,8 @@ pub(crate) struct OpeningChoices {
     pub(crate) base_branch: Option<String>,
     /// It opens stopped, and only a person starts it.
     pub(crate) stopped: bool,
+    /// The files of the project may run code (first-run-setup FR-052).
+    pub(crate) trusts_files: bool,
 }
 
 impl OpeningChoices {
@@ -365,6 +367,10 @@ impl OpeningChoices {
                 .map_err(|error| {
                     format!("Could not save that the project stays stopped: {error}")
                 })?;
+        }
+        if self.trusts_files {
+            gwt::project_trust::trust(project_root)
+                .map_err(|error| format!("Could not save that you trust this project: {error}"))?;
         }
         if let Some(branch) = &self.base_branch {
             gwt_git::choose_base_branch(project_root, Some(branch))
@@ -1746,11 +1752,13 @@ mod first_order_tests {
         let (root, target) = open("stopped");
         let choices = OpeningChoices {
             stopped: true,
+            trusts_files: true,
             ..OpeningChoices::default()
         };
         choices.save(&root).unwrap();
         prepare(&root);
         assert!(waits(&target));
+        assert!(gwt::project_trust::is_trusted(&target, &target).unwrap());
         let path = gwt::scheduler_prefs_path_for_repo_path(&target);
         let prefs = gwt::load_scheduler_prefs(&path).unwrap();
         assert!(!prefs.enabled);
