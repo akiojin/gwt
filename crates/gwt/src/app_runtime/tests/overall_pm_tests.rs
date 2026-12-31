@@ -1317,6 +1317,23 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     assert_eq!(hub(&mut runtime, said).remove(0)["ok"], true);
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
 
+    // A person got it going another way, and stopped it again.
+    let window = "tab-1::agent-1";
+    let mut active = sample_active_agent_session("tab-1", window);
+    active.session_id = session.id.clone();
+    runtime.active_agent_sessions.insert(window.into(), active);
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Waiting);
+    assert!(runtime.live_pm_window_id(&session.id).is_some());
+    assert!(runtime.pm_start_waits(&repo).is_none());
+    runtime.retry_transient_pm_launch_failures();
+    runtime.active_agent_sessions.remove(window);
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Stopped);
+    assert!(
+        runtime.pm_start_waits(&repo).is_none(),
+        "nobody waits any more"
+    );
+    assert!(!starts(&mut runtime));
+
     // Asked again, it waits on, until another account has room.
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());

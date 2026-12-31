@@ -1342,10 +1342,11 @@ impl AppRuntime {
             };
             if self.pm_fallback_restart_is_waiting(&tab_id)
                 || self.project_state_for_root(&root).is_some_and(|state| {
-                    state
-                        .pending_pm_launches
-                        .values()
-                        .any(|pending| pending == &root)
+                    self.starts_a_pm(state)
+                        || state
+                            .pending_pm_launches
+                            .values()
+                            .any(|pending| pending == &root)
                 })
             {
                 self.pending_pm_launch_retry_tabs.push(tab_id);
@@ -1359,7 +1360,14 @@ impl AppRuntime {
                 .is_some_and(|registration| {
                     self.live_pm_window_id(&registration.session_id).is_some()
                 });
-            if live || self.pending_startup_pm_tabs.contains(&tab_id) {
+            if live {
+                // It can have come back without this wait.
+                if let Some(state) = self.project_state_for_root_mut(&root) {
+                    state.pm_start_waits_until = None;
+                }
+                continue;
+            }
+            if self.pending_startup_pm_tabs.contains(&tab_id) {
                 continue;
             }
             // Another account can have room before the time that was named, and

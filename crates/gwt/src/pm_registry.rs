@@ -502,7 +502,30 @@ fn places_of_project(
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &holds);
     leave_out_missing_tools(&mut places, running, tool_is_here);
+    if !holds.is_empty() {
+        let mut as_read = project_manager_places(&store, saved, &Default::default());
+        leave_out_missing_tools(&mut as_read, running, tool_is_here);
+        places = beside_the_holds(places, as_read);
+    }
     Some((store, places))
+}
+
+/// The queue holds a whole tool, also for an account of it that says it has
+/// room. Where nothing else is left, the Project Manager goes there.
+fn beside_the_holds(
+    held: Vec<ProjectManagerPlace>,
+    as_read: Vec<ProjectManagerPlace>,
+) -> Vec<ProjectManagerPlace> {
+    let left = |place: &ProjectManagerPlace| place.room.map(|room| room.left);
+    let is_used_up = |place| left(place).is_some_and(|left| left <= 0.0);
+    let has_room = |place| {
+        left(place).is_some_and(|left| left > crate::environment_choice::PROJECT_MANAGER_MOVES_AT)
+    };
+    if held.iter().all(is_used_up) && as_read.iter().any(has_room) {
+        as_read
+    } else {
+        held
+    }
 }
 
 fn project_manager_choice(
@@ -6969,8 +6992,6 @@ mod tests {
     /// account it was started with. A PM Session that never recorded that
     /// account cannot be resumed, so Restart must not offer its handle — the
     /// owner would refuse the launch and leave the PM down.
-    /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
-    /// no place to move to.
     /// launch-resolver FR-039.
     #[test]
     fn a_start_waits_only_where_every_place_is_known_to_be_used_up() {
@@ -7005,6 +7026,34 @@ mod tests {
         assert_eq!(start_among(&[], Some(&on_a)), Now);
     }
 
+    /// launch-resolver FR-039: what the queue holds is the last way out.
+    #[test]
+    fn a_hold_of_the_queue_does_not_keep_the_project_manager_at_its_limit() {
+        use crate::environment_choice::Room;
+        let place = |tool: &str, left: Option<f32>| ProjectManagerPlace {
+            tool: tool.into(),
+            account: Some(tool.into()),
+            room: left.map(|left| Room {
+                left,
+                resets_at: None,
+            }),
+            billed: false,
+        };
+        let at = |claude, codex| vec![place("claude", claude), place("codex", codex)];
+        let (none, some) = (Some(0.0), Some(60.0));
+        for (held, as_read, is_as_read) in [
+            (at(none, none), at(none, some), true),
+            (at(some, none), at(some, some), false),
+            (at(none, none), at(none, None), false),
+            (at(none, none), at(none, Some(2.0)), false),
+        ] {
+            let places = beside_the_holds(held.clone(), as_read.clone());
+            assert_eq!(places, if is_as_read { as_read } else { held });
+        }
+    }
+
+    /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
+    /// no place to move to.
     #[test]
     fn the_project_manager_does_not_move_to_a_tool_that_is_not_here() {
         let place = |tool: &str| ProjectManagerPlace {

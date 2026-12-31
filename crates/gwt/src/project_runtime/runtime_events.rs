@@ -2804,7 +2804,7 @@ mod tests {
                     let evidence = serde_json::json!({
                         "recorded_at": "2026-11-24T02:00:00Z",
                         "source": "screen_notice",
-                        "screen_text": format!("  \u{23bf}  {words} \u{b7} resets 6am"),
+                        "screen_text": format!("{words} \u{b7} resets Nov 30 at 6am\n/usage-credits "),
                     });
                     serde_json::from_value(evidence).unwrap()
                 }),
@@ -2815,7 +2815,7 @@ mod tests {
         assert_eq!(series(None, None), None);
         assert_eq!(series(Some("claude-fable-5-2"), None).unwrap(), "fable");
         let fable = "You've hit your Fable weekly limit";
-        assert_eq!(series(Some("fable"), Some(fable)).unwrap(), "fable");
+        assert_eq!(series(Some("opus"), Some(fable)).unwrap(), "fable");
         let weekly = "You've hit your weekly limit";
         assert_eq!(series(Some("fable"), Some(weekly)), None, "all of them");
 
