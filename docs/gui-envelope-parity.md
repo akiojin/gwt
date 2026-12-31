@@ -74,6 +74,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GithubRepositorySearch` | 対応 | `repository.search` | クローンダイアログ用に GitHub のリポジトリ候補を検索する。 |
 | `CloneProjectStart` | 対応 | `project.clone` | 指定した親フォルダーへクローンして開く。利用者の確認が要る。親フォルダーは絶対パスで受け取る。 |
 | `ReopenRecentProject` | 対応 | `project.open` | 指定パスのプロジェクトを稼働中のホストで開く。 |
+| `SetClosedProjectListed` | 人だけ | — | 閉じたプロジェクトをホームの一覧から外す、または戻す。フォルダーと記録は消さない。何を見えなくするかは利用者が画面で選ぶ（project-list-screen FR-018）。 |
 | `PreviewCloseProject` | GUI 内部 | — | ブラウザ接続ごとに閉じる対象と確認トークンを発行する。 |
 | `ConfirmCloseProject` | 一部対応 | `project.execution.choose` | 承認付きでプロジェクト終了時の実行方針を選ぶ。ビュー固有の閉じる処理は GUI の確認トークンとビュー revision に従う。 |
 | `CancelCloseProject` | GUI 内部 | — | 現在の接続の確認トークンを破棄する。 |

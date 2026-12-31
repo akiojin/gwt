@@ -52,6 +52,8 @@ readline.createInterface({input: process.stdin}).once("line", line => {
 });
 `);
       await writeFixtureNodeCommand(bin, "codex", `#!/bin/sh
+# Deleting an account signs it out: that is no session of the provider.
+if [ "$1" = logout ]; then exit 0; fi
 if [ "$1" = login ]; then
   if [ "$2" = status ]; then exit 1; fi
   exec "$(dirname "$0")/codex-fixture-login"

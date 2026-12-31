@@ -645,6 +645,7 @@ impl AppRuntime {
             .chain(
                 self.recent_projects
                     .iter()
+                    .filter(|project| !project.off_list)
                     .map(|project| (project.path.clone(), project.title.clone())),
             )
             .filter(|(root, _)| seen.insert(root.clone()))

@@ -8,6 +8,13 @@ use crate as gwt;
 
 pub const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
 const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
+const EXACT_RESUME_FAILED: &str = "Exact session restore failed. The agent no longer has this conversation; use Continue work to start a new conversation with handoff context.";
+
+/// Whether an agent ended because its tool does not have the conversation any
+/// more. Opening it again can only end the same way.
+pub(crate) fn conversation_is_gone(detail: Option<&str>) -> bool {
+    detail == Some(EXACT_RESUME_FAILED)
+}
 const PROVIDER_ERROR_PREFIX: &str = "Error: ";
 const RESUME_WRITER_CONFLICT_OUTER_PREFIX: &str = "Failed to resume session from ";
 const RESUME_WRITER_CONFLICT_PREFIX: &str = "thread/resume failed during TUI bootstrap:";
@@ -106,10 +113,22 @@ pub fn account_limit_for(
     failure: &crate::SchedulerFailure,
     detected_at: UtcTimestamp,
 ) -> Option<gwt_core::usage::account_limits::AccountLimit> {
-    let crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. } = failure else {
+    let crate::SchedulerFailure::ProviderUsageLimit {
+        resets_at,
+        evidence,
+        ..
+    } = failure
+    else {
         return None;
     };
     let provider = provider_of_session(session)?;
+    let screen = evidence.as_deref().and_then(|seen| {
+        gwt_core::usage::limit_notice::detect_provider_limit_screen_match(
+            seen.screen_text.as_deref()?,
+            detected_at,
+        )
+    });
+    let named = screen.and_then(|matched| matched.limit);
     Some(gwt_core::usage::account_limits::AccountLimit {
         provider,
         account_id: session.execution_account.as_ref().map_or_else(
@@ -119,8 +138,20 @@ pub fn account_limit_for(
         observation: gwt_core::usage::LimitObservation {
             detected_at,
             resets_at: resets_at.as_deref().and_then(UtcTimestamp::parse_rfc3339),
+            series: series_at_its_limit(named.as_deref(), session.model.as_deref()),
         },
     })
+}
+
+/// The model series that a limit holds back while the others of the account can
+/// go on. A notice that does not say which limit it is speaks for the series
+/// that was refused, and for no other.
+fn series_at_its_limit(named: Option<&str>, refused: Option<&str>) -> Option<String> {
+    let says = named.or(refused)?.to_ascii_lowercase();
+    crate::environment_choice::SERIES_WITH_A_LIMIT
+        .into_iter()
+        .find(|series| says.contains(series))
+        .map(str::to_string)
 }
 
 /// Record [`account_limit_for`] in the host's account limit file.
@@ -284,14 +315,7 @@ fn tagged_agent_error_detail(
         tail.to_string()
     };
     if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return (
-            Some(
-                "Exact session restore failed. The agent no longer has this conversation; \
-             use Continue work to start a new conversation with handoff context."
-                    .to_string(),
-            ),
-            RecognizedActionable,
-        );
+        return (Some(EXACT_RESUME_FAILED.to_string()), RecognizedActionable);
     }
     let detail = match base {
         Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),
@@ -2770,6 +2794,31 @@ mod tests {
             gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-11-24T06:00:00Z")
         );
 
+        // A limit of one series leaves the others of the account.
+        let mut series = |model: Option<&str>, words: Option<&str>| {
+            session.model = model.map(str::to_string);
+            let limit = crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "claude".into(),
+                resets_at: Some("2026-11-24T06:00:00Z".into()),
+                evidence: words.map(|words| {
+                    let evidence = serde_json::json!({
+                        "recorded_at": "2026-11-24T02:00:00Z",
+                        "source": "screen_notice",
+                        "screen_text": format!("{words} \u{b7} resets Nov 30 at 6am\n/usage-credits "),
+                    });
+                    serde_json::from_value(evidence).unwrap()
+                }),
+            };
+            let limit = super::account_limit_for(&session, &limit, detected_at).unwrap();
+            limit.observation.series
+        };
+        assert_eq!(series(None, None), None);
+        assert_eq!(series(Some("claude-fable-5-2"), None).unwrap(), "fable");
+        let fable = "You've hit your Fable weekly limit";
+        assert_eq!(series(Some("opus"), Some(fable)).unwrap(), "fable");
+        let weekly = "You've hit your weekly limit";
+        assert_eq!(series(Some("fable"), Some(weekly)), None, "all of them");
+
         session.execution_account = Some(gwt_agent::ExecutionAccount {
             account_id: "claude-2".into(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
@@ -2873,9 +2922,15 @@ mod tests {
             super::AgentErrorDetailKind::RecognizedActionable
         ));
         assert!(context.promote(&approval, Some("codex"), None).is_none());
-        let quota = "Claude usage limit reached. Your limit will reset at 3pm.";
+        // The CLI prints the time of this computer, wherever that is.
+        let reset = (now + time::Duration::hours(3)).local_datetime();
+        let quota = format!(
+            "Claude usage limit reached. Your limit will reset at {}:{:02}.",
+            reset.hour(),
+            reset.minute()
+        );
         let screen = format!("{}\n{quota}", super::EXACT_RESUME_FAILURE_SIGNATURE);
-        let released = gwt_core::usage::detect_provider_limit_notice(quota, now)
+        let released = gwt_core::usage::detect_provider_limit_notice(&quota, now)
             .expect("existing relative reset fixture");
         assert!(context.promote(&screen, Some("claude"), None).is_none());
         assert!(context.promote(&screen, Some("codex"), None).is_some());
@@ -2937,7 +2992,8 @@ mod tests {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
         let now =
             gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-08-22T09:00:00Z").unwrap();
-        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+        // The next day is still ahead in every time zone.
+        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 23rd, 2026 12:46 PM.";
         let notice = gwt_core::usage::detect_provider_limit_notice(screen, now)
             .expect("existing provider quota fixture");
         let input = || ExitPolicyInput {

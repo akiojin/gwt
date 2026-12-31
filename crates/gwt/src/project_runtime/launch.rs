@@ -424,6 +424,13 @@ pub fn prepare_agent_launch(
             .map_or((None, None, None), |selected| {
                 (Some(selected.account), selected.copilot, selected.key)
             });
+        if let Some(account) = execution_account.as_ref() {
+            pass_bypass_answer_on(
+                &mut config,
+                &account.account_id,
+                gwt_core::paths::home_dir().as_deref(),
+            );
+        }
         if config.agent_id == gwt_agent::AgentId::Antigravity {
             let trusted = managed_codex_worktree.clone().or_else(|| {
                 worktree_of_trusted_project(&worktree_path)
@@ -2350,18 +2357,39 @@ fn codex_worktree_trusted_before(
     }))
 }
 
-/// The file in which Claude Code keeps what a person answered.
-fn claude_state_path(
+/// Tell Claude Code what the person answered to its notice about running
+/// without asking (agent-management FR-261).
+pub fn pass_bypass_answer_on(
+    config: &mut gwt_agent::LaunchConfig,
+    account_id: &str,
+    os_user_home: Option<&Path>,
+) {
+    if config.agent_id != gwt_agent::AgentId::ClaudeCode {
+        return;
+    }
+    let folder = config.working_dir.clone().unwrap_or_default();
+    let passed_on = claude_homes(&folder, &config.env_vars, os_user_home)
+        .map_err(std::io::Error::other)
+        .and_then(|(settings, _)| {
+            crate::bypass_notice::pass_the_answer_on(config, account_id, &settings)
+        });
+    if let Err(error) = passed_on {
+        tracing::warn!(%error, "Claude Code may show its notice in the terminal");
+    }
+}
+
+/// The folders of Claude Code's settings and of the file with its answers.
+fn claude_homes(
     child_cwd: &Path,
     env_vars: &HashMap<String, String>,
     os_user_home: Option<&Path>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     let semantics = HostEnvKeySemantics::native();
     let value = |key| {
         effective_host_env_value(env_vars, key, semantics)
             .map(|value| value.filter(|value| !value.is_empty()))
     };
-    let (settings, state) = match value("CLAUDE_CONFIG_DIR")? {
+    Ok(match value("CLAUDE_CONFIG_DIR")? {
         Some(home) => (child_cwd.join(home), child_cwd.join(home)),
         None => {
             let home = match semantics {
@@ -2372,7 +2400,16 @@ fn claude_state_path(
             .ok_or("cannot determine the home of Claude Code")?;
             (home.join(".claude"), home)
         }
-    };
+    })
+}
+
+/// The file in which Claude Code keeps what a person answered.
+fn claude_state_path(
+    child_cwd: &Path,
+    env_vars: &HashMap<String, String>,
+    os_user_home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let (settings, state) = claude_homes(child_cwd, env_vars, os_user_home)?;
     if settings.join(".config.json").exists() {
         return Err("Claude Code keeps its answers in an older file here".into());
     }

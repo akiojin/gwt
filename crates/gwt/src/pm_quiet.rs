@@ -1,7 +1,8 @@
 //! Why the PM of a project is woken at a scheduled tick.
 //!
-//! While the overall PM is in use, gwt compares what the PM could act on, and
-//! nothing new means no turn (common-pm-per-terminal FR-026). Open work that
+//! gwt compares what the PM could act on. While the overall PM is in use,
+//! nothing new means no turn (common-pm-per-terminal FR-026). Without it, the
+//! PM looks less and less often until something is new. Open work that
 //! stays the same for a while is a reason of its own (pm-agent FR-206), and so
 //! is planned work whose day has come (pm-agent FR-061).
 
@@ -38,8 +39,11 @@ const DUE_NAME_CHARS: usize = 40;
 /// woken at every interval, with nothing due.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tick {
-    /// Read only while the overall PM is in use.
+    /// `None` only where nothing was read.
     observation: Option<Observation>,
+    /// The seconds between two rounds of a PM that works without the overall
+    /// one: nobody else looks at what gwt does not see, such as GitHub.
+    looks_every: Option<i64>,
     /// Name and run time of the planned work whose day has come.
     due: Vec<(String, String)>,
 }
@@ -82,6 +86,8 @@ struct Seen {
 pub enum Reason {
     /// One round of supervision: the interval has passed, or something changed.
     Round,
+    /// A round although nothing changed since the last one.
+    Again,
     Still,
     /// Planned work whose day has come, by name.
     Due(Vec<String>),
@@ -91,6 +97,7 @@ impl Reason {
     pub fn instruction(&self) -> String {
         match self {
             Self::Round => crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION.into(),
+            Self::Again => crate::pm_registry::PM_AGAIN_WAKE_INSTRUCTION.into(),
             Self::Still => crate::pm_registry::PM_STILL_WAKE_INSTRUCTION.into(),
             Self::Due(names) => format!(
                 "{}{}{}",
@@ -269,15 +276,23 @@ impl Tick {
         now: &str,
         standing_work: impl FnOnce() -> BTreeSet<String>,
     ) -> Self {
+        let alone = !crate::overall_pm::enabled();
         let observe = || {
             let inbox = match cached {
                 Some(cached) if monitor.inbox.is_empty() => cached,
                 _ => monitor.inbox_view_at(now),
             };
-            observe(project_root, monitor, &inbox, premises, standing_work())
+            let mut standing_work = standing_work();
+            if alone {
+                // Nothing else wakes it for a message of another PM.
+                standing_work.extend(messages(project_root));
+            }
+            observe(project_root, monitor, &inbox, premises, standing_work)
         };
+        let is_home = crate::overall_pm::is_home(project_root);
         Self {
-            observation: crate::overall_pm::enabled().then(observe),
+            observation: (!is_home).then(observe),
+            looks_every: alone.then(|| interval(project_root)),
             due: due_work(project_root, now),
         }
     }
@@ -309,7 +324,7 @@ impl Tick {
         }
         match &self.observation {
             Some(observation) => {
-                let reason = reason(&seen, observation, now);
+                let reason = reason(&seen, observation, self.looks_every, now);
                 if reason.is_none() {
                     still_asked(project_root, seen, observation, now);
                 }
@@ -345,7 +360,7 @@ impl Tick {
             }
             (reason, Some(observation)) => {
                 seen.still_looks = match reason {
-                    Reason::Still => seen.still_looks.saturating_add(1),
+                    Reason::Still | Reason::Again => seen.still_looks.saturating_add(1),
                     // Only a request is new: the work itself stayed the same.
                     _ if seen.snapshot.as_ref() == Some(&observation.snapshot) => seen.still_looks,
                     _ => 0,
@@ -414,16 +429,73 @@ fn still_asked(project_root: &Path, mut seen: Seen, observation: &Observation, n
     }
 }
 
-fn reason(seen: &Seen, observation: &Observation, now: &str) -> Option<Reason> {
-    let new = |asked: &String| !seen.asked.get(asked).is_some_and(|told| is_known(told, now));
+fn messages(project_root: &Path) -> Vec<String> {
+    let project = gwt_core::paths::gwt_project_dir_for_repo_path(project_root);
+    let messages = gwt_core::pm_peer::pending(&project).unwrap_or_default();
+    let name = |message: gwt_core::pm_peer::PeerMessage| format!("message:{}", message.id);
+    messages.into_iter().map(name).collect()
+}
+
+fn interval(project_root: &Path) -> i64 {
+    let prefs = crate::pm_registry::pm_prefs_path_for_repo_path(project_root);
+    crate::pm_registry::load_pm_prefs(&prefs)
+        .map_or(crate::pm_registry::PM_LOOP_INTERVAL_DEFAULT_SECS, |prefs| {
+            prefs.settings.loop_interval_secs_clamped()
+        })
+        .try_into()
+        .unwrap_or(STILL_SECS)
+}
+
+/// How long the PM is left alone after `looks` that found nothing new.
+fn wait(looks_every: Option<i64>, looks: u32) -> i64 {
+    match looks_every {
+        Some(interval) => (interval << looks.min(8)).min(STILL_SECS.max(interval)),
+        None => (STILL_SECS << looks.min(8)).min(STILL_MAX_SECS),
+    }
+}
+
+/// What `pm.status` says of a PM that gwt leaves alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Quiet {
+    pub reason: &'static str,
+    pub last_look_at: String,
+    pub looks_without_a_change: u32,
+    pub next_look_after_secs: i64,
+}
+
+/// `None` where the last look found something new, or there was none.
+pub fn quiet(project_root: &Path) -> Option<Quiet> {
+    let seen = load(project_root);
+    seen.snapshot.as_ref().filter(|_| seen.still_looks > 0)?;
+    let looks_every = (!crate::overall_pm::enabled()).then(|| interval(project_root));
+    Some(Quiet {
+        reason: "nothing_changed",
+        last_look_at: seen.woken_at?,
+        looks_without_a_change: seen.still_looks,
+        next_look_after_secs: wait(looks_every, seen.still_looks),
+    })
+}
+
+fn reason(
+    seen: &Seen,
+    observation: &Observation,
+    looks_every: Option<i64>,
+    now: &str,
+) -> Option<Reason> {
+    let new = |asked: &String| {
+        !seen
+            .asked
+            .get(asked)
+            .is_some_and(|told| is_known(told, now))
+    };
     if seen.snapshot.as_deref() != Some(&observation.snapshot) || observation.asked.iter().any(new)
     {
         return Some(Reason::Round);
     }
-    if !observation.open_work {
+    if !observation.open_work && looks_every.is_none() {
         return None;
     }
-    let wait = (STILL_SECS << seen.still_looks.min(8)).min(STILL_MAX_SECS);
+    let wait = wait(looks_every, seen.still_looks);
     let since = seen
         .woken_at
         .as_deref()
@@ -431,7 +503,10 @@ fn reason(seen: &Seen, observation: &Observation, now: &str) -> Option<Reason> {
     let now = UtcTimestamp::parse_from_rfc3339(now).ok()?;
     since
         .is_none_or(|since| now.whole_seconds_since(since) >= wait)
-        .then_some(Reason::Still)
+        .then_some(match looks_every {
+            Some(_) => Reason::Again,
+            None => Reason::Still,
+        })
 }
 
 /// The wake never reached the PM, so it still has to look.
@@ -447,7 +522,8 @@ pub fn missed(project_root: &Path) {
     // What was asked at that wake was not heard either.
     if due.is_empty() {
         let woken_at = seen.woken_at.clone();
-        seen.asked.retain(|_, told| Some(&*told) != woken_at.as_ref());
+        seen.asked
+            .retain(|_, told| Some(&*told) != woken_at.as_ref());
     }
     seen.snapshot = None;
     if let Err(error) = save(project_root, &seen) {
@@ -467,6 +543,7 @@ mod tests {
                 asked: Default::default(),
                 open_work,
             }),
+            looks_every: None,
             due: due
                 .iter()
                 .map(|(name, run)| (name.to_string(), run.to_string()))
@@ -582,6 +659,7 @@ mod tests {
             let mut observation = observe(root.path(), &monitor, &[], &none, Default::default());
             observation.open_work = true;
             Tick {
+                looks_every: None,
                 observation: Some(observation),
                 due: vec![],
             }
@@ -733,13 +811,47 @@ mod tests {
         look(root, &later, now);
         assert_eq!(load(root).told.len(), 1, "earlier dates are forgotten");
 
-        // With the overall PM off, the interval goes on as before.
-        let off = Tick {
-            observation: None,
-            ..later
-        };
-        assert_eq!(look(root, &off, now), Some(Reason::Round));
         assert_eq!(Tick::default().reason(root, now), Some(Reason::Round));
+    }
+
+    /// FR-026: a PM without the overall one looks on its own, and less often
+    /// the longer nothing changes.
+    #[test]
+    fn a_pm_on_its_own_looks_less_often_while_nothing_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(root.path().join("home"));
+        let root = root.path();
+        let start: UtcTimestamp = "2026-12-31T00:00:00Z".parse().unwrap();
+        let mut looks = Vec::new();
+        for minute in 0..12 * 60 {
+            let now = (start + time::Duration::minutes(minute)).to_rfc3339_seconds();
+            let on_its_own = Tick {
+                looks_every: Some(60),
+                // Something happens once.
+                ..tick(if minute < 400 { "a" } else { "b" }, false, &[])
+            };
+            if let Some(reason) = look(root, &on_its_own, &now) {
+                looks.push((minute, reason));
+            }
+        }
+        let at = |among: std::ops::Range<i64>| -> Vec<i64> {
+            let looks = looks.iter().map(|(minute, _)| *minute);
+            looks.filter(|minute| among.contains(minute)).collect()
+        };
+        assert_eq!(at(0..100), [0, 1, 3, 7, 15, 31, 61, 91]);
+        assert_eq!(at(400..440), [400, 401, 403, 407, 415, 431]);
+        assert_eq!(looks.len(), 33, "and not 720");
+        let news: Vec<i64> = looks
+            .iter()
+            .filter(|(_, reason)| *reason == Reason::Round)
+            .map(|(minute, _)| *minute)
+            .collect();
+        assert_eq!(news, [0, 400]);
+        let quiet = quiet(root).unwrap();
+        assert_eq!(
+            (quiet.reason, quiet.next_look_after_secs),
+            ("nothing_changed", 30 * 60)
+        );
     }
 
     #[test]

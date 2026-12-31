@@ -51,6 +51,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \
   crates/gwt/web/__tests__/usable-by-everyone.test.mjs \
+  crates/gwt/web/__tests__/browser-tests-elsewhere.test.mjs \
   crates/gwt/web/__tests__/css-tokens-defined.test.mjs \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
   crates/gwt/web/__tests__/theme-segmented.test.mjs \

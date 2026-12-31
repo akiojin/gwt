@@ -348,8 +348,8 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
       of: number => sideList.stateOf(currentKey, number),
       past: number => sideList.isPast(currentKey, number),
       pastAgent: sideList.isPastAgent,
-      subscribe: change => sideList.store.subscribeFrame(({ tasks, more, old }) => JSON.stringify([...tasks, ...more, ...old]
-        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old])), change),
+      subscribe: change => sideList.store.subscribeFrame(({ loaded, tasks, more, old }) => JSON.stringify([loaded, ...[...tasks, ...more, ...old]
+        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old])]), change),
     },
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),

@@ -723,6 +723,42 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
+  // project-list-screen FR-018.
+  test("a closed project leaves the list and Undo brings it back", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    const old = { title: "a-shop-with-a-rather-long-folder-name", path: "/Users/e2e/secret/shop", kind: "git", project_key: "00000000000000aa", opened_at: "2026-11-20T01:00:00Z", folder_gone: true };
+    const beta = { ...projectB, path: "/Users/e2e/secret/beta", opened_at: "2026-12-20T01:00:00Z" };
+    const say = (recent_projects: unknown[]) => page.evaluate(hub => (window as any).__gwtHubReply({ kind: "hub_state", hub }),
+      { app_version: "9.9.9", projects: [projectA], recent_projects, orphan_daemons: [] });
+    const asked = () => page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "set_closed_project_listed"));
+    const row = page.locator(`[data-project-row="${old.project_key}"]`), undo = page.getByRole("button", { name: `Undo: put ${old.title} back on this list` });
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(HUB_PROJECTS_URL);
+      await expect(page.locator('[data-hub-list="open"] a.gwt-hub__project')).toHaveCount(2);
+      await say([old, beta]);
+      await page.screenshot({ path: testInfo.outputPath(`closed-projects-${width}.png`) });
+      await row.getByRole("button", { name: `Take ${old.title} off the list` }).click();
+      await expect.poll(asked).toEqual([{ kind: "set_closed_project_listed", project_key: old.project_key, listed: false }]);
+      await say([beta]);
+      await expect(row).toHaveCount(0);
+      await expect(undo).toBeFocused();
+      await expect(page.locator('[data-hub-list="recent"] > li')).toHaveCount(2);
+      await page.screenshot({ path: testInfo.outputPath(`closed-project-off-the-list-${width}.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await undo.click();
+      await say([old, beta]);
+      await expect(undo).toHaveCount(0);
+      await expect(row.locator("a.gwt-hub__project")).toBeFocused();
+      expect((await asked()).at(-1)).toEqual({ kind: "set_closed_project_listed", project_key: old.project_key, listed: true });
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("a Project route binds its own scope without a header Hub link", async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
@@ -1038,6 +1074,38 @@ test.describe("shared header and footer", () => {
     await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
       sent.message.kind === "update_machine_settings").map((sent: any) => sent.message.overall_pm_notice_read))).toEqual([true]);
     await say(false);
+    await expect(notice).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  // first-run-setup AC-041: Claude Code's notice, asked once for an account.
+  test("the notice of Claude Code is asked on Home for one account at a time", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const settings = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true, measurement_retention_days: 30, lower_when_busy: true };
+    const say = (account_id: string | null) => page.evaluate(event => (window as any).__gwtHubReply(event),
+      { ...settings, bypass_question: account_id ? { account_id, account: `Claude Code (${account_id}@example.com)` } : undefined });
+    await say("claude");
+    const notice = page.getByRole("region", { name: "Let Claude Code run without asking first?" });
+    await expect(notice).toContainText("Account: Claude Code (claude@example.com)");
+    await expect(notice.getByRole("link")).toHaveAttribute("href", "https://code.claude.com/docs/en/security");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      const path = testInfo.outputPath(`bypass-notice-${width}.png`);
+      await page.screenshot({ path });
+      await testInfo.attach(`bypass-notice-${width}`, { path, contentType: "image/png" });
+    }
+    await notice.getByRole("button", { name: "Yes, for this account", exact: true }).click();
+    await say("claude-2");
+    await expect(notice).toContainText("Account: Claude Code (claude-2@example.com)");
+    // It opens for a press a moment after it took the place of the other one.
+    const no = notice.getByRole("button", { name: "No, ask me in the terminal", exact: true });
+    await expect(no).toBeEnabled();
+    await no.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
+      sent.message.bypass_answer).map((sent: any) => sent.message.bypass_answer))).toEqual([
+      { account_id: "claude", accept: true }, { account_id: "claude-2", accept: false }]);
+    await say(null);
     await expect(notice).toHaveCount(0);
     expect(errors).toEqual([]);
   });

@@ -159,6 +159,7 @@ mod tests {
     fn an_added_key_is_an_account_whose_key_is_only_in_the_credential_store() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::bypass_notice::accept_in_claude_code(home.path());
         let keys = Keys::default();
         let account = add_checked(&keys, "claude", &format!(" {KEY}\n"), taken).unwrap();
         assert_eq!(account.name, "Anthropic …1234");
