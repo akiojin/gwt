@@ -678,9 +678,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
-        /// The person trusts the files of this new project.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        trusts_files: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     ReopenRecentProject {
         path: String,
@@ -695,9 +695,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
-        /// The person trusts the files of this new project.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        trusts_files: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     PreviewCloseProject {
         project_key: String,

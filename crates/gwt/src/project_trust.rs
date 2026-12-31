@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use gwt_core::repo_hash::{linked_worktree_roots, repository_common_dir};
 use serde::{Deserialize, Serialize};
 
 use crate::account_homes::{claude_trusts, folder_before_the_layout_changed};
@@ -21,64 +22,106 @@ struct TrustedFiles {
     answered_at: String,
 }
 
-fn answer_path(project_root: &Path) -> PathBuf {
-    gwt_core::paths::gwt_project_dir_for_repo_path(project_root)
-        .join("project-state/trusted-files.json")
+/// One file for each place, so that another copy of the same repository keeps
+/// its own answer, and the answer is found from every worktree.
+fn answer_path(place: &Path) -> PathBuf {
+    let name = gwt_core::repo_hash::compute_path_hash(place);
+    gwt_core::paths::gwt_home()
+        .join("trusted-projects")
+        .join(format!("{name}.json"))
 }
 
 /// One place for a repository and all its worktrees: its main folder, or the
 /// bare repository.
 pub(crate) fn place_of(folder: &Path) -> Option<PathBuf> {
-    let common = gwt_core::repo_hash::repository_common_dir(&dunce::canonicalize(folder).ok()?)?;
+    let common = repository_common_dir(&dunce::canonicalize(folder).ok()?)?;
     match common.file_name().is_some_and(|name| name == ".git") {
         true => common.parent().map(Path::to_path_buf),
         false => Some(common),
     }
 }
 
-/// Keep the person's yes for the repository in `project_root`.
-pub fn trust(project_root: &Path) -> io::Result<()> {
-    let place = place_of(project_root)
-        .ok_or_else(|| io::Error::other("this folder has no Git repository"))?;
+/// The place of the repository that Git itself says `folder` is a main folder
+/// or a worktree of, or that a bare repository right below it is. What a file
+/// in the folder names is not enough, and neither is a place that holds the
+/// person's home: that would speak for much more than one project.
+fn own_place(folder: &Path) -> Option<PathBuf> {
+    let same = |known: &Path| {
+        let known = dunce::canonicalize(known).ok();
+        known.is_some() && known == dunce::canonicalize(folder).ok()
+    };
+    let common = repository_common_dir(&dunce::canonicalize(folder).ok()?)?;
+    if !common.parent().is_some_and(same)
+        && !linked_worktree_roots(&common)
+            .iter()
+            .any(|known| same(known))
+    {
+        return None;
+    }
+    let place = place_of(folder)?;
+    let home = gwt_config::home::user_home().and_then(|home| dunce::canonicalize(home).ok());
+    let holds_home = home.is_some_and(|home| {
+        dunce::canonicalize(&place).map_or(true, |place| home.starts_with(place))
+    });
+    (!holds_home).then_some(place)
+}
+
+/// Keep the person's answer for the repository in `project_root`. A no takes
+/// an earlier yes away.
+pub fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
+    let place = own_place(project_root);
+    if !trusted {
+        let kept = place.iter().map(|place| fs::remove_file(answer_path(place)));
+        return kept
+            .filter(|gone| !matches!(gone, Err(error) if error.kind() == io::ErrorKind::NotFound))
+            .collect();
+    }
+    let place =
+        place.ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
+    let path = answer_path(&place);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let answer = TrustedFiles {
         place,
         answered_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     };
-    let path = answer_path(project_root);
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
     let body = serde_json::to_vec_pretty(&answer).map_err(io::Error::other)?;
     gwt_core::atomic_file::write_atomic(&path, &body)
 }
 
 /// Whether the person said yes for the repository that `folder` is in, also
 /// from before gwt changed its layout.
-pub fn is_trusted(project_root: &Path, folder: &Path) -> io::Result<bool> {
-    let answer: TrustedFiles = match fs::read(answer_path(project_root)) {
-        Ok(body) => serde_json::from_slice(&body)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+pub fn is_trusted(folder: &Path) -> io::Result<bool> {
+    let Some(place) = own_place(folder) else {
+        return Ok(false);
     };
-    Ok(place_of(folder).is_some_and(|place| {
-        place == answer.place
-            || folder_before_the_layout_changed(&place).as_ref() == Some(&answer.place)
-    }))
+    let before = folder_before_the_layout_changed(&place);
+    for place in std::iter::once(place).chain(before) {
+        match fs::read(answer_path(&place)) {
+            Ok(body) => {
+                let kept: TrustedFiles = serde_json::from_slice(&body)?;
+                if kept.place == place {
+                    return Ok(true);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
-/// Whether to ask about a project that gwt has no record of. `folder` is where
-/// it is, once it is on this computer. Nothing is asked again when every tool
+/// Whether to ask about a project that gwt has no record of. Nothing is asked again when every tool
 /// that keeps such an answer in `user_home` has a yes already.
-pub fn asks(folder: Option<&Path>, user_home: &Path) -> bool {
-    let Some(folder) = folder else {
-        return true;
+pub fn asks(folder: &Path, user_home: &Path) -> bool {
+    // Nothing could be kept for it, so the tools ask.
+    let Some(place) = own_place(folder) else {
+        return false;
     };
-    if is_trusted(folder, folder).unwrap_or(false) {
+    if is_trusted(folder).unwrap_or(false) {
         return false;
     }
-    let Some(place) = place_of(folder) else {
-        return true;
-    };
     let codex = user_home.join(".codex/config.toml");
     let answers = [
         claude_trusts(&user_home.join(".claude.json"), &place),
@@ -127,15 +170,25 @@ mod tests {
         let nothing = root.join("nothing");
         fs::create_dir_all(&nothing).unwrap();
 
-        assert!(!is_trusted(&project, &project).unwrap());
-        assert!(trust(&nothing).is_err());
-        trust(&project).unwrap();
-        assert!(is_trusted(&project, &project).unwrap());
-        assert!(is_trusted(&project, &work).unwrap());
+        assert!(!is_trusted(&project).unwrap());
+        assert!(answer(&nothing, true).is_err());
+        answer(&project, true).unwrap();
+        answer(&project, false).unwrap();
+        answer(&project, false).unwrap();
+        assert!(!is_trusted(&project).unwrap());
+        answer(&project, true).unwrap();
+        assert!(is_trusted(&project).unwrap());
+        assert!(is_trusted(&work).unwrap());
+        // One that only says that it belongs there.
+        fs::write(
+            nothing.join(".git"),
+            format!("gitdir: {}\n", project.join(".git").display()),
+        )
+        .unwrap();
         for folder in [&root.join("other"), &root, &nothing] {
-            assert!(!is_trusted(&project, folder).unwrap());
-            assert!(!is_trusted(folder, folder).unwrap());
+            assert!(!is_trusted(folder).unwrap(), "{}", folder.display());
         }
+        assert!(answer(&nothing, true).is_err());
 
         // What the change of the layout leaves behind.
         git(&["worktree", "remove", work.to_str().unwrap()], &project);
@@ -147,7 +200,7 @@ mod tests {
             &["worktree", "add", "-q", "-b", "w", work.to_str().unwrap()],
             &bare,
         );
-        assert!(!is_trusted(&project, &work).unwrap(), "gwt did not do it");
+        assert!(!is_trusted(&work).unwrap(), "gwt did not do it");
         gwt_core::config::BareProjectConfig {
             bare_repo_name: "project.git".into(),
             remote_url: None,
@@ -156,11 +209,26 @@ mod tests {
         }
         .save(&project)
         .unwrap();
-        assert!(is_trusted(&project, &work).unwrap());
-        assert!(is_trusted(&work, &work).unwrap());
+        assert!(is_trusted(&work).unwrap());
 
         fs::write(answer_path(&project), "not json").unwrap();
-        assert!(is_trusted(&project, &work).is_err());
+        assert!(is_trusted(&work).is_err());
+    }
+
+    /// agent-management FR-260: a yes never speaks for the whole home folder.
+    #[test]
+    fn the_home_folder_is_never_a_trusted_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        for folder in [&home, &root] {
+            git(&["init", "-q"], folder);
+            assert!(!asks(folder, &home), "the tools ask by themselves");
+            assert!(answer(folder, true).is_err());
+            assert!(!is_trusted(folder).unwrap());
+        }
     }
 
     /// first-run-setup FR-052: a person whose tools all have a yes is not asked.
@@ -184,17 +252,16 @@ mod tests {
             let said = format!("[projects.{name}]\ntrust_level = \"{level}\"\n");
             fs::write(user.join(".codex/config.toml"), said).unwrap();
         };
-        assert!(asks(None, &user));
-        assert!(asks(Some(&project), &user));
+        assert!(asks(&project, &user));
         claude(true);
-        assert!(!asks(Some(&project), &user));
+        assert!(!asks(&project, &user));
         codex("untrusted");
-        assert!(asks(Some(&project), &user));
+        assert!(asks(&project, &user));
         codex("trusted");
-        assert!(!asks(Some(&project), &user));
+        assert!(!asks(&project, &user));
         claude(false);
-        assert!(asks(Some(&project), &user));
-        trust(&project).unwrap();
-        assert!(!asks(Some(&project), &user));
+        assert!(asks(&project, &user));
+        answer(&project, true).unwrap();
+        assert!(!asks(&project, &user));
     }
 }

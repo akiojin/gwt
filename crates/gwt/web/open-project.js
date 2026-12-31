@@ -81,7 +81,7 @@ const COPY = {
       text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project, before it starts.",
       ways: [
         { id: "yes", title: "Trust", text: "gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask." },
-        { id: "no", title: "Not now", text: "Claude Code, Codex and Antigravity CLI each ask in their own terminal, and wait there until you answer." },
+        { id: "no", title: "Not now", text: "A tool that asks waits in its own terminal for your answer. Codex, Antigravity CLI and Grok Build do not ask in the folders that gwt makes for tasks." },
       ],
     },
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
@@ -419,7 +419,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     start: () => {
       const { target, parent, found, base, keep, githubName, stopped, asksTrust, trusts } = state.read();
       const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }), ...(stopped && { stopped: true }),
-        ...(asksTrust && trusts === "yes" && { trusts_files: true }) };
+        ...(asksTrust && { trusts_files: trusts === "yes" }) };
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, copied: false, error: "", existingUrl: "", requestId });

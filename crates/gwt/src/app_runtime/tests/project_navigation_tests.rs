@@ -755,7 +755,7 @@ fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place()
                 accounts: None,
                 base_branch: None,
                 stopped: false,
-                trusts_files: false,
+                trusts_files: None,
             },
             &ClientScope::Hub,
         );

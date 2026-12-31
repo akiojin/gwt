@@ -691,7 +691,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             accounts: None,
             base_branch: None,
             stopped: false,
-            trusts_files: false,
+            trusts_files: None,
         },
     );
 
@@ -2463,8 +2463,12 @@ fn a_tool_is_told_what_the_person_trusted_in_gwt() {
     let _home = ScopedGwtHome::set(temp.path());
     let (project, other) = (temp.path().join("project"), temp.path().join("other"));
     let mut works = Vec::new();
+    init_git_clone_with_origin(&project);
+    git_in(
+        temp.path(),
+        &["clone", project.to_str().unwrap(), other.to_str().unwrap()],
+    );
     for root in [&project, &other] {
-        init_git_clone_with_origin(root);
         let work = root.with_extension("work");
         git_in(
             root,
@@ -2504,7 +2508,7 @@ fn a_tool_is_told_what_the_person_trusted_in_gwt() {
 
     forget();
     nothing_said(&works[0]);
-    gwt::project_trust::trust(&project).unwrap();
+    gwt::project_trust::answer(&project, true).unwrap();
     for folder in [other.as_path(), &works[1], temp.path()] {
         nothing_said(folder);
     }

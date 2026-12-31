@@ -350,8 +350,9 @@ pub(crate) struct OpeningChoices {
     pub(crate) base_branch: Option<String>,
     /// It opens stopped, and only a person starts it.
     pub(crate) stopped: bool,
-    /// The files of the project may run code (first-run-setup FR-052).
-    pub(crate) trusts_files: bool,
+    /// Whether the files of the project may run code, when the person was
+    /// asked (first-run-setup FR-052).
+    pub(crate) trusts_files: Option<bool>,
 }
 
 impl OpeningChoices {
@@ -368,17 +369,21 @@ impl OpeningChoices {
                     format!("Could not save that the project stays stopped: {error}")
                 })?;
         }
-        if self.trusts_files {
-            gwt::project_trust::trust(project_root)
-                .map_err(|error| format!("Could not save that you trust this project: {error}"))?;
-        }
         if let Some(branch) = &self.base_branch {
             gwt_git::choose_base_branch(project_root, Some(branch))
                 .map_err(|error| error.to_string())?;
         }
-        self.accounts.map_or(Ok(()), |chosen| {
-            super::execution_environments::save_opening_accounts(project_root, chosen)
-        })
+        if let Some(chosen) = self.accounts {
+            super::execution_environments::save_opening_accounts(project_root, chosen)?;
+        }
+        // Last, so a yes is kept only once the rest is.
+        if let Some(trusted) = self.trusts_files {
+            let project_root = resolve_project_target(project_root)?.project_root;
+            gwt::project_trust::answer(&project_root, trusted).map_err(|error| {
+                format!("Could not save whether you trust this project: {error}")
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -1752,13 +1757,28 @@ mod first_order_tests {
         let (root, target) = open("stopped");
         let choices = OpeningChoices {
             stopped: true,
-            trusts_files: true,
+            trusts_files: Some(true),
             ..OpeningChoices::default()
         };
         choices.save(&root).unwrap();
         prepare(&root);
         assert!(waits(&target));
-        assert!(gwt::project_trust::is_trusted(&target, &target).unwrap());
+        // FR-052: the answer to the last question counts.
+        assert!(gwt::project_trust::is_trusted(&target).unwrap());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (folder, trusted) in [(root.clone(), false), (root.join("src"), true)] {
+            let choices = OpeningChoices {
+                trusts_files: Some(trusted),
+                ..OpeningChoices::default()
+            };
+            choices.save(&folder).unwrap();
+            assert_eq!(
+                gwt::project_trust::is_trusted(&target).unwrap(),
+                trusted,
+                "{}",
+                folder.display()
+            );
+        }
         let path = gwt::scheduler_prefs_path_for_repo_path(&target);
         let prefs = gwt::load_scheduler_prefs(&path).unwrap();
         assert!(!prefs.enabled);

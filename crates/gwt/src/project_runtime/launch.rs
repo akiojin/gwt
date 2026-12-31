@@ -426,7 +426,7 @@ pub fn prepare_agent_launch(
             });
         if config.agent_id == gwt_agent::AgentId::Antigravity {
             let trusted = managed_codex_worktree.clone().or_else(|| {
-                worktree_of_trusted_project(Path::new(&project_root), &worktree_path)
+                worktree_of_trusted_project(&worktree_path)
                     .inspect_err(|error| tracing::warn!(%error, "Antigravity CLI may ask"))
                     .ok()?
             });
@@ -2240,10 +2240,8 @@ pub fn tell_tool_what_is_trusted(
         (gwt_agent::AgentId::ClaudeCode, room) => {
             let known = match &room {
                 Some(room) => Some(canonical_launch_path(room, "Project Manager folder")?),
-                None => crate::project_trust::is_trusted(project_root, worktree)
-                    .map_err(|error| error.to_string())?
-                    .then(|| crate::project_trust::place_of(worktree))
-                    .flatten(),
+                None => worktree_of_trusted_project(worktree)?
+                    .and_then(|worktree| crate::project_trust::place_of(worktree.path())),
             };
             let folder = room.unwrap_or_else(|| worktree.to_path_buf());
             let state = claude_state_path(&folder, &config.env_vars, os_user_home)?;
@@ -2269,7 +2267,7 @@ pub fn tell_tool_what_is_trusted(
             .map_err(|error| error.to_string())
         }
         (gwt_agent::AgentId::Codex, None) => {
-            let folder = match worktree_of_trusted_project(project_root, worktree)? {
+            let folder = match worktree_of_trusted_project(worktree)? {
                 Some(folder) => folder,
                 None => match codex_worktree_trusted_before(worktree, config, os_user_home)? {
                     Some(folder) => folder,
@@ -2290,13 +2288,8 @@ pub fn tell_tool_what_is_trusted(
 
 /// The folder of this start, when Git knows it as part of the repository that
 /// the person trusted in gwt (agent-management FR-260).
-fn worktree_of_trusted_project(
-    project_root: &Path,
-    worktree: &Path,
-) -> Result<Option<ManagedCodexWorktree>, String> {
-    if !crate::project_trust::is_trusted(project_root, worktree)
-        .map_err(|error| error.to_string())?
-    {
+fn worktree_of_trusted_project(worktree: &Path) -> Result<Option<ManagedCodexWorktree>, String> {
+    if !crate::project_trust::is_trusted(worktree).map_err(|error| error.to_string())? {
         return Ok(None);
     }
     let folder = canonical_launch_path(worktree, "launch worktree")?;

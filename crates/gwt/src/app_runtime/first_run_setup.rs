@@ -191,7 +191,8 @@ impl AppRuntime {
                 .map(|found| {
                     let prefs = prefs_path(&source);
                     let chosen = super::execution_environments::environments_chosen(&prefs);
-                    let asks_trust = asks_trust(&source, &prefs, &found, &home);
+                    let shape = found.folder.as_ref().map(|folder| folder.shape);
+                    let asks_trust = asks_trust(&source, shape, &home);
                     (found, (chosen, runs(&prefs), asks_trust))
                 })
             });
@@ -340,19 +341,26 @@ fn prefs_path(source: &ProjectSource) -> PathBuf {
 /// of it yet, and only once it is under Git.
 fn asks_trust(
     source: &ProjectSource,
-    prefs: &std::path::Path,
-    found: &gwt::project_inspection::ProjectInspection,
+    shape: Option<gwt::project_inspection::FolderShape>,
     home: &std::path::Path,
 ) -> bool {
-    use gwt::project_inspection::FolderShape;
-    let folder = match source {
-        ProjectSource::Folder(folder) => Some(folder.as_path()),
-        ProjectSource::Github(_) => None,
-    };
-    let store = prefs.ancestors().nth(2);
-    let known = prefs.exists() || store.is_some_and(|store| store.join("workspace.json").exists());
-    let shape = found.folder.as_ref().map(|folder| folder.shape);
-    !known && shape != Some(FolderShape::NoGit) && gwt::project_trust::asks(folder, home)
+    if shape == Some(gwt::project_inspection::FolderShape::NoGit) {
+        return false;
+    }
+    let prefs = prefs_path(source);
+    match source {
+        ProjectSource::Github(_) => {
+            let store = prefs.ancestors().nth(2);
+            !prefs.exists() && !store.is_some_and(|store| store.join("workspace.json").exists())
+        }
+        // The one that opens, also when a folder inside it was chosen.
+        ProjectSource::Folder(folder) => crate::resolve_project_target(folder).is_ok_and(|target| {
+            let root = target.project_root;
+            !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
+                && !gwt::workspace_state_path(&root).exists()
+                && gwt::project_trust::asks(&root, home)
+        }),
+    }
 }
 
 /// Whether tasks go on by themselves, for a project with a record.
@@ -437,5 +445,47 @@ mod tests {
             )),
         )
         .is_err());
+    }
+
+    /// first-run-setup FR-052: asked about a project that gwt never opened, once
+    /// it is under Git.
+    #[test]
+    fn only_a_new_project_under_git_is_asked_about() {
+        use gwt::project_inspection::FolderShape;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let folder = |name: &str| ProjectSource::Folder(project.join(name));
+        let github = ProjectSource::Github("example/desk".into());
+        let checkout = Some(FolderShape::Checkout);
+
+        assert!(asks_trust(&github, None, &home));
+        assert!(!asks_trust(&folder(""), Some(FolderShape::NoGit), &home));
+        let done = gwt_core::process::hidden_command("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .status();
+        assert!(done.unwrap().success());
+        for name in ["", "src"] {
+            assert!(asks_trust(&folder(name), checkout, &home), "{name}");
+        }
+
+        let root = crate::resolve_project_target(&project)
+            .unwrap()
+            .project_root;
+        for path in [
+            gwt::scheduler_prefs_path_for_repo_path(&root),
+            prefs_path(&github),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        for name in ["", "src"] {
+            assert!(!asks_trust(&folder(name), checkout, &home), "{name}");
+        }
+        assert!(!asks_trust(&github, None, &home));
     }
 }
