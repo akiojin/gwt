@@ -254,7 +254,7 @@ fn answer(given: &AnsweredDecision) -> MobileMessage {
         pm: false,
         text: shortened(words),
         about: Some(shortened(&given.question)),
-        at: Some(given.answer.answered_at.to_string()),
+        at: Some(given.answer.answered_at.to_rfc3339_seconds()),
         waits: false,
     }
 }
