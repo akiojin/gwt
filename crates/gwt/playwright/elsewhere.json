@@ -716,7 +716,7 @@
       }
     },
     {
-      "why": "failed in one run of five: the PM was not told within 60 s that the agent is idle, and why is not known",
+      "why": "failed in one run of five: the page did not see an agent's Session reach the state it waited for within 60 s, and why is not known",
       "tests": {
         "pm-agent-idle-wake-live.spec.ts": [
           "Agent idle PM wake (isolated checkout) › running to idle reaches the PM before a tick and dedupes the pane"
