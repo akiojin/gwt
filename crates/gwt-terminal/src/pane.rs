@@ -777,18 +777,21 @@ impl Pane {
             });
         self.pty.set_points_at_a_choice(pointed);
         let may_have_deleted = self.pty.may_have_deleted();
-        let words = (self.may_have_recalled || may_have_deleted || self.pty.may_hold_a_draft())
+        let is_read = self.may_have_recalled || may_have_deleted || self.pty.may_hold_a_draft();
+        let words = is_read
             .then(|| crate::submit::words_in_input_line(self.parser.screen()))
             .flatten();
         if words.is_some() {
             self.pty.note_input_line_seen();
         }
         let is_empty = words.as_ref().is_some_and(String::is_empty);
-        self.pty.set_input_line_shown_empty(
-            words
-                .as_ref()
-                .is_some_and(|words| words.is_empty() || *words == self.own_hint),
-        );
+        // Nothing stands there while no key could have put it there.
+        let is_untouched = !is_read && !self.pty.awaits_typed_text();
+        let is_blank = words
+            .as_ref()
+            .is_some_and(|words| words.is_empty() || *words == self.own_hint);
+        self.pty
+            .set_input_line_shown_empty(is_untouched || is_blank);
         let may_have_cleared = self.pty.may_have_cleared();
         // Stopped, a tool can put back what gwt typed. gwt takes that away itself.
         let is_of_gwt = may_have_cleared
@@ -2092,6 +2095,22 @@ mod tests {
                 pty.write_input(b"\x15").unwrap();
                 assert!(!pty.has_unsent_user_input(), "{keys:?}");
             }
+            // No key before it needs to draw anything either.
+            for key in ["\x1b", "\x1b[B"] {
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(b"\r").unwrap();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(key.as_bytes()).unwrap();
+                pty.write_input(b"\x15").unwrap();
+                assert!(!pty.has_unsent_user_input(), "{keys:?} {key:?}");
+            }
+            // What was typed since is not on that screen.
+            pty.write_input(b"\x1b").unwrap();
+            pty.write_input(b"abc").unwrap();
+            pty.write_input(b"\x15").unwrap();
+            assert!(pty.has_unsent_user_input(), "{keys:?}, not drawn yet");
+            pane.process_bytes(line("").as_bytes());
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
             // Where words stand, only the screen says what is left of them.
             pty.write_input(b"\x1b[A").unwrap();
             pane.process_bytes(line("old").as_bytes());

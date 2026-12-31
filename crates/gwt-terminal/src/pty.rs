@@ -2798,6 +2798,14 @@ impl PtyInputState {
     }
 
     fn note_user_input(&mut self, data: &[u8]) {
+        let only_deletes = data.iter().all(|byte| matches!(byte, 0x08 | 0x7f));
+        let types = chunk_has_prompt_content(data) && !only_deletes;
+        if !is_terminal_report(data) && (types || data.contains(&0x03)) {
+            // The last screen says nothing about what comes there now.
+            self.input_line
+                .was_shown_empty
+                .store(false, Ordering::Release);
+        }
         self.note_keys(data);
         self.input_line
             .has_draft
