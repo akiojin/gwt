@@ -911,10 +911,10 @@ const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Contin
 
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
-        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
-        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
-        PM_STILL_WAKE_INSTRUCTION,
+        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE,
+        PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX,
+        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
+        PM_STEERING_WAKE_CLAUSE, PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -973,7 +973,7 @@ fn single_internal_prompt(text: &str) -> bool {
         let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
         let body = body.strip_suffix(&task_suffix).unwrap_or(body);
         // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_AGAIN_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
         if let Some(names) = body
             .strip_prefix(PM_DUE_WAKE_PREFIX)
             .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))

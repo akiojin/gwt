@@ -10386,12 +10386,9 @@ impl AppRuntime {
         }
     }
 
-    /// The Issues as the daemon published them last, for a PM that is woken
-    /// only when something changed.
+    /// The Issues as the daemon published them last, to see what changed.
     fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
-        gwt::overall_pm::enabled()
-            .then(|| self.project_state_for_root(project_root))
-            .flatten()
+        self.project_state_for_root(project_root)
             .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
