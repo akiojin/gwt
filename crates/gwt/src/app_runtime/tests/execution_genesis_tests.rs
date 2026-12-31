@@ -401,23 +401,26 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     // #9836: a record that the start rests on changes all the while, so the
     // start is refused. Again nothing is made.
     let policy = gwt::machine_agent_settings::path();
-    let changing = AtomicBool::new(true);
+    let begun = std::sync::Barrier::new(2);
     let refused = std::thread::scope(|scope| {
-        scope.spawn(|| {
+        // Dropped also when the launch panics, which ends the changes.
+        let (launching, launched) = std::sync::mpsc::channel::<()>();
+        let (policy, begun) = (&policy, &begun);
+        scope.spawn(move || {
+            let file = fs::File::options().write(true).open(policy).unwrap();
             let start = std::time::SystemTime::now();
+            begun.wait();
             for change in 1.. {
-                if !changing.load(Ordering::Acquire) {
+                if launched.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected) {
                     break;
                 }
-                fs::File::options()
-                    .write(true)
-                    .open(&policy)
-                    .and_then(|file| file.set_modified(start + Duration::from_millis(change)))
+                file.set_modified(start + Duration::from_millis(change))
                     .unwrap();
             }
         });
+        begun.wait();
         let refused = launch_review(held_id.clone(), "review-records-changed");
-        changing.store(false, Ordering::Release);
+        drop(launching);
         refused
     });
     assert_held(
