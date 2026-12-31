@@ -116,9 +116,24 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await fits(page);
       await photo(page, info, "town");
       // NF-001: marks and people go on one beat, so the page is drawn once for all.
-      await expect.poll(() => page.evaluate(() => [...new Set(document.getAnimations()
+      const beats = () => page.evaluate(() => document.getAnimations()
         .filter(motion => motion.playState === "running" && motion.effect?.getTiming().iterations === Infinity)
-        .map(motion => motion.startTime))])).toEqual([0]);
+        .map(motion => [(motion as CSSAnimation).animationName, motion.startTime]));
+      const together = async () => {
+        await expect.poll(async () => (await beats()).filter(([, start]) => start !== 0)).toEqual([]);
+        expect((await beats()).map(([name]) => name)).toEqual(expect.arrayContaining(["site-works", "task-mark-hits"]));
+      };
+      await together();
+      // They still do after the page was hidden for a while.
+      const hide = (hidden: boolean) => page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+        return document.getAnimations().filter(motion => motion.playState === "running" && motion.effect?.getTiming().iterations === Infinity).length;
+      }, hidden);
+      expect(await hide(true)).toBe(0);
+      await page.waitForTimeout(150);
+      await hide(false);
+      await together();
       // What does not fit beside the others is still there to be opened.
       await town.locator(".town__built a").last().scrollIntoViewIfNeeded();
       await expect(town.locator(".town__built a").last()).toBeInViewport();
