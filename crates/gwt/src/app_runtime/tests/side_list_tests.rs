@@ -530,6 +530,31 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     );
 }
 
+/// A PM whose place another conversation took keeps its window. Only that of the
+/// one at work is known by its session.
+#[test]
+fn the_window_of_an_earlier_pm_is_no_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let tab = &mut runtime.tabs[0];
+    let mut persisted = tab.workspace.persisted().clone();
+    for (id, status) in [
+        ("ended", WindowProcessStatus::Stopped),
+        ("failed", WindowProcessStatus::Error),
+    ] {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.title = gwt::pm_registry::PM_WORKTREE_BRANCH.into();
+        window.session_id = Some(format!("{id}-pm"));
+        persisted.windows.push(window);
+    }
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(ids(&list["tasks"]), ["a::agent", "b::agent"]);
+    assert_eq!(list["projects"][0]["error"], false);
+    assert_eq!(list["projects"][0]["pm_error"], false);
+}
+
 /// FR-045: a chosen mark reaches every page with the list, stays after a
 /// restart, and belongs to one open project only.
 #[test]
@@ -812,4 +837,125 @@ fn a_failure_counts_from_when_the_agent_ended() {
     let list = change(&mut runtime).expect("it is no news any more");
     assert_eq!(state(&list), ("stopped".into(), false.into()));
     assert_eq!(list["projects"][0]["error"], false);
+}
+
+/// FR-052: gwt restarted after the agents ended. Their records say when they
+/// worked last, and until they are read nothing old is told as news.
+#[test]
+fn a_restart_does_not_make_what_failed_today_old() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let (proxy, recorded) = AppEventProxy::stub();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    (runtime.proxy, runtime.blocking_tasks) = (proxy, spawner);
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [("today", 41, 1), ("old", 42, 15 * 24), ("lost", 43, 0)]
+        .map(|(id, number, hours)| {
+            let mut window = sample_window(id, WindowPreset::Agent, WindowProcessStatus::Error);
+            window.linked_issue_number = Some(number);
+            window.session_id = Some(id.into());
+            assert_eq!(window.runtime_started_at_ms, None, "no window keeps it");
+            if hours > 0 {
+                let agent = gwt_agent::AgentId::Codex;
+                let mut session = gwt_agent::Session::new(temp.path(), "work", agent);
+                session.id = id.into();
+                session.last_activity_at = now - time::Duration::hours(hours);
+                session.save(&runtime.sessions_dir).unwrap();
+            }
+            window
+        })
+        .into();
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    let states = |list: &serde_json::Value| {
+        let tasks = list["tasks"].as_array().unwrap().iter();
+        let mut own: Vec<_> = tasks
+            .filter(|task| task["issue_number"].is_u64())
+            .map(|task| {
+                let state = task["state"].as_str().unwrap().to_string();
+                (task["issue_number"].as_u64().unwrap(), state)
+            })
+            .collect();
+        own.sort();
+        own
+    };
+    let row = |number, state: &str| (number, state.to_string());
+
+    let first = change(&mut runtime).unwrap();
+    assert_eq!(
+        states(&first),
+        [row(41, "stopped"), row(42, "stopped"), row(43, "stopped")]
+    );
+    let read = |runtime: &mut AppRuntime| {
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        let events = std::mem::take(&mut *recorded.lock().unwrap());
+        let since = events.into_iter().find_map(|event| match event {
+            UserEvent::AgentRestsRead(since) => Some(since),
+            _ => None,
+        })?;
+        Some(runtime.agent_rests_read(since))
+    };
+    let told = read(&mut runtime).expect("the records are read off the event loop");
+    let told = serde_json::to_value(&told[0].event).unwrap();
+    assert_eq!(
+        states(&told),
+        [row(41, "error")],
+        "only the new one changed"
+    );
+    let counts = runtime.side_list_counts();
+    let key = runtime.project_key_for_tab("a").unwrap().to_string();
+    assert_eq!(counts[&key], (0, 1), "the tray counts it too");
+
+    assert_eq!(change(&mut runtime), None);
+    assert!(read(&mut runtime).is_none(), "each record is read once");
+}
+
+/// FR-052: a start that failed has no agent. Its last try says when.
+#[test]
+fn a_start_that_failed_today_is_new_without_an_agent() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    let inbox =
+        [51, 52, 53].map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::LaunchFailed));
+    runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+    starts_tasks(&runtime, false, &[]);
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let failed = |number: u64, days: &[i64]| {
+        let tries: Vec<_> = (days.iter().zip(1..))
+            .map(|(days, one)| {
+                let at = (now - time::Duration::days(*days)).to_rfc3339();
+                serde_json::json!({"number": one, "failed_at": at, "reason": "no start"})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "issue_number": number, "phase": "idle", "attempts": days.len(),
+            "needs_human": false, "tries": tries,
+        }))
+        .unwrap()
+    };
+    let context = runtime.project_context("a").unwrap();
+    let state = runtime.project_state(&context).unwrap();
+    let mut status = state.scheduler_status_cache.borrow_mut();
+    status.as_mut().unwrap().autonomous_issues = vec![failed(51, &[9, 0]), failed(52, &[9])];
+    drop(status);
+    let list = change(&mut runtime).unwrap();
+    let tasks = list["tasks"].as_array().unwrap().iter();
+    let mut rows: Vec<_> = tasks
+        .filter_map(|task| Some((task["issue_number"].as_u64()?, task["state"].as_str()?)))
+        .collect();
+    rows.sort();
+    assert_eq!(rows, [(51, "error"), (52, "stopped"), (53, "stopped")]);
+}
+
+/// FR-052: the pages ask gwt about a task, and `recent.js` about the rest.
+#[test]
+fn the_pages_and_gwt_agree_on_what_is_recent() {
+    let page = include_str!("../../../web/recent.js");
+    assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
+    assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
 }

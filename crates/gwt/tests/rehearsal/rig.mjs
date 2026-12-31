@@ -71,7 +71,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' ${projects.map(name => `-c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}.git' -c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}'`).join(" ")} "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const signIn = () => writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
   signIn();
-  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" } }));
+  // The person has worked with Claude Code in their own projects, and has agreed
+  // once that it asks for nothing. About a folder that gwt made nobody was asked.
+  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" }, projects: Object.fromEntries(projects.map(name => [folder(name), { hasTrustDialogAccepted: true }])) }));
+  if (!existsSync(at(".claude/settings.json"))) writeFileSync(at(".claude/settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
   for (const name of projects.filter(name => !existsSync(origin(name)))) {
     const from = `seed-${name}`;
     git(home, "init", "-q", "--bare", origin(name));

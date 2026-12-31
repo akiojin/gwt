@@ -13,6 +13,7 @@ const SHARED: Record<string, string> = {
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
+  "terminal-wheel-scroll.js": "web/terminal-wheel-scroll.js",
 };
 const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
@@ -261,6 +262,45 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await expect.poll(async () => (await sizes()).length).toBe(4);
 });
 
+// mobile-remote-access FR-056, AC-057
+test("a finger reads the lines before, and the page stays where it is", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText("ready for you");
+  const receive = (text: string) => page.evaluate(text => (window as any).phone.receive({ kind: "terminal_output", id: "w1", data_base64: btoa(text) }), text);
+  await receive(Array.from({ length: 200 }, (_, line) => `\r\nline ${line + 1}.`).join(""));
+  await expect(rows).toContainText("line 200.");
+  const latest = page.getByRole("button", { name: "Latest" });
+  await expect(latest).toBeHidden();
+  const cdp = await page.context().newCDPSession(page);
+  const swipe = async (from: number, to: number) => {
+    const at = (y: number) => [{ x: 200, y }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(from + ((to - from) * step) / 8) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await swipe(150, 450);
+  await expect(latest).toBeVisible();
+  await expect(rows).not.toContainText("line 200.");
+  expect(await page.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight])).toEqual([0, 0]);
+  const shot = info.outputPath("phone-terminal-above-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-above-390", { path: shot, contentType: "image/png" });
+  // What comes meanwhile does not take the lines away.
+  await page.waitForTimeout(1_500);
+  const read = await rows.innerText();
+  await receive("\r\nline 201.");
+  await page.waitForTimeout(200);
+  expect(await rows.innerText()).toBe(read);
+  await latest.click();
+  await expect(rows).toContainText("line 201.");
+  await expect(latest).toBeHidden();
+});
+
 // mobile-remote-access FR-042, AC-042
 test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
   await serveKnown(page);
@@ -275,10 +315,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(notice).toBeHidden();
 
   await turn("disconnected");
-  await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
   await line.fill("half written");
+  await expect(notice, "a short one is not spoken of").toBeHidden();
   await page.getByRole("button", { name: "Send" }).click();
+  await expect(notice, "who tries to send hears why it does not go").toBeVisible();
   await page.getByRole("button", { name: "Enter", exact: true }).click();
   expect(await typed(), "nothing is sent to a computer that is away").toEqual([]);
   await expect(line).toHaveValue("half written");
@@ -296,10 +337,12 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // A computer that is there again but sends no screen: nothing old stays.
   await page.evaluate(() => { (window as any).phone.without = "terminal_snapshot"; });
   await turn("failed");
-  await page.clock.runFor(5_000);
+  await page.clock.runFor(2_500);
+  await expect(notice).toBeHidden();
+  await page.clock.runFor(1_000);
   await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
-  await page.clock.runFor(3_500);
+  await page.clock.runFor(12_000);
   await expect(notice).toBeHidden();
   await expect(rowsText).not.toContainText("ready for you");
   await page.evaluate(() => { (window as any).phone.without = null; });
@@ -312,10 +355,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // The time starts again when the phone is looked at again.
   await page.evaluate(() => { (window as any).phone.connect = "wait"; });
   await turn("failed");
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
-  await page.clock.runFor(7_000);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.clock.runFor(7_000);
+  await expect(notice, "a person who comes back is not told at once").toBeHidden();
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
   await page.clock.runFor(1_500);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
@@ -355,29 +399,31 @@ test("a connection that breaks again and again is made anew less and less often"
   await isBack(1_000, 4);
   await lose();
   await isBack(5_500, 5);
+  await lose();
+  await isBack(15_500, 6);
 
   // A longer pause is said, and the person need not wait for it.
   await lose();
-  await page.clock.runFor(9_000);
+  await page.clock.runFor(16_000);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
   await expect(page.getByText("The connection keeps breaking.")).toBeVisible();
-  expect(await connects()).toBe(5);
+  expect(await connects()).toBe(6);
   const shot = info.outputPath("phone-pause-390.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-pause-390", { path: shot, contentType: "image/png" });
   await page.getByRole("button", { name: "Try now" }).click();
-  await isBack(100, 6);
+  await isBack(100, 7);
   // Neither does a person who comes back from another app.
   await lose();
   await page.clock.runFor(1_000);
-  expect(await connects()).toBe(6);
+  expect(await connects()).toBe(7);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await isBack(100, 7);
+  await isBack(100, 8);
 
   // One that stayed for a minute comes back at once.
   await page.clock.runFor(61_000);
   await lose();
-  await isBack(100, 8);
+  await isBack(100, 9);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
@@ -516,8 +562,12 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
-  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);
+  await expect(page.getByText("Problem · #398")).toBeHidden();
   await shoot("tasks");
+  await page.getByText("Not running: 3").click();
+  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await shoot("tasks-all");
 });
 
 // mobile-remote-access FR-043, AC-043
@@ -757,7 +807,14 @@ test("what waits on every computer is answered in the list, each at its own", as
   const later = of("7th").getByRole("button", { name: "Decide later" });
   const [before, asked] = [(await later.boundingBox())!.y, await at("7th", "host.asks().length")];
   await turn("6th", "disconnected");
-  await later.evaluate(button => (button as HTMLButtonElement).click());
+  await later.evaluate((button, before) => new Promise<void>(done => {
+    const look = () => {
+      if (button.getBoundingClientRect().y === before) return requestAnimationFrame(look);
+      (button as HTMLButtonElement).click();
+      done();
+    };
+    look();
+  }), before);
   expect((await later.boundingBox())!.y).not.toBe(before);
   expect(await at("7th", "host.asks().length"), "it had just moved").toBe(asked);
   await turn("6th", "connected");

@@ -21,6 +21,10 @@ const TASKS = {
   stopped: ["Stopped", "‖"],
   idle: ["Ready", "○"],
 };
+/// What is at work, or waits for the person. The rest is folded away.
+const isNow = ({ state, window }) => state === "waiting" || state === "running" || (state === "paused" && Boolean(window));
+/// The branch that is the PM's alone. A window is named after its branch.
+const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
 const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
@@ -110,6 +114,7 @@ export class ProjectScreen {
   constructor(element, { ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
     Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
+    this.windows = [];
     this.busy = new Set();
     this.composing = false;
     this.missed = false;
@@ -135,6 +140,8 @@ export class ProjectScreen {
     const { element } = this;
     this.log = element("div", { className: "talk", tabIndex: -1 });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
+    this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
+    this.older = element("p", { className: "note", hidden: true }, `Photos, files and gwt's other screens need a newer gwt on ${THERE}.`);
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
@@ -166,7 +173,7 @@ export class ProjectScreen {
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
-      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.pm, this.problem, form)),
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
@@ -238,6 +245,8 @@ export class ProjectScreen {
       return this.element("li", {}, row);
     }));
     this.tabs.at(-1).tab.hidden = !screens.length;
+    // An earlier gwt has none of them, and what is missing is not left unsaid.
+    this.older.hidden = Boolean(screens.length);
   }
 
   /// One of them, in the place where the Tasks are.
@@ -271,6 +280,39 @@ export class ProjectScreen {
     this.open(this.kept.tab);
   }
 
+  /// The windows of the project, also those that belong to no task.
+  sees(windows) {
+    this.windows = windows;
+    if (!this.view) return;
+    this.drawTalk();
+    this.drawTasks();
+  }
+
+  /// The window of the PM and those of earlier ones. An earlier gwt sends the
+  /// latter among the tasks, and does not say which one is the PM's.
+  pmWindows() {
+    const { view } = this;
+    const all = this.windows.filter(({ title }) => title === PM_BRANCH).map(({ id }) => id);
+    if (!view) return { now: null, earlier: [] };
+    const now = view.pm_window !== undefined ? view.pm_window : all.find(id => !view.tasks.some(({ window }) => window === id)) ?? null;
+    return { now, earlier: all.filter(id => id !== now) };
+  }
+
+  /// The tasks without the windows of earlier PMs.
+  tasksOf({ tasks }) {
+    const { earlier } = this.pmWindows();
+    return tasks.filter(({ issue, title, window }) => issue || !(title === PM_BRANCH || earlier.includes(window)));
+  }
+
+  /// The terminal in which the PM waits for an answer, if it does. An earlier
+  /// gwt does not say so.
+  pmAsks({ pm, pm_asks: asks }) {
+    if (asks !== undefined) return asks;
+    const { now } = this.pmWindows();
+    const waits = pm.state === "ready" && this.windows.some(({ id, status }) => id === now && status === "waiting");
+    return waits ? { window: now } : null;
+  }
+
   /// How many questions wait for the person now.
   get waiting() {
     return this.view?.questions.filter(question => !question.later).length ?? 0;
@@ -299,20 +341,41 @@ export class ProjectScreen {
   drawTalk() {
     const { element, view } = this;
     const now = this.now();
-    const messages = view.messages.map(({ pm, text, at, waits }) => {
+    const messages = view.messages.map(({ pm, text, about, at, waits }) => {
       const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
+        ...(about ? [element("p", { className: "about" }, about)] : []),
         element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(text) : [text])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
-    this.log.replaceChildren(...(messages.length ? messages : [this.empty("No messages yet", "Tell the PM what you want to get done.")]));
+    const asks = this.pmAsks(view);
+    const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
+    this.log.replaceChildren(...(messages.length ? messages : none));
+    this.drawAsks(asks);
     const note = pmNote(view.pm, now);
     this.pm.textContent = note;
     this.pm.hidden = !note;
     this.send.disabled = this.busy.has("message") || view.pm.state === "stopped";
+  }
+
+  /// The PM reads nothing that is sent here before it has this answer.
+  drawAsks(asks) {
+    const { element } = this;
+    this.asks.hidden = !asks;
+    if (!asks) return this.asks.replaceChildren();
+    const open = element("button", { type: "button", className: "primary" }, "Open its terminal");
+    open.onclick = () => {
+      this.show("terminal");
+      this.openTerminal?.(asks.window);
+    };
+    this.asks.replaceChildren(
+      element("h2", {}, "The PM waits for your answer in its terminal"),
+      element("p", {}, asks.detail ? `It says: ${asks.detail}` : "Answer it there first. Then the PM reads what you send here."),
+      open,
+    );
   }
 
   /// What the PM or an agent wrote, with its `names` and **weights** drawn. All
@@ -494,9 +557,9 @@ export class ProjectScreen {
 
   drawTasks() {
     const { element, view } = this;
-    const rows = view.tasks.map(({ issue, title, state, window }) => {
+    const row = ({ issue, title, state, window }) => {
       const [label, shape] = TASKS[state] ?? [state, "○"];
-      const row = element(
+      const node = element(
         window ? "button" : "div",
         { className: "task" },
         element("i", { className: `state ${state}`, ariaHidden: "true" }, shape),
@@ -504,14 +567,23 @@ export class ProjectScreen {
         element("small", {}, [label, issue && `#${issue}`].filter(Boolean).join(" · ")),
       );
       if (window) {
-        row.type = "button";
-        row.onclick = () => {
+        node.type = "button";
+        node.onclick = () => {
           this.show("terminal");
           this.openTerminal?.(window);
         };
       }
-      return element("li", {}, row);
-    });
-    this.tasks.replaceChildren(...(rows.length ? rows : [element("li", {}, this.empty("No tasks yet", "Tasks appear here once the PM registers them."))]));
+      return element("li", {}, node);
+    };
+    const all = this.tasksOf(view);
+    const rows = all.filter(isNow).map(row);
+    const rest = all.filter(task => !isNow(task));
+    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, "Nothing is running now.")));
+    if (rest.length) {
+      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, `Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
+      old.ontoggle = () => (this.unfoldedTasks = old.open);
+      rows.push(element("li", {}, old));
+    }
+    this.tasks.replaceChildren(...rows);
   }
 }

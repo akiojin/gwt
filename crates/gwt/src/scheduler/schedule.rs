@@ -95,11 +95,13 @@ pub struct AgentAssignmentWait {
 }
 
 /// How many queued Issues wait for the PM's decision, and since when the
-/// longest one does.
+/// longest and the shortest one do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionWaits {
     pub count: usize,
     pub since: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub newest: String,
 }
 
 /// Prefix of the exclusion reason of a row that waits for a decision.
@@ -1196,14 +1198,15 @@ impl SchedulerState {
     /// The same waits as one count, for the strip and the Tasks screen.
     pub(super) fn decision_waits(&self) -> Option<DecisionWaits> {
         let waits = self.assignment_waits();
-        let since = waits
-            .iter()
-            .map(|wait| &wait.since)
-            .min_by_key(|since| parse_rfc3339_utc(since))?
-            .clone();
+        let times = || waits.iter().map(|wait| &wait.since);
         Some(DecisionWaits {
             count: waits.len(),
-            since,
+            since: times()
+                .min_by_key(|since| parse_rfc3339_utc(since))?
+                .clone(),
+            newest: times()
+                .max_by_key(|since| parse_rfc3339_utc(since))?
+                .clone(),
         })
     }
 
@@ -1916,9 +1919,16 @@ mod tests {
             monitor.status_view().decision_waits,
             Some(DecisionWaits {
                 count: 3,
-                since: "2026-10-25T00:00:00Z".into()
+                since: "2026-10-25T00:00:00Z".into(),
+                newest: "2026-10-25T00:00:00Z".into(),
             })
         );
+        let queues = monitor.terminal_queues.values_mut();
+        let mut queued = queues.flat_map(|queue| &mut queue.entries);
+        queued.find(|entry| entry.number == 43).unwrap().queued_at = "2026-10-27T00:00:00Z".into();
+        let waits = monitor.status_view().decision_waits.unwrap();
+        assert_eq!(waits.since, "2026-10-25T00:00:00Z");
+        assert_eq!(waits.newest, "2026-10-27T00:00:00Z");
 
         pm_queues(&root, &[42]);
         let mut monitor = cold_monitor(&root);

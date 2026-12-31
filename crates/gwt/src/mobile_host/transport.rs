@@ -2156,6 +2156,8 @@ mod tests {
             questions: Vec::new(),
             problem: None,
             tasks: Vec::new(),
+            pm_window: None,
+            pm_asks: None,
         };
         reply.try_send(view.clone()).unwrap();
         let frame = next().await;

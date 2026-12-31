@@ -34,7 +34,7 @@ export function shownNotice(row, project) {
     surface: false, key: "", title: row.title ?? "Scheduler", genericTitle: !row.title, message: row.message,
     project, issueNumber: row.issue_number, count: row.count, occurrences: row.times.map(at => ({ at })),
     latestAt: row.latest_at, details: row.details, hadDetails: row.had_details, unread: row.unread,
-    resolved: row.resolved, activatable: true,
+    resolved: row.resolved, state: row.state ?? null, activatable: true,
   };
 }
 
