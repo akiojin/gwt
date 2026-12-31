@@ -13087,6 +13087,24 @@ const STOPPED = {
   allowed_phone: "Stopped. Turn it on again and add the phone once more.",
   removed_keys: "Stopped. Turn it on again and press “Remove all keys” once more. Until then, phones may be allowed again."
 };
+function Unsaved({ on, cause }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: on ? "gwt could not save that this is on, so it turns off when gwt restarts." : "gwt could not save that this is off, so it may turn on again when gwt restarts." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: cause })
+  ] });
+}
+function Resuming({ resuming: { problem, again }, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "This was on before gwt restarted, but it could not turn on again." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: problem })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: again ? "Turning on again…" : "Off. Your phones cannot connect until you turn it on again.", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.turnOff, children: "Keep off" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on again" })
+    ] })
+  ] });
+}
 function Stopped({ stopped: { unsaved, cause }, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-problem", role: "alert", children: [
@@ -13225,7 +13243,7 @@ function Connections({ view, qr, now, actions }) {
       Guarded,
       {
         title: "Connect from your phone",
-        help: "On. It turns off when gwt restarts.",
+        help: "On, also after gwt restarts or updates, until you turn it off.",
         question: "Turn this off? Every phone is disconnected until you turn it on again.",
         label: "Turn off",
         keep: "Keep on",
@@ -13238,8 +13256,9 @@ function PhoneConnection({ store, actions }) {
   const { view, qr, error, now } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-connection", children: [
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
+    view?.unsaved_choice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unsaved, { on: view.enabled, cause: view.unsaved_choice }),
     !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : view.stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { stopped: view.stopped, actions }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
+      view.resuming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Resuming, { resuming: view.resuming, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
       (view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });

@@ -1215,7 +1215,16 @@ impl MobileControl {
                 }
                 return;
             }
-            Self::Disable {} => host.disable(),
+            Self::Disable {} => match gwt_config::home::user_home() {
+                // It stays off, also after a restart.
+                Some(home) => {
+                    host.turn_off(&home);
+                    if host.unsaved_choice().is_some() {
+                        return;
+                    }
+                }
+                None => host.disable(),
+            },
             Self::Revoke { device_id } => {
                 if host.revoke_device(device_id).is_err() {
                     // Closing without an ACK reports 503 without exposing storage details.

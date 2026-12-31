@@ -24,7 +24,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     HOME: home, USERPROFILE: home, REHEARSAL_HOME: home, PATH: `${at("bin")}:${env.PATH}`, SHELL: "/bin/bash", LANG: "C.UTF-8", TERM: "xterm-256color",
     // Whatever still tries to leave this machine meets a closed door.
     HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
-    GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), NODE_NO_WARNINGS: "1",
+    GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), GWT_MOBILE_TEST_ENDPOINTS: "http://127.0.0.1:9,http://127.0.0.1:9", NODE_NO_WARNINGS: "1",
   });
   if (updates) {
     // An update replaces the programs, so this home gets its own.
@@ -180,6 +180,27 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       gone();
       await rig.arrives(() => false);
       return impact;
+    },
+    // An update is found while nobody is there: every page is closed, and only
+    // gwt itself can go on. Answers once the next gwt is up.
+    async updateWithNobodyThere() {
+      rig.startedAgain = true;
+      const version = updates.offer();
+      rmSync(at("url"), { force: true });
+      rig.send({ kind: "check_for_updates" });
+      await sleep(500);
+      rig.socket.close(); for (const page of Object.values(rig.pages)) page.close();
+      await Promise.race([rig.gwt.over, sleep(600_000).then(() => { throw new Error("gwt did not update by itself"); })]);
+      await rig.arrives(() => false);
+      return version;
+    },
+    // The settings of phone connections, as the screen on this PC asks for them.
+    async phones(action) {
+      const { origin } = new URL(rig.url);
+      const response = await fetch(`${origin}/internal/mobile/panel`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(action) });
+      const view = await response.json();
+      if (!response.ok) throw new Error(`${action.action}: ${JSON.stringify(view)}`);
+      return view;
     },
     // What runs in this home: the programs, and what each was started with.
     processes: () => mine().map(({ pid, parent, row }) => ({ pid, parent, args: row })),
