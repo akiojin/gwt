@@ -622,6 +622,24 @@ test("when the PM's terminal ends, nothing meant for the PM goes to an agent", (
   assert.equal(screen.shown, "pm", "nothing took its place yet");
 });
 
+test("a PM that is known to be gone before the list says so is still the PM", () => {
+  const { screen, sent, send, write } = open();
+  let now = "pm";
+  screen.pmOf = () => ({ now, earlier: [] });
+  screen.receive(both("running", "running"));
+  now = null;
+  screen.rename();
+  screen.receive(both(null, "running"));
+  screen.receive(both(null, "waiting"));
+  assert.equal(screen.shown, null);
+  assert.equal(screen.choose.value, "", "the other one can still be chosen");
+  write("deploy it");
+  send();
+  assert.deepEqual(sent, []);
+  assert.equal(screen.isAwaited("task"), true);
+  assert.equal(screen.isAwaited("pm"), false);
+});
+
 for (const atDesk of [false, true]) {
   test(`keys wait after the terminal in view ended and another came${atDesk ? ", also at a computer" : ""}`, () => {
     const { screen, sent } = open(keptWords(), atDesk);

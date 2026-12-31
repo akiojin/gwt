@@ -715,7 +715,7 @@ impl MobileReadPump {
                 source_project.as_deref(),
                 &snapshot_id,
                 &self.project,
-                &shows_pane,
+                shows_pane,
             ) {
                 self.pending = Some((delivery, 0));
             }

@@ -161,18 +161,21 @@ async function lookAfter() {
   const isQuiet = () => performance.now() - connection.heardAt >= QUIET_MS;
   if (!isQuiet() || now.link.asked) return;
   now.isAsked = true;
+  let isAway = false;
   try {
     if (await connection.isThere(LATE_MS)) return;
     // A slow network gets one more chance, and the person knows meanwhile.
     if (session !== now || document.visibilityState !== "visible" || !isQuiet()) return;
+    isAway = true;
     connection.onAway(true);
     tell(now.link, true);
-    if ((await connection.isThere(LATE_MS)) || !isQuiet()) return void connection.onAway(false);
+    if ((await connection.isThere(LATE_MS)) || !isQuiet()) return;
     if (session === now && document.visibilityState === "visible") connection.close();
   } catch {
     // One whose state the browser does not tell ends by itself.
   } finally {
     now.isAsked = false;
+    if (isAway && !connection.ended) connection.onAway(connection.peer.connectionState === "disconnected");
   }
 }
 setInterval(lookAfter, LOOK_MS).unref?.();
@@ -1132,8 +1135,8 @@ function follow(link, connection, quiet = false) {
   const judge = () => {
     if (link.connection !== connection) return;
     const { view } = link;
-    // Of a terminal that is not on the screen nothing comes.
-    if ((!view || (came.has("workspace") && (!link.watched || came.has(link.watched)))) && (!project.view || came.has("project"))) old = false;
+    // Of a terminal that is not on the screen, or that ended, nothing comes.
+    if ((!view || (came.has("workspace") && (!view.isAwaited(link.watched) || came.has(link.watched)))) && (!project.view || came.has("project"))) old = false;
     away(silent || old, link);
     showStates();
   };
@@ -1206,7 +1209,7 @@ function follow(link, connection, quiet = false) {
   connection.start();
   // Before the project is opened, which would bring all of them.
   link.watched = undefined;
-  watch(link);
+  if (!quiet) watch(link);
   if (quiet) {
     project.briefly(true);
     connection.send({ type: "terminals", on: false });

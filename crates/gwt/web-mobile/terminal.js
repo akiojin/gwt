@@ -193,7 +193,7 @@ export class TerminalScreen {
     // What was shown may be old: the first screen of a connection never waits.
     this.anew = true;
     // The computer may have taken a terminal back meanwhile. Its sizes tell.
-    for (const pane of this.content.values()) pane.sized = false;
+    for (const pane of this.content.values()) pane.sized = pane.came = false;
   }
 
   /// Drop the output of every terminal that the computer did not send again.
@@ -462,8 +462,11 @@ export class TerminalScreen {
     }
     this.choose.replaceChildren(...this.panes.map(pane =>
       new Option(`${this.nameOf(pane)}${isRunning(pane.id) ? "" : " (ended)"}`, pane.id, false, pane.id === this.shown)));
+    // With nothing shown a browser would choose the first by itself.
+    this.choose.value = this.shown ?? "";
     this.choose.hidden = this.panes.length < 2 && !this.waitsForPm;
-    this.wasPm = pm.now;
+    // The project may tell that the PM is gone before the list of windows does.
+    this.wasPm = pm.now ?? this.wasPm;
     // Whoever did not choose one here sees the PM's, once it is known.
     if (isRunning(this.wanted)) return this.pick(this.wanted);
     if (isRunning(pm.now)) this.waitsForPm = false;
@@ -502,6 +505,11 @@ export class TerminalScreen {
   /// The window that is shown, as the computer told of it last.
   pane() {
     return this.panes.find(({ id }) => id === this.shown);
+  }
+
+  /// Whether the computer still sends the screen of this one.
+  isAwaited(id) {
+    return this.panes.some(pane => pane.id === id && !ENDED.includes(pane.status));
   }
 
   nameOf(pane) {
@@ -551,7 +559,7 @@ export class TerminalScreen {
       this.looking = null;
       if (!this.shown || !this.isEmpty(this.shown)) return;
       // On a slow network its screen may still be on the way.
-      if (!this.paneOf(this.shown).came && (this.waited += 1) < 6) {
+      if (!this.paneOf(this.shown).came && (this.waited += 1) < 10) {
         this.note("Loading this terminal…");
         return this.look();
       }

@@ -634,14 +634,14 @@ export class Connection {
     const received = async longest => {
       const stats = await Promise.race([this.peer.getStats(), pause(longest)]);
       if (!stats) return null;
-      const pairs = [...stats.values()].filter(({ type }) => type === "candidate-pair");
-      return new Map(pairs.map(({ id, bytesReceived = 0 }) => [id, bytesReceived]));
+      const pairs = [...stats.values()].filter(({ type, bytesReceived }) => type === "candidate-pair" && Number.isFinite(bytesReceived));
+      return new Map(pairs.map(({ id, bytesReceived }) => [id, bytesReceived]));
     };
     // What had arrived before the page was stopped is no answer.
     await pause(LEFT_MS);
     const before = await received(ms);
     // A browser that does not even tell this says nothing about the computer.
-    if (!before) return true;
+    if (!before || !before.size) return true;
     this.send({ type: "project_open" });
     let last = performance.now();
     for (let waited = 0; waited < ms && !this.ended; ) {
