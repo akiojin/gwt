@@ -419,9 +419,7 @@ impl GithubWriter {
             GithubWriterRole::Agent if !self.name.is_empty() => {
                 format!("— {}（{}）", self.name, self.detail)
             }
-            GithubWriterRole::Pm if !self.name.is_empty() => {
-                format!("— PM {}（{}）", self.name, self.detail)
-            }
+            GithubWriterRole::Pm if !self.name.is_empty() => format!("— PM {}", self.name),
             GithubWriterRole::Agent => match &self.pm_session_id {
                 Some(id) => format!(
                     "— {} · session {session} · {pm} (session {})",
@@ -580,11 +578,8 @@ fn without_computer_names(body: &str) -> String {
             lines.push(now);
             continue;
         }
-        let record = named_record_in(line).filter(|record| {
-            record.role.as_deref() == Some("pm")
-                && record.name.is_empty()
-                && record.provider != NO_TOOL
-        });
+        let record = named_record_in(line)
+            .filter(|record| record.role.as_deref() == Some("pm") && record.provider != NO_TOOL);
         let Some(mut record) = record else {
             lines.push(line.to_string());
             continue;
@@ -595,7 +590,11 @@ fn without_computer_names(body: &str) -> String {
             Some(project) => format!("PM of {project}"),
             None => "PM".to_string(),
         };
-        let old = format!("— {pm} ({}) · session {session}", record.provider);
+        let old = if record.name.is_empty() {
+            format!("— {pm} ({}) · session {session}", record.provider)
+        } else {
+            format!("— PM {}（{}）", record.name, record.provider)
+        };
         record.provider = NO_TOOL.to_string();
         signed = Some((old, writer_from_record(&record).visible_line()));
         let metadata = serde_json::to_string(&record).expect("named metadata serializes");
@@ -824,7 +823,7 @@ pub fn preserve_named_pr_author(body: &str, previous: &str) -> String {
         return body.to_string();
     };
     let mut writer = writer_from_record(&record);
-    if writer.role == GithubWriterRole::Pm && writer.name.is_empty() {
+    if writer.role == GithubWriterRole::Pm {
         writer.detail = NO_TOOL.to_string();
     }
     stamp_github_body(body, Some(&writer))
@@ -1223,6 +1222,18 @@ mod tests {
             assert!(named_records_in(&body)
                 .iter()
                 .any(|record| record.session_id == "5f0c1a2b-pm"));
+        }
+    }
+
+    #[test]
+    fn github_body_loses_the_computer_of_a_pm_that_had_a_name() {
+        let old = "text\n\n<!-- gwt-agent-work {\"name\":\"Maya\",\"provider\":\"desk-9\",\"session_id\":\"s\",\"phase\":\"pr_author\",\"role\":\"pm\"} -->\n— PM Maya（desk-9）\n";
+        for body in [
+            stamp_github_body(old, None),
+            preserve_named_pr_author("rewritten", old),
+        ] {
+            assert!(!body.contains("desk-9"), "{body}");
+            assert_eq!(lines(&body, "— PM Maya"), 1);
         }
     }
 

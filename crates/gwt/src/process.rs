@@ -43,30 +43,42 @@ fn normalize_hostname(value: Option<&str>) -> String {
 /// computer by a random marker. Earlier versions wrote `host:account:pid`; the
 /// form is the same, and what they left here still counts as this computer's.
 pub fn current_claim_owner() -> String {
-    gwt_core::public_identity::owner(public_marker(), std::process::id())
+    gwt_core::public_identity::owner(&public_marker(), std::process::id())
 }
 
 /// The marker of this computer, made once and kept beside the shared requests.
-/// While that file cannot be read the marker holds for this process alone: the
-/// computer then waits for its own older claims, and no name gets out.
-fn public_marker() -> &'static str {
+/// While that file cannot be read or made, a marker of this process stands in
+/// and the file is tried again: no name gets out, and as soon as the lasting
+/// marker is there, both count as this computer.
+fn public_marker() -> String {
     use gwt_core::{
-        public_identity::{marker, remember_former_name},
+        public_identity::{marker, remember_this_computer},
         sharing::MachineId,
     };
-    static MARKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    MARKER.get_or_init(|| {
-        let id = crate::request_task_sharing::this_machine().unwrap_or_else(|error| {
-            tracing::warn!(%error, "this computer has no lasting marker");
-            MachineId::generate()
-        });
-        let marker = marker(&id);
-        remember_former_name(
-            format!("{}:{}", current_hostname(), current_username()),
-            &marker,
-        );
+    static LASTING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static STAND_IN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(marker) = LASTING.get() {
+        return marker.clone();
+    }
+    let known = |id: &MachineId| {
+        let host = current_hostname();
+        let marker = marker(id, &host);
+        remember_this_computer(format!("{host}:{}", current_username()), &marker);
         marker
-    })
+    };
+    // A scan that has used its time up must not lose who it is.
+    let _own = gwt_core::operation_deadline::ScopedOperationDeadline::enter_own(
+        gwt_core::operation_deadline::now() + std::time::Duration::from_secs(2),
+    );
+    match crate::request_task_sharing::this_machine() {
+        Ok(id) => LASTING.get_or_init(|| known(&id)).clone(),
+        Err(error) => {
+            tracing::warn!(%error, "the lasting marker of this computer is not there");
+            STAND_IN
+                .get_or_init(|| known(&MachineId::generate()))
+                .clone()
+        }
+    }
 }
 
 /// The computer that holds a claim, for a screen of this person: this one and
@@ -93,14 +105,26 @@ pub fn public_text(text: &str) -> String {
 
 /// Let the code below this crate know the names a public text must not have.
 pub fn say_local_names() {
-    static NAMED: std::sync::Once = std::sync::Once::new();
-    NAMED.call_once(|| {
-        let host = current_host_identity();
-        gwt_core::public_identity::set_local_names(gwt_core::public_identity::LocalNames {
-            computer: vec![host.host_id.clone(), host.system_hostname.clone()],
-            account: current_username(),
-        });
+    let host = current_host_identity();
+    let mut computer = vec![host.host_id.clone(), host.system_hostname.clone()];
+    computer.extend(crate::request_task_sharing::own_computer_names());
+    gwt_core::public_identity::set_local_names(gwt_core::public_identity::LocalNames {
+        computer,
+        account: current_username(),
     });
+}
+
+/// `text` for a screen of this person, with a name for every computer that a
+/// claim shows by its marker.
+pub fn with_computer_names(text: &str) -> String {
+    static OWNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\bpc-[0-9a-f]{16}:gwt:[0-9]+").expect("owners by marker")
+    });
+    OWNER
+        .replace_all(text, |owner: &regex::Captures<'_>| {
+            claim_computer_name(&owner[0])
+        })
+        .into_owned()
 }
 
 /// The source is explicit so CLI and daemon cannot silently choose different
@@ -787,7 +811,7 @@ mod tests {
         let mine = current_claim_owner();
         let (host, account) = (current_hostname(), current_username());
         for own in [
-            gwt_core::public_identity::owner(public_marker(), 1),
+            gwt_core::public_identity::owner(&public_marker(), 1),
             format!("{host}:{account}:2"),
         ] {
             assert!(same_host_and_user(&mine, &own), "{own}");
@@ -810,6 +834,10 @@ mod tests {
         assert_eq!(
             claim_computer_name("pc-0123456789abcdef:gwt:7"),
             "Computer cdef"
+        );
+        assert_eq!(
+            with_computer_names("pc-0123456789abcdef:gwt:7 has queued the Issue"),
+            "Computer cdef has queued the Issue"
         );
     }
 

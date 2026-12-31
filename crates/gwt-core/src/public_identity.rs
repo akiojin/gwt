@@ -5,7 +5,7 @@
 //! computer's name, the name of its account or where the person's folders are.
 //! So a computer goes by a random marker, and text loses its private parts.
 
-use std::sync::{LazyLock, OnceLock, RwLock};
+use std::sync::{LazyLock, OnceLock, PoisonError, RwLock};
 
 use regex::{Captures, Regex};
 use sha2::{Digest, Sha256};
@@ -18,10 +18,14 @@ const MARKER_START: &str = "pc-";
 const MARKER_DIGITS: usize = 16;
 
 /// The public marker of a computer. It comes from the random id the computer
-/// made for itself, so no name leads to it. The id itself stays private: it
-/// also names the computer in the person's own repository.
-pub fn marker(id: &MachineId) -> String {
-    let digest = hex::encode(Sha256::digest(format!("gwt public marker\n{id}")));
+/// made for itself, so without that id no name leads to it and it leads to no
+/// name. The id stays private: it also names the computer in the person's own
+/// repository. The name is in it because a copied home folder carries the id to
+/// a second computer, which must not take the claims of the first for its own.
+pub fn marker(id: &MachineId, computer: &str) -> String {
+    let digest = hex::encode(Sha256::digest(format!(
+        "gwt public marker\n{id}\n{computer}"
+    )));
     format!("{MARKER_START}{}", &digest[..MARKER_DIGITS])
 }
 
@@ -52,36 +56,61 @@ pub fn computer_part(owner: &str) -> Option<&str> {
         .then_some(computer)
 }
 
-/// How earlier versions of gwt named this computer, beside its marker.
-static THIS_COMPUTER: OnceLock<(String, String)> = OnceLock::new();
+/// Every way this computer appears in an owner.
+#[derive(Debug, Default)]
+struct ThisComputer {
+    /// `host:account`, as earlier versions of gwt wrote it.
+    former: String,
+    markers: Vec<String>,
+}
 
-/// Say once how earlier versions named this computer (`host:account`), so that
-/// the claims they left are still its own.
-pub fn remember_former_name(former: String, marker: &str) {
-    let _ = THIS_COMPUTER.set((former, format!("{marker}:{APP}")));
+static THIS_COMPUTER: LazyLock<RwLock<ThisComputer>> = LazyLock::new(RwLock::default);
+
+/// Say that `marker` is this computer, and how earlier versions named it
+/// (`host:account`), so that the claims they left are still its own.
+pub fn remember_this_computer(former: String, marker: &str) {
+    let mut this = THIS_COMPUTER
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let marker = format!("{marker}:{APP}");
+    this.former = former;
+    if !this.markers.contains(&marker) {
+        this.markers.push(marker);
+    }
+}
+
+/// `owner` for a public text that is written anew. One an earlier version made
+/// on this computer gets its marker; any other stays.
+pub fn without_former_name(owner: &str) -> String {
+    let this = THIS_COMPUTER.read().unwrap_or_else(PoisonError::into_inner);
+    match (computer_part(owner), this.markers.last()) {
+        (Some(computer), Some(marker)) if computer == this.former => {
+            format!("{marker}{}", &owner.trim()[computer.len()..])
+        }
+        _ => owner.to_string(),
+    }
 }
 
 /// Whether two owners are the same computer, whatever process each names.
 /// Owners without the three parts only match exactly.
 pub fn same_computer(a: &str, b: &str) -> bool {
-    same_computer_as(a, b, THIS_COMPUTER.get())
+    let this = THIS_COMPUTER.read().unwrap_or_else(PoisonError::into_inner);
+    same_computer_as(a, b, &this)
 }
 
-fn same_computer_as(a: &str, b: &str, this: Option<&(String, String)>) -> bool {
+fn same_computer_as(a: &str, b: &str, this: &ThisComputer) -> bool {
     if a.trim() == b.trim() {
         return true;
     }
-    let known = |owner| {
-        let computer = computer_part(owner)?;
-        Some(match this {
-            Some((former, now)) if computer == former => now.as_str(),
-            _ => computer,
-        })
-    };
-    matches!((known(a), known(b)), (Some(a), Some(b)) if a == b)
+    let is_this =
+        |computer: &str| computer == this.former || this.markers.iter().any(|it| it == computer);
+    matches!(
+        (computer_part(a), computer_part(b)),
+        (Some(a), Some(b)) if a == b || is_this(a) && is_this(b)
+    )
 }
 
-/// The names of this computer and of its account.
+/// The names of the person's computers and of the account on this one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalNames {
     pub computer: Vec<String>,
@@ -93,18 +122,14 @@ static LOCAL_NAMES: LazyLock<RwLock<LocalNames>> = LazyLock::new(RwLock::default
 /// Say what this computer and its account are called, so that
 /// [`hide_private_places`] finds them.
 pub fn set_local_names(names: LocalNames) {
-    *LOCAL_NAMES
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = names;
+    *LOCAL_NAMES.write().unwrap_or_else(PoisonError::into_inner) = names;
 }
 
 /// `text` as it may go to a public place: the folders of a person become `~`,
 /// and the names of this computer and its account go. Everything else stays
 /// readable: relative paths, branches, Issue numbers and code.
 pub fn hide_private_places(text: &str) -> String {
-    let names = LOCAL_NAMES
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let names = LOCAL_NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let home = gwt_config::home::user_home().map(|home| home.to_string_lossy().into_owned());
     hide(text, home.as_deref(), &names)
 }
@@ -114,12 +139,13 @@ fn hide(text: &str, home: Option<&str>, names: &LocalNames) -> String {
     if let Some(home) = home.map(|home| home.trim_end_matches(['/', '\\'])) {
         // A folder at the top is no person's, and `/` is in every path.
         if home.matches(['/', '\\']).count() >= 2 {
-            for spelling in [
-                home.to_string(),
-                home.replace('\\', "/"),
-                home.replace('\\', "\\\\"),
-            ] {
-                text = replace_folder(&text, &spelling);
+            let mut spellings = vec![home.to_string()];
+            if home.contains('\\') {
+                spellings.push(home.replace('\\', "/"));
+                spellings.push(home.replace('\\', "\\\\"));
+            }
+            for spelling in &spellings {
+                text = replace_folder(&text, spelling);
             }
         }
     }
@@ -132,8 +158,12 @@ fn hide(text: &str, home: Option<&str>, names: &LocalNames) -> String {
         }
     });
     let mut text = text.into_owned();
-    // Tools name a folder after a path, with a dash for every separator.
+    // `/home/x` is an address on many sites, so only this account is known.
     if !names.account.is_empty() {
+        text = replace_folder(&text, &format!("/home/{}", names.account));
+    }
+    // Tools name a folder after a path, with a dash for every separator.
+    if names.account.len() >= 6 || tells_apart(&names.account) {
         let dashed = names
             .account
             .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
@@ -142,7 +172,7 @@ fn hide(text: &str, home: Option<&str>, names: &LocalNames) -> String {
         }
     }
     for name in names.computer.iter().filter(|name| tells_apart(name)) {
-        text = replace_word(&text, name, "[this computer]");
+        text = replace_word(&text, name, "[a computer]");
     }
     if tells_apart(&names.account) {
         text = replace_word(&text, &names.account, "[this account]");
@@ -168,14 +198,16 @@ const NOBODY: [&str; 14] = [
     "bob",
 ];
 
-/// The folder of a person, in the ways macOS, Linux, Windows and WSL write it.
+/// The folder of a person, in the ways macOS, Windows, WSL and Git Bash write
+/// it. The spelling counts: `/users/42` is an address, `/Users/hana` is not.
 fn homes() -> &'static Regex {
     static HOMES: OnceLock<Regex> = OnceLock::new();
     HOMES.get_or_init(|| {
         Regex::new(concat!(
-            r"(?P<before>^|[^\p{L}\p{N}_./~\\-])",
-            r"(?:(?:/System/Volumes/Data|/mnt/[A-Za-z])?/(?i:Users)/",
-            r"|/home/",
+            // Also behind an option as in `-I/Users/…` and an escaped newline.
+            r"(?P<before>^|[^\p{L}\p{N}_./~\\-]|-[A-Za-z]|\\[nrt])",
+            r"(?:(?:/System/Volumes/Data|(?:/mnt)?/[A-Za-z])?/Users/",
+            r"|\\\\wsl(?:\.localhost|\$)\\[^\\\s]+\\home\\",
             r"|(?:\\\\[?.]\\)?[A-Za-z]:(?:\\{1,2}|/)(?i:Users)(?:\\{1,2}|/))",
             r"(?P<person>[\p{L}\p{N}_][\p{L}\p{N}_.@-]*)",
         ))
@@ -208,8 +240,24 @@ fn replace_folder(text: &str, folder: &str) -> String {
 fn tells_apart(name: &str) -> bool {
     let name = name.trim();
     name.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
-        || (name.len() >= 6 && name.contains(['-', '.', '_', ' ']))
+        || (name.len() >= 6
+            && name.contains(['-', '.', '_', ' '])
+            && !COMMON_NAMES
+                .iter()
+                .any(|common| name.eq_ignore_ascii_case(common)))
 }
+
+/// What a computer is called when nobody named it.
+const COMMON_NAMES: [&str; 8] = [
+    "mac-mini",
+    "mac-pro",
+    "mac-studio",
+    "macbook-air",
+    "macbook-pro",
+    "raspberry-pi",
+    "unknown-host",
+    "localhost.localdomain",
+];
 
 /// `name` where it stands alone. After `@` or in an address it is an account
 /// on GitHub that happens to have the same name.
@@ -241,11 +289,17 @@ mod tests {
         }
     }
 
+    fn desk(id: &MachineId) -> String {
+        marker(id, "desk")
+    }
+
     #[test]
     fn a_marker_is_stable_and_shows_no_id() {
-        let first = marker(&id("0b9f3c1e-aaaa"));
-        assert_eq!(first, marker(&id("0b9f3c1e-aaaa")));
-        assert_ne!(first, marker(&id("0b9f3c1e-aaab")));
+        let first = desk(&id("0b9f3c1e-aaaa"));
+        assert_eq!(first, desk(&id("0b9f3c1e-aaaa")));
+        assert_ne!(first, desk(&id("0b9f3c1e-aaab")));
+        // A copy of the home folder on another computer is another computer.
+        assert_ne!(first, marker(&id("0b9f3c1e-aaaa"), "laptop"));
         assert!(!first.contains("0b9f3c1e"));
         assert_eq!(marker_of(&owner(&first, 7)), Some(first.as_str()));
         for other in [
@@ -260,9 +314,15 @@ mod tests {
 
     #[test]
     fn claims_of_an_earlier_version_on_this_computer_stay_its_own() {
-        let mine = marker(&id("mine"));
-        let this = Some(("mac-7:hana".to_string(), format!("{mine}:{APP}")));
-        let same = |a: &str, b: &str| same_computer_as(a, b, this.as_ref());
+        let mine = desk(&id("mine"));
+        // One that this process used while the id could not be read.
+        let earlier = desk(&id("earlier"));
+        let this = ThisComputer {
+            former: "mac-7:hana".to_string(),
+            markers: vec![format!("{earlier}:{APP}"), format!("{mine}:{APP}")],
+        };
+        let same = |a: &str, b: &str| same_computer_as(a, b, &this);
+        assert!(same(&owner(&earlier, 1), "mac-7:hana:9"));
         let now = owner(&mine, 1);
         assert!(same(&now, &owner(&mine, 2)));
         assert!(same("mac-7:hana:9", &now));
@@ -271,19 +331,27 @@ mod tests {
             "mac-8:hana:9",
             "mac-7:taro:9",
             "mac-7",
-            &owner(&marker(&id("other")), 1),
+            &owner(&desk(&id("other")), 1),
         ] {
             assert!(!same(&now, other), "{other}");
         }
         // Nobody else can tell that the former name was this computer.
-        assert!(!same_computer_as("mac-7:hana:9", &now, None));
+        assert!(!same_computer_as(
+            "mac-7:hana:9",
+            &now,
+            &ThisComputer::default()
+        ));
     }
 
     #[test]
     fn folders_of_a_person_become_the_tilde() {
         for (text, expected) in [
             ("see /Users/hanako/work/a.rs:3", "see ~/work/a.rs:3"),
-            ("`/home/hanako`", "`~`"),
+            ("/home/hanako-t/x and `/home/hanako-t`", "~/x and `~`"),
+            ("/c/Users/hanako/x", "~/x"),
+            ("-I/Users/hanako/include", "-I~/include"),
+            (r"a\n/Users/hanako/x", r"a\n~/x"),
+            (r"\\wsl.localhost\Ubuntu\home\hanako\x", r"~\x"),
             (r"C:\Users\Hanako\x", r"~\x"),
             (r#""C:\\Users\\Hanako\\x""#, r#""~\\x""#),
             ("c:/Users/花子/x", "~/x"),
@@ -291,7 +359,11 @@ mod tests {
             ("/System/Volumes/Data/Users/hanako/x", "~/x"),
             ("(/Users/hanako/a,/Users/hanako/b)", "(~/a,~/b)"),
         ] {
-            assert_eq!(hide(text, None, &LocalNames::default()), expected);
+            let names = LocalNames {
+                account: "hanako-t".into(),
+                ..LocalNames::default()
+            };
+            assert_eq!(hide(text, None, &names), expected);
         }
     }
 
@@ -302,6 +374,9 @@ mod tests {
             "src/home/panel.rs and docs/Users/list.md",
             "https://example.com/home/panel",
             "/home/ and ~/.gwt/config.toml",
+            "`GET /users/login`, POST /users/42/posts and '/users/api.ts'",
+            "[Home](/home/index.html) in my-home-dev-server",
+            "https://example.com/Users/42",
             "Issue #12 on work/issue-12 (macbook)",
             "https://github.com/desk-win-125/tool and @desk-win-125",
         ] {
@@ -328,10 +403,7 @@ mod tests {
             None,
             &names(),
         );
-        assert_eq!(
-            hidden,
-            "[this computer] [this computer]: [this account], -~-gwt"
-        );
+        assert_eq!(hidden, "[a computer] [a computer]: [this account], -~-gwt");
         assert_eq!(hide(&hidden, None, &names()), hidden);
     }
 }

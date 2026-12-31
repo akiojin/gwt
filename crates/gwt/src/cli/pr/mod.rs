@@ -995,6 +995,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             ..
         } => {
             let body = mutation_body.as_deref().expect("PR creation body");
+            let title = crate::process::public_text(&title);
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {
@@ -1132,6 +1133,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             add_labels,
             ..
         } => {
+            let title = title.map(|title| crate::process::public_text(&title));
             let pr = dispatch_pr_mutation(
                 mutation_binding.as_ref(),
                 verification_guard.as_ref().map(|guard| {

@@ -560,7 +560,8 @@ fn another_own_computer_has_its_name_on_the_screen() {
     let fixture = Fixture::new();
     let claim = |machine| {
         fixture.on(machine, |_| {
-            gwt_core::public_identity::owner(&marker(&this_machine().unwrap()), 7)
+            let host = crate::process::current_hostname();
+            gwt_core::public_identity::owner(&marker(&this_machine().unwrap(), &host), 7)
         })
     };
     let laptop = claim("laptop");

@@ -300,7 +300,9 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
     };
     match outcome.map_err(|error| error.to_string())? {
         HandOverOutcome::Done => {}
-        HandOverOutcome::Refused(reason) => return Err(reason),
+        HandOverOutcome::Refused(reason) => {
+            return Err(crate::process::with_computer_names(&reason))
+        }
     }
     let (act, with) = match action {
         TeamAction::HandOver { to, .. } => (Act::Offered, Some(to.clone())),

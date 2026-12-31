@@ -2138,7 +2138,7 @@ fn earlier_version_says_same(left: &str, right: &str) -> bool {
 #[test]
 fn machines_with_different_versions_keep_out_of_each_others_way() {
     use gwt_core::public_identity::{marker, owner};
-    let id = |text: &str| marker(&text.to_string().try_into().unwrap());
+    let id = |text: &str| marker(&text.to_string().try_into().unwrap(), text);
     let (tower, other) = (id("tower"), id("other"));
     let (now, restarted, foreign) = (owner(&tower, 1), owner(&tower, 2), owner(&other, 1));
 
@@ -2174,9 +2174,9 @@ fn machines_with_different_versions_keep_out_of_each_others_way() {
 /// name leaves the comment with the first renewal.
 #[test]
 fn a_place_taken_before_the_update_stays_and_loses_the_name() {
-    use gwt_core::public_identity::{marker, owner, remember_former_name};
-    let marker = marker(&"studio".to_string().try_into().unwrap());
-    remember_former_name("studio:hana".into(), &marker);
+    use gwt_core::public_identity::{marker, owner, remember_this_computer};
+    let marker = marker(&"studio".to_string().try_into().unwrap(), "studio");
+    remember_this_computer("studio:hana".into(), &marker);
     let client = FakeIssueClient::new();
     client.seed(snapshot(Vec::new()));
     let place = |owner: &str, now, until| {
@@ -2194,4 +2194,24 @@ fn a_place_taken_before_the_update_stays_and_loses_the_name() {
     assert_eq!(comments.len(), 1);
     assert!(!comments[0].body.contains("studio") && !comments[0].body.contains("hana"));
     assert_eq!(holder(&client, LAPTOP, LATER), Some(now));
+
+    // Work that ran through the update keeps its owner until it ends.
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    let running = "studio:hana:12";
+    start_at(&client, running, AT);
+    let id = format!("start-{running}");
+    let renewed = renew_claim_mutation(&client, IssueNumber(42), &id, running, LATER, KEPT_LONGER);
+    assert!(matches!(renewed, Ok(ClaimRenewOutcome::Renewed { .. })));
+    let released = release_claim_mutation(&client, IssueNumber(42), &id, running);
+    assert!(matches!(released, Ok(ClaimReleaseOutcome::Released(_))));
+    let ended = client.comments(IssueNumber(42));
+    let ended = parse_claim_comment(Some(ended[0].id), &ended[0].body).unwrap();
+    assert_eq!(ended.status, ClaimStatus::Released);
+    assert_eq!(ended.owner, owner(&marker, 12));
+    // Said twice, it is still done.
+    assert!(matches!(
+        release_claim_mutation(&client, IssueNumber(42), &id, running),
+        Ok(ClaimReleaseOutcome::AlreadyReleased(_))
+    ));
 }

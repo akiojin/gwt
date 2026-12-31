@@ -297,11 +297,10 @@ fn note_names(others: &[Document]) -> io::Result<()> {
     let known = computer_names();
     let mut names = known.clone();
     // Another project can have met other computers, so none is taken out.
-    names.extend(
-        others
-            .iter()
-            .map(|document| (marker(&document.machine), document.machine_name.clone())),
-    );
+    names.extend(others.iter().map(|document| {
+        let name = &document.machine_name;
+        (marker(&document.machine, name), name.clone())
+    }));
     if names == known {
         return Ok(());
     }
@@ -314,6 +313,11 @@ fn computer_names() -> BTreeMap<String, String> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// What the person's other computers are called.
+pub(crate) fn own_computer_names() -> Vec<String> {
+    computer_names().into_values().collect()
 }
 
 /// The name of another computer of this person, by its public marker.

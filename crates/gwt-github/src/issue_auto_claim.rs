@@ -1,6 +1,6 @@
 //! Machine-readable GitHub Issue comment claims for the auto-improve monitor.
 
-use gwt_core::public_identity::same_computer as same_queue_owner;
+use gwt_core::public_identity::{same_computer as same_queue_owner, without_former_name};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -1082,6 +1082,15 @@ fn active_own_claims_except(
         .collect()
 }
 
+/// The last text of a claim. It stays on the Issue for good, so the name an
+/// earlier version wrote for this computer goes now.
+fn render_ended_claim(claim: &ClaimComment) -> String {
+    render_claim_comment(&ClaimComment {
+        owner: without_former_name(&claim.owner),
+        ..claim.clone()
+    })
+}
+
 fn terminalize_claims<C: IssueClient + ?Sized>(
     client: &C,
     claims: Vec<ClaimComment>,
@@ -1093,7 +1102,7 @@ fn terminalize_claims<C: IssueClient + ?Sized>(
             continue;
         };
         claim.status = status.clone();
-        client.patch_comment(comment_id, &render_claim_comment(&claim))?;
+        client.patch_comment(comment_id, &render_ended_claim(&claim))?;
         if terminalized.is_none() {
             terminalized = Some(claim);
         }
@@ -1127,8 +1136,7 @@ fn terminalize_claims_mutation<C: IssueClient + ?Sized>(
             continue;
         };
         claim.status = status.clone();
-        if let Err(error) = client.patch_comment_mutation(comment_id, &render_claim_comment(&claim))
-        {
+        if let Err(error) = client.patch_comment_mutation(comment_id, &render_ended_claim(&claim)) {
             return Err(promote_mutation_error_after_submission(error, submitted));
         }
         submitted = true;

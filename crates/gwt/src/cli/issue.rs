@@ -182,6 +182,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                 .map_err(SpecOpsError::Validation)?;
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+            let title = crate::process::public_text(&title);
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
             crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
@@ -203,6 +204,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
             crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
                 .map_err(SpecOpsError::Validation)?;
+            let title = crate::process::public_text(&title);
             let theme = registration_theme(env, theme_check.as_ref())?;
             let caller_is_pm = super::pm::caller_is_registered_pm(env.repo_path());
             let body =
@@ -2651,7 +2653,7 @@ fn run_monitor_queue_push<E: CliEnv>(
                     refusal_detail: Some(format!(
                         "issue #{number} is claimed by {} ({} claim, lease expires {}); \
                          pass force: true to take it over",
-                        blocking.owner,
+                        crate::process::claim_computer_name(&blocking.owner),
                         claim_status_word(&blocking.status),
                         blocking.expires_at
                     )),
@@ -8026,7 +8028,7 @@ fn run_issue_edit<E: CliEnv>(
     let body = body
         .map(|body| crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref()));
     let fields = gwt_github::client::IssueFieldsPatch {
-        title,
+        title: title.map(|title| crate::process::public_text(&title)),
         body,
         labels,
     };
@@ -15759,7 +15761,7 @@ mod tests {
             .as_str()
             .expect("a refusal carries its reason");
         assert!(
-            detail.contains("other-host:other-user:1") && detail.contains("force: true"),
+            detail.contains("claimed by other-host (") && detail.contains("force: true"),
             "the reason names the holder and the override: {detail}"
         );
         assert_eq!(

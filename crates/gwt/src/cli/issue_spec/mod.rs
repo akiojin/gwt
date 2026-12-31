@@ -1031,7 +1031,7 @@ fn write_structured_spec_section<E: CliEnv>(
         },
         cache,
     );
-    let structured = parse_structured_spec_json(&crate::process::public_text(raw_json))?;
+    let structured = parse_structured_spec_json(&public_json(raw_json))?;
     let receipt = ops.rewrite_section(
         IssueNumber(number),
         &SectionName(section.clone()),
@@ -1179,6 +1179,27 @@ fn render_create_receipts(sections: &BTreeMap<SectionName, String>) -> String {
         .collect()
 }
 
+/// The texts of `raw` as they may go to an Issue. They are read out of the JSON
+/// first: in there a line break before a folder looks like a letter.
+fn public_json(raw: &str) -> String {
+    fn public(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => *text = crate::process::public_text(text),
+            serde_json::Value::Array(items) => items.iter_mut().for_each(public),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(public),
+            _ => {}
+        }
+    }
+    match serde_json::from_str(raw) {
+        Ok(mut value) => {
+            public(&mut value);
+            value.to_string()
+        }
+        // The caller says what is wrong with it.
+        Err(_) => raw.to_string(),
+    }
+}
+
 fn create_spec_from_structured_json<E: CliEnv>(
     env: &mut E,
     out: &mut String,
@@ -1187,7 +1208,7 @@ fn create_spec_from_structured_json<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let structured = parse_structured_spec_json(&crate::process::public_text(raw_json))?;
+    let structured = parse_structured_spec_json(&public_json(raw_json))?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
     spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
         .map_err(SpecOpsError::Validation)?;

@@ -1037,8 +1037,6 @@ pub(super) fn run<E: CliEnv>(
                 return emit_workspace_error(out, &error);
             }
             let legacy_repo_path = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
-            // The history of the Work is a tracked file of the repository.
-            let public = |text: Option<String>| text.map(|text| crate::process::public_text(&text));
             let intent = crate::AgentWorkspaceUpdateIntent {
                 title: public(title),
                 status_category,
@@ -1367,6 +1365,7 @@ pub(super) fn run<E: CliEnv>(
             title_summary,
         } => {
             require_own_or_pm_session("workspace.join", env.repo_path(), &agent_session)?;
+            let (current_focus, title_summary) = (public(current_focus), public(title_summary));
             transact_workspace_state(env.repo_path(), |projection, work_items, _persisted| {
                 reject_discarded_session_attachment(work_items, &agent_session)?;
                 let Some(item) = work_items
@@ -1446,6 +1445,8 @@ pub(super) fn run<E: CliEnv>(
                 )));
             }
             require_own_or_pm_session("workspace.create", env.repo_path(), &agent_session)?;
+            let title_summary = crate::process::public_text(&title_summary);
+            let (current_focus, boundary) = (public(current_focus), public(boundary));
             let workspace_id =
                 transact_workspace_state(env.repo_path(), |projection, existing, _persisted| {
                     reject_discarded_session_attachment(existing, &agent_session)?;
@@ -1570,12 +1571,12 @@ pub(super) fn run<E: CliEnv>(
                 env.repo_path(),
                 WorkspaceEnsureInput {
                     agent_session,
-                    title_summary,
-                    current_focus,
+                    title_summary: crate::process::public_text(&title_summary),
+                    current_focus: public(current_focus),
                     spec,
                     issue,
                     topic,
-                    boundary,
+                    boundary: public(boundary),
                 },
             )?;
             out.push_str(&format!(
@@ -4006,6 +4007,12 @@ fn workspace_join_event(
         input.boundary.as_deref(),
         agent,
     )
+}
+
+/// What an agent says about its Work. The history of the Work is a tracked file
+/// of the repository.
+fn public(text: Option<String>) -> Option<String> {
+    text.map(|text| crate::process::public_text(&text))
 }
 
 #[allow(clippy::too_many_arguments)]
