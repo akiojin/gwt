@@ -4953,6 +4953,11 @@ pub enum BackendEvent {
     WindowState {
         window_id: String,
         state: WindowProcessStatus,
+        /// Why, as [`Self::TerminalStatus`] says it right after this. A page
+        /// that knew the state before the reason would show, for a moment, an
+        /// agent at its usage limit as one that waits for the person.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     BranchEntries {
         id: String,
@@ -10054,6 +10059,7 @@ mod tests {
         let event = BackendEvent::WindowState {
             window_id: "window-1".to_string(),
             state: WindowState::Waiting,
+            detail: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize window state");

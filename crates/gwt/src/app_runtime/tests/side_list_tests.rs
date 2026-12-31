@@ -968,3 +968,27 @@ fn the_pages_and_gwt_agree_on_what_is_recent() {
     assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
     assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
 }
+
+/// task-site FR-022: between the state and its reason, a page showed an agent
+/// at its limit as one that waits for the person, or nothing at all.
+#[test]
+fn a_state_and_its_reason_reach_a_page_together() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let reason = "Codex usage limit reached — resumes after 2026-08-22T03:46:00Z";
+    let events = runtime.apply_owner_status_projection(
+        "a::agent",
+        WindowProcessStatus::Waiting,
+        Some(reason.into()),
+    );
+    let told: Vec<_> = (events.iter())
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .filter(|event| event.get("window_id").or(event.get("id")) == Some(&"a::agent".into()))
+        .collect();
+    assert_eq!(told.len(), 2);
+    assert!(
+        told.iter().all(|event| event["detail"] == reason),
+        "{told:?}"
+    );
+}

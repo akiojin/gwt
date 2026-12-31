@@ -8398,7 +8398,7 @@ mod tests {
         );
         assert!(matches!(
             error_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_one_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -8424,7 +8424,7 @@ mod tests {
         ));
         assert!(matches!(
             close_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_two_id && state == WindowProcessStatus::Stopped
         ));
         assert!(matches!(
@@ -9581,7 +9581,7 @@ mod tests {
         assert!(!runtime.window_details.contains_key(&shell_id));
         assert!(matches!(
             status_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &shell_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9615,7 +9615,7 @@ mod tests {
         let raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Agent);
         assert!(matches!(
             raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9634,7 +9634,7 @@ mod tests {
         let shell_raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Shell);
         assert!(matches!(
             shell_raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
