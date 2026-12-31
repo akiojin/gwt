@@ -1454,6 +1454,11 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
     if let Some(design) = &dispatch.design {
         base = format!("{base}\n\n{}", gwt::design_catalog::review_prompt(design));
     }
+    // Issue #9842: the last words the reviewer reads must not widen a slice.
+    let judged = dispatch.slice.as_ref().map_or_else(
+        || "every acceptance criterion".to_string(),
+        |scope| format!("only the criterion {}", scope.slice_id),
+    );
     let prompt = format!(
         "{base}\n\nReview completion order for PR #{pr}: inspect the diff now, but before \
          finalizing or publishing a verdict, wait for all required CI checks to finish \
@@ -1461,8 +1466,8 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
          CI evidence is a wait, never by itself a FAIL verdict. A completed CI failure \
          is evidence to evaluate; do not ignore it or turn it into PASS. Keep this \
          review pane active while waiting. After the wait, re-read PR #{pr}'s head SHA \
-         and CI evidence, and re-evaluate every \
-         acceptance criterion against the completed evidence. A merged PR with the \
+         and CI evidence, and re-evaluate {judged} \
+         against the completed evidence. A merged PR with the \
          same head still needs its acceptance review. If the head changed or the PR \
          closed without merging, do not wait for the old head to return: report your \
          verdict for the originally reviewed SHA {sha} so the daemon's existing \
@@ -1487,7 +1492,7 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
         return prompt;
     };
     format!(
-        "{prompt}\n\nThis is a fresh review of already-merged source. Re-evaluate every acceptance criterion using the updated external evidence at {:?} (PM authorization comment {}). Preserve the previous FAIL, identified by {:?}. Add \"evidence_review_token\": {:?} to the verdict operation params.",
+        "{prompt}\n\nThis is a fresh review of already-merged source. Re-evaluate {judged} using the updated external evidence at {:?} (PM authorization comment {}). Preserve the previous FAIL, identified by {:?}. Add \"evidence_review_token\": {:?} to the verdict operation params.",
         evidence.review.evidence_revision,
         evidence.review.authorization_comment_id,
         evidence.review.previous_fail_id,
@@ -8834,6 +8839,51 @@ impl AppRuntime {
 #[cfg(test)]
 mod review_dispatch_tests {
     use super::build_review_dispatch_prompt;
+
+    /// Issue #9842: a review of one slice is never told to judge the whole SPEC.
+    #[test]
+    fn a_slice_review_is_told_to_judge_the_slice_alone() {
+        let every = "every acceptance criterion";
+        for (sliced, merged) in [(true, true), (true, false), (false, true)] {
+            let mut dispatch = gwt::AutonomousReviewDispatch {
+                issue_number: 42,
+                pr_number: 99,
+                reviewed_sha: "abc123".to_string(),
+                required_criteria: vec!["T-1".to_string()],
+                criterion_texts: Vec::new(),
+                diff: String::new(),
+                merged_evidence: None,
+                linked_issue_kind: gwt::LinkedIssueKind::Spec,
+                slice: sliced.then(|| gwt::scheduler_review::SliceReviewScope {
+                    slice_id: "T-1".into(),
+                    section: "Acceptance: x".into(),
+                }),
+                design: None,
+                bundle: Vec::new(),
+            };
+            let plain = build_review_dispatch_prompt(&dispatch);
+            assert_eq!(plain.contains(every), !sliced);
+            if merged {
+                dispatch.merged_evidence = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "verdict_token": "token",
+                        "review": {
+                            "authorization_comment_id": 1,
+                            "evidence_revision": "comment:2",
+                            "reviewed_sha": "abc123",
+                            "previous_fail_id": "",
+                            "verdict_token_hash": "",
+                            "outcome": "pending",
+                        },
+                    }))
+                    .unwrap(),
+                );
+                let prompt = build_review_dispatch_prompt(&dispatch);
+                assert_eq!(prompt.contains(every), !sliced);
+                assert_eq!(prompt.contains("only the criterion T-1"), sliced);
+            }
+        }
+    }
 
     #[test]
     fn review_dispatch_prompt_is_adversarial_sha_bound_and_reports_back() {
