@@ -44,6 +44,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web-mobile/__tests__/store.test.mjs \
   crates/gwt/web-mobile/__tests__/together.test.mjs \
   crates/gwt/web-mobile/__tests__/terminal.test.mjs \
+  crates/gwt/web-mobile/__tests__/touch-scroll.test.mjs \
+  crates/gwt/web-mobile/__tests__/uploads.test.mjs \
   crates/gwt/web-mobile/__tests__/conversion.test.mjs \
   crates/gwt/web/__tests__/app-chrome.test.mjs \
   crates/gwt/web/__tests__/contrast.test.mjs \

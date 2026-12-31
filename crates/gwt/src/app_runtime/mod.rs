@@ -1477,8 +1477,9 @@ use launch::{
     dispatch_agent_launch_success, effective_host_codex_config_path, folder_of_issue_to_trust,
     hand_started_codex_worktree, maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
-    scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt, trust_folder_for_this_start,
-    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics, SchedulerTrustCandidate,
+    scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt, tell_tool_what_is_trusted,
+    trust_folder_for_this_start, validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
+    SchedulerTrustCandidate,
 };
 #[cfg(test)]
 pub(crate) use launch::{continue_work_readiness_decision, ReadinessDeadlineDecision};
@@ -2236,9 +2237,9 @@ pub(crate) struct ProjectRuntimeState {
     /// path has already seen. The first snapshot is a baseline; only signals
     /// beyond it can wake a quiet PM, so one event wakes at most once.
     pub(crate) pm_wake_seen: HashMap<PathBuf, std::collections::BTreeSet<String>>,
-    /// Issues that are over while a question about them still waits, as the
-    /// last scheduled read found them (scheduler FR-024).
-    pub(crate) gone_question_issues: std::collections::BTreeSet<u64>,
+    /// What became of the questions that wait for the user, as the last
+    /// scheduled read found it (scheduler FR-024, decision-queue FR-036).
+    pub(crate) question_premises: gwt::decision_premises::Premises,
     pub(crate) pm_agent_idle_wakes: pm::AgentIdleWakes,
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
@@ -2327,7 +2328,7 @@ pub(crate) fn initial_project_states(
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
-                    gone_question_issues: Default::default(),
+                    question_premises: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     signed_out_tasks: Default::default(),
@@ -2630,6 +2631,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// When each agent came to rest, as far as this process saw it.
+    pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
     /// Projects that were asked whether their older Board copy ended.
@@ -4621,17 +4624,18 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
     pm_tick: gwt::pm_quiet::Tick,
-    gone_question_issues: std::collections::BTreeSet<u64>,
+    question_premises: gwt::decision_premises::Premises,
 }
 
 impl PreparedScheduledSchedulerScan {
     fn with_pm_tick(mut self, inbox: Option<Vec<gwt::SchedulerInboxItem>>) -> Self {
         if let Some(monitor) = &self.monitor {
             let root = &self.project_root;
-            let gone = &self.gone_question_issues;
-            self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_standing_durable_work(root)
-            });
+            let premises = &self.question_premises;
+            self.pm_tick =
+                gwt::pm_quiet::Tick::read(root, monitor, inbox, premises, &self.now, || {
+                    pm::pm_standing_durable_work(root)
+                });
         }
         self
     }
@@ -5593,7 +5597,7 @@ impl AppRuntime {
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
-                    gone_question_issues: Default::default(),
+                    question_premises: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     signed_out_tasks: Default::default(),
@@ -5938,6 +5942,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            agent_rests: HashMap::new(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -10346,13 +10351,11 @@ impl AppRuntime {
                 }
                 status
             });
-        let gone_question_issues = gwt::decision_premises::gone(
+        let question_premises = gwt::decision_premises::Premises::read(
             &project_root,
             monitor.as_ref().map_or(&[], |monitor| &monitor.inbox),
-        )
-        .into_iter()
-        .map(|question| question.issue)
-        .collect();
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         PreparedScheduledSchedulerScan {
             project_root,
             prefs_path,
@@ -10364,7 +10367,7 @@ impl AppRuntime {
             status,
             error,
             pm_tick: Default::default(),
-            gone_question_issues,
+            question_premises,
         }
     }
 
@@ -10392,7 +10395,7 @@ impl AppRuntime {
             status,
             error,
             pm_tick,
-            gone_question_issues,
+            question_premises,
         } = prepared;
         let Some(context) = self
             .project_state_for_root(&project_root)
@@ -10407,7 +10410,7 @@ impl AppRuntime {
             return Vec::new();
         }
         if let Some(state) = self.project_state_mut(&context) {
-            state.gone_question_issues = gone_question_issues;
+            state.question_premises = question_premises;
         }
         if scheduler_prefs_metadata_stamp(&prefs_path) != prefs_stamp {
             return self.scheduler_scheduled_scan_complete_events(
@@ -12970,6 +12973,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12978,6 +12982,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12986,6 +12991,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -12993,6 +12999,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -13771,6 +13778,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13779,6 +13787,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13787,6 +13796,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -13794,6 +13804,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }
@@ -15491,27 +15502,22 @@ impl AppRuntime {
         &self,
     ) -> gwt::cli::tray::menu::TraySnapshot {
         use gwt::cli::tray::menu::{TrayProjectEntry, TraySnapshot};
+        let counts = self.side_list_counts();
         let open = self
             .project_contexts()
             .into_iter()
             .filter_map(|context| {
                 let tab = self.tab(&context.tab_id)?;
-                // The notification pass refreshed this generation earlier in the same
-                // event-loop turn. A different incarnation needs its own counts.
-                let aggregate = self
-                    .project_aggregates
-                    .get(&context.project_key)
-                    .filter(|state| state.generation == context.generation)
-                    .map(|state| state.aggregate.clone())
-                    .unwrap_or_else(|| {
-                        Self::aggregate_counts(&self.project_agent_statuses(&context))
-                    });
+                let (running_count, error_count) = counts
+                    .get(context.project_key.as_str())
+                    .copied()
+                    .unwrap_or_default();
                 Some(TrayProjectEntry {
                     project_key: context.project_key,
                     title: tab.title.clone(),
                     open: true,
-                    running_count: aggregate.running_count,
-                    error_count: aggregate.error_count,
+                    running_count,
+                    error_count,
                 })
             })
             .collect();

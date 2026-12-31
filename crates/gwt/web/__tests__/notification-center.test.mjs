@@ -603,7 +603,7 @@ test("AC-031: a row shows its project and issue, and expands only when there is 
   assert.equal(generic.querySelector(".notification-center__message"), null);
 });
 
-test("AC-028: rows stand under their day, newest day first, and a repeat moves to its latest day", () => {
+test("AC-028: rows stand under their day, newest day first, and a repeat moves to its latest day", async () => {
   let clock = new Date(2026, 11, 20, 12);
   const { document, center } = setup({ now: () => clock });
   center.record({ kind: "a", title: "old" });
@@ -613,6 +613,8 @@ test("AC-028: rows stand under their day, newest day first, and a repeat moves t
   clock = new Date(2026, 11, 24, 0, 1);
   center.record({ kind: "a", title: "repeated" });
   center.record({ kind: "a", title: "new" });
+  click(document, document.querySelector("[data-notices-earlier]"));
+  await new Promise(setImmediate);
   const days = [...document.querySelectorAll(".notification-center__day")].map(day => [
     day.getAttribute("aria-label"), day.querySelector(".notification-center__day-title span").textContent,
     [...day.querySelectorAll(".notification-center__title")].map(title => title.textContent)]);

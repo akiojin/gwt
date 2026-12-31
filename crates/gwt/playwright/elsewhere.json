@@ -108,9 +108,6 @@
     "pane-close-latency-live.spec.ts": [
       "pane close latency (live backend) › four consecutive live-PTY closes each answer close→list under 400ms"
     ],
-    "pm-agent-idle-wake-live.spec.ts": [
-      "Agent idle PM wake (isolated checkout) › running to idle reaches the PM before a tick and dedupes the pane"
-    ],
     "pm-terminal-rendering.spec.ts": [
       "real PTY receives one input and converges with the visible terminal grid"
     ],
@@ -144,9 +141,6 @@
     ],
     "reduced-motion.spec.ts": [
       "prefers-reduced-motion › status strip dot has no infinite animation"
-    ],
-    "remote-command-recovery-live.spec.ts": [
-      "Issue #6929: ten consecutive Start Work launches and remote inputs succeed"
     ],
     "scheduler-close-snapshot-live.spec.ts": [
       "Issue #5248 pane close snapshot › closing a live pane removes it from the canvas and window list"
@@ -191,9 +185,6 @@
       "Update drain CTA › update_auto_apply phases drive the CTA and the cancel button sends the request",
       "Update drain CTA › a manual update click that lands on running agents drains, names its blockers and can stop waiting",
       "Update drain CTA › Issue #5646: immediate restart previews all active work and requires a safe explicit choice"
-    ],
-    "update-drain-ghost-live.spec.ts": [
-      "Issue #7015: only the real busy provider blocks update drain"
     ],
     "update-modal.spec.ts": [
       "Update modal › up_to_date removes a failed staged release and restores the current header",
@@ -683,6 +674,30 @@
       "tests": {
         "window-interrupted-state.spec.ts": [
           "Issue #7523: recovery failure explains impact and next action without Debug state"
+        ]
+      }
+    },
+    {
+      "why": "failed in two runs of five: the page heard of no launch form that is ready within 90 s, and why is not known",
+      "tests": {
+        "remote-command-recovery-live.spec.ts": [
+          "Issue #6929: ten consecutive Start Work launches and remote inputs succeed"
+        ]
+      }
+    },
+    {
+      "why": "failed in one run of five: the page did not see an agent's Session reach the state it waited for within 60 s, and why is not known",
+      "tests": {
+        "pm-agent-idle-wake-live.spec.ts": [
+          "Agent idle PM wake (isolated checkout) › running to idle reaches the PM before a tick and dedupes the pane"
+        ]
+      }
+    },
+    {
+      "why": "failed in one run of five: the update waited for no agent within 60 s, and why is not known",
+      "tests": {
+        "update-drain-ghost-live.spec.ts": [
+          "Issue #7015: only the real busy provider blocks update drain"
         ]
       }
     }

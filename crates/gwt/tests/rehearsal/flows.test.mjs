@@ -38,6 +38,7 @@ async function walk(options, body) {
     }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
+    await step("no tool asked for an answer that only a person can give", () => assert.deepEqual(rig.lines("questions.jsonl").filter(row => !options.asks?.(row.cwd)), []));
     await step("nothing stopped a stand-in part", () => {
       assert.deepEqual(rig.lines("mistakes.jsonl"), []);
       // Only while gwt starts again may a note of an agent not get there.
@@ -301,9 +302,13 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await same(before, "the agent works after the restart");
     });
     await step("an update restarts gwt, and the agent goes on", async () => {
-      const impact = await rig.update();
-      // Every agent at work goes on. The PM that rests between two requests is
-      // not at work, so the dialog counts it on neither side.
+      // The PM ends its turn while no gwt is there to hear it. The rest of the
+      // walk needs a PM that is woken again.
+      rig.weather({ held: "Stop", in: "pm/runtime" });
+      await rig.takes("How is this project doing?");
+      await rig.until("the PM is about to end its turn", () => rig.lines("held.jsonl").length);
+      const impact = await rig.update(() => rig.weather({}));
+      // Every agent at work goes on, and nothing else is counted.
       const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
       assert.ok(working > 0, JSON.stringify(impact));
       assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
@@ -322,6 +327,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
   const OPEN = ["greeter", "clock", "poem", "tally"];
   test("four Codex agents started by hand at once, and one in a project that is not trusted", () => walk({
     projects: [...OPEN, "private"], codex: folder => `model = "gpt-6-astra"\n\n[projects."${folder("private")}"]\ntrust_level = "untrusted"\n`,
+    asks: cwd => cwd.includes("/work/private/"),
   }, async (rig, step) => {
     const starts = () => rig.lines("codex-starts.jsonl"), of = name => starts().filter(row => row.cwd.startsWith(rig.at(`work/${name}/work/`)));
     const settings = () => readFileSync(rig.at(".codex/config.toml"), "utf8").split(/^(?=\[)/m);
@@ -331,6 +337,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("five agents", () => starts().length >= 5, 120_000);
       for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
     });
+    // launch-wizard FR-198: without an Issue, the request is what names it.
+    await step("each has the name of what the person asked for", () => rig.until("five names", () =>
+      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
@@ -343,7 +352,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
       await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
       assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
-      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Look around is waiting for your input."]);
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });
@@ -537,14 +546,11 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       assert.ok(told);
     });
     const HOW = "How is this project doing?";
-    // gwt trusts the worktrees it makes, and leaves this folder to the person.
-    await step("the PM goes to Codex too, which asks about its folder once", async () => {
-      const sent = await rig.tell(HOW);
-      const asks = await rig.until("Codex asks", () => rig.messages.findLast(said => said.kind === "terminal_status" && /Codex asks something/.test(said.detail)), 120_000);
-      rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
-      // Asked while Codex shows its question, the person is told that nothing
-      // was sent, and asks again.
-      if (!sent.ok) await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
+    // Its folder is gwt's own, so Codex begins there without a question.
+    await step("the PM goes to Codex too, and nobody is asked", async () => {
+      // gwt keeps what is said to it on its way there.
+      await rig.takes(HOW);
+      await rig.until("Codex starts", () => codex(isPm).length === 1, 120_000);
     });
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);

@@ -429,6 +429,13 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
             data: JSON.stringify({ kind, id, data_base64: btoa(String.fromCharCode(...bytes)) }),
           }));
         }, { id, kind, bytes });
+        // The shell draws its prompt again once the terminal has its size, and a
+        // snapshot of that would replace what comes in below.
+        await expect.poll(async () => {
+          const before = await bufferText();
+          await page.waitForTimeout(1_000);
+          return before.trim() !== "" && before === await bufferText();
+        }, { timeout: 20_000, message: "the shell rests at its prompt" }).toBe(true);
         // Controlled inbound packets exercise the real decoder, snapshot barrier
         // and xterm buffer. This is not a natural PTY throughput measurement.
         await emit("terminal_output", [...Buffer.from("\r\nold stream: "), 0xe3]);

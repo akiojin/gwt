@@ -678,6 +678,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     ReopenRecentProject {
         path: String,
@@ -692,6 +695,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -2690,6 +2696,9 @@ pub struct SideTaskView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub state: SideTaskState,
+    /// It is at work, or something happened to it in the last three days. The
+    /// pages show the others only where a person looks for them.
+    pub recent: bool,
     /// When its newest agent started, in milliseconds.
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
@@ -4809,6 +4818,9 @@ pub enum BackendEvent {
         /// record of from before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runs: Option<bool>,
+        /// Whether to ask if the person trusts the files of this project.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asks_trust: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -8331,6 +8343,7 @@ mod tests {
             clone_exists: false,
             environments_chosen: false,
             runs: None,
+            asks_trust: false,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(

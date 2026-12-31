@@ -12,13 +12,16 @@ import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstall
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
+import { Uploads } from "./uploads.js";
 
 const root = document.getElementById("page");
 /// The pauses before the second and the third try. Then the person is asked.
 const RETRY_MS = [2_000, 5_000];
 
 /// How long the last screens of a lost connection stay while it comes back.
-const HOLD_MS = 8_000;
+const HOLD_MS = 15_000;
+/// Most connections are back before this, and nothing is said of them.
+const GRACE_MS = 3_000;
 
 let attempt = null;
 // The connection of the computer that is shown.
@@ -118,6 +121,38 @@ function put(main, actions) {
   root.querySelector("h1").focus({ preventScroll: true });
 }
 
+/// When the person last came back to this page.
+let lookedAt = 0;
+
+/// The page was put away, and the computer may have given up on it meanwhile.
+/// Then a new connection starts at once.
+async function ask(link, connection) {
+  const asked = lookedAt;
+  // Until then a key for a terminal could be lost without a word.
+  link.asked = asked;
+  // One whose state the browser does not tell ends by itself.
+  const isThere = await connection.isThere().catch(() => true);
+  // The person put the page away again, and the next look asks anew.
+  if (link.asked !== asked || link.connection !== connection) return;
+  learnt(link, isThere);
+  if (isThere) {
+    link.tried = false;
+    return link.away || tell(link, false);
+  }
+  if (document.visibilityState !== "visible") return;
+  // One that is made anew from the list need not wait for its minute.
+  if (link !== shown) link.connectedAt = 0;
+  connection.close();
+}
+
+/// It is known now whether the computer is there, and what was typed meanwhile
+/// goes to it or stays here.
+function learnt(link, isThere) {
+  if (!link.asked) return;
+  link.asked = null;
+  link.view?.known(isThere);
+}
+
 /// The keyboard goes away with the field it was open for. iOS otherwise leaves
 /// the page moved, and a press then lands beside the button that is seen.
 function settle() {
@@ -179,10 +214,12 @@ function leave(link) {
 function end(link) {
   const { connection } = link;
   if (!connection) return;
+  learnt(link, false);
   link.connection = null;
   connection.onEnd = connection.onEvent = connection.onAway = () => {};
   connection.close();
   link.asks.end();
+  link.uploads.ended(link.sends);
   link.screens?.ended();
 }
 
@@ -192,9 +229,26 @@ function away(is, link = shown) {
   if (!link || link.away === is) return;
   link.away = is;
   if (link.view) link.view.away = is;
+  since(link);
+}
+
+/// From now on nothing arrives, as far as the person can tell. They are told
+/// when it lasts, or when they press what cannot be sent now.
+function since(link) {
   link.since = Date.now();
-  link.project.node.classList.toggle("away", is);
-  link.notice.hidden = !is;
+  clearTimeout(link.telling);
+  // Who just tried to send something knows already.
+  tell(link, Boolean(link.away && link.tried));
+  link.tried = false;
+  if (link.away && !link.told) link.telling = setTimeout(() => tell(link, true), GRACE_MS);
+}
+
+function tell(link, isAway) {
+  if (link.told === isAway) return;
+  link.told = isAway;
+  link.project.node.classList.toggle("away", isAway);
+  link.notice.hidden = !isAway;
+  showStates();
 }
 
 /// How long the last screens may still stay, from when nothing arrived any
@@ -292,7 +346,7 @@ function stateOf(computer) {
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.away ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.away ? "Reconnecting…" : "Connecting…"];
+    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
     return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
@@ -425,7 +479,7 @@ function boxOf(computer) {
   };
   const old = element("p", { className: "note", role: "status" }, "Reconnecting. This may be old.");
   const box = element("section", { hidden: true, ariaLabel: fullNameOf(computer) }, open, old);
-  guard(box, () => !together.get(place) || together.get(place).away, ".from");
+  guard(box, () => !together.get(place) || refuses(together.get(place)), ".from");
   heights?.observe(box);
   return box;
 }
@@ -453,10 +507,10 @@ function showStates() {
       box.hidden = !waits;
       moved();
     }
-    box.classList.toggle("away", Boolean(link?.away));
+    box.classList.toggle("away", Boolean(link?.told));
     const old = box.querySelector(".note");
-    if (old.hidden === Boolean(link?.away)) {
-      old.hidden = !link?.away;
+    if (old.hidden === Boolean(link?.told)) {
+      old.hidden = !link?.told;
       moved();
     }
     any ||= waits;
@@ -895,6 +949,12 @@ function present(link, connection, TerminalScreen) {
     root.replaceChildren(project.node);
     link.view = new TerminalScreen(project.terminal, connection, element, words, atDesk);
     link.view.away = link.away;
+    link.view.refused = isLost => {
+      link.tried ||= Boolean(isLost);
+      if (isLost || link.away || link.asked) tell(link, true);
+    };
+    link.view.isUnsure = () => Boolean(link.asked);
+    link.view.pmOf = () => project.pmWindows();
     project.head.append(link.view.choose);
     shown = link;
     if (project.view) project.open(words.tab);
@@ -912,11 +972,12 @@ function present(link, connection, TerminalScreen) {
 function linkTo(computer) {
   const place = placeOf(computer);
   const words = wordsFor(kept, place);
-  const link = { computer, place, words, connection: null, asks: null, view: null, away: false, since: 0 };
+  const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
     element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
   link.project = new ProjectScreen(element, {
     ask: ask => link.asks.ask(ask),
+    upload: (file, signal) => link.uploads.forMessage(file, signal),
     openTerminal: window => {
       if (!link.view) return;
       if (!window) {
@@ -934,7 +995,7 @@ function linkTo(computer) {
     kept: words,
     atDesk,
   });
-  guard(link.project.node, () => link.away, ".tabs, .back");
+  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest");
   link.project.node.append(link.notice);
   name(link);
   return link;
@@ -948,6 +1009,7 @@ function showScreens(link, screen) {
     place: link.place,
     project: link.computer.project,
     screens: link.pcScreens.map(({ id }) => id),
+    uploads: link.uploads,
     openTerminal: window => {
       link.project.show("terminal");
       link.view?.pick(window);
@@ -964,6 +1026,12 @@ function showScreens(link, screen) {
   if (link.screens.connection !== link.connection && link.connection) link.screens.follows(link.connection);
   link.screens.show();
   if (screen) link.screens.choose(screen);
+}
+
+/// Whether nothing can be sent now. Who tries is told so at once.
+function refuses(link) {
+  if (link.away) tell(link, true);
+  return link.away;
 }
 
 /// While a computer is away, only what stays on this phone can be pressed.
@@ -995,6 +1063,8 @@ function follow(link, connection, quiet = false) {
   link.connection = connection;
   link.connectedAt = Date.now();
   link.asks = new Asks(frame => connection.send(frame));
+  link.sends = frame => connection.send(frame);
+  link.uploads.follows(link.sends);
   link.view?.follows(connection);
   // What is seen is old until all of it came again.
   const came = new Set();
@@ -1024,9 +1094,11 @@ function follow(link, connection, quiet = false) {
     judge();
   };
   connection.onEvent = event => {
+    if (event.type === "screen_upload" || event.type === "screen_uploaded") return link.uploads.receive(event);
     if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
       project.receive(event);
+      link.view?.rename();
       return arrived(event);
     }
     if (event.kind === "mobile_ask_result") return link.asks.receive(event);
@@ -1037,11 +1109,13 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
-      project.offer(link.pcScreens?.filter(({ name }) => name) ?? []);
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
+      link.uploads.takes(event.pm_files === true);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
       return;
     }
+    if (event.kind === "workspace_state") project.sees(event.workspace.tabs[0]?.workspace.windows ?? []);
     if (!link.view) return;
     link.view.receive(event);
     arrived(event);
@@ -1057,12 +1131,15 @@ function follow(link, connection, quiet = false) {
     if (link.connection !== connection) return;
     link.connection = null;
     away(true, link);
+    learnt(link, false);
     link.asks.end();
+    link.uploads.ended(link.sends);
     link.screens?.ended();
     if (link !== shown) return together.lost(link);
     session = null;
-    // A phone in a pocket reconnects when it is looked at again.
-    if (document.visibilityState === "visible") resume(losses.pauseAfter(link.place, Date.now() - link.connectedAt));
+    // A phone in a pocket reconnects when it is looked at again. That a phone
+    // was put away does not mean that the connection keeps breaking.
+    if (document.visibilityState === "visible") resume(link.connectedAt < lookedAt ? 0 : losses.pauseAfter(link.place, Date.now() - link.connectedAt));
   };
   connection.start();
   if (quiet) {
@@ -1194,11 +1271,17 @@ applyTheme();
 // Never inside another site's page, where a tap could be steered.
 if (window.top === window.self) {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return together.rest();
-    if (session) return;
-    newest = renew();
+    if (document.visibilityState !== "visible") {
+      // What is typed now must not arrive when they look the next time.
+      if (shown) learnt(shown, false);
+      return together.rest();
+    }
+    lookedAt = Date.now();
     // Its last screens stay as long as after any other loss, from now on.
-    if (shown) shown.since = Date.now();
+    if (shown?.away) since(shown);
+    if (session) return ask(session.link, session.connection);
+    for (const link of together.links.values()) if (link.connection) ask(link, link.connection);
+    newest = renew();
     if (attempt?.pausing) return resume();
     if (attempt) return;
     // What the person writes in the list stays, and it goes on from there.

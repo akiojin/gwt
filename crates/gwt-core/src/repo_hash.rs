@@ -759,15 +759,11 @@ pub fn linked_worktree_roots(common_dir: &Path) -> Vec<PathBuf> {
     };
     let mut roots: Vec<PathBuf> = entries
         .flatten()
-        .filter_map(|entry| fs::read_to_string(entry.path().join("gitdir")).ok())
-        .filter_map(|contents| {
-            let raw = contents
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            (!raw.is_empty()).then(|| PathBuf::from(raw))
+        .filter_map(|entry| {
+            let contents = fs::read_to_string(entry.path().join("gitdir")).ok()?;
+            let raw = contents.lines().next().unwrap_or_default().trim();
+            // Git can write it from the entry on (`worktree.useRelativePaths`).
+            (!raw.is_empty()).then(|| entry.path().join(raw))
         })
         .filter_map(|git_file| git_file.parent().map(Path::to_path_buf))
         .collect();

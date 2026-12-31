@@ -94,6 +94,15 @@ pub fn hosted_sessions() -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// Whether this very agent sits in a seat host, and so lives on between two
+/// owners.
+pub(crate) fn holds_agent(session_id: &str, child_pid: u32) -> bool {
+    all_seats().iter().any(|(_, record)| {
+        record.child_pid == child_pid
+            && record.labels.get("session_id").map(String::as_str) == Some(session_id)
+    })
+}
+
 /// Whether agents of this project may outlive their owner right now.
 pub fn project_has_seats(project_key: &str) -> bool {
     !seats_of_project(project_key).is_empty()

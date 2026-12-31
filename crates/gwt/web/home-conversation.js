@@ -8,6 +8,7 @@ import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectPmMessageUrlPath, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
 import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
+import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
@@ -396,11 +397,13 @@ function withUnconfirmed(state, requestId) {
   return { ...state, pending: null, failure: { topicId: pending.topicId, message: COPY.notConfirmed } };
 }
 
+// An old question stands behind every newer one, whichever project asks it.
 function decisionsOf(state) {
-  return queuesOf(state).flatMap(project => project.decisions.map(queued => {
+  const waiting = queuesOf(state).flatMap(project => project.decisions.map(queued => {
     const item = decisionItemFromQueue(queued);
     return { id: topicId(project.key, item.id), project, item, queued };
   }));
+  return waiting.sort((a, b) => (a.item.askedDaysAgo !== null) - (b.item.askedDaysAgo !== null));
 }
 
 // Whether gwtd still takes an answer back: not once it allowed one exact step
@@ -427,19 +430,34 @@ function withdrawnTopic(state, { id, projectKey, project, item }) {
     status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
 }
 
-// Home reads every open project, and tells only the last day of them.
-function takenBackHere(state, project, shown, inProject) {
-  const from = !inProject ? isoTime(Date.now() - 24 * 60 * 60 * 1000) : project.hasOlder ? project.history[0]?.timestamp : null;
-  return project.withdrawn.filter(({ id, withdrawal }) => withdrawal && !shown.has(topicId(project.key, id)) && (!from || withdrawal.withdrawn_at >= from))
+// Where the lines begin that gwt puts between the messages of a chat: at the
+// first message (`first`), so that one from before it waits for its page. In a
+// chat that has just begun, or has no messages here, it is what a screen tells
+// by itself (project-per-browser-tab FR-052).
+function linesFrom(first, hasOlder) {
+  const recent = isoTime(Date.now() - RECENT_MS);
+  return first && (hasOlder || first < recent) ? first : recent;
+}
+// Home reads every open project, and tells no more of them than that, however
+// old the first message is. A page that is not loaded still keeps its lines.
+function ownLinesFrom(project, inProject) {
+  const first = project.history[0]?.timestamp;
+  if (inProject) return linesFrom(first, project.hasOlder);
+  const recent = linesFrom(null);
+  return project.hasOlder && first > recent ? first : recent;
+}
+
+// A question that was old already goes without a word: it is in Needs you.
+function takenBackHere(state, project, shown, from) {
+  return project.withdrawn.filter(({ id, withdrawal, created_at: asked }) => withdrawal && !shown.has(topicId(project.key, id)) && withdrawal.withdrawn_at >= from && !isPast(asked, Date.parse(withdrawal.withdrawn_at)))
     .map(item => withdrawnTopic(state, { id: topicId(project.key, item.id), projectKey: project.key, project: project.title, item }));
 }
 
-// The answers a project's own page reads with its queue. One from before the
-// loaded messages waits for its page; an answer the PM gave is in Needs you.
-function earlierAnswers(state, project, shown) {
+// The answers a project's own page reads with its queue. An answer the PM gave
+// is in Needs you.
+function earlierAnswers(state, project, shown, from) {
   if (state.answers.words) return [];
-  const from = project.hasOlder ? project.history[0]?.timestamp : null;
-  return project.answered.filter(({ id, answer }) => answer?.by !== "pm" && !shown.has(topicId(project.key, id)) && (!from || answer.answered_at >= from))
+  return project.answered.filter(({ id, answer }) => answer?.by !== "pm" && !shown.has(topicId(project.key, id)) && answer.answered_at >= from)
     .map(({ id, issue, question, answer, can_take_back: canReopen }) => answeredTopic(state, { id: topicId(project.key, id), projectKey: project.key,
       project: project.title, question, issue, answer: answer.text, answeredAt: answer.answered_at, canReopen: Boolean(canReopen), createdAt: answer.answered_at }));
 }
@@ -465,8 +483,20 @@ function waitingIn(state, waiting) {
 // resident-pm-session-restore). One from before the loaded messages waits for
 // its page.
 function newConversations(began, key, text, from) {
-  return (began ?? []).filter(({ at }) => !from || at >= from)
+  return (began ?? []).filter(({ at }) => at >= from)
     .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: reason ?? "" }));
+}
+
+// A PM that began anew several times without a word between says so once.
+// Home holds the chats of several projects, and each one counts for itself.
+function newestBeginning(topics, chatOf = topic => topic.projectKey) {
+  const next = new Map();
+  return [...topics].reverse().filter(topic => {
+    const begins = topic.kind === "new-conversation" && topic.id.startsWith("new:");
+    const chat = begins ? topic.id.split(":")[1] : chatOf(topic), again = begins && next.get(chat) === true;
+    next.set(chat, begins);
+    return !again;
+  }).reverse();
 }
 
 // The part of an earlier conversation that holds the message asked for, and
@@ -528,7 +558,7 @@ function homeConversationView(state, route) {
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
     canReopen: queuesOf(state).find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
   const shown = new Set([...waiting, ...answered].map(({ id }) => id));
-  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => [...earlierAnswers(state, project, shown), ...takenBackHere(state, project, shown, Boolean(route.inProject))]), ...messages, ...kept];
+  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => { const from = ownLinesFrom(project, route.inProject); return [...earlierAnswers(state, project, shown, from), ...takenBackHere(state, project, shown, from)]; }), ...messages, ...kept];
   for (const project of state.projects) {
     let sentAt;
     for (const message of project.history) {
@@ -549,12 +579,11 @@ function homeConversationView(state, route) {
       else history.push(topic);
     }
     if (state.sought?.messages) recent.push(...soughtTopics(state.sought, project));
-    recent.push(...newConversations(project.newConversations, project.key, COPY.newConversation(route.inProject ? "" : project.title),
-      project.hasOlder ? project.history[0]?.timestamp : null));
+    recent.push(...newConversations(project.newConversations, project.key, COPY.newConversation(route.inProject ? "" : project.title), ownLinesFrom(project, route.inProject)));
   }
   const initialMessage = route.project && route.message ? topicId(route.project, route.message) : null;
-  const topics = route.decisions ? waiting : foldNothingNew(withReplies([...history, ...recent
-    .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? "")), ...replyWaiting])
+  const topics = route.decisions ? waiting : foldNothingNew(withReplies([...history, ...newestBeginning(recent
+    .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? ""))), ...replyWaiting])
     .map(topic => topic.project && topic.projectKey !== state.own?.key ? { ...topic, pm: OVERALL_COPY.channelPm(topic.project) } : topic), [initialMessage, state.replyTo?.id]);
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
@@ -748,8 +777,8 @@ function overallView(state) {
       lines: [sent.text].filter(Boolean), attachments: sent.attachments, status: OVERALL_COPY.recorded } });
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
-    state.all.before != null ? state.all.messages[0]?.at : null)) entries.push({ at: topic.createdAt, topic });
-  const topics = foldNothingNew(withReplies(entries.sort(byTime).map(entry => entry.topic)), [state.replyTo?.id], () => OVERALL_PM);
+    linesFrom(state.all.messages[0]?.at, state.all.before != null))) entries.push({ at: topic.createdAt, topic });
+  const topics = foldNothingNew(withReplies(newestBeginning(entries.sort(byTime).map(entry => entry.topic), () => OVERALL_PM)), [state.replyTo?.id], () => OVERALL_PM);
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
   const held = overallNotice(state.all, state.overallStart);
   const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
@@ -778,7 +807,9 @@ function overallView(state) {
 // What the PM says it is on (pm-agent FR-3431-R3). Only the PM writes it, and
 // only when it changes, so the page says how old it is once that is long.
 function presentView(present) {
-  if (!present?.items?.length) return null;
+  // What it was on days ago says nothing about now, unless it still asks the
+  // person for something (project-per-browser-tab FR-052).
+  if (!present?.items?.length || (isPast(present.updated_at) && !present.user_action)) return null;
   const { stale_minutes: minutes } = present;
   const age = minutes == null ? "" : minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} days`;
   return {

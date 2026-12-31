@@ -15,6 +15,9 @@ const STATES = Object.freeze({
 });
 const ORDER = Object.keys(STATES);
 const FOLDED_FROM = ORDER.indexOf("stopped");
+// What stopped or rested days ago is no news: it is on the Tasks screen of its
+// project (project-per-browser-tab FR-051). An older gwt does not say it.
+const isOld = task => task.recent === false && ORDER.indexOf(task.state) >= FOLDED_FROM;
 const TASKS_SHOWN = 8;
 // The first tasks in line of all projects together (project-list-screen FR-009).
 const NEXT_SHOWN = 3;
@@ -103,7 +106,7 @@ function sideView({ list, waiting, currentKey, open }) {
   const errorsOf = key => list.tasks.reduce((count, task) => count + (task.project_key === key && task.state === "error"), 0);
   const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key), errorsOf(project.project_key)));
   const byKey = new Map(projects.map(project => [project.key, project]));
-  const rows = list.tasks
+  const everyRow = list.tasks
     .map(task => ({ task, order: ORDER.indexOf(task.state) }))
     .sort((a, b) => a.order - b.order || (b.task.started_at_ms || 0) - (a.task.started_at_ms || 0) || a.task.id.localeCompare(b.task.id))
     .map(({ task, order }) => {
@@ -116,8 +119,10 @@ function sideView({ list, waiting, currentKey, open }) {
         state: task.state === "paused" ? "stopped" : task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
         current: Boolean(open) && task.project_key === currentKey && (open.issue == null ? task.window_id === open.lone : task.issue_number === open.issue),
+        old: isOld(task),
       };
     });
+  const rows = everyRow.filter(row => !row.old), old = everyRow.filter(row => row.old);
   const next = list.projects
     .filter(project => !project.disconnected)
     .flatMap(project => (project.next ?? []).map(({ issue_number: issue, title, position }) => ({
@@ -127,9 +132,9 @@ function sideView({ list, waiting, currentKey, open }) {
     .sort((a, b) => a.position - b.position)
     .slice(0, NEXT_SHOWN);
   // The open task is always in sight, also when it is folded or does not run.
-  const here = rows.find(row => row.current) ?? (open && list.loaded && open.issue != null && byKey.has(currentKey) ? { id: `${currentKey}:open`, projectKey: currentKey,
+  const here = everyRow.find(row => row.current) ?? (open && list.loaded && open.issue != null && byKey.has(currentKey) ? { id: `${currentKey}:open`, projectKey: currentKey,
     project: byKey.get(currentKey).name, icon: byKey.get(currentKey).icon, wideIcon: byKey.get(currentKey).wideIcon, picture: byKey.get(currentKey).picture,
-    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false,
+    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false, old: false,
     url: projectSessionUrlPath(currentKey, { issue: open.issue }), current: true } : null);
   const first = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
   const shown = here && !first.includes(here) ? [...first, here] : [...first];
@@ -154,7 +159,7 @@ function sideView({ list, waiting, currentKey, open }) {
     // What its row says: the questions, once they are counted, and its trouble.
     ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: projects.find(project => project.current)?.needs ?? Math.max(0, waiting[currentKey]) }),
     asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
-  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, next, pm: list.pm };
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, old, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey: firstKey = null } = {}) {
@@ -175,9 +180,19 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
     stateOf(projectKey, issue) {
       return list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey)?.state ?? null;
     },
+    // It stopped or rested days ago (project-per-browser-tab FR-052).
+    isPast(projectKey, issue) {
+      return isOld(list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey) ?? {});
+    },
+    // The same for an agent without a task. The list leaves out an earlier
+    // Project Manager of the project, which is a record.
+    isPastAgent(windowId) {
+      const task = list.tasks.find(task => task.window_id === windowId);
+      return list.loaded && (!task || isOld(task));
+    },
     taskInWindow(windowId) {
-      const { tasks, more } = store.read();
-      return [...tasks, ...more].find(task => task.windowId === windowId) ?? null;
+      const { tasks, more, old } = store.read();
+      return [...tasks, ...more, ...old].find(task => task.windowId === windowId) ?? null;
     },
     // Another project has taken over the page: only the marks of what is in view
     // move, and the rows stay as they are.

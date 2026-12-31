@@ -116,6 +116,8 @@ test("each computer is asked with its own key only, and one that is gone changes
   assert.equal(rows().length, 2, "and the choice stays");
 
   await press("6th");
+  // The keys take their time.
+  for (let wait = 0; wait < 50 && !calls.some(({ body }) => body); wait++) await settle();
   const offer = calls.find(({ body }) => body)?.body;
   assert.deepEqual([...new Set(calls.map(({ token }) => token))], ["token-6th"]);
   assert.equal(offer.device_id, "device of 6th");

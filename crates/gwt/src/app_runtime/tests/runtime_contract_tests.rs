@@ -1876,6 +1876,7 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         reason: None,
         session_id: Some(session_id.into()),
         from_pm: false,
+        ask_for_the_whole: false,
     }
 }
 

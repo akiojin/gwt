@@ -14,7 +14,7 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks, asks = () => false } = {}) {
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -43,7 +43,14 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   };
   const until = async (what, test, timeout = 60_000, every = 250) => {
     const end = Date.now() + timeout;
-    for (;;) { const value = await test(); if (value) return value; if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`); await sleep(every); }
+    for (;;) {
+      // Nobody sits at the tools' terminals: what one asks there stays open.
+      const asked = lines(at("questions.jsonl")).find(row => !asks(row.cwd));
+      if (asked) throw new Error(`${asked.tool} asks "${asked.question}" in ${asked.cwd.replace(home, "~")}, and nobody is there to answer`);
+      const value = await test(); if (value) return value;
+      if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`);
+      await sleep(every);
+    }
   };
   for (const dir of ["bin", ".claude", ".gwt", "work"]) mkdirSync(at(dir), { recursive: true });
   // Started from inside this home, so that its processes are told from others.
@@ -64,7 +71,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' ${projects.map(name => `-c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}.git' -c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}'`).join(" ")} "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const signIn = () => writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
   signIn();
-  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" } }));
+  // The person has worked with Claude Code in their own projects, and has agreed
+  // once that it asks for nothing. About a folder that gwt made nobody was asked.
+  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" }, projects: Object.fromEntries(projects.map(name => [folder(name), { hasTrustDialogAccepted: true }])) }));
+  if (!existsSync(at(".claude/settings.json"))) writeFileSync(at(".claude/settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
   for (const name of projects.filter(name => !existsSync(origin(name)))) {
     const from = `seed-${name}`;
     git(home, "init", "-q", "--bare", origin(name));
@@ -110,7 +120,14 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
 
   const rig = {
     home, project, env, at, until, lines: name => lines(at(name)),
-    github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
+    // A look that is cut off changed nothing, so it is taken once more. The log
+    // keeps why, as nobody knows yet what cuts it off.
+    github: async (change, name = projects[0]) => {
+      const url = `${github}/__state/${name}`;
+      if (change) return (await fetch(url, { method: "POST", body: JSON.stringify(change) })).json();
+      const look = async () => (await fetch(url)).json();
+      return look().catch(error => { console.log(`# a look at the stand-in GitHub was cut off: ${error.cause ?? error}`); return look(); });
+    },
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
     // As `/login` does: the maker takes it again, and the sign-in is written anew.
     signIn: () => { rig.weather({}); signIn(); },
@@ -148,7 +165,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
     // Update to this very build under the next version number, as the person
     // does it on the screen. Answers what gwt said a restart would interrupt.
-    async update() {
+    // `gone` runs once the old gwt has ended, and before the new one is there.
+    async update(gone = () => {}) {
       rig.startedAgain = true;
       const version = updates.offer();
       const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result", 60_000);
@@ -159,6 +177,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       rmSync(at("url"), { force: true });
       rig.send({ kind: "apply_update_restart_now" });
       await Promise.race([rig.gwt.over, sleep(60_000).then(() => { throw new Error("gwt did not leave for the update"); })]);
+      gone();
       await rig.arrives(() => false);
       return impact;
     },

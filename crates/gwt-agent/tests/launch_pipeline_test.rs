@@ -206,6 +206,7 @@ fn prepare_agent_launch_composes_session_env_without_spawning() {
         command: "integration-fake-agent".to_string(),
         args: vec!["--flag".to_string()],
         pending_initial_prompt: None,
+        purpose: None,
         codex_auth_root: None,
         env_vars: HashMap::from([("EXPLICIT_LAUNCH".to_string(), "yes".to_string())]),
         remove_env: Vec::new(),

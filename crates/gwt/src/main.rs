@@ -3412,6 +3412,8 @@ enum UserEvent {
         waiting: gwt::cli::tray::menu::WaitingDecisions,
         tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
+    /// When agents at rest worked last, by their combined window ids.
+    AgentRestsRead(HashMap<String, u64>),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -3725,6 +3727,13 @@ mod tests {
             destroyed.find("proxy.close()").unwrap()
                 < destroyed.find("app.stop_all_runtimes()").unwrap()
         );
+        for close in [accepted_quit, destroyed] {
+            assert!(
+                close.find("app.keep_last_notices(&clients)").unwrap()
+                    < close.find("app.stop_all_runtimes()").unwrap(),
+                "what gwt was told last is in the file however slow the agents stop"
+            );
+        }
     }
 
     /// Issue #7087 AC-1: restore admission flips materializer readiness on the
@@ -5085,6 +5094,7 @@ mod tests {
                 accounts: None,
                 base_branch: None,
                 stopped: false,
+                trusts_files: None,
             }
         ));
 
@@ -6531,6 +6541,7 @@ mod tests {
             project_route: Default::default(),
             project_aggregates: Default::default(),
             sent_side_list: None,
+            agent_rests: HashMap::new(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -8741,6 +8752,7 @@ mod tests {
                     accounts: None,
                     base_branch: None,
                     stopped: false,
+                    trusts_files: None,
                 },
             )
             .is_empty());
@@ -13103,6 +13115,7 @@ fn main() -> std::io::Result<()> {
                     reason,
                     spawn_gui_exit_backstop,
                     || {
+                        app.keep_last_notices(&clients);
                         app.stop_all_runtimes();
                         board_projection_watchers.shutdown();
                         workspace_projection_watchers.shutdown();
@@ -13971,6 +13984,9 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting, tasks }) => {
                 clients.dispatch(app.waiting_decisions_counted(scan, waiting, tasks));
             }
+            Event::UserEvent(UserEvent::AgentRestsRead(since)) => {
+                clients.dispatch(app.agent_rests_read(since));
+            }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);
             }
@@ -14458,6 +14474,7 @@ fn main() -> std::io::Result<()> {
                     GuiShutdownReason::LoopDestroyed,
                     |_, _| {},
                     || {
+                        app.keep_last_notices(&clients);
                         // Belt-and-suspenders: if the event loop is torn down via a
                         // path other than CloseRequested, still release PTY children.
                         app.stop_all_runtimes();

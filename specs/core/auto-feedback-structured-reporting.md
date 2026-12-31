@@ -2,7 +2,7 @@
 id: auto-feedback-structured-reporting
 title: 自動設定の gwt-feedback を非対話かつ機密を含まない構造化起票にする
 area: core
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
@@ -76,6 +76,7 @@ supersedes_issues:
 - **FR-008**: 固定宛先 akiojin/gwt、dedupe、durable receipt、同一 snapshot 送信、Uncertain の自動再送禁止を維持し、成功を偽装しない。
 - **FR-009**: 非 Auto／不明 policy は既存 Manual 方針を維持する。元 Issue #4810 の報告元情報除外と未完実証を弱めない。
 - **FR-010**: 独立 security review、任意秘密の noninterference 試験、Windows 実経路の無 dialog／無 console 実証、cross-platform 回帰と通常 CI/review gates を配送前に満たす。
+- **FR-011**: 保留にした自動の報告は、判断待ちの問いにしない。状態と理由は受領の記録と「Report a gwt bug」の History で読める（specs/pm/decision-queue.md FR-038）。人が書いた報告と、送ってよいかを聞く Manual の問いは変えない。
 
 ## 受け入れ基準
 
@@ -112,3 +113,4 @@ supersedes_issues:
 - v2 r1（2026-12-08、#8149）：原典（Issue #6576 のコメント 6550709244）と箇条単位で照合し、仕様に無かった成功基準 4 件を AC-008〜AC-011 として原文で足した。差し替え 0 件。
 - v2 r2（2026-12-25）：設定表示での説明の文と置く場所を、[[bug-report-sheet]] で決めたことを書いた。
 - v3 r1（2026-12-25、#7007）：意味変更。用語「信頼された Auto 判定」の設定の置き場所の名前を、いまの「自動で進める」に読み替えた。元の文面は変えていない。
+- v4 r1（2026-12-31）：意味変更。保留にした自動の報告を、判断待ちの問いにしないことを足した（FR-011）。本人が決める事が無いのに、答えを求めていた。

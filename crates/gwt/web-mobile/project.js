@@ -3,6 +3,7 @@
 // PC sends one `mobile_project` view and carries out every ask. This only draws
 // it and never decides what may be asked.
 
+import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
 
@@ -21,6 +22,10 @@ const TASKS = {
   stopped: ["Stopped", "‖"],
   idle: ["Ready", "○"],
 };
+/// What is at work, or waits for the person. The rest is folded away.
+const isNow = ({ state, window }) => state === "waiting" || state === "running" || (state === "paused" && Boolean(window));
+/// The branch that is the PM's alone. A window is named after its branch.
+const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
 const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
@@ -86,7 +91,7 @@ export class Asks {
 
 /// What is typed and not yet sent, and whether the terminal in use has this
 /// screen's size, and which one. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", files: [], answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map() });
 
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
@@ -106,14 +111,29 @@ export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers. `openTasks` hears whether the Tasks were
-  /// open already: then the person goes back to their list.
-  constructor(element, { ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
+  /// open already: then the person goes back to their list. `upload` takes a
+  /// file to the computer, for a message to the PM.
+  constructor(element, { ask, upload, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, upload, openTerminal, openTasks, openScreen, leaveTasks, leave, atDesk, kept, now });
     this.view = null;
+    this.windows = [];
     this.busy = new Set();
     this.composing = false;
     this.missed = false;
     this.seen = [];
+    this.pmTakesFiles = false;
+    // The page may show no picture that is not its own, so none has a preview.
+    kept.composer ??= createComposerFiles({
+      upload: (file, signal) => kept.upload(file, signal),
+      read: () => kept.files,
+      write: (_, change) => {
+        kept.files = change(kept.files);
+        kept.drawFiles();
+      },
+      urls: { createObjectURL: () => null, revokeObjectURL() {} },
+    });
+    kept.upload = (file, signal) => this.upload(file, signal);
+    kept.drawFiles = () => this.drawFiles();
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
@@ -135,11 +155,23 @@ export class ProjectScreen {
     const { element } = this;
     this.log = element("div", { className: "talk", tabIndex: -1 });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
+    this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
+    this.older = element("p", { className: "note", hidden: true });
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
     this.send = element("button", { type: "submit", className: "primary" }, "Send");
-    const form = element("form", { className: "typing" }, this.message, this.send);
+    // It stays in the page: a phone can lose one that is nowhere.
+    this.picker = element("input", { type: "file", multiple: true, hidden: true });
+    this.picker.onchange = () => {
+      const chosen = [...this.picker.files];
+      this.picker.value = "";
+      if (chosen.length) this.note("message", this.kept.composer.choose(null, chosen));
+    };
+    this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
+    this.attach.onclick = () => this.picker.click();
+    this.files = element("ul", { className: "files", ariaLabel: "Files to send", hidden: true });
+    const form = element("form", { className: "typing" }, this.attach, this.message, this.send, this.picker);
     form.onsubmit = event => {
       event.preventDefault();
       this.tell();
@@ -166,7 +198,7 @@ export class ProjectScreen {
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
-      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.pm, this.problem, form)),
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
@@ -186,6 +218,7 @@ export class ProjectScreen {
     this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
+    this.drawFiles();
   }
 
   named(computer, project) {
@@ -229,8 +262,9 @@ export class ProjectScreen {
     this.panes.tasks.classList.add("own");
   }
 
-  /// The computer's own screens beside Tasks, each with its id and its name.
-  offer(screens) {
+  /// The computer's own screens beside Tasks, each with its id and its name, and
+  /// whether its PM takes files from a phone.
+  offer(screens, pmTakesFiles = false) {
     this.others = new Set(screens.map(({ id }) => id));
     this.more.replaceChildren(...screens.map(({ id, name }) => {
       const row = this.element("button", { type: "button", className: "screen" }, name);
@@ -238,6 +272,39 @@ export class ProjectScreen {
       return this.element("li", {}, row);
     }));
     this.tabs.at(-1).tab.hidden = !screens.length;
+    this.pmTakesFiles = pmTakesFiles;
+    this.attach.hidden = !pmTakesFiles;
+    // An earlier gwt has less, and what is missing is not left unsaid.
+    this.older.hidden = pmTakesFiles && Boolean(screens.length);
+    this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
+    this.drawSend();
+  }
+
+  /// The files of the message that is being written, each until it is sent.
+  drawFiles() {
+    const { element, kept } = this;
+    const busy = this.busy.has("message");
+    this.files.replaceChildren(...kept.files.map(({ id, name, state, error }) => {
+      const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}`, disabled: busy }, "×");
+      drop.onclick = () => {
+        kept.composer.drop(null, id);
+        kept.composer.sweep(kept.files);
+      };
+      const again = element("button", { type: "button", className: "quiet" }, "Try again");
+      again.onclick = () => kept.composer.retry(null, id);
+      const now = { adding: "Adding…", failed: error }[state];
+      return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" ? [again] : []), drop);
+    }));
+    this.files.hidden = !kept.files.length;
+    this.attach.disabled = busy;
+    this.drawSend();
+  }
+
+  /// What is still on its way to the computer cannot go with the message yet.
+  drawSend() {
+    const { files } = this.kept;
+    const isMissing = files.length > 0 && !this.pmTakesFiles;
+    this.send.disabled = this.busy.has("message") || this.view?.pm.state === "stopped" || isMissing || files.some(({ state }) => state !== "ready");
   }
 
   /// One of them, in the place where the Tasks are.
@@ -271,6 +338,39 @@ export class ProjectScreen {
     this.open(this.kept.tab);
   }
 
+  /// The windows of the project, also those that belong to no task.
+  sees(windows) {
+    this.windows = windows;
+    if (!this.view) return;
+    this.drawTalk();
+    this.drawTasks();
+  }
+
+  /// The window of the PM and those of earlier ones. An earlier gwt sends the
+  /// latter among the tasks, and does not say which one is the PM's.
+  pmWindows() {
+    const { view } = this;
+    const all = this.windows.filter(({ title }) => title === PM_BRANCH).map(({ id }) => id);
+    if (!view) return { now: null, earlier: [] };
+    const now = view.pm_window !== undefined ? view.pm_window : all.find(id => !view.tasks.some(({ window }) => window === id)) ?? null;
+    return { now, earlier: all.filter(id => id !== now) };
+  }
+
+  /// The tasks without the windows of earlier PMs.
+  tasksOf({ tasks }) {
+    const { earlier } = this.pmWindows();
+    return tasks.filter(({ issue, title, window }) => issue || !(title === PM_BRANCH || earlier.includes(window)));
+  }
+
+  /// The terminal in which the PM waits for an answer, if it does. An earlier
+  /// gwt does not say so.
+  pmAsks({ pm, pm_asks: asks }) {
+    if (asks !== undefined) return asks;
+    const { now } = this.pmWindows();
+    const waits = pm.state === "ready" && this.windows.some(({ id, status }) => id === now && status === "waiting");
+    return waits ? { window: now } : null;
+  }
+
   /// How many questions wait for the person now.
   get waiting() {
     return this.view?.questions.filter(question => !question.later).length ?? 0;
@@ -299,20 +399,44 @@ export class ProjectScreen {
   drawTalk() {
     const { element, view } = this;
     const now = this.now();
-    const messages = view.messages.map(({ pm, text, at, waits }) => {
+    const messages = view.messages.map(({ pm, text, about, at, waits }) => {
+      const sent = pm ? null : withoutFiles(text);
+      const words = sent ? sent.text : text;
       const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(text) : [text])),
+        ...(about ? [element("p", { className: "about" }, about)] : []),
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(words) : [words]),
+          ...(sent ? sent.files.map(name => element("small", { className: "file" }, name)) : [])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
-    this.log.replaceChildren(...(messages.length ? messages : [this.empty("No messages yet", "Tell the PM what you want to get done.")]));
+    const asks = this.pmAsks(view);
+    const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
+    this.log.replaceChildren(...(messages.length ? messages : none));
+    this.drawAsks(asks);
     const note = pmNote(view.pm, now);
     this.pm.textContent = note;
     this.pm.hidden = !note;
-    this.send.disabled = this.busy.has("message") || view.pm.state === "stopped";
+    this.drawSend();
+  }
+
+  /// The PM reads nothing that is sent here before it has this answer.
+  drawAsks(asks) {
+    const { element } = this;
+    this.asks.hidden = !asks;
+    if (!asks) return this.asks.replaceChildren();
+    const open = element("button", { type: "button", className: "primary" }, "Open its terminal");
+    open.onclick = () => {
+      this.show("terminal");
+      this.openTerminal?.(asks.window);
+    };
+    this.asks.replaceChildren(
+      element("h2", {}, "The PM waits for your answer in its terminal"),
+      element("p", {}, asks.detail ? `It says: ${asks.detail}` : "Answer it there first. Then the PM reads what you send here."),
+      open,
+    );
   }
 
   /// What the PM or an agent wrote, with its `names` and **weights** drawn. All
@@ -340,7 +464,7 @@ export class ProjectScreen {
   }
 
   /// Send one ask for `name` and keep what went wrong beside it.
-  async run(name, ask, done) {
+  async run(name, ask, done, failed) {
     if (this.busy.has(name)) return;
     this.busy.add(name);
     // The person's own press shows at once.
@@ -353,6 +477,7 @@ export class ProjectScreen {
       done?.();
     } catch (error) {
       this.note(name, error?.refused ? error.message : UNSURE);
+      failed?.();
     }
     this.busy.delete(name);
     this.redraw();
@@ -361,6 +486,7 @@ export class ProjectScreen {
   redraw() {
     this.message.readOnly = this.busy.has("message");
     this.send.textContent = this.busy.has("message") ? "Sending…" : "Send";
+    this.drawFiles();
     if (!this.view) return;
     this.drawTalk();
     this.drawQuestions();
@@ -368,9 +494,18 @@ export class ProjectScreen {
 
   tell() {
     const text = this.message.value;
-    if (!text.trim() || this.send.disabled) return;
-    this.run("message", { ask: "tell", text }, () => {
+    const { files, composer } = this.kept;
+    if ((!text.trim() && !files.length) || this.send.disabled) return;
+    const ids = files.map(({ id }) => id);
+    // An earlier gwt knows no message with files.
+    const ask = { ask: "tell", text, ...(files.length && { files: files.map(({ uploaded }) => uploaded) }) };
+    this.run("message", ask, () => {
       this.kept.message = this.message.value = "";
+      this.kept.files = this.kept.files.filter(({ id }) => !ids.includes(id));
+      composer.sweep(this.kept.files);
+    }, () => {
+      // The computer may have used them up for the message that did not go.
+      composer.again(null, ids);
     });
   }
 
@@ -494,9 +629,9 @@ export class ProjectScreen {
 
   drawTasks() {
     const { element, view } = this;
-    const rows = view.tasks.map(({ issue, title, state, window }) => {
+    const row = ({ issue, title, state, window }) => {
       const [label, shape] = TASKS[state] ?? [state, "○"];
-      const row = element(
+      const node = element(
         window ? "button" : "div",
         { className: "task" },
         element("i", { className: `state ${state}`, ariaHidden: "true" }, shape),
@@ -504,14 +639,23 @@ export class ProjectScreen {
         element("small", {}, [label, issue && `#${issue}`].filter(Boolean).join(" · ")),
       );
       if (window) {
-        row.type = "button";
-        row.onclick = () => {
+        node.type = "button";
+        node.onclick = () => {
           this.show("terminal");
           this.openTerminal?.(window);
         };
       }
-      return element("li", {}, row);
-    });
-    this.tasks.replaceChildren(...(rows.length ? rows : [element("li", {}, this.empty("No tasks yet", "Tasks appear here once the PM registers them."))]));
+      return element("li", {}, node);
+    };
+    const all = this.tasksOf(view);
+    const rows = all.filter(isNow).map(row);
+    const rest = all.filter(task => !isNow(task));
+    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, "Nothing is running now.")));
+    if (rest.length) {
+      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, `Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
+      old.ontoggle = () => (this.unfoldedTasks = old.open);
+      rows.push(element("li", {}, old));
+    }
+    this.tasks.replaceChildren(...rows);
   }
 }

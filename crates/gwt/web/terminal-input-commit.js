@@ -21,6 +21,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   const inKeydown = () => Boolean(key) && key.eventPhase !== 0;
   // A Space and a capital come in the keypress, before they are in the field.
   let press = null;
+  let lastDown = null;
+  // A key that is held since before this field had the focus repeats in it.
+  let heldFromElsewhere = false;
   let inPaste = false;
   let composing = false;
   let nextId = 1;
@@ -136,9 +139,14 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     const keydownRoot = target.parentElement || target.parentNode || target;
     const onKeydownCapture = (event) => {
       key = event ?? {};
+      heldFromElsewhere = Boolean(key.repeat) && (heldFromElsewhere || key.key !== lastDown?.key);
+      lastDown = key;
     };
     const onKeydownBubble = () => {
       key = null;
+    };
+    const onBlur = () => {
+      lastDown = null;
     };
     const onKeypressCapture = (event) => {
       press = event;
@@ -158,6 +166,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     };
     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
     target.addEventListener("keydown", onKeydownBubble, false);
+    target.addEventListener("blur", onBlur);
     keydownRoot.addEventListener("keypress", onKeypressCapture, true);
     target.addEventListener("paste", onPasteCapture, true);
     target.addEventListener("paste", onPasteBubble, false);
@@ -166,6 +175,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return () => {
       keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
       target.removeEventListener("keydown", onKeydownBubble, false);
+      target.removeEventListener("blur", onBlur);
       keydownRoot.removeEventListener("keypress", onKeypressCapture, true);
       target.removeEventListener("paste", onPasteCapture, true);
       target.removeEventListener("paste", onPasteBubble, false);
@@ -199,8 +209,18 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return { forward: true, data: text };
   }
 
-  return { attach, accept };
+  // Whether a key that went down in this field, or a conversion that began in
+  // it, is what sends now. xterm sends both a conversion and the letter of a
+  // software keyboard (229) from a timer. A key that went down elsewhere and
+  // moved the focus here is not typed into it, however long it is held.
+  const typing = () => !inPaste && !heldFromElsewhere && (inKeydown() || Boolean(unsent) || lastDown?.keyCode === 229
+    || Boolean(press?.eventPhase) && press.key === lastDown?.key);
+
+  return { attach, accept, typing, pasting: () => inPaste };
 }
+
+/** What a person typed key by key, as one text. */
+export const draftOfKeys = keys => keys.map(typedText).filter(text => text !== null).join("");
 
 // What a person typed or pasted, without the keys that only a running program
 // understands. Enter alone is an empty text, and null is nothing to pass on.
