@@ -1515,6 +1515,7 @@ mod tests {
             observation: gwt_core::usage::LimitObservation {
                 detected_at: now,
                 resets_at: Some(reset),
+                series: None,
             },
         };
         let mut attempt = PoolSwitchAttempt::default();

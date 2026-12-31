@@ -511,8 +511,12 @@ impl AppRuntime {
     pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
         let (pm_state, window) = self.overall_pm_now()?;
         let status = window.as_deref().and_then(|id| self.window_status(id));
-        let pm_limit = window.as_deref().and_then(|id| self.window_quota_wait(id));
         let root = self.overall_pm_tab().map(|tab| tab.project_root.clone());
+        let pm_limit = match (&window, &root) {
+            (Some(window), _) => self.window_quota_wait(window),
+            (None, Some(root)) => self.pm_start_waits(root),
+            (None, None) => None,
+        };
         let pm_hold = match &root {
             Some(root) if pm_limit.is_none() => self.pm_hold(root, window.as_deref()),
             _ => None,

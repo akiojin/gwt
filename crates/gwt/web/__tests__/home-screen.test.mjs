@@ -173,6 +173,17 @@ test("on Home each project tells its own newest beginning, and none from before 
   assert.deepEqual(lines, ["30 minutes ago", "20 minutes ago"]);
 });
 
+// pm-conversation-home FR-071.
+test("the chat with the overall PM says nothing of an old question that was taken back", async () => {
+  const home = fixture();
+  const gone = (id, asked) => decision(id, `Question ${id}?`, { created_at: at(asked), status: "withdrawn", withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(1) } });
+  const told = [gone("new", 60), gone("old", 70_000)].map((item, index) => fromPm(`m-${index}`, 1, item.question, { decision: { project_key: ALPHA, name: "Alpha", decision: item } }));
+  await home.load([projectView(ALPHA, "Alpha")], overall(told));
+  const text = home.$(".gwt-home__timeline").textContent;
+  assert.match(text, /Question new\?/);
+  assert.doesNotMatch(text, /Question old\?/);
+});
+
 // project-per-browser-tab FR-052.
 test("the chat of Home does not bring back what was answered days ago", async () => {
   const home = fixture();

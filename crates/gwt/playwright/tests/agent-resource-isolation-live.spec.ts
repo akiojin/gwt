@@ -163,8 +163,8 @@ test.describe.serial("Agent process-tree resource isolation (live backend)", () 
     const jobs = panel.locator("[id$=-settings-system-agent-build-jobs]");
     await expect(jobs).toHaveClass(/settings-input/);
     await expect(jobs).toHaveAttribute("placeholder", "Automatic");
+    // Leaving the field saves it once. A second save would answer late, over the next step.
     await jobs.fill("4");
-    await jobs.dispatchEvent("change");
     await jobs.blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
     await expect(panel.locator("[id$=-settings-system-agent-build-jobs]")).toHaveValue("4");
@@ -172,7 +172,6 @@ test.describe.serial("Agent process-tree resource isolation (live backend)", () 
     // Empty input returns to automatic mode (null) rather than a magic zero.
     const jobsAgain = panel.locator("[id$=-settings-system-agent-build-jobs]");
     await jobsAgain.fill("");
-    await jobsAgain.dispatchEvent("change");
     await jobsAgain.blur();
     await expect(status()).toHaveText("Saved system settings.", { timeout: 20_000 });
     await expect(panel.locator("[id$=-settings-system-agent-build-jobs]")).toHaveValue("");

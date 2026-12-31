@@ -940,6 +940,15 @@ fn a_restart_does_not_make_what_failed_today_old() {
 
     assert_eq!(change(&mut runtime), None);
     assert!(read(&mut runtime).is_none(), "each record is read once");
+
+    // Another Session in the same window has a time of its own.
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows[1].session_id = Some("today".into());
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    change(&mut runtime);
+    let told = read(&mut runtime).expect("its record is read");
+    let told = serde_json::to_value(&told[0].event).unwrap();
+    assert_eq!(states(&told), [row(42, "error")]);
 }
 
 /// FR-052: a start that failed has no agent. Its last try says when.

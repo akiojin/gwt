@@ -2215,6 +2215,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Restarts after a PM that could not be resumed. The registration, and
     /// the crash count with it, is released on that path (#8121).
     pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
+    /// Its PM is not started before then: every account it can use is at its
+    /// usage limit.
+    pub(crate) pm_start_waits_until: Option<gwt_core::timestamp::UtcTimestamp>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
     seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
@@ -2317,6 +2320,7 @@ pub(crate) fn initial_project_states(
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_start_waits_until: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
@@ -5588,6 +5592,7 @@ impl AppRuntime {
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_start_waits_until: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),

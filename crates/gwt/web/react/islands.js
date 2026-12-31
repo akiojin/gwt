@@ -12127,6 +12127,8 @@ function NotificationCenter({
   unread,
   now,
   setFilter,
+  earlier: open,
+  setEarlier,
   clear,
   markAllRead,
   bindFooter,
@@ -12135,7 +12137,6 @@ function NotificationCenter({
   ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
-  const [open, setOpen] = (0, import_react.useState)(false);
   const recent = shown.filter((row) => !(0, import_recent.isPastNotice)(row, now)), earlier = shown.length - recent.length;
   const drawn = open ? shown : recent;
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
@@ -12164,7 +12165,7 @@ function NotificationCenter({
       )) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__mark-read", disabled: !unread, onClick: markAllRead, children: COPY.markRead(unread) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !drawn.length, onClick: () => clear({ earlier: open }), children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !drawn.length, onClick: clear, children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
       ] })
     ] }),
     shown.length ? drawn.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__empty", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: COPY.quiet }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__empty", children: [
@@ -12179,7 +12180,7 @@ function NotificationCenter({
       ] }),
       day.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NoticeRow, { row, categoryLabels, ...actions }, row.id))
     ] }, day.key)) }),
-    earlier ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button notification-center__earlier", "data-notices-earlier": true, "aria-expanded": open, onClick: () => setOpen(!open), children: open ? COPY.hideEarlier : COPY.earlier(earlier) }) : null,
+    earlier ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button notification-center__earlier", "data-notices-earlier": true, "aria-expanded": open, onClick: () => setEarlier(!open), children: open ? COPY.hideEarlier : COPY.earlier(earlier) }) : null,
     dropped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "notification-center__dropped", children: COPY.dropped(dropped) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", { className: "notification-center__footer", ref: bindFooter, children: openSettings ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-settings", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-settings__toggle", onClick: openSettings, children: COPY.settings }) }) : null })
   ] });

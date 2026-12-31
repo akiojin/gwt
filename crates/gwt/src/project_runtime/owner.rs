@@ -13662,7 +13662,8 @@ impl OwnerState {
                     // agent-interruption-lifecycle FR-086: the answer to the key
                     // came before the screen could tell.
                     let deleted = runtime.pty.shows_deleted();
-                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted {
+                    let is_new = runtime.pty.shows_deleted_anew();
+                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted || is_new {
                         let _ = self.events.send(OwnerEvent::Invalidated);
                     }
                     runtime.output_bytes = runtime.output_bytes.saturating_add(data.len() as u64);
@@ -15389,7 +15390,12 @@ fn close_runtime_inner(
         )?;
     }
     if let Some(agent) = runtime.agent.as_ref() {
+        let is_gone = agent.snapshot.session_mode == gwt_agent::SessionMode::Resume
+            && super::runtime_events::conversation_is_gone(runtime.detail.as_deref());
         let pm_cause = match cause {
+            CloseCause::PmGenericCrash | CloseCause::DiagnosticExit if is_gone => {
+                super::pm_delivery::PmLifecycleCause::ConversationGone
+            }
             CloseCause::PmGenericCrash => super::pm_delivery::PmLifecycleCause::Crash,
             CloseCause::ExplicitClose | CloseCause::ExplicitStop | CloseCause::NaturalExit => {
                 super::pm_delivery::PmLifecycleCause::Deregister
