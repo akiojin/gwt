@@ -253,7 +253,7 @@ fn account_for_launch(
                 }
                 used = store.with_accounts_of(&prefs);
             }
-            if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
+            if !started_by_hand(config) && used.tool_waits_for_paid_use(tool) {
                 return Err(format!(
                     "{}.",
                     execution_environments::waits_for_a_yes_reason(tool)
@@ -316,7 +316,9 @@ fn account_for_launch(
                 }
             }
             // A key of this computer's environment is no choice of gwt's user.
-            if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
+            if !started_by_hand(config)
+                && store.without_accounts_off().tool_waits_for_paid_use(tool)
+            {
                 return Err(format!(
                     "{}.",
                     execution_environments::waits_for_a_yes_reason(tool)
@@ -375,11 +377,16 @@ fn account_for_launch(
     // where a person chose it: in the accounts, or by starting this work by
     // hand with it. Nobody chose what gwt starts by itself, also when it goes
     // on with work that already ran there.
-    let waiting = store.accounts_that_wait_for_a_yes();
     let ran_on = previous.map(|account| account.account_id.as_str());
     let by_hand = started_by_hand(config);
+    // Nor does gwt start one by itself whose notice waits for an answer
+    // (agent-management FR-261). A person answers it in the terminal.
+    if by_hand || !config.skip_permissions {
+        store = store.without_open_notices();
+    }
+    let waiting = store.accounts_that_wait_for_a_yes();
     // Opened again without anybody's press, it stays where it ran.
-    let whole_tool = store.tool_waits_for_a_yes(tool) && !config.automatic_restore;
+    let whole_tool = store.tool_waits_for_paid_use(tool) && !config.automatic_restore;
     let ones_of_tool = |store: &Store| {
         store
             .accounts
@@ -399,7 +406,7 @@ fn account_for_launch(
             execution_environments::waits_for_a_yes_reason(tool)
         ));
     }
-    let left_out_paid = ones_of_tool(&store) < had;
+    let left_out = ones_of_tool(&store) < had;
     // A sign-in its maker refused starts nothing while another one is there
     // (scheduler FR-103). Alone it stays, so that the tool says what is wrong.
     let refused: Vec<String> = store
@@ -495,10 +502,16 @@ fn account_for_launch(
         }
         account_homes::sign_in_state(tool, home).map(|_| Credentials::default())
     })
-    .map_err(|error| match left_out_paid {
-        // Signing in again is one way on, and allowing the other is one.
-        true => format!("{error} {}.", execution_environments::waits_for_a_yes_reason(tool)),
-        false => error,
+    .map_err(|error| {
+        // Signing in again is one way on, and allowing the other is one. An
+        // open notice is not what stopped this account: with its words the
+        // failure would pass for a wait.
+        let reason = execution_environments::waits_for_a_yes_reason(tool);
+        if left_out && !crate::bypass_notice::waits_for_the_answer(&reason) {
+            format!("{error} {reason}.")
+        } else {
+            error
+        }
     })?;
     let Some((account, credentials)) = selected else {
         return Ok(None);
@@ -567,7 +580,7 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
 
 /// Whether a person started this work, or the conversation it goes on with,
 /// and chose its tool. The Project Manager is started by gwt.
-fn started_by_hand(config: &LaunchConfig) -> bool {
+pub(crate) fn started_by_hand(config: &LaunchConfig) -> bool {
     config.launch_route.is_attended() && !is_project_manager(config)
 }
 
@@ -1075,6 +1088,90 @@ mod tests {
         // Put back by a person: it counts as signed in again.
         crate::sign_in_losses::give_back(&refused, &later.to_rfc3339());
         assert_eq!(start(None), first);
+    }
+
+    /// agent-management FR-261: gwt starts nothing by itself on an account
+    /// whose notice waits for an answer; a person does, and so does what shows
+    /// no notice.
+    #[test]
+    fn a_launch_that_no_person_makes_leaves_out_an_account_with_an_open_notice() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |home: &Path, state: &Path| {
+            let plan = r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#;
+            std::fs::create_dir_all(home).unwrap();
+            std::fs::write(home.join(".credentials.json"), plan).unwrap();
+            std::fs::write(state, r#"{"oauthAccount":{"accountUuid":"fixture"}}"#).unwrap();
+            account_homes::claude_said(home, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        };
+        let (_, second) = execution_environments::mutate(|store| {
+            store.was_signed_in("claude");
+            store.add_pool_account("claude")
+        })
+        .unwrap();
+        sign_in(
+            &home.path().join(".claude"),
+            &home.path().join(".claude.json"),
+        );
+        let other = Path::new(second.credential_home.as_deref().unwrap());
+        sign_in(other, &other.join(".claude.json"));
+        use gwt_agent::LaunchRoute::{Autonomous, Manual};
+        let start = |route, skips, account: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .launch_route(route)
+                .skip_permissions(skips)
+                .build();
+            config.execution_account_id = account.map(str::to_owned);
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        for account in [None, Some("claude")] {
+            let refused = start(Autonomous, true, account).unwrap_err();
+            assert!(
+                crate::bypass_notice::waits_for_the_answer(&refused),
+                "{refused}"
+            );
+            assert!(start(Autonomous, false, account).is_ok());
+            assert!(start(Manual, true, account).is_ok());
+        }
+        crate::bypass_notice::answer(&crate::bypass_notice::BypassAnswer {
+            account_id: second.id.clone(),
+            owner: crate::bypass_notice::question().unwrap().owner,
+            accept: true,
+        })
+        .unwrap();
+        assert_eq!(start(Autonomous, true, None), Ok(Some(second.id.clone())));
+        // Its own trouble is said as such, not as a wait for the other's answer.
+        std::fs::remove_file(other.join(".credentials.json")).unwrap();
+        account_homes::claude_said(other, r#"{"loggedIn":false}"#);
+        let failed = start(Autonomous, true, None).unwrap_err();
+        assert!(
+            !crate::bypass_notice::waits_for_the_answer(&failed),
+            "{failed}"
+        );
+        sign_in(other, &other.join(".claude.json"));
+        let waits = || crate::pm_registry::project_manager_waits_for_a_yes(home.path(), "claude");
+        let place = || crate::pm_registry::project_manager_place(home.path(), "claude", None);
+        assert_eq!((waits(), place().account), (None, Some(second.id.clone())));
+        execution_environments::set_account_used(&second.id, false).unwrap();
+        let reason = waits().expect("the only account left waits");
+        assert!(
+            crate::bypass_notice::waits_for_the_answer(&reason),
+            "{reason}"
+        );
+        assert_eq!(place().account, None);
+        // An account that was signed out is no way around the question.
+        execution_environments::mutate(|store| {
+            store.was_signed_in("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert!(waits().is_some());
+        assert_eq!(place().account, None);
+        assert!(!crate::pm_registry::project_manager_has_a_place(
+            home.path(),
+            "claude"
+        ));
     }
 
     /// tools-and-accounts FR-008, AC-008: signing out of the plan is no word

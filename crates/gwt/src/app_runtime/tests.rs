@@ -2148,6 +2148,7 @@ fn sample_runtime_with_events(
         pending_startup_pm_tabs: Vec::new(),
         pending_pm_launch_retry_tabs: Vec::new(),
         pm_tabs_without_a_tool: Vec::new(),
+        pms_without_an_answer: Default::default(),
         pending_frontend_ready_snapshots: Vec::new(),
         gui_slice_continue_queued: false,
         deferred_scheduler_launches: None,

@@ -1042,6 +1042,38 @@ test.describe("shared header and footer", () => {
     expect(errors).toEqual([]);
   });
 
+  // first-run-setup AC-041: Claude Code's notice, asked once for an account.
+  test("the notice of Claude Code is asked on Home for one account at a time", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const settings = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true, measurement_retention_days: 30, lower_when_busy: true };
+    const say = (account_id: string | null) => page.evaluate(event => (window as any).__gwtHubReply(event),
+      { ...settings, bypass_question: account_id ? { account_id, account: `Claude Code (${account_id}@example.com)` } : undefined });
+    await say("claude");
+    const notice = page.getByRole("region", { name: "Let Claude Code run without asking first?" });
+    await expect(notice).toContainText("Account: Claude Code (claude@example.com)");
+    await expect(notice.getByRole("link")).toHaveAttribute("href", "https://code.claude.com/docs/en/security");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      const path = testInfo.outputPath(`bypass-notice-${width}.png`);
+      await page.screenshot({ path });
+      await testInfo.attach(`bypass-notice-${width}`, { path, contentType: "image/png" });
+    }
+    await notice.getByRole("button", { name: "Yes, for this account", exact: true }).click();
+    await say("claude-2");
+    await expect(notice).toContainText("Account: Claude Code (claude-2@example.com)");
+    // It opens for a press a moment after it took the place of the other one.
+    const no = notice.getByRole("button", { name: "No, ask me in the terminal", exact: true });
+    await expect(no).toBeEnabled();
+    await no.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
+      sent.message.bypass_answer).map((sent: any) => sent.message.bypass_answer))).toEqual([
+      { account_id: "claude", accept: true }, { account_id: "claude-2", accept: false }]);
+    await say(null);
+    await expect(notice).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("the Hub and the not-found page carry the same header and footer (AC-1, AC-2)", async ({ page }, testInfo) => {
     const errors = await openRoute(page, testInfo, "/");
     for (const path of ["/", "/p/aaaaaaaaaaaaaaaa"]) {
