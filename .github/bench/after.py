@@ -1526,8 +1526,8 @@ CANONICAL_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 FILE_INDEX_V2_VECTOR_BATCH = 16
 # Membership/document reads do not fetch vectors or run the model.
 INDEX_RECORD_READ_BATCH = 128
-# IDs alone are small, and every page costs one pass over the rows before it.
-INDEX_ID_READ_BATCH = 1024
+# Listing IDs by offset passes over all earlier rows again for every page.
+INDEX_ID_PAGE = 1024
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -3739,8 +3739,8 @@ def _file_member_ids(entries: Sequence[Dict[str, Any]], scope: str) -> List[str]
 
 
 def _file_members_exist(collection, ids: Sequence[str]) -> bool:
-    for start in range(0, len(ids), INDEX_ID_READ_BATCH):
-        batch = list(ids[start:start + INDEX_ID_READ_BATCH])
+    for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
+        batch = list(ids[start:start + INDEX_RECORD_READ_BATCH])
         if set(collection.get(ids=batch, include=[])["ids"]) != set(batch):
             return False
     return True
@@ -3748,8 +3748,8 @@ def _file_members_exist(collection, ids: Sequence[str]) -> bool:
 
 def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
     """Page ID reads while retaining the 16-ID delete boundary."""
-    for offset in range(0, collection.count(), INDEX_ID_READ_BATCH):
-        ids = collection.get(limit=INDEX_ID_READ_BATCH, offset=offset, include=[])["ids"]
+    for offset in range(0, collection.count(), INDEX_ID_PAGE):
+        ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
         for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
             unused = [
                 record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
