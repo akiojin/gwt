@@ -122,9 +122,15 @@ mod tests {
     #[test]
     fn the_first_language_of_a_mac_counts() {
         let first = first_listed("(\n    \"ja-JP\",\n    \"en-JP\"\n)\n");
-        assert_eq!(detect_user_locale_from(first.as_deref()).as_deref(), Some("ja"));
+        assert_eq!(
+            detect_user_locale_from(first.as_deref()).as_deref(),
+            Some("ja")
+        );
         let first = first_listed("(\n    \"en-JP\",\n    \"ja-JP\"\n)\n");
-        assert_eq!(detect_user_locale_from(first.as_deref()).as_deref(), Some("en"));
+        assert_eq!(
+            detect_user_locale_from(first.as_deref()).as_deref(),
+            Some("en")
+        );
         assert_eq!(first_listed("(\n)\n"), None);
     }
 
