@@ -119,10 +119,60 @@ test.describe("Branches", () => {
       expect(wide, `nothing is wider than its place at ${width}`).toEqual([]);
     }
     const asked = (await sentOf(page, "repository")).map(({ action }) => action);
-    expect(new Set(asked)).toEqual(new Set(["load", "list_files", "saved_work", "unused_projects", "check_cleanup", "measure_folder", "check_saved_work"]));
+    expect(new Set(asked)).toEqual(new Set(["load", "list_files", "saved_work", "unused_projects", "clearing", "check_cleanup", "measure_folder", "check_saved_work"]));
     expect(await sentOf(page, "run_branch_cleanup"), "looking deletes nothing").toEqual([]);
     await clearable.getByRole("button", { name: "← Branches" }).click();
     await expect(screen.getByRole("heading", { level: 1, name: "Branches" })).toBeVisible();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  test("once a person allows it, what they pick is cleared after a question (AC-060, AC-061, AC-059)", async ({ page }, info) => {
+    const { screen, errors } = await open(page);
+    await screen.getByRole("button", { name: "What can be cleared" }).click();
+    const clearable = page.getByRole("region", { name: "What can be cleared", exact: true });
+    await expect(clearable.locator("[data-clearable-summary]")).toContainText("can be cleared");
+    await expect(clearable.locator(".repo-screen__check")).toHaveCount(0);
+    const sheet = page.getByRole("alertdialog");
+    const allow = clearable.getByRole("switch", { name: "Let this screen clear things" });
+    await allow.click();
+    await sheet.getByRole("button", { name: "Allow" }).click();
+    await expect(allow).toBeChecked();
+    await expect(clearable.locator(".repo-screen__check")).toHaveCount(4);
+
+    const saved = clearable.locator('[data-clearable-section="saved"]');
+    await saved.getByRole("checkbox").check();
+    const projects = clearable.locator('[data-clearable-section="projects"]');
+    await projects.getByRole("button", { name: "Select all 2" }).click();
+    for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+      await page.setViewportSize({ width, height });
+      for (const part of ["folders", "saved", "projects"]) {
+        await clearable.locator(`[data-clearable-section="${part}"]`).scrollIntoViewIfNeeded();
+        const shot = info.outputPath(`clearing-${part}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`clearing-${part}-${width}`, { path: shot, contentType: "image/png" });
+      }
+      const wide = await clearable.evaluate(root => [document.documentElement, root, ...root.querySelectorAll("*")]
+        .filter(node => node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 1
+          && !["hidden", "clip"].includes(getComputedStyle(node).overflowX) && getComputedStyle(node).display !== "inline")
+        .map(node => node.className || node.tagName));
+      expect(wide, `nothing is wider than its place at ${width}`).toEqual([]);
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    await saved.getByRole("button", { name: "Delete 1 saved change…" }).click();
+    await sheet.getByRole("button", { name: "Delete" }).click();
+    await expect(saved.locator("[data-clearable-done]")).toHaveText("1 saved change deleted.");
+    await projects.getByRole("button", { name: "Move the records of 2 projects aside…" }).click();
+    await sheet.getByRole("button", { name: "Move aside" }).click();
+    await expect(projects.locator("[data-clearable-done]")).toContainText("Nothing was deleted.");
+    await expect(projects).toContainText("gwt keeps no records of unused projects.");
+    const folders = clearable.locator('[data-clearable-section="folders"]');
+    await folders.getByRole("checkbox").check();
+    await folders.getByRole("button", { name: "Clean up 1 folder…" }).click();
+    const cleanup = page.locator("#branch-cleanup-modal .modal-shell");
+    await cleanup.getByRole("button", { name: "Run cleanup" }).click();
+    await cleanup.getByRole("button", { name: "Close" }).click();
+    await expect(folders).toContainText("No folder of a finished task is left over.");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 

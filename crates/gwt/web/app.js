@@ -5930,7 +5930,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setBranchesHost = hostedScreen(repositoryScreen.element, shown => { if (shown) repositoryScreen.reload(); });
       // What can be cleared: read while the screen shows, one row at a time.
-      const clearableScreen = createClearableScreen({ document, send, repliesModel: repositoryRepliesModel, onBack: () => openSurface("branches") });
+      const clearableScreen = createClearableScreen({
+        document, send, repliesModel: repositoryRepliesModel, onBack: () => openSurface("branches"),
+        onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked), confirm: confirmSheet.ask,
+      });
       const setClearableHost = hostedScreen(clearableScreen.element, clearableScreen.setShown);
       updateRepositoryConnection = connected => {
         repositoryScreen.updateConnection(connected);

@@ -81,7 +81,7 @@ const COPY = {
   },
   saved: {
     title: "Saved before a cleanup",
-    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and keeps them, unless you clear them under What can be cleared. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
     unread: "The saved changes could not be read. Choose Refresh to try again.",
     at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
     files: count => `${plural(count, "file")} changed`,

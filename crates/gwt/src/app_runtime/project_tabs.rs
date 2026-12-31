@@ -717,7 +717,9 @@ impl AppRuntime {
                     return;
                 };
                 let same = gwt_core::repo_hash::detect_repo_identity(&there.workspace_home)
-                    .is_some_and(|found| found.hash == gwt_core::repo_hash::compute_repo_hash(&url));
+                    .is_some_and(|found| {
+                        found.hash == gwt_core::repo_hash::compute_repo_hash(&url)
+                    });
                 if same {
                     if let Err(error) = choices.save_trust(&there.workspace_home, false, noes) {
                         tracing::warn!(%error, "an earlier answer could not be taken back");

@@ -302,6 +302,8 @@ const UNUSED_STORES_SHOWN: usize = 200;
 pub struct UnusedProjects {
     pub total: usize,
     pub bytes: u64,
+    /// Names exactly these stores as they are now, for [`set_aside`].
+    pub manifest: String,
     /// Those unused for longest first, as many as one answer describes.
     pub projects: Vec<UnusedProject>,
 }
@@ -321,11 +323,27 @@ pub fn unused_projects(project_root: &Path) -> io::Result<UnusedProjects> {
     let projects = gwt_core::paths::gwt_projects_dir();
     let protection = load_protection(project_root)?;
     let plan = inspect(&projects, &protection.stores, UtcTimestamp::now())?;
-    Ok(describe(&projects, plan.candidates))
+    Ok(describe(&projects, plan))
 }
 
-fn describe(projects: &Path, candidates: Vec<String>) -> UnusedProjects {
-    let mut stores = candidates
+/// Move the stores a person picked from [`unused_projects`] aside, or all of
+/// them. Nothing is deleted: they stay in the folder that is returned.
+pub fn set_aside(
+    project_root: &Path,
+    manifest: &str,
+    ids: &[String],
+    all: bool,
+) -> io::Result<(usize, Option<PathBuf>)> {
+    if ids.is_empty() != all {
+        return Err(io::Error::other("no project was picked"));
+    }
+    let done = run(project_root, false, Some(manifest), ids)?;
+    Ok((done.candidates.len(), done.quarantine_dir))
+}
+
+fn describe(projects: &Path, plan: Report) -> UnusedProjects {
+    let mut stores = plan
+        .candidates
         .into_iter()
         .map(|id| {
             let (mut newest, mut bytes) = (SystemTime::UNIX_EPOCH, 0);
@@ -336,6 +354,7 @@ fn describe(projects: &Path, candidates: Vec<String>) -> UnusedProjects {
     stores.sort();
     UnusedProjects {
         total: stores.len(),
+        manifest: plan.manifest_hash,
         bytes: stores.iter().map(|(_, bytes, _)| bytes).sum(),
         projects: stores
             .into_iter()
@@ -796,7 +815,9 @@ mod tests {
         let now = UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
         let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
         assert_eq!(plan.candidates.len(), 2);
-        let described = describe(&projects, plan.candidates);
+        let manifest = plan.manifest_hash.clone();
+        let described = describe(&projects, plan);
+        assert_eq!(described.manifest, manifest);
         assert_eq!((described.total, described.bytes), (2, 29 + 28));
         let first = |id: &str| described.projects.iter().find(|one| one.id == id).unwrap();
         assert_eq!(
@@ -813,6 +834,10 @@ mod tests {
         );
         assert!(newest < SystemTime::now() - std::time::Duration::from_secs(399 * 86_400));
         assert!(projects.join("0000000000000001").is_dir());
+        assert!(
+            set_aside(&projects, &manifest, &[], false).is_err(),
+            "an empty choice is not all of them"
+        );
     }
 
     #[test]

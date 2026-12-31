@@ -159,6 +159,11 @@ fn what_can_be_cleared_is_measured_and_judged_without_changing_it() {
     );
     assert_eq!(check_saved_work(&fixture.repo, commit), Ok(None));
     assert_eq!(saved_work(&fixture.repo), Ok(saved));
+    let refused = set_projects_aside(&fixture.repo, "", &[], true).unwrap_err();
+    assert!(
+        refused.contains("switched off"),
+        "AC-060: nothing moves until clearing is allowed: {refused}"
+    );
 }
 
 /// AC-039: what one listing tells about branches and worktrees.

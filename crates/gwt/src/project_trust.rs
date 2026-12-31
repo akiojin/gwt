@@ -158,9 +158,7 @@ pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
     let place = own_place(project_root)
         .ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
     if last_no.get(&place).is_some_and(|no| *no > noes) {
-        return Err(io::Error::other(
-            "it was answered again. Answer once more",
-        ));
+        return Err(io::Error::other("it was answered again. Answer once more"));
     }
     let path = answer_path(&place);
     if let Some(folder) = path.parent() {
@@ -309,7 +307,10 @@ mod tests {
         assert!(is_trusted(&work).unwrap());
 
         answer(&project, false).unwrap();
-        assert!(!is_trusted(&work).unwrap(), "from before the layout changed");
+        assert!(
+            !is_trusted(&work).unwrap(),
+            "from before the layout changed"
+        );
         answer(&project, true).unwrap();
         assert!(is_trusted(&work).unwrap());
         // The way Git writes it with `worktree.useRelativePaths`.
@@ -324,7 +325,13 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         let other = root.join("other");
         git(
-            &["clone", "-q", "--bare", other.to_str().unwrap(), "project.git"],
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                other.to_str().unwrap(),
+                "project.git",
+            ],
             &project,
         );
         assert!(!is_trusted(&project).unwrap());

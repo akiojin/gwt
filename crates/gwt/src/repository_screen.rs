@@ -1,12 +1,13 @@
 //! The Branches screen of a project: its local branches, its worktrees and a
 //! read-only look into their files (SPEC repository-browser-window
-//! FR-077 to FR-097, SPEC #7007), and what the screen of what can be cleared
-//! reads (FR-100 to FR-103).
+//! FR-077 to FR-097, SPEC #7007), and the screen of what can be cleared
+//! (FR-100 to FR-106).
 //!
-//! Everything here reads, except the choice of the automatic cleanup and the
-//! check for new branches on GitHub, which fetches. Cleaning
-//! up goes through `worktree::on_request`, which judges each worktree again
-//! when it runs.
+//! Everything here reads, except the choice of the automatic cleanup, the
+//! check for new branches on GitHub, which fetches, and moving records of
+//! unused projects aside. Cleaning up goes through `worktree::on_request`,
+//! which judges each worktree again when it runs, and saved changes go through
+//! `worktree::saved_work`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +20,7 @@ use crate::branch_list::{self, RemoteStartWorkEligibility};
 use crate::cli::worktree_gc;
 use crate::project_store_maintenance::{self, UnusedProjects};
 use crate::worktree::cleanup::{self, AutoCleanup};
+use crate::worktree::saved_work::{allowed, Cleared, Clearing};
 
 /// The owner id the cleanup of this screen reports under. The screen is not a
 /// backend window, so it has no window id.
@@ -89,6 +91,26 @@ pub enum RepositoryRequest {
     },
     /// What gwt keeps about projects nobody used for a long time.
     UnusedProjects,
+    /// Whether the list of what can be cleared may clear anything.
+    Clearing,
+    /// Change that. What is not given stays as it is.
+    SetClearing {
+        #[serde(default)]
+        allowed: Option<bool>,
+        #[serde(default)]
+        saved_work_days: Option<u32>,
+    },
+    /// Let go of changes set aside before a cleanup. Each is judged again.
+    ClearSavedWork {
+        commits: Vec<String>,
+    },
+    /// Move records of unused projects aside: those named, or all of them.
+    SetProjectsAside {
+        /// Of the listing the person looked at.
+        manifest: String,
+        projects: Vec<String>,
+        all: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +148,17 @@ pub enum RepositoryReply {
     },
     UnusedProjects {
         unused_projects: UnusedProjects,
+    },
+    Clearing {
+        clearing: Clearing,
+    },
+    SavedWorkCleared {
+        cleared: Cleared,
+    },
+    ProjectsSetAside {
+        moved: usize,
+        /// Where they are now, as a person writes it.
+        folder: Option<String>,
     },
     Refused {
         message: String,
@@ -576,6 +609,23 @@ pub fn check_saved_work(project_root: &Path, commit: &str) -> Result<Option<Stri
 pub fn unused_projects(project_root: &Path) -> Result<UnusedProjects, String> {
     project_store_maintenance::unused_projects(project_root)
         .map_err(|error| format!("The records of projects could not be read: {error}"))
+}
+
+/// Move records of unused projects aside once clearing is allowed. How many
+/// moved, and where they are.
+pub fn set_projects_aside(
+    project_root: &Path,
+    manifest: &str,
+    projects: &[String],
+    all: bool,
+) -> Result<(usize, Option<String>), String> {
+    allowed()?;
+    project_store_maintenance::set_aside(project_root, manifest, projects, all)
+        .map(|(moved, folder)| (moved, folder.map(|folder| crate::home_path::shown(&folder))))
+        .map_err(|error| {
+            tracing::warn!(%error, "the records of unused projects were not moved");
+            "The records changed since they were listed, or some of them could not be moved. Check again to see what is left.".to_string()
+        })
 }
 
 /// One level of a worktree. Folders come first, then files, by name.

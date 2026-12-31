@@ -1,13 +1,44 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { isPushed } from "./repository-screen.js";
 
-// What can be cleared (SPEC repository-browser-window FR-100 to FR-103):
+// What can be cleared (SPEC repository-browser-window FR-100 to FR-106):
 // folders of finished tasks, changes set aside before a cleanup, and records of
 // projects nobody uses anymore. Rendered by the React surface `ClearableScreen`.
 //
 // This host reads the three lists and then asks about one row at a time, so
-// closing the screen ends the reading with the row under way. Nothing is polled
-// and nothing here deletes.
+// closing the screen ends the reading with the row under way. Nothing is polled.
+// Rows can be picked and cleared only after a person switched that on; the
+// backend checks the switch and every row again.
+
+// What is asked before something goes, and what is said after. The questions are
+// what `confirm-sheet.js` takes: a text, then its title and button.
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+const CLEARING_COPY = Object.freeze({
+  allow: [
+    "You can then choose what to delete or move aside here.\nNothing goes by itself, and gwt checks each thing once more right before it goes.\nThis applies to every project on this computer.",
+    { title: "Let this screen clear things?", action: "Allow", danger: false },
+  ],
+  keepFor: days => [
+    `Once a day, gwt deletes the saved changes older than ${days} days in every project on this computer.\nOnly those with every file already in the base branch go. The others stay, however old they are.`,
+    { title: "Delete old saved changes by themselves?", action: "Turn on" },
+  ],
+  saved: {
+    ask: (count, base) => [
+      `Everything in ${count === 1 ? "it" : "them"} is in origin/${base}.\ngwt checks once more, and keeps any that holds something else.`,
+      { title: `Delete ${plural(count, "saved change")}?`, action: "Delete" },
+    ],
+    done: (gone, kept) => `${plural(gone, "saved change")} deleted.${kept ? ` ${kept} ${kept === 1 ? "stays" : "stay"}, and the list says why.` : ""}`,
+  },
+  projects: {
+    ask: count => [
+      `gwt moves ${count === 1 ? "it" : "them"} to a folder of its own and deletes nothing.\nThat frees no space until you delete that folder yourself.`,
+      { title: `Move the records of ${plural(count, "project")} aside?`, action: "Move aside", danger: false },
+    ],
+    done: (moved, folder) => `The records of ${plural(moved, "project")} are now in ${folder}. Nothing was deleted. To free the space, delete that folder yourself.`,
+  },
+});
 
 // Other screens count their requests from elsewhere on the same replies.
 const FIRST_REQUEST = 1_000_000_000;
@@ -20,9 +51,14 @@ const SECTION = Object.freeze({ rows: null, error: null });
 const INITIAL = Object.freeze({
   base: null, folders: SECTION, saved: { ...SECTION, total: 0 }, projects: { ...SECTION, total: 0, bytes: 0 },
   checking: false, interrupted: null, showAll: Object.freeze({}),
+  // `clearing` is null until the setting was read. `everyProject`: also those
+  // the listing had no room for.
+  clearing: null, setting: Object.freeze({ saving: false, error: null }),
+  picked: Object.freeze({ folders: [], saved: [], projects: [] }), everyProject: false,
+  acting: null, done: Object.freeze({}),
 });
 
-export function createClearableScreen({ document, send, repliesModel, onBack, scheduleFrame }) {
+export function createClearableScreen({ document, send, repliesModel, onBack, onCleanUp, confirm, scheduleFrame }) {
   const model = createUiStateStore(INITIAL, { scheduleFrame });
   let lastRequest = FIRST_REQUEST;
   const waiting = new Map();
@@ -49,6 +85,10 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
   }
 
   const release = repliesModel.subscribe(state => state.reply, reply => {
+    if (reply?.kind === "branch_cleanup_result") {
+      if (shown) showCleanedUp(reply.results ?? []);
+      return;
+    }
     const entry = reply && waiting.get(reply.request_id);
     if (!entry) return;
     waiting.delete(reply.request_id);
@@ -89,6 +129,70 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
       reason => { patchRow("saved", key, { state: "stays", reason }); next(); });
   };
 
+  const say = (section, text, failed = false) => model.update(state => ({ ...state, done: { ...state.done, [section]: { text, failed } } }));
+  const pick = (section, keys, everyProject = false) => model.update(state => ({
+    ...state, picked: { ...state.picked, [section]: keys }, everyProject: section === "projects" ? everyProject : state.everyProject,
+  }));
+  // Rows that went leave the list, and one that stays after all says why.
+  function settleRows(section, gone, stayed) {
+    model.update(state => {
+      const rows = state[section].rows ?? [];
+      const left = rows.filter(row => !gone(row));
+      return {
+        ...state,
+        [section]: { ...state[section], rows: left.map(row => {
+          const reason = stayed(row);
+          return reason ? { ...row, state: "stays", reason } : row;
+        }), total: (state[section].total ?? rows.length) - (rows.length - left.length) },
+        picked: { ...state.picked, [section]: [] },
+      };
+    });
+  }
+
+  function showCleanedUp(results) {
+    const of = new Map(results.map(result => [result.branch, result]));
+    settleRows("folders", row => ["success", "partial"].includes(of.get(row.branch)?.status),
+      row => of.get(row.branch)?.status === "failed" && of.get(row.branch).message);
+  }
+
+  function saveSetting(changes) {
+    patch({ setting: { saving: true, error: null } });
+    request({ action: "set_clearing", ...changes },
+      ({ clearing }) => patch({ clearing, setting: INITIAL.setting, picked: INITIAL.picked, everyProject: false }),
+      error => patch({ setting: { saving: false, error } }));
+  }
+
+  function deleteSaved() {
+    const { picked, saved } = model.read();
+    const commits = saved.rows.filter(row => picked.saved.includes(row.key)).map(row => row.commit);
+    patch({ acting: "saved" });
+    request({ action: "clear_saved_work", commits: [...new Set(commits)] }, ({ cleared: { commits: gone, kept } }) => {
+      patch({ acting: null });
+      const reasons = new Map(kept.map(({ commit, reason }) => [commit, reason]));
+      settleRows("saved", row => gone.includes(row.commit), row => reasons.get(row.commit));
+      say("saved", CLEARING_COPY.saved.done(gone.length, kept.length));
+    }, error => { patch({ acting: null }); say("saved", error, true); });
+  }
+
+  function moveProjects() {
+    const { picked, everyProject, projects } = model.read();
+    patch({ acting: "projects" });
+    request({ action: "set_projects_aside", manifest: projects.manifest, projects: everyProject ? [] : picked.projects, all: everyProject },
+      ({ moved, folder }) => {
+        patch({ acting: null });
+        say("projects", CLEARING_COPY.projects.done(moved, folder));
+        readProjects();
+      }, error => { patch({ acting: null }); say("projects", error, true); });
+  }
+
+  function readProjects() {
+    pick("projects", []);
+    request({ action: "unused_projects" }, ({ unused_projects: { total, bytes, manifest, projects } }) => patch({ projects: {
+      rows: projects.map(project => ({ key: project.id, folder: project.folder, lastUsed: project.last_used, bytes: project.bytes, state: "clear" })),
+      total, bytes, manifest, error: null,
+    } }), error => patchSection("projects", { rows: null, total: 0, bytes: 0, error }));
+  }
+
   function reload() {
     waiting.clear();
     queue = [];
@@ -100,7 +204,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
         return { key: row.path, path: row.path, place: row.place, branch: row.branch, readable: row.readable,
           state: reason ? "stays" : "waiting", reason, bytes: null };
       });
-      patch({ base: view.base, folders: { rows, error: null } });
+      patch({ base: view.base, folders: { rows: rows.map(row => ({ ...row, pushed: isPushed(view, row.branch) })), error: null } });
       add(rows.filter(row => row.state === "waiting").map(checkFolder));
     }, error => patchSection("folders", { error }));
     request({ action: "saved_work" }, ({ saved_work: { total, copies } }) => {
@@ -109,10 +213,8 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
       patch({ saved: { rows, total, error: null } });
       add(rows.map(checkSaved));
     }, error => patchSection("saved", { error }));
-    request({ action: "unused_projects" }, ({ unused_projects: { total, bytes, projects } }) => patch({ projects: {
-      rows: projects.map(project => ({ key: project.id, folder: project.folder, lastUsed: project.last_used, bytes: project.bytes, state: "clear" })),
-      total, bytes, error: null,
-    } }), error => patchSection("projects", { error }));
+    readProjects();
+    request({ action: "clearing" }, ({ clearing }) => patch({ clearing }), error => patch({ setting: { saving: false, error } }));
   }
 
   const actions = {
@@ -125,6 +227,32 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
       add(rows.map(measureFolder));
       patchSection("folders", { measured: true });
     },
+    setAllowed: async allowed => {
+      if (allowed && !await confirm(...CLEARING_COPY.allow)) return;
+      // How long saved changes are kept is chosen anew each time.
+      saveSetting({ allowed, saved_work_days: 0 });
+    },
+    setDays: async days => {
+      if (days && !await confirm(...CLEARING_COPY.keepFor(days))) return;
+      saveSetting({ saved_work_days: days });
+    },
+    toggle: (section, key) => {
+      const { picked } = model.read();
+      pick(section, picked[section].includes(key) ? picked[section].filter(other => other !== key) : [...picked[section], key]);
+    },
+    pickAll: section => pick(section, model.read()[section].rows.filter(row => row.state === "clear").map(row => row.key), true),
+    pickNone: section => pick(section, []),
+    clear: async section => {
+      const { picked, everyProject, folders, projects, base } = model.read();
+      if (section === "folders") {
+        onCleanUp({ base, kept: [], ready: folders.rows.filter(row => picked.folders.includes(row.key)).map(({ branch, pushed }) => ({ branch, pushed })) });
+        return;
+      }
+      const count = section === "projects" && everyProject ? projects.total : picked[section].length;
+      if (!await confirm(...CLEARING_COPY[section].ask(count, base))) return;
+      if (section === "saved") deleteSaved();
+      else moveProjects();
+    },
   };
   const container = createDetachedIslandContainer(document);
   const island = mountIsland("clearable-screen", container, { store: model, actions });
@@ -133,7 +261,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, sc
     const cut = waiting.size > 0;
     waiting.clear();
     queue = [];
-    patch({ checking: false });
+    patch({ checking: false, acting: null });
     return cut;
   }
   return Object.freeze({

@@ -1,6 +1,6 @@
 //! The uncommitted work gwt set aside before it removed a worktree
-//! (`refs/gwt/rescue/`, Issues #3649 and #8069). Reading only: nothing here
-//! removes a saved copy or touches a branch.
+//! (`refs/gwt/rescue/`, Issues #3649 and #8069). Only [`clear_copy`] changes
+//! something, and nothing here touches a branch.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -193,6 +193,31 @@ pub fn why_copy_stays(repo_path: &Path, commit: &str, base: &str) -> Result<Opti
             count - 3
         ),
     }))
+}
+
+/// Let go of the copy `commit`, or say why it stays. It is judged here once
+/// more, whatever was found earlier, and only a reference that still names this
+/// commit goes. Git keeps the commit itself until it tidies up.
+pub fn clear_copy(repo_path: &Path, commit: &str, base: &str) -> Result<Option<String>> {
+    if let Some(reason) = why_copy_stays(repo_path, commit, base)? {
+        return Ok(Some(reason));
+    }
+    let named = git(
+        repo_path,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            SAVED_WORK_REFS,
+        ],
+    )?;
+    for name in named
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(id, name)| (id == commit).then_some(name))
+    {
+        git(repo_path, &["update-ref", "-d", name, commit])?;
+    }
+    Ok(None)
 }
 
 /// One changed path as it was left. A deleted one has zeros only.
@@ -504,6 +529,34 @@ mod tests {
         assert_eq!(why(&head).unwrap(), "It is no longer there");
         assert!(why_copy_stays(repo, &copy, "refs/remotes/origin/none").is_err());
         assert_eq!(list_saved_work(repo, None, 10).unwrap().1, 2);
+    }
+
+    /// worktree-cleanup AC-017: only what is merged goes, and nothing but its
+    /// own reference.
+    #[test]
+    fn clearing_a_copy_judges_it_again_and_leaves_the_others() {
+        const BASE: &str = "refs/remotes/origin/develop";
+        let dir = repository();
+        let repo = dir.path();
+        land(repo, &[("a.txt", Some("1\n"))]);
+        let merged = copy_of(repo, &[("a.txt", Some("2\n"))]);
+        let only_here = copy_of(repo, &[("b.txt", Some("mine\n"))]);
+        assert!(clear_copy(repo, &merged, BASE).unwrap().is_some());
+        assert_eq!(list_saved_work(repo, None, 10).unwrap().1, 2);
+
+        land(repo, &[("a.txt", Some("2\n"))]);
+        let head = run(repo, &["rev-parse", "HEAD"]);
+        run(repo, &["branch", "other", &merged]);
+        assert_eq!(clear_copy(repo, &merged, BASE).unwrap(), None);
+        assert!(clear_copy(repo, &only_here, BASE).unwrap().is_some());
+        let (left, total) = list_saved_work(repo, None, 10).unwrap();
+        assert_eq!((left[0].commit.as_str(), total), (only_here.as_str(), 1));
+        assert_eq!(run(repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(run(repo, &["rev-parse", "other"]), merged);
+        assert_eq!(
+            clear_copy(repo, &merged, BASE).unwrap().unwrap(),
+            "It is no longer there"
+        );
     }
 
     #[test]

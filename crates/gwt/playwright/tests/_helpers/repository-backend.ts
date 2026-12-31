@@ -77,6 +77,11 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
   const sent: unknown[] = [];
   (window as any).__repositorySent = sent;
   const view = fixture.view as any;
+  const clearing = { allowed: false, saved_work_days: 0 };
+  let unused = [
+    { id: "0000000000000001", folder: "~/Workspace/an-old-project-with-a-rather-long-folder-name", last_used: "2026-02-11T03:00:00Z", bytes: 398_000 },
+    { id: "0000000000000002", folder: null, last_used: "2026-05-30T03:00:00Z", bytes: 14_000 },
+  ];
   const projectKey = location.pathname.split("/")[2];
   class FixtureWebSocket extends EventTarget {
     static CONNECTING = 0;
@@ -115,14 +120,28 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
           view.auto_cleanup.project = message.mode;
           reply({ reply: "auto_cleanup", auto_cleanup: view.auto_cleanup });
         }
+        if (message.action === "clearing") reply({ reply: "clearing", clearing });
+        if (message.action === "set_clearing") {
+          clearing.allowed = message.allowed ?? clearing.allowed;
+          clearing.saved_work_days = message.saved_work_days ?? clearing.saved_work_days;
+          reply({ reply: "clearing", clearing });
+        }
+        if (message.action === "clear_saved_work") {
+          view.saved_work = { total: view.saved_work.total - message.commits.length, copies: view.saved_work.copies.filter((copy: any) => !message.commits.includes(copy.commit)) };
+          reply({ reply: "saved_work_cleared", cleared: { commits: message.commits, kept: [] } });
+        }
+        if (message.action === "set_projects_aside") {
+          const moved = unused.filter(({ id }) => message.all || message.projects.includes(id));
+          unused = unused.filter(project => !moved.includes(project));
+          reply({ reply: "projects_set_aside", moved: moved.length, folder: "~/.gwt/project-quarantine/2f1c6a0e-9d1b-4b7e-8a53-5f0d2c7b9e11" });
+        }
         if (message.action === "measure_folder") reply({ reply: "folder_size", bytes: message.worktree.endsWith("issue-131") ? 4_820_000_000 : 96_300_000_000 });
         if (message.action === "saved_work") reply({ reply: "saved_work", saved_work: view.saved_work });
         if (message.action === "check_saved_work") reply({ reply: "saved_work_check",
           kept: message.commit.startsWith("0b1c") ? null : "Changes are only here: docs/資料.md, src/export/columns.ts, src/export/customers.ts" });
-        if (message.action === "unused_projects") reply({ reply: "unused_projects", unused_projects: { total: 2, bytes: 412_000, projects: [
-          { id: "0000000000000001", folder: "~/Workspace/an-old-project-with-a-rather-long-folder-name", last_used: "2026-02-11T03:00:00Z", bytes: 398_000 },
-          { id: "0000000000000002", folder: null, last_used: "2026-05-30T03:00:00Z", bytes: 14_000 },
-        ] } });
+        if (message.action === "unused_projects") reply({ reply: "unused_projects", unused_projects: {
+          total: unused.length, bytes: unused.reduce((sum, { bytes }) => sum + bytes, 0), manifest: `seen-${unused.length}`, projects: unused,
+        } });
         if (message.action === "check_cleanup") {
           message.branches.forEach((name: string, index: number) => reply({
             reply: "cleanup_check", branch: name, kept: fixture.kept[name] ?? null, index: index + 1, total: message.branches.length,

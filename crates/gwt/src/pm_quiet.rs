@@ -415,7 +415,12 @@ fn still_asked(project_root: &Path, mut seen: Seen, observation: &Observation, n
 }
 
 fn reason(seen: &Seen, observation: &Observation, now: &str) -> Option<Reason> {
-    let new = |asked: &String| !seen.asked.get(asked).is_some_and(|told| is_known(told, now));
+    let new = |asked: &String| {
+        !seen
+            .asked
+            .get(asked)
+            .is_some_and(|told| is_known(told, now))
+    };
     if seen.snapshot.as_deref() != Some(&observation.snapshot) || observation.asked.iter().any(new)
     {
         return Some(Reason::Round);
@@ -447,7 +452,8 @@ pub fn missed(project_root: &Path) {
     // What was asked at that wake was not heard either.
     if due.is_empty() {
         let woken_at = seen.woken_at.clone();
-        seen.asked.retain(|_, told| Some(&*told) != woken_at.as_ref());
+        seen.asked
+            .retain(|_, told| Some(&*told) != woken_at.as_ref());
     }
     seen.snapshot = None;
     if let Err(error) = save(project_root, &seen) {

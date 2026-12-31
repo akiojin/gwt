@@ -6042,7 +6042,7 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const inWords = (parts) => parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
 const COPY = {
   title: "What can be cleared",
-  lead: "What finished work left on this computer. gwt checks each thing first: anything with changes or commits that are nowhere else stays, and so does whatever it can't be sure about. This screen only shows you. It deletes nothing.",
+  lead: "What finished work left on this computer. gwt checks each thing first: anything with changes or commits that are nowhere else stays, and so does whatever it can't be sure about.",
   back: "← Branches",
   refresh: "Check again",
   reading: "Reading…",
@@ -6058,10 +6058,20 @@ const COPY = {
   },
   states: { waiting: "Not checked yet", checking: "Checking…", clear: "Can be cleared" },
   unmeasured: "Size unknown",
+  allow: {
+    title: "Let this screen clear things",
+    off: "Off: this screen only shows you, and nothing here is deleted or moved.",
+    on: "On: choose what goes. gwt checks each thing once more right before it goes."
+  },
+  select: (name) => `Select ${name}`,
+  all: (count) => `Select all ${count}`,
+  none: "Clear selection",
+  acting: "Working…",
   showAll: (count) => `Show all ${count}`,
   folders: {
     title: "Folders of finished tasks",
-    lead: (base) => `The folder and the local branch of a task whose work is in ${base ? `origin/${base}` : "the base branch"}. To clean them up, go back to Branches and select them there.`,
+    lead: (base) => `The folder and the local branch of a task whose work is in ${base ? `origin/${base}` : "the base branch"}.`,
+    clear: (count) => `Clean up ${plural(count, "folder")}…`,
     empty: "No folder of a finished task is left over.",
     detached: "No branch",
     stay: (count) => `${plural(count, "folder")} ${count === 1 ? "stays" : "stay"}`,
@@ -6071,14 +6081,20 @@ const COPY = {
     title: "Changes saved before a cleanup",
     lead: (base) => `Changes that were not committed when gwt removed their folder. A saved change can be cleared once every file in it is in ${base ? `origin/${base}` : "the base branch"} with the same content.`,
     empty: "No saved change can be cleared.",
+    clear: (count) => `Delete ${plural(count, "saved change")}…`,
+    retention: "Delete old ones by themselves",
+    retentionLead: "Only those with every file already in the base branch, in every project on this computer. The others stay, however old they are.",
+    days: { 0: "Never", 90: "After 90 days", 180: "After 180 days", 365: "After a year" },
+    otherDays: (days) => `After ${plural(days, "day")}`,
     at: (time, files) => `Saved ${time} · ${plural(files, "file")}`,
     stay: (count) => `${plural(count, "saved change")} ${count === 1 ? "stays" : "stay"}`,
-    older: (shown, total) => `The latest ${shown} of ${total} were checked.`
+    older: (shown, total) => `The latest ${shown} of ${total} ${shown === 1 ? "was" : "were"} checked.`
   },
   projects: {
     title: "Projects not used for 180 days",
     lead: "What gwt itself kept about projects whose folder is gone, on the whole computer. Your own files are not in it.",
     empty: "gwt keeps no records of unused projects.",
+    clear: (count) => `Move the records of ${plural(count, "project")} aside…`,
     unknown: "A project whose folder is not known",
     used: (time) => `Last used ${time}`,
     longest: (shown, total) => `The ${shown} unused for longest are listed, of ${total}.`
@@ -6089,8 +6105,9 @@ function when(value) {
   return Number.isNaN(at.getTime()) ? value : (0, import_time_format.dateOf)(at);
 }
 const Size = ({ row }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-size", children: row.bytes !== null && row.bytes !== void 0 ? (0, import_size_format.sizeInWords)(row.bytes) : row.unmeasured ? COPY.unmeasured : "" });
-function Row({ row, name, mono = true, detail, code = false }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "repo-screen__row repo-screen__row--clearable", "data-clearable": row.key, "data-state": row.state, children: [
+function Row({ row, name, mono = true, detail, code = false, pick }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: `repo-screen__row repo-screen__row--clearable${pick ? " repo-screen__row--pickable" : ""}`, "data-clearable": row.key, "data-state": row.state, children: [
+    pick ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "repo-screen__pick", children: row.state === "clear" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "repo-screen__check", "aria-label": COPY.select(name), checked: pick.on, disabled: pick.busy, onChange: pick.toggle }) : null }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-name", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `repo-screen__name${mono ? " repo-screen__mono" : ""}`, children: name }),
       detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `repo-screen__faint${code ? " repo-screen__mono" : ""}`, children: detail }) : null
@@ -6106,12 +6123,24 @@ function Rows({ list, rows, view, actions, row }) {
     open ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__more", onClick: () => actions.showAll(list), children: COPY.showAll(rows.length) })
   ] });
 }
-function Section({ id, view, actions, lead, row, note, children }) {
+function Picked({ id, view, actions, clear }) {
+  const all = id === "projects" ? view.projects.total : clear;
+  const count = id === "projects" && view.everyProject ? all : view.picked[id].length;
+  const busy = view.acting !== null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__buttons", "data-clearable-picked": id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: busy, onClick: () => count ? actions.pickNone(id) : actions.pickAll(id), children: count ? COPY.none : COPY.all(all) }),
+    count ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-clearable-clear": true, disabled: busy, onClick: () => actions.clear(id), children: view.acting === id ? COPY.acting : COPY[id].clear(count) }) : null
+  ] });
+}
+function Section({ id, view, actions, lead, row, note, setting, children }) {
   const { rows, error } = view[id];
   const copy = COPY[id];
   const listed = rows?.filter(({ state }) => state !== "stays") ?? [];
   const staying = rows?.filter(({ state }) => state === "stays") ?? [];
   const clear = listed.filter(({ state }) => state === "clear").length;
+  const allowed = view.clearing?.allowed;
+  const pickable = (one) => row(one, allowed ? { on: view.picked[id].includes(one.key), busy: view.acting !== null, toggle: () => actions.toggle(id, one.key) } : void 0);
+  const done = view.done[id];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "repo-screen__section", "aria-label": copy.title, "data-clearable-section": id, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
       copy.title,
@@ -6121,13 +6150,62 @@ function Section({ id, view, actions, lead, row, note, children }) {
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: error }) : null,
     !rows && !error && !view.interrupted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: COPY.reading }) : null,
     rows && !listed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }) : null,
-    listed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rows, { list: id, rows: listed, view, actions, row }) : null,
+    listed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rows, { list: id, rows: listed, view, actions, row: pickable }) : null,
+    allowed && clear ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Picked, { id, view, actions, clear }) : null,
+    done ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: done.failed ? "repo-screen__error" : "repo-screen__lead", role: done.failed ? "alert" : "status", "data-clearable-done": true, children: done.text }) : null,
     staying.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "repo-screen__staying", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: copy.stay(staying.length) }),
       children,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rows, { list: `${id}-staying`, rows: staying, view, actions, row })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Rows, { list: `${id}-staying`, rows: staying, view, actions, row: (one) => row(one) })
     ] }) : null,
-    note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: note }) : null
+    note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: note }) : null,
+    allowed ? setting : null
+  ] });
+}
+function Allow({ view, actions }) {
+  const { clearing, setting } = view;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__auto", "data-clearable-allow": clearing?.allowed ?? "unread", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__bar", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "clearable-allow", children: COPY.allow.title }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: clearing?.allowed ? COPY.allow.on : COPY.allow.off })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "checkbox",
+          role: "switch",
+          className: "settings-checkbox settings-switch",
+          "aria-labelledby": "clearable-allow",
+          checked: clearing?.allowed ?? false,
+          disabled: !clearing || setting.saving || view.acting !== null,
+          onChange: (event) => actions.setAllowed(event.target.checked)
+        }
+      )
+    ] }),
+    setting.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: setting.error }) : null
+  ] });
+}
+function Retention({ view, actions }) {
+  const copy = COPY.saved;
+  const days = view.clearing?.saved_work_days ?? 0;
+  const choices = days in copy.days ? copy.days : { ...copy.days, [days]: copy.otherDays(days) };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__bar", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "clearable-retention", children: copy.retention }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.retentionLead })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "select",
+      {
+        "aria-labelledby": "clearable-retention",
+        value: days,
+        disabled: view.setting.saving,
+        "data-clearable-retention": true,
+        onChange: (event) => actions.setDays(Number(event.target.value)),
+        children: Object.entries(choices).map(([value, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value, children: label }, value))
+      }
+    )
   ] });
 }
 function summaryOf(view) {
@@ -6165,6 +6243,7 @@ function ClearableScreen({ store, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-clearable-refresh": true, disabled: view.checking, onClick: actions.reload, children: COPY.refresh })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__summary", role: "status", "data-clearable-summary": true, children: summaryOf(view) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Allow, { view, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Section,
       {
@@ -6172,7 +6251,7 @@ function ClearableScreen({ store, actions }) {
         view,
         actions,
         lead: COPY.folders.lead(base),
-        row: (row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, name: row.place, code: true, detail: row.branch || COPY.folders.detached }, row.key),
+        row: (row, pick) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, pick, name: row.place, code: true, detail: row.branch || COPY.folders.detached }, row.key),
         children: measurable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__more", "data-clearable-measure": true, onClick: actions.measureStaying, children: COPY.folders.measure }) : null
       }
     ),
@@ -6184,7 +6263,8 @@ function ClearableScreen({ store, actions }) {
         actions,
         lead: COPY.saved.lead(base),
         note: saved.rows && saved.total > saved.rows.length ? COPY.saved.older(saved.rows.length, saved.total) : null,
-        row: (row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, name: row.branch, detail: COPY.saved.at(when(row.savedAt), row.fileCount) }, row.key)
+        setting: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Retention, { view, actions }),
+        row: (row, pick) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, pick, name: row.branch, detail: COPY.saved.at(when(row.savedAt), row.fileCount) }, row.key)
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -6195,7 +6275,7 @@ function ClearableScreen({ store, actions }) {
         actions,
         lead: COPY.projects.lead,
         note: projects.rows && projects.total > projects.rows.length ? COPY.projects.longest(projects.rows.length, projects.total) : null,
-        row: (row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, mono: Boolean(row.folder), name: row.folder || COPY.projects.unknown, detail: COPY.projects.used(when(row.lastUsed)) }, row.key)
+        row: (row, pick) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, pick, mono: Boolean(row.folder), name: row.folder || COPY.projects.unknown, detail: COPY.projects.used(when(row.lastUsed)) }, row.key)
       }
     )
   ] });
@@ -16722,7 +16802,7 @@ const COPY = {
   },
   saved: {
     title: "Saved before a cleanup",
-    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and keeps them, unless you clear them under What can be cleared. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
     unread: "The saved changes could not be read. Choose Refresh to try again.",
     at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
     files: (count) => `${plural(count, "file")} changed`,

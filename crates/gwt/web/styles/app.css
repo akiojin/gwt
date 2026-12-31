@@ -8830,6 +8830,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) 64px 144px; }
 .repo-screen__row--saved { grid-template-columns: minmax(0, 1fr) auto; }
 .repo-screen__row--clearable { grid-template-columns: minmax(0, 1.4fr) 88px minmax(0, 1fr); }
+.repo-screen__row--pickable { grid-template-columns: 16px minmax(0, 1.4fr) 88px minmax(0, 1fr); }
 .repo-screen__cell-size { color: var(--color-text-muted); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: right; }
 .repo-screen__summary { padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); color: var(--color-text-strong); background: var(--color-surface); font-size: var(--type-sm); font-weight: 600; }
 .repo-screen button.repo-screen__back { margin: 0 0 var(--space-3) calc(-1 * var(--space-2)); padding: 0 var(--space-2); border-color: transparent; color: var(--color-text-muted); background: transparent; }
@@ -8917,6 +8918,8 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .repo-screen__row--saved > .repo-screen__cell-action { align-items: flex-start; justify-self: start; }
   .repo-screen__row--clearable { grid-template-columns: minmax(0, 1fr) auto; padding-left: var(--space-3); }
   .repo-screen__row--clearable > .repo-screen__cell-state { grid-column: 1 / -1; justify-self: start; text-align: left; }
+  .repo-screen__row--pickable { grid-template-columns: 44px minmax(0, 1fr) auto; padding-left: 0; }
+  .repo-screen__row--pickable > .repo-screen__cell-state { grid-column: 2 / -1; }
   :is(.repo-screen__saved-files, .repo-screen__staying) > summary { min-height: 44px; align-content: center; }
   .repo-screen__row--worktree { grid-template-columns: 44px minmax(0, 1fr); }
   .repo-screen__row--worktree > :is(.repo-screen__cell-agents, .repo-screen__cell-state) { grid-column: 2; justify-self: start; text-align: left; }
