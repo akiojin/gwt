@@ -513,6 +513,84 @@ for (const width of [1440, 390]) {
   });
 }
 
+// Issue #9871 (pm-conversation-home FR-062): the composer is one rounded box.
+// The words inside it draw no frame of their own, and the box shows the focus.
+test("Issue #9871 the composer's focus shows on its one rounded box", async ({ page }, info) => {
+  const errors = collectBrowserErrors(page);
+  const theme = themeOf(info.project.name);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openHome(page, theme, { projects: [alpha], conversation: [{
+    project_key: alpha.project_key, title: alpha.title, pm_available: true, decisions: [],
+    conversation: { availability: "available", messages: [
+      { id: "m-1", role: "assistant", text: "The refresh is ready.", timestamp: minutesAgo(5) },
+    ] },
+  }] }, async () => {
+    await page.route("**/internal/attachment-upload-token", route => route.fulfill({ json: { token: "test-token" } }));
+    await page.route("**/internal/attachments/upload?*", route => {
+      const query = new URL(route.request().url()).searchParams;
+      return route.fulfill({ json: { upload_id: randomUUID(), filename: query.get("filename"),
+        mime_type: query.get("mime_type"), size: Number(query.get("size")) } });
+    });
+  });
+  const home = page.locator("[data-home]");
+  const composer = home.locator(".gwt-home__composer");
+  const box = composer.locator(".gwt-home__box");
+  const draft = box.locator(".gwt-home__draft");
+  await expect(draft).toBeVisible();
+  const borderColor = () => box.evaluate(node => getComputedStyle(node).borderTopColor);
+  const restColor = await borderColor();
+  const focusColor = await box.evaluate(node => {
+    const probe = node.appendChild(document.createElement("i"));
+    probe.style.color = "var(--color-focus-ring)";
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  expect(restColor).not.toBe(focusColor);
+
+  const oneFrame = async (state: string) => {
+    await composer.screenshot({ path: info.outputPath(`composer-${theme}-${state}.png`) });
+    await expect.soft(draft, `${state}: no ring around the words`).toHaveCSS("outline-style", "none");
+    await expect.soft(draft, `${state}: no border around the words`).toHaveCSS("border-width", "0px");
+    await expect.soft(draft, `${state}: no shadow around the words`).toHaveCSS("box-shadow", "none");
+    await expect.soft(box, `${state}: the box shows the focus`).toHaveCSS("border-top-color", focusColor);
+  };
+  const tabIntoDraft = async () => {
+    for (let step = 0; step < 40 && !(await draft.evaluate(node => node === document.activeElement)); step += 1) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(draft).toBeFocused();
+  };
+
+  await home.locator(".gwt-home__timeline").focus();
+  await tabIntoDraft();
+  await oneFrame("empty");
+
+  await home.getByRole("button", { name: "Reply to this message" }).click();
+  await expect(box.locator("[data-home-replychip]")).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  await tabIntoDraft();
+  await oneFrame("reply");
+  await box.locator(".gwt-home__replychip-clear").click();
+
+  const choosing = page.waitForEvent("filechooser");
+  await home.getByRole("button", { name: "Attach files" }).click();
+  await (await choosing).setFiles([{ name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from("Read this") }]);
+  await expect(box.getByRole("list", { name: "Files to send" }).getByRole("listitem")).toHaveCount(1);
+  await draft.focus();
+  await oneFrame("attached");
+
+  await draft.fill("First line\nSecond line\nThird line\nFourth line");
+  await oneFrame("multiline");
+
+  // Forced colors paint no theme color, so the box wears a ring there.
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect.soft(draft).toHaveCSS("outline-style", "none");
+  await expect.soft(box).toHaveCSS("outline-style", "solid");
+  await expect.soft(box).toHaveCSS("outline-width", "2px");
+  expect(errors).toEqual([]);
+});
+
 test.describe("Home conversation with the Project Manager", () => {
   test("Issue #8704 Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
