@@ -612,18 +612,34 @@ fn slice_task_lines(spec_text: &str, slice_id: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// The task ids of a SPEC that `text` names: `T-003l1az`, and `T21.6p.2`
+/// (Issue #9842). A dot belongs to an id only before another part of it.
 fn slice_ids_in(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
+    let part = |at: usize| match bytes.get(at) {
+        Some(b'.') => bytes.get(at + 1).is_some_and(u8::is_ascii_digit),
+        Some(byte) => byte.is_ascii_alphanumeric() || *byte == b'-',
+        None => false,
+    };
     let mut ids = Vec::new();
-    for (start, _) in text.match_indices("T-") {
-        if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-') {
+    for (start, _) in text.match_indices('T') {
+        let inside = start > 0
+            && (bytes[start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[start - 1], b'-' | b'.'));
+        let named = bytes
+            .get(start + 1)
+            .is_some_and(|next| *next == b'-' || next.is_ascii_digit());
+        if inside || !named {
             continue;
         }
-        let end = text[start + 2..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .map_or(text.len(), |offset| start + 2 + offset);
+        let end = (start + 1..).find(|&at| !part(at)).unwrap_or(text.len());
+        // `T21.a` is no id this reads, and `T21` would be another task.
+        if text[end..].starts_with('.') && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            continue;
+        }
         let id = text[start..end].trim_end_matches('-');
-        if id.len() > 2 && !ids.iter().any(|known| known == id) {
+        if id.len() > 1 && !ids.iter().any(|known| known == id) {
             ids.push(id.to_string());
         }
     }
@@ -1050,6 +1066,29 @@ mod tests {
         assert_eq!(slice_review_scope(SLICE_SPEC, "T-003l1az-1 only"), None);
         let no_acceptance = "## T-1: plan only\nGoal: x\n";
         assert_eq!(slice_review_scope(no_acceptance, "T-1"), None);
+    }
+
+    /// Issue #9842: a SPEC can also number its tasks like `T21.6p.2`.
+    #[test]
+    fn a_slice_can_be_a_task_id_with_dots() {
+        for (text, ids) in [
+            ("Slice: T21.6p.2", vec!["T21.6p.2"]),
+            (
+                "T21.6p.2. T-003l1az。T-4.",
+                vec!["T21.6p.2", "T-003l1az", "T-4"],
+            ),
+            ("2026-12-31T03:46Z GMT+9 T- TODO v1.T2 -T3 T21.a", vec![]),
+        ] {
+            assert_eq!(slice_ids_in(text), ids, "{text}");
+        }
+        let spec = "## 受け入れ基準\n- [ ] AC-1: x\n\n### T21.6p: 親\nAcceptance: 全部\n\n\
+                    ### T21.6p.2: 再送\nAcceptance: 1回だけ届く\n\n### T21.6p.3: 後\nGoal: z\n";
+        for pr_body in ["Slice: T21.6p.2", "SPEC #3200 T21.6p.2 を出す。"] {
+            let scope = spec_pr_review_scope(spec, pr_body);
+            assert_eq!(scope.slice_id, "T21.6p.2", "{pr_body}");
+            assert!(scope.section.contains("1回だけ届く"));
+            assert!(!scope.section.contains("全部") && !scope.section.contains("Goal: z"));
+        }
     }
 
     #[test]
