@@ -159,8 +159,11 @@
 .home-screen { container-type: inline-size; }
 .home-screen .town { --page: 100cqi; --town-side: max(var(--space-4), calc((var(--page) - 760px) / 2)); width: var(--page); margin-inline: calc(50% - var(--page) / 2); }
 @media (min-width: 1181px) { .home-screen[data-needs] .town { --page: calc(100cqi - 296px); } }
-.issue-bridge-root .tasks-page { container-type: inline-size; }
-.tasks-page .town { --town-side: max(min(var(--space-6), 3.1cqi), calc((100cqi - 980px) / 2 + var(--space-6))); width: 100cqi; margin-inline: calc(50% - 50cqi); }
+/* The window of the tasks measures the page. A measure of the list itself would
+   make each choice in a list of 500 slower. */
+.tasks-page .town { --page: 100cqi; --town-side: max(min(var(--space-6), 3.1cqi), calc((var(--page) - 980px) / 2 + var(--space-6))); width: var(--page); margin-inline: calc(50% - var(--page) / 2); }
+.issue-bridge-root[data-view-mode="split"] .town { --town-side: min(var(--space-6), 3.1cqi); }
+@container (min-width: 600.1px) { .issue-bridge-root[data-view-mode="split"][data-preview-hidden="false"] .town { --page: calc(100cqi - max(320px, 34cqi)); } }
 .town h2 { padding-inline: var(--town-side, 0px); }
 .town ul { display: flex; flex: none; margin: 0; padding: 0; list-style: none; }
 .town li { flex: none; width: 124px; }
