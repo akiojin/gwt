@@ -42,7 +42,7 @@ const COPY = {
   },
   saved: {
     title: "Changes saved before a cleanup",
-    lead: base => `Changes that were not committed when gwt removed their folder. A saved change can be cleared once every file in it is in ${base ? `origin/${base}` : "the base branch"} with the same content.`,
+    lead: base => `Changes that were not committed when gwt removed their folder. A saved change can be cleared once the commit it stands on and every file in it are in ${base ? `origin/${base}` : "the base branch"}, with the same content.`,
     empty: "No saved change can be cleared.",
     at: (time, files) => `Saved ${time} · ${plural(files, "file")}`,
     stay: count => `${plural(count, "saved change")} ${count === 1 ? "stays" : "stay"}`,
@@ -50,7 +50,7 @@ const COPY = {
   },
   projects: {
     title: "Projects not used for 180 days",
-    lead: "What gwt itself kept about projects whose folder is gone, on the whole computer. Your own files are not in it.",
+    lead: "What gwt itself kept about projects whose folder it can't find anymore, on the whole computer. Your own files are not in it.",
     empty: "gwt keeps no records of unused projects.",
     unknown: "A project whose folder is not known",
     used: time => `Last used ${time}`,
