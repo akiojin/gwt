@@ -81,7 +81,7 @@ const COPY = {
       text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project, before it starts.",
       ways: [
         { id: "yes", title: "Trust", text: "gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask." },
-        { id: "no", title: "Not now", text: "A tool that asks waits in its own terminal for your answer. Codex, Antigravity CLI and Grok Build do not ask in the folders that gwt makes for tasks." },
+        { id: "no", title: "Not now", text: "A tool that asks waits in its own terminal for your answer. Codex and Antigravity CLI do not ask in the folders that gwt makes for tasks, and Grok Build does not ask at all." },
       ],
     },
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },

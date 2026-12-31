@@ -356,7 +356,19 @@ pub(crate) struct OpeningChoices {
 }
 
 impl OpeningChoices {
-    fn save(self, project_root: &Path) -> Result<(), String> {
+    /// Keep whether the person trusts the project. A no goes first, so that no
+    /// earlier yes is left when the rest fails, and a yes goes last.
+    fn save_trust(&self, project_root: &Path, trusted: bool) -> Result<(), String> {
+        if self.trusts_files != Some(trusted) {
+            return Ok(());
+        }
+        let project_root = resolve_project_target(project_root)?.project_root;
+        gwt::project_trust::answer(&project_root, trusted)
+            .map_err(|error| format!("Could not save whether you trust this project: {error}"))
+    }
+
+    fn save(mut self, project_root: &Path) -> Result<(), String> {
+        self.save_trust(project_root, false)?;
         if self.accounts.is_some() || self.stopped {
             // Saving one makes a record of the project, and only a project
             // without one waits for its first order.
@@ -373,17 +385,10 @@ impl OpeningChoices {
             gwt_git::choose_base_branch(project_root, Some(branch))
                 .map_err(|error| error.to_string())?;
         }
-        if let Some(chosen) = self.accounts {
+        if let Some(chosen) = self.accounts.take() {
             super::execution_environments::save_opening_accounts(project_root, chosen)?;
         }
-        // Last, so a yes is kept only once the rest is.
-        if let Some(trusted) = self.trusts_files {
-            let project_root = resolve_project_target(project_root)?.project_root;
-            gwt::project_trust::answer(&project_root, trusted).map_err(|error| {
-                format!("Could not save whether you trust this project: {error}")
-            })?;
-        }
-        Ok(())
+        self.save_trust(project_root, true)
     }
 }
 
@@ -704,6 +709,14 @@ impl AppRuntime {
                 client_id: worker_client_id.clone(),
                 message: "Cloning repository...".to_string(),
             });
+            // A copy that is there from a start that failed keeps no yes.
+            if let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) {
+                if there.workspace_home.exists() {
+                    if let Err(error) = choices.save_trust(&there.workspace_home, false) {
+                        tracing::warn!(%error, "an earlier answer could not be taken back");
+                    }
+                }
+            }
             let cloned = gwt_git::clone_project_as_nested_bare(&url, &parent)
                 .map_err(|error| error.to_string())
                 .and_then(|outcome| {

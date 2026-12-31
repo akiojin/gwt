@@ -19,6 +19,9 @@ use crate::account_homes::{claude_trusts, folder_before_the_layout_changed};
 struct TrustedFiles {
     /// See [`place_of`].
     place: PathBuf,
+    /// See [`origin_of`]. Another repository in the same place is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
     answered_at: String,
 }
 
@@ -46,11 +49,14 @@ pub(crate) fn place_of(folder: &Path) -> Option<PathBuf> {
 /// in the folder names is not enough, and neither is a place that holds the
 /// person's home: that would speak for much more than one project.
 fn own_place(folder: &Path) -> Option<PathBuf> {
+    let folder = dunce::canonicalize(folder).ok()?;
+    // Another worktree may be on a disk that is away, so only one that has the
+    // name of this folder is looked at.
     let same = |known: &Path| {
-        let known = dunce::canonicalize(known).ok();
-        known.is_some() && known == dunce::canonicalize(folder).ok()
+        known.file_name() == folder.file_name()
+            && dunce::canonicalize(known).is_ok_and(|known| known == folder)
     };
-    let common = repository_common_dir(&dunce::canonicalize(folder).ok()?)?;
+    let common = repository_common_dir(&folder)?;
     if !common.parent().is_some_and(same)
         && !linked_worktree_roots(&common)
             .iter()
@@ -58,32 +64,45 @@ fn own_place(folder: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let place = place_of(folder)?;
+    let place = place_of(&folder)?;
     let home = gwt_config::home::user_home().and_then(|home| dunce::canonicalize(home).ok());
     let holds_home = home.is_some_and(|home| {
-        dunce::canonicalize(&place).map_or(true, |place| home.starts_with(place))
+        home.starts_with(&folder)
+            || dunce::canonicalize(&place).map_or(true, |place| home.starts_with(place))
     });
     (!holds_home).then_some(place)
+}
+
+/// Which repository of GitHub is in `folder`, when it has one.
+fn origin_of(folder: &Path) -> Option<String> {
+    gwt_core::repo_hash::detect_repo_identity(folder).map(|found| found.hash.to_string())
 }
 
 /// Keep the person's answer for the repository in `project_root`. A no takes
 /// an earlier yes away.
 pub fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
-    let place = own_place(project_root);
     if !trusted {
-        let kept = place.iter().map(|place| fs::remove_file(answer_path(place)));
-        return kept
-            .filter(|gone| !matches!(gone, Err(error) if error.kind() == io::ErrorKind::NotFound))
-            .collect();
+        let Some(place) = place_of(project_root) else {
+            return Ok(());
+        };
+        let before = folder_before_the_layout_changed(&place);
+        for place in std::iter::once(place).chain(before) {
+            match fs::remove_file(answer_path(&place)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        return Ok(());
     }
-    let place =
-        place.ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
+    let place = own_place(project_root)
+        .ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
     let path = answer_path(&place);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let answer = TrustedFiles {
         place,
+        origin: origin_of(project_root),
         answered_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     };
     let body = serde_json::to_vec_pretty(&answer).map_err(io::Error::other)?;
@@ -93,15 +112,24 @@ pub fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
 /// Whether the person said yes for the repository that `folder` is in, also
 /// from before gwt changed its layout.
 pub fn is_trusted(folder: &Path) -> io::Result<bool> {
-    let Some(place) = own_place(folder) else {
+    // Most projects have no answer here, and those look at nothing else.
+    let Some(place) = place_of(folder) else {
         return Ok(false);
     };
     let before = folder_before_the_layout_changed(&place);
-    for place in std::iter::once(place).chain(before) {
+    let mut places = vec![place];
+    places.extend(before);
+    places.retain(|place| answer_path(place).exists());
+    if places.is_empty() || own_place(folder).is_none() {
+        return Ok(false);
+    }
+    let origin = origin_of(folder);
+    for place in places {
         match fs::read(answer_path(&place)) {
             Ok(body) => {
                 let kept: TrustedFiles = serde_json::from_slice(&body)?;
-                if kept.place == place {
+                let another = matches!((&kept.origin, &origin), (Some(kept), Some(now)) if kept != now);
+                if kept.place == place && !another {
                     return Ok(true);
                 }
             }
@@ -211,7 +239,26 @@ mod tests {
         .unwrap();
         assert!(is_trusted(&work).unwrap());
 
-        fs::write(answer_path(&project), "not json").unwrap();
+        // Another repository that is put in the same place later.
+        let origin = |name: &str| {
+            let url = format!("https://github.com/example/{name}.git");
+            git(&["config", "remote.origin.url", &url], &bare);
+        };
+        origin("one");
+        assert!(is_trusted(&work).unwrap(), "it got its first remote");
+        answer(&project, true).unwrap();
+        assert!(is_trusted(&work).unwrap());
+        origin("two");
+        assert!(!is_trusted(&work).unwrap());
+        origin("one");
+        answer(&project, false).unwrap();
+        assert!(!is_trusted(&work).unwrap(), "from before the layout changed");
+        answer(&project, true).unwrap();
+        git(&["config", "worktree.useRelativePaths", "true"], &bare);
+        git(&["worktree", "repair"], &bare);
+        assert!(is_trusted(&work).unwrap());
+
+        fs::write(answer_path(&bare), "not json").unwrap();
         assert!(is_trusted(&work).is_err());
     }
 

@@ -2296,8 +2296,11 @@ fn worktree_of_trusted_project(worktree: &Path) -> Result<Option<ManagedCodexWor
     let Some(common) = gwt_core::repo_hash::repository_common_dir(&folder) else {
         return Ok(None);
     };
-    let is_folder =
-        |known: &Path| canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder);
+    // Another worktree may be on a disk that is away.
+    let is_folder = |known: &Path| {
+        known.file_name() == folder.file_name()
+            && canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder)
+    };
     let known = common.ends_with(".git") && common.parent().is_some_and(is_folder)
         || gwt_core::repo_hash::linked_worktree_roots(&common)
             .iter()
