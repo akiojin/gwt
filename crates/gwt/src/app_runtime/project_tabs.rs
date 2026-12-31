@@ -350,10 +350,26 @@ pub(crate) struct OpeningChoices {
     pub(crate) base_branch: Option<String>,
     /// It opens stopped, and only a person starts it.
     pub(crate) stopped: bool,
+    /// Whether the files of the project may run code, when the person was
+    /// asked (first-run-setup FR-052).
+    pub(crate) trusts_files: Option<bool>,
 }
 
 impl OpeningChoices {
-    fn save(self, project_root: &Path) -> Result<(), String> {
+    /// Keep whether the person trusts the project. A no goes first, so that no
+    /// earlier yes is left when the rest fails, and a yes goes last.
+    fn save_trust(&self, project_root: &Path, trusted: bool, noes: u64) -> Result<(), String> {
+        if self.trusts_files != Some(trusted) {
+            return Ok(());
+        }
+        let project_root = resolve_project_target(project_root)?.project_root;
+        gwt::project_trust::answer(&project_root, trusted, noes)
+            .map_err(|error| format!("Could not save whether you trust this project: {error}"))
+    }
+
+    /// `noes` is [`gwt::project_trust::noes_so_far`] from when Start was pressed.
+    fn save(&self, project_root: &Path, noes: u64) -> Result<(), String> {
+        self.save_trust(project_root, false, noes)?;
         if self.accounts.is_some() || self.stopped {
             // Saving one makes a record of the project, and only a project
             // without one waits for its first order.
@@ -370,9 +386,10 @@ impl OpeningChoices {
             gwt_git::choose_base_branch(project_root, Some(branch))
                 .map_err(|error| error.to_string())?;
         }
-        self.accounts.map_or(Ok(()), |chosen| {
-            super::execution_environments::save_opening_accounts(project_root, chosen)
-        })
+        if let Some(chosen) = self.accounts.clone() {
+            super::execution_environments::save_opening_accounts(project_root, chosen)?;
+        }
+        self.save_trust(project_root, true, noes)
     }
 }
 
@@ -673,6 +690,7 @@ impl AppRuntime {
         let parent = gwt::home_path::read(trimmed_parent);
         let project_key = gwt_core::repo_hash::compute_repo_hash(trimmed_url);
         let projects = self.projects_here();
+        let noes = gwt::project_trust::noes_so_far();
         let worker_client_id = client_id.clone();
         self.blocking_tasks.spawn(move || {
             // Recent identities may not be hydrated yet. Resolve them here,
@@ -693,18 +711,36 @@ impl AppRuntime {
                 client_id: worker_client_id.clone(),
                 message: "Cloning repository...".to_string(),
             });
+            // A copy that is there from a start that failed keeps no yes.
+            let take_back = || {
+                let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) else {
+                    return;
+                };
+                let same = gwt_core::repo_hash::detect_repo_identity(&there.workspace_home)
+                    .is_some_and(|found| found.hash == gwt_core::repo_hash::compute_repo_hash(&url));
+                if same {
+                    if let Err(error) = choices.save_trust(&there.workspace_home, false, noes) {
+                        tracing::warn!(%error, "an earlier answer could not be taken back");
+                    }
+                }
+            };
+            take_back();
             let cloned = gwt_git::clone_project_as_nested_bare(&url, &parent)
                 .map_err(|error| error.to_string())
                 .and_then(|outcome| {
                     // Before the project opens, so nothing starts on one it
                     // does not use.
-                    choices.save(&outcome.workspace_home)?;
+                    choices.save(&outcome.workspace_home, noes)?;
                     proxy.send(UserEvent::CloneProjectProgress {
                         client_id: worker_client_id.clone(),
                         message: "Opening the project...".to_string(),
                     });
                     Ok(outcome)
                 });
+            if cloned.is_err() {
+                // Another copy may have been made at the same time.
+                take_back();
+            }
             match cloned {
                 Ok(outcome) => proxy.send(UserEvent::CloneProjectDone {
                     client_id: worker_client_id,
@@ -814,6 +850,7 @@ impl AppRuntime {
         let request_for_worker = request.clone();
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
+        let noes = gwt::project_trust::noes_so_far();
         let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
         let explained =
             matches!(request.source, ProjectNavigationSource::Route { .. }).then(|| path.clone());
@@ -832,7 +869,7 @@ impl AppRuntime {
                 Err("the project's Git repository is not in its folder".to_string())
             } else {
                 choices
-                    .save(&path)
+                    .save(&path, noes)
                     .and_then(|()| prepare_project_open(path, sessions_dir))
             };
             let folder = explained.filter(|_| result.is_err()).map(|path| {
@@ -1701,6 +1738,7 @@ impl AppRuntime {
 #[cfg(test)]
 mod first_order_tests {
     use super::*;
+    use gwt::project_trust::noes_so_far;
 
     /// first-run-setup FR-026: only a project gwt has no record of waits, and
     /// opening it again never raises the wait anew.
@@ -1746,11 +1784,45 @@ mod first_order_tests {
         let (root, target) = open("stopped");
         let choices = OpeningChoices {
             stopped: true,
+            trusts_files: Some(true),
             ..OpeningChoices::default()
         };
-        choices.save(&root).unwrap();
+        choices.save(&root, noes_so_far()).unwrap();
         prepare(&root);
         assert!(waits(&target));
+        // FR-052: the answer to the last question counts, also when the rest
+        // of what was chosen could not be saved.
+        for trusted in [true, false] {
+            let choices = OpeningChoices {
+                base_branch: Some("missing".into()),
+                trusts_files: Some(trusted),
+                ..OpeningChoices::default()
+            };
+            gwt::project_trust::answer(&target, !trusted, noes_so_far()).unwrap();
+            assert!(choices.save(&root, noes_so_far()).is_err());
+            assert!(!gwt::project_trust::is_trusted(&target).unwrap());
+        }
+        // A yes from before the last no comes too late.
+        let trusts = |trusted| OpeningChoices {
+            trusts_files: Some(trusted),
+            ..OpeningChoices::default()
+        };
+        let early = noes_so_far();
+        trusts(false).save(&root, early).unwrap();
+        assert!(trusts(true).save(&root, early).is_err());
+        assert!(!gwt::project_trust::is_trusted(&target).unwrap());
+        trusts(true).save(&root, noes_so_far()).unwrap();
+        assert!(gwt::project_trust::is_trusted(&target).unwrap());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (folder, trusted) in [(root.clone(), false), (root.join("src"), true)] {
+            trusts(trusted).save(&folder, noes_so_far()).unwrap();
+            assert_eq!(
+                gwt::project_trust::is_trusted(&target).unwrap(),
+                trusted,
+                "{}",
+                folder.display()
+            );
+        }
         let path = gwt::scheduler_prefs_path_for_repo_path(&target);
         let prefs = gwt::load_scheduler_prefs(&path).unwrap();
         assert!(!prefs.enabled);

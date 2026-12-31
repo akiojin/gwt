@@ -296,12 +296,20 @@ impl AppRuntime {
         }
         if matches!(ask, MobileAsk::Tell { .. }) {
             return match ask.admit(&[]) {
-                Ok(MobileDeed::Tell(text)) => self.home_pm_send_events(
+                Ok(MobileDeed::Tell { text, files }) => self.home_pm_send_events(
                     client_id,
                     project.as_str(),
                     &format!("{text}\r"),
                     id,
-                    Vec::new(),
+                    // Only files that came whole, by the name they got then.
+                    (files.into_iter())
+                        .map(|file| gwt::FileAttachment::Uploaded {
+                            upload_id: file.upload_id,
+                            filename: file.filename,
+                            mime_type: None,
+                            size: file.size,
+                        })
+                        .collect(),
                     Some(FromPhone {
                         device_id: phone,
                         still_allowed: Box::new(still_allowed),
@@ -323,7 +331,7 @@ impl AppRuntime {
                     (question, DecisionRequest::Answer(text))
                 }
                 Ok(MobileDeed::Later { question }) => (question, DecisionRequest::Defer),
-                Ok(MobileDeed::Tell(_)) => return,
+                Ok(MobileDeed::Tell { .. }) => return,
                 Err(refusal) => {
                     let reason = match (refusal, waiting) {
                         (MobileRefusal::Gone, None) => {

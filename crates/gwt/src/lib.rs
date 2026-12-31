@@ -142,6 +142,7 @@ pub mod project_specs;
 pub mod project_store_maintenance;
 pub mod project_task_list;
 pub mod project_transport;
+pub mod project_trust;
 pub mod project_work_events;
 pub mod protocol;
 pub mod provider_reset;

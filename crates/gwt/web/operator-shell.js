@@ -162,10 +162,11 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   const view = schedulerStatusStripView(status, counts, projectStatus);
   const detail = projectStatus?.detail;
   const read = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
-  const waiting = attention || read;
+  const waiting = attention || (status.enabled === false ? "" : read);
   // That nobody waits is in the title: it takes no room in the bar.
-  const needsHuman = view.needsHuman ? read : "";
-  const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
+  // While nothing starts by itself, nobody goes on with these: they are on the Tasks screen.
+  const needsHuman = view.needsHuman && status.enabled !== false ? read : "";
+  const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind, { enabled: status.enabled });
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
     label: [`Open Tasks: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
