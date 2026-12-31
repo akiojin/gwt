@@ -3526,6 +3526,7 @@ mod tests {
             state.mark_turn_completed(Instant::now());
             assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
             state.tool_ended();
+            the_clock_moves_on();
             state.record_input(1, b"three?\r", InputBy::Text, Instant::now());
             assert_eq!(state.input.submitted.as_deref(), Some("three?"));
         }
@@ -3793,6 +3794,13 @@ mod tests {
         }
     }
 
+    /// The clock of Windows moves in steps, so two looks right after each other
+    /// can see the same time. What comes after this call is later.
+    fn the_clock_moves_on() {
+        let before = Instant::now();
+        while Instant::now() == before {}
+    }
+
     /// They came while gwt typed, and were written once the turn before them had
     /// ended. A limit right after that gives them to the next account.
     #[test]
@@ -3805,6 +3813,7 @@ mod tests {
             },
             || {
                 ended.set(Some(Instant::now()));
+                the_clock_moves_on();
                 false
             },
             || false,
