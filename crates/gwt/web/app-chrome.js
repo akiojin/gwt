@@ -1,9 +1,9 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { createDetachedIslandContainer, mountIsland, setNavigationHidden } from "./react/islands.js";
+import { createDetachedIslandContainer, mountIsland, sayPage, setNavigationHidden } from "./react/islands.js";
 import { createSideList } from "./side-list.js";
 import { keepLastPlace } from "./frontend-route.js";
 import { needYou } from "./project-page-metadata.js";
-import { lang, say } from "./say.js";
+import { say } from "./say.js";
 
 // Issue #7740 (SPEC #7007 slice F-1): the frame every page shares: the header,
 // the navigation on the left, the footer, and the tabs of a phone.
@@ -258,28 +258,6 @@ function chromeView(shown, handlers) {
       versionTitle: updates.reason ? "" : updates.title,
     },
   };
-}
-
-// What index.html says before any module runs: its English words, and here the
-// same in the language of the page.
-const PAGE = [
-  ["#close-project-button", "textContent", say`Close Project`],
-  ["#app-side-main", "ariaLabel", say`Projects and tasks`],
-  [".app-tools", "ariaLabel", say`This computer`],
-  [".app-tools > .side-heading", "textContent", say`This computer`],
-  ["#app-side-tabs", "ariaLabel", say`App`],
-  ["#branch-cleanup-modal > [role=dialog]", "ariaLabel", say`Branch cleanup`],
-  ["#migration-modal > [role=dialog]", "ariaLabel", say`Layout of the folder`],
-  ["#update-check-detail", "ariaLabel", say`Update check details`],
-];
-
-function sayPage(document) {
-  if (lang === "en") return;
-  document.documentElement.lang = lang;
-  for (const [selector, name, text] of PAGE) {
-    const node = document.querySelector(selector);
-    if (node) name === "ariaLabel" ? node.setAttribute("aria-label", text) : node.textContent = text;
-  }
 }
 
 // `handlers` maps a destination id to the function that opens its screen.

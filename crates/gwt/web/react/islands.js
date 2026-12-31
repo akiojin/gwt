@@ -2706,6 +2706,33 @@ function slideRows(list, before, now) {
 }
 });
 
+define("src/hosts/page-words.js", (module, require) => {
+var page_words_exports = {};
+__export(page_words_exports, {
+  sayPage: () => sayPage
+});
+module.exports = __toCommonJS(page_words_exports);
+var import_say = require("../web/say.js");
+const PAGE = [
+  ["#close-project-button", "textContent", import_say.say`Close Project`],
+  ["#app-side-main", "ariaLabel", import_say.say`Projects and tasks`],
+  [".app-tools", "ariaLabel", import_say.say`This computer`],
+  [".app-tools > .side-heading", "textContent", import_say.say`This computer`],
+  ["#app-side-tabs", "ariaLabel", import_say.say`App`],
+  ["#branch-cleanup-modal > [role=dialog]", "ariaLabel", import_say.say`Branch cleanup`],
+  ["#migration-modal > [role=dialog]", "ariaLabel", import_say.say`Layout of the folder`],
+  ["#update-check-detail", "ariaLabel", import_say.say`Update check details`]
+];
+function sayPage(document) {
+  if (import_say.lang === "en") return;
+  document.documentElement.lang = import_say.lang;
+  for (const [selector, name, text] of PAGE) {
+    const node = document.querySelector(selector);
+    if (node) name === "ariaLabel" ? node.setAttribute("aria-label", text) : node.textContent = text;
+  }
+}
+});
+
 define("src/hosts/page.js", (module, require) => {
 var page_exports = {};
 __export(page_exports, {
@@ -3768,6 +3795,7 @@ __export(islands_exports, {
   replacePage: () => import_page.replacePage,
   restoreScrollAnchor: () => import_scroll.restoreScrollAnchor,
   revealNotification: () => import_focus.revealNotification,
+  sayPage: () => import_page_words.sayPage,
   scrollIntoCenter: () => import_scroll.scrollIntoCenter,
   scrollToEnd: () => import_scroll.scrollToEnd,
   setControlExplanation: () => import_controlExplanations.setControlExplanation,
@@ -3818,6 +3846,7 @@ var import_file_input = require("src/hosts/file-input.js");
 var import_terminal = require("src/hosts/terminal.js");
 var import_clipboard = require("src/hosts/clipboard.js");
 var import_page = require("src/hosts/page.js");
+var import_page_words = require("src/hosts/page-words.js");
 var import_BugReport = require("src/surfaces/BugReport.jsx");
 var import_ReleaseNotesWindow = require("src/surfaces/ReleaseNotesWindow.jsx");
 var import_WorkspaceWindow = require("src/surfaces/WorkspaceWindow.jsx");
@@ -22206,6 +22235,7 @@ export const {
   replacePage,
   restoreScrollAnchor,
   revealNotification,
+  sayPage,
   scrollIntoCenter,
   scrollToEnd,
   setControlExplanation,

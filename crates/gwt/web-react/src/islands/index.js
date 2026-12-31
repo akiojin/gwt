@@ -32,6 +32,7 @@ export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, markPhoneGrid, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyText, copyThroughSelection } from "../hosts/clipboard.js";
 export { createCanvas, createDialogShell, createPageMain, focusPage, keepKeyboardOnScreen, loadPageModule, markPageRoute, markPageView, nameMain, replacePage, setCovered, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
+export { sayPage } from "../hosts/page-words.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";

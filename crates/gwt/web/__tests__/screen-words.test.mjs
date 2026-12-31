@@ -36,12 +36,12 @@ test("every sentence of the screens goes through say", () => {
   assert.deepEqual(NOT_SHOWN.filter(entry => !found.includes(entry)), [], "These are gone: take them out of screen-words-known.json.");
 });
 
-// index.html is served as it is; app-chrome.js says its words again.
-test("every word of index.html is one that app-chrome.js says", () => {
+// index.html is served as it is; web-react/src/hosts/page-words.js says its words again.
+test("every word of index.html is said again in the language of the page", () => {
   const page = read("web/index.html").replace(/<!--[\s\S]*?-->|<(script|style|title)[\s\S]*?<\/\1>/g, "");
   const found = [...page.matchAll(/>([^<>]+)<|(?:aria-label|title|placeholder|alt)="([^"]+)"/g)]
     .map(([, text, label]) => (text ?? label).trim()).filter(text => /\p{L}{2}/u.test(text) && text !== "gwt");
-  const said = new Set(wordsOf(read("web/app-chrome.js")).said.map(({ key }) => key));
+  const said = new Set(wordsOf(read("web-react/src/hosts/page-words.js")).said.map(({ key }) => key));
   assert.deepEqual([...new Set(found)].filter(text => !said.has(text)), []);
 });
 
