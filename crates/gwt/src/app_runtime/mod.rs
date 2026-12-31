@@ -19144,7 +19144,9 @@ impl AppRuntime {
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
                     // A PM that starts over says so itself, with this reason.
-                    let mut notification = if genuine_restore_failure && pm_restore_retry.is_none()
+                    let mut notification = if genuine_restore_failure
+                        && pm_restore_retry.is_none()
+                        && !self.pm_place_is_still_taken(&context, &error)
                     {
                         let detail = Self::restore_failure_detail(
                             &error,

@@ -3689,6 +3689,10 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     let taken = "The saved Session worktree already has a live or pending owner pane";
     runtime.pending_startup_pm_tabs.clear();
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert!(
+        !runtime.pm_place_is_still_taken(&context, left),
+        "it is told"
+    );
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
@@ -3696,8 +3700,26 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
-    let state = runtime.project_state_mut(&context).unwrap();
-    state.pm_place_looks.end_wait();
+    assert!(
+        runtime.pm_place_is_still_taken(&context, taken),
+        "told once"
+    );
+    // The person closed its window meanwhile.
+    runtime.keep_closed_pm_away(&context, "tab-1::other");
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+
+    // It also comes back where gwt starts no Project Manager by itself.
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture("pm-1", &repo);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    let state = runtime.project_state(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back.as_deref(), Some("pm-1"));
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    let state = runtime.project_state(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back, None);
 
     // A closed tab is not retried.
     runtime.pending_startup_pm_tabs.clear();

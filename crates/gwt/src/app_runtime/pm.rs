@@ -908,6 +908,9 @@ impl AppRuntime {
             state.pm_to_bring_back = None;
             state.pm_fallback_restarts.deferred_source = None;
             state.pm_fallback_restarts.after_an_answer = false;
+            if trigger != PmEnsureTrigger::Automatic {
+                state.pm_place_looks = Default::default();
+            }
         }
         self.pms_without_an_answer.tabs.remove(tab_id);
         Self::clear_pm_start_block(&project_root);
@@ -1078,6 +1081,20 @@ impl AppRuntime {
             state.pm_to_bring_back = None;
             state.pm_start_waits_until = None;
         }
+        // The same for one whose place is still taken. gwt closes a failed
+        // window itself only after it has taken it off this list.
+        let registered = self.pm_session_for_root(&context.project_root).cloned();
+        let was_the_pm = session.is_some() && session == registered;
+        let given_up = self
+            .project_state_mut(context)
+            .filter(|state| state.pm_place_looks.count > 0)
+            .filter(|state| was_the_pm || state.failed_pm_windows.contains(id));
+        if let Some(state) = given_up {
+            state.pm_place_looks = Default::default();
+            state.pm_to_bring_back = None;
+            self.pending_pm_launch_retry_tabs
+                .retain(|tab| *tab != context.tab_id);
+        }
     }
 
     fn pm_start_now(
@@ -1160,9 +1177,15 @@ impl AppRuntime {
                 .push(context.tab_id.to_string());
         }
         if pm_place_may_be_taken(detail) {
-            // It can also be another gwt that keeps it, so look less and less often.
+            // It can also be another gwt that keeps it, so look less and less
+            // often. Whoever asked for this PM, it comes back once there is room.
+            let prefs = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+            let registration = pm_registry::load_pm_prefs(&prefs)
+                .ok()
+                .and_then(|prefs| prefs.registration);
             if let Some(state) = self.project_state_mut(context) {
                 state.pm_place_looks.admit(Instant::now());
+                state.pm_to_bring_back = registration.map(|registration| registration.session_id);
             }
             self.retry_pm_later(&context.tab_id);
         }
@@ -1440,6 +1463,16 @@ impl AppRuntime {
         }
         let raw = detail;
         let detail = Self::user_facing_launch_error_detail(detail);
+        if self.pm_place_is_still_taken(context, raw) {
+            tracing::info!(project_root = %context.project_root.display(), window_id, error = %raw,
+                "the place of the Project Manager is still taken; looking again later");
+            Self::record_pm_start_block(
+                &context.project_root,
+                pm_registry::PmStartBlockKind::LaunchFailed,
+                detail,
+            );
+            return;
+        }
         tracing::error!(
             project_root = %context.project_root.display(),
             window_id,
@@ -1463,6 +1496,18 @@ impl AppRuntime {
                 ..Default::default()
             },
         );
+    }
+
+    /// Said once already: the later looks have nothing new to tell.
+    pub(super) fn pm_place_is_still_taken(
+        &self,
+        context: &super::ProjectContext,
+        detail: &str,
+    ) -> bool {
+        pm_place_may_be_taken(detail)
+            && self
+                .project_state(context)
+                .is_some_and(|state| state.pm_place_looks.count > 1)
     }
 
     fn pm_fallback_restart_is_waiting(&self, tab_id: &str) -> bool {
@@ -1509,7 +1554,6 @@ impl AppRuntime {
             if self.pm_fallback_restart_is_waiting(&tab_id)
                 || self.project_state_for_root(&root).is_some_and(|state| {
                     self.starts_a_pm(state)
-                        || state.pm_place_looks.is_waiting(Instant::now())
                         || state
                             .pending_pm_launches
                             .values()
@@ -1532,10 +1576,18 @@ impl AppRuntime {
                 if let Some(state) = self.project_state_for_root_mut(&root) {
                     state.pm_start_waits_until = None;
                     state.pm_to_bring_back = None;
+                    state.pm_place_looks = Default::default();
                 }
                 continue;
             }
             if self.pending_startup_pm_tabs.contains(&tab_id) {
+                continue;
+            }
+            if self
+                .project_state_for_root(&root)
+                .is_some_and(|state| state.pm_place_looks.is_waiting(Instant::now()))
+            {
+                self.pending_pm_launch_retry_tabs.push(tab_id);
                 continue;
             }
             // Its wait after a crash is not over.
