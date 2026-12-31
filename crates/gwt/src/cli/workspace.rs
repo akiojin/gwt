@@ -3783,10 +3783,17 @@ fn resolve_workspace_ensure_owner(
             number: binding.owner_number,
         }
         .canonical_work_owner_label();
-        if explicit.as_deref().is_some_and(|owner| owner != durable) {
+        // Issue #9845: the number names the owner. A SPEC is an Issue too, so
+        // the kind that the Session keeps stands.
+        if spec
+            .or(issue)
+            .is_some_and(|number| number != binding.owner_number)
+        {
             return Err(GwtError::Other(format!(
-                "workspace.ensure owner mismatch: durable={durable}, requested={}",
-                explicit.as_deref().unwrap_or_default()
+                "workspace.ensure owner mismatch: durable={durable}, requested={}. Leave out spec and issue, or pass {}:{}",
+                explicit.as_deref().unwrap_or_default(),
+                binding.owner_kind,
+                binding.owner_number
             )));
         }
         return Ok(Some(durable));
@@ -3796,7 +3803,7 @@ fn resolve_workspace_ensure_owner(
             || issue.is_some_and(|requested| requested != number)
         {
             return Err(GwtError::Other(format!(
-                "workspace.ensure owner mismatch: durable={number}, requested={}",
+                "workspace.ensure owner mismatch: durable={number}, requested={}. Leave out spec and issue, or pass issue:{number}",
                 spec.or(issue).unwrap_or_default()
             )));
         }
@@ -11991,6 +11998,40 @@ pub(crate) mod tests {
             .map(|path| std::fs::read(path).ok())
             .collect::<Vec<_>>();
         assert_eq!(after, before, "owner refusal must precede every write");
+    }
+
+    /// Issue #9845: the number names the owner, and a refusal says what to pass.
+    #[test]
+    fn workspace_ensure_owner_takes_the_kind_that_the_session_keeps() {
+        let mut session =
+            gwt_agent::Session::new("/repo", "work/spec-7", gwt_agent::AgentId::ClaudeCode);
+        for (kind, label) in [("spec", "SPEC-7"), ("issue", "Issue #7")] {
+            session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+                schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+                session_id: session.id.clone(),
+                repo_hash: "repository".to_string(),
+                owner_kind: kind.to_string(),
+                owner_number: 7,
+                identity: gwt_agent::ExecutionBindingIdentity {
+                    generation_id: "generation".to_string(),
+                    binding_id: "binding".to_string(),
+                    ledger_head_hash: "head".to_string(),
+                },
+                capability_generation: 1,
+            });
+            for (spec, issue) in [(None, None), (Some(7), None), (None, Some(7))] {
+                let owner = resolve_workspace_ensure_owner(Some(&session), spec, issue);
+                assert_eq!(owner.unwrap().as_deref(), Some(label), "{spec:?} {issue:?}");
+            }
+            let refused = resolve_workspace_ensure_owner(Some(&session), None, Some(8))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(&format!("durable={label}")), "{refused}");
+            assert!(
+                refused.ends_with(&format!("Leave out spec and issue, or pass {kind}:7")),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
