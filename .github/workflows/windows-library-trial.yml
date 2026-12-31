@@ -1,0 +1,36 @@
+# Trial only; never merged.
+name: Windows library tests of a branch (never merged)
+on:
+  push:
+    branches: [ci/live-checks/windows-library]
+permissions:
+  contents: read
+jobs:
+  windows-library:
+    runs-on: windows-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ea4f2cc0db2fc77cdf90b54763efaba4e385a1b1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: windows-workspace
+        continue-on-error: true
+      - name: Build Windows library regression targets once
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: node scripts/ci-windows-tests.mjs build default-lib
+        timeout-minutes: 30
+      - name: The test that failed
+        run: node scripts/ci-windows-tests.mjs run-lib gwt lib gwt persistence::
+        timeout-minutes: 10
+      - name: The step that failed
+        shell: bash
+        run: |
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: notices:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
