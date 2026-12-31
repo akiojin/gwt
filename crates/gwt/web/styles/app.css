@@ -7068,6 +7068,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__text span[data-mono] { font-family: var(--font-mono); }
 .gwt-initial__card .gwt-open__error { margin-bottom: var(--space-4); }
 .gwt-open__keep { margin-top: var(--space-4); }
+.gwt-open__trust { margin-top: var(--space-5); }
+.gwt-open__trust > :is(h3, .gwt-initial__lead) { margin: 0; }
+.gwt-open__trust > h3 { color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .gwt-open__keep .gwt-open__form { margin-top: 0; }
 .gwt-open__keep .gwt-open__form label { gap: var(--space-1); padding: 0; cursor: default; }
 .gwt-open__facts > .gwt-initial__lead { margin: 0 0 var(--space-2); font-size: var(--type-xs); }

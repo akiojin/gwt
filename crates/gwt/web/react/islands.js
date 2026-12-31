@@ -12385,6 +12385,20 @@ function Keep({ view, actions, disabled }) {
     ] }) }) : null
   ] });
 }
+function Trust({ view, actions, disabled }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "account-choice gwt-open__trust", "data-open-trust": view.value, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "gwt-open-trust", children: view.label }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", id: "gwt-open-trust-text", children: view.text }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-labelledby": "gwt-open-trust", "aria-describedby": "gwt-open-trust-text", "aria-required": "true", children: view.ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name: "gwt-open-trust", value: way.id, checked: way.id === view.value, disabled, onChange: () => actions.trust(way.id) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: way.title }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: way.text })
+      ] })
+    ] }, way.id)) })
+  ] });
+}
 function Confirm({ view, actions, titleRef }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.title }),
@@ -12425,6 +12439,7 @@ function Confirm({ view, actions, titleRef }) {
       ) : null,
       row.open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice: row.choice, disabled: view.opening, onChoose: actions.useAccounts }) : null
     ] }, row.id)) }) : null,
+    view.trust ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trust, { view: view.trust, actions, disabled: view.opening }) : null,
     view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", open: view.factsOpen || void 0, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: view.factsTitle }),
       view.factsNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.factsNote }) : null,

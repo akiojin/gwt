@@ -12973,6 +12973,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12981,6 +12982,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12989,6 +12991,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -12996,6 +12999,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -13774,6 +13778,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13782,6 +13787,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13790,6 +13796,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -13797,6 +13804,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }

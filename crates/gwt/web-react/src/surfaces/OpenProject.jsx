@@ -92,6 +92,25 @@ function Keep({ view, actions, disabled }) {
   );
 }
 
+// The one question about the files of a new project. Nothing is chosen before
+// the person does.
+function Trust({ view, actions, disabled }) {
+  return (
+    <div className="account-choice gwt-open__trust" data-open-trust={view.value}>
+      <h3 id="gwt-open-trust">{view.label}</h3>
+      <p className="gwt-initial__lead" id="gwt-open-trust-text">{view.text}</p>
+      <div className="account-choice__modes" role="radiogroup" aria-labelledby="gwt-open-trust" aria-describedby="gwt-open-trust-text" aria-required="true">
+        {view.ways.map(way => (
+          <label key={way.id} className="account-choice__mode">
+            <input type="radio" name="gwt-open-trust" value={way.id} checked={way.id === view.value} disabled={disabled} onChange={() => actions.trust(way.id)} />
+            <span><b>{way.title}</b> <span>{way.text}</span></span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Confirm({ view, actions, titleRef }) {
   return (
     <>
@@ -115,6 +134,7 @@ function Confirm({ view, actions, titleRef }) {
           ))}
         </ul>
       ) : null}
+      {view.trust ? <Trust view={view.trust} actions={actions} disabled={view.opening} /> : null}
       {view.facts.length ? (
         <details className="gwt-open__facts" key={view.factsTitle} open={view.factsOpen || undefined}>
           <summary>{view.factsTitle}</summary>

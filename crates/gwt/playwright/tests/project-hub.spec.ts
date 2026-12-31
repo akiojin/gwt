@@ -130,7 +130,16 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.locator("[data-open-input]").fill(projectRoot!);
       await page.locator("[data-open-submit]").click();
-      await page.locator("[data-open-start]").click({ timeout: 60_000 });
+      // first-run-setup FR-052: asked the first time only, and nothing opens before the answer.
+      const start = page.locator("[data-open-start]");
+      await expect(start).toBeVisible({ timeout: 60_000 });
+      const trust = page.locator("[data-open-trust]");
+      if (await trust.count()) {
+        expect(round).toBe(1);
+        await expect(start).toBeDisabled();
+        await trust.getByRole("radio", { name: /Not now/ }).check();
+      }
+      await start.click();
       await expect.poll(() => openedEvents).toBeGreaterThanOrEqual(round);
       await expect(page).toHaveURL(/\/p\/[a-f0-9]+(\?|$)/);
       await expect(page.locator("#close-project-button")).toBeVisible();
@@ -622,12 +631,15 @@ test.describe("Project Hub and routes", () => {
     await expect(open).toHaveAttribute("data-open-step", "check");
     const asked = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "inspect_project").at(-1));
     expect(asked.path).toBe("E:\\repos\\alpha");
-    await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, inspection: {
+    await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, asks_trust: true, inspection: {
       repository: "example/alpha", can_write: true, base_branch: "main", required_checks: 1, force_push_refused: true, instructions: [],
       issues: { open: 0, more: false, outside: 0, unconfirmed: 0 }, folder: { shape: "worktree" },
     } }), asked.request_id);
     await expect(open.getByRole("heading", { name: "alpha is ready to start" })).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("open-folder-ready.png") });
+    await expect(open.locator("[data-open-start]")).toBeDisabled();
+    await page.screenshot({ path: testInfo.outputPath("open-folder-asks.png"), fullPage: true });
+    await open.getByRole("radiogroup", { name: "Do you trust the files in this project?" }).getByRole("radio", { name: /^Trust/ }).check();
+    await page.screenshot({ path: testInfo.outputPath("open-folder-ready.png"), fullPage: true });
     await open.locator("[data-open-start]").click();
     const request_id = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "reopen_recent_project").at(-1).request_id);
     await page.evaluate(({ request_id, project }) => (window as any).__gwtHubReply({ ...project, kind: "project_opened", request_id }), { request_id, project: projectA });
