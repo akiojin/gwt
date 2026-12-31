@@ -602,6 +602,10 @@ impl AppRuntime {
                 rests.insert(id.clone(), rest);
                 let live = works || state == SideTaskState::Idle;
                 let number = window.linked_issue_number;
+                // A reviewer reads the work and commits nothing of its own.
+                let own_commits = (window.session_id.as_deref())
+                    .filter(|_| !self.scheduler_review_dispatch_windows.contains(&id))
+                    .and_then(|session| self.task_sites.commits_of(key, session));
                 let issue = number.and_then(|number| issues.get(&number));
                 // The agent of a task that landed ended; nothing was stopped,
                 // and how the agent ended says nothing about the task.
@@ -633,6 +637,7 @@ impl AppRuntime {
                         task.agent_id = window.agent_id.clone();
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
+                    task.commits = task.commits.max(own_commits);
                     continue;
                 }
                 if let Some(number) = number {
@@ -662,6 +667,9 @@ impl AppRuntime {
                     started_at_ms: started,
                     window_id: Some(id),
                     agent_id: window.agent_id.clone(),
+                    labels: Vec::new(),
+                    commits: own_commits,
+                    record: None,
                 });
             }
             let ended_lately = |item: &gwt::SchedulerInboxItem| {
@@ -706,6 +714,9 @@ impl AppRuntime {
                     started_at_ms: None,
                     window_id: None,
                     agent_id: None,
+                    labels: Vec::new(),
+                    commits: None,
+                    record: None,
                 });
             }
             for (task, own) in list.tasks[first..].iter_mut().zip(&facts) {
@@ -725,6 +736,7 @@ impl AppRuntime {
                 let Some(item) = issues.get(number) else {
                     continue;
                 };
+                rows.insert(*number, list.tasks.len());
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{number}"),
                     project_key: key.to_string(),
@@ -735,7 +747,31 @@ impl AppRuntime {
                     started_at_ms: None,
                     window_id: None,
                     agent_id: None,
+                    labels: Vec::new(),
+                    commits: None,
+                    record: None,
                 });
+            }
+            for task in &mut list.tasks[first..] {
+                if !task.recent {
+                    task.commits = None;
+                    continue;
+                }
+                let issue = task.issue_number.and_then(|number| issues.get(&number));
+                if let Some(item) = issue {
+                    task.labels.clone_from(&item.issue.labels);
+                }
+            }
+            let status = state.map(|state| state.scheduler_status_cache.borrow());
+            let status = status.as_deref().and_then(Option::as_ref);
+            for issue in status.map_or(&[][..], |status| &status.autonomous_issues) {
+                let row = rows.get(&issue.issue_number);
+                if let Some(task) = row
+                    .map(|row| &mut list.tasks[*row])
+                    .filter(|task| task.recent)
+                {
+                    task.record = Some(Box::new(task_sites::record_of(issue)));
+                }
             }
             let next = self.next_in_line(tab, inbox, &list.tasks[first..]);
             let tasks = &list.tasks[first..];
@@ -763,6 +799,7 @@ impl AppRuntime {
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),
                 next,
+                town: self.task_sites.town_of(&tab.project_root),
             });
         }
         (list, rests)

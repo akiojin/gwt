@@ -1434,6 +1434,7 @@ pub(crate) mod terminal_convergence;
 mod title_sync;
 mod today;
 mod ui_trace;
+pub(crate) mod task_sites;
 pub(crate) mod waiting_decisions;
 mod window;
 mod wizard;
@@ -2637,6 +2638,7 @@ pub struct AppRuntime {
     pub(crate) sent_side_list: Option<side_list::SideList>,
     /// When each agent came to rest, as far as this process saw it.
     pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
+    pub(crate) task_sites: task_sites::TaskSites,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
     /// Projects that were asked whether their older Board copy ended.
@@ -5950,6 +5952,7 @@ impl AppRuntime {
             project_aggregates: HashMap::new(),
             sent_side_list: None,
             agent_rests: HashMap::new(),
+            task_sites: Default::default(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,

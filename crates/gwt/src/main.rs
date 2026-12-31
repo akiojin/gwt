@@ -3418,6 +3418,8 @@ enum UserEvent {
     /// When agents at rest worked last: the Session and the time, by their
     /// combined window ids.
     AgentRestsRead(HashMap<String, (String, u64)>),
+    /// What the projects built so far, where that changed.
+    TownsRead(gwt::work_results::town::Towns),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -6546,6 +6548,7 @@ mod tests {
             project_aggregates: Default::default(),
             sent_side_list: None,
             agent_rests: HashMap::new(),
+            task_sites: Default::default(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -13378,6 +13381,7 @@ fn main() -> std::io::Result<()> {
                         .project_context_for_root(&project_root)
                         .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
                     let admission = if unwatched_rosters.hold(&project_root, watched) {
+                        app.forget_commits(&project_root);
                         AgentRosterRefreshAdmission::Covered
                     } else {
                         let seats = app.open_seat_session_ids();
@@ -13995,6 +13999,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::AgentRestsRead(since)) => {
                 clients.dispatch(app.agent_rests_read(since));
+            }
+            Event::UserEvent(UserEvent::TownsRead(towns)) => {
+                clients.dispatch(app.towns_read(towns));
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);
