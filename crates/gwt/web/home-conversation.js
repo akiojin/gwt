@@ -438,7 +438,14 @@ function linesFrom(first, hasOlder) {
   const recent = isoTime(Date.now() - RECENT_MS);
   return first && (hasOlder || first < recent) ? first : recent;
 }
-const ownLinesFrom = (project, inProject) => linesFrom(inProject ? project.history[0]?.timestamp : null, project.hasOlder);
+// Home reads every open project, and tells no more of them than that, however
+// old the first message is. A page that is not loaded still keeps its lines.
+function ownLinesFrom(project, inProject) {
+  const first = project.history[0]?.timestamp;
+  if (inProject) return linesFrom(first, project.hasOlder);
+  const recent = linesFrom(null);
+  return project.hasOlder && first > recent ? first : recent;
+}
 
 // A question that was old already goes without a word: it is in Needs you.
 function takenBackHere(state, project, shown, from) {
@@ -481,8 +488,16 @@ function newConversations(began, key, text, from) {
 }
 
 // A PM that began anew several times without a word between says so once.
-const isBeginning = topic => topic?.kind === "new-conversation" && topic.id.startsWith("new:");
-const newestBeginning = topics => topics.filter((topic, index) => !(isBeginning(topic) && isBeginning(topics[index + 1])));
+// Home holds the chats of several projects, and each one counts for itself.
+function newestBeginning(topics, chatOf = topic => topic.projectKey) {
+  const next = new Map();
+  return [...topics].reverse().filter(topic => {
+    const begins = topic.kind === "new-conversation" && topic.id.startsWith("new:");
+    const chat = begins ? topic.id.split(":")[1] : chatOf(topic), again = begins && next.get(chat) === true;
+    next.set(chat, begins);
+    return !again;
+  }).reverse();
+}
 
 // The part of an earlier conversation that holds the message asked for, and
 // where it ends: what was said between is not shown.
@@ -763,7 +778,7 @@ function overallView(state) {
   }
   for (const topic of newConversations(state.all.new_conversations, OVERALL_PM, OVERALL_COPY.newConversation,
     linesFrom(state.all.messages[0]?.at, state.all.before != null))) entries.push({ at: topic.createdAt, topic });
-  const topics = foldNothingNew(withReplies(newestBeginning(entries.sort(byTime).map(entry => entry.topic))), [state.replyTo?.id], () => OVERALL_PM);
+  const topics = foldNothingNew(withReplies(newestBeginning(entries.sort(byTime).map(entry => entry.topic), () => OVERALL_PM)), [state.replyTo?.id], () => OVERALL_PM);
   const newest = topics.findLast(topic => topic.route?.sentTo.length || topic.route?.candidates.length);
   const held = overallNotice(state.all, state.overallStart);
   const replying = !held && (state.all.replying || (state.pending?.fromComposer && !state.pending.decisionId));
@@ -792,8 +807,9 @@ function overallView(state) {
 // What the PM says it is on (pm-agent FR-3431-R3). Only the PM writes it, and
 // only when it changes, so the page says how old it is once that is long.
 function presentView(present) {
-  // What it was on days ago says nothing about now (project-per-browser-tab FR-052).
-  if (!present?.items?.length || isPast(present.updated_at)) return null;
+  // What it was on days ago says nothing about now, unless it still asks the
+  // person for something (project-per-browser-tab FR-052).
+  if (!present?.items?.length || (isPast(present.updated_at) && !present.user_action)) return null;
   const { stale_minutes: minutes } = present;
   const age = minutes == null ? "" : minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} days`;
   return {

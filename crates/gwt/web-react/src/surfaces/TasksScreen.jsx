@@ -248,8 +248,9 @@ function LooseWork({ loose, actions }) {
                 </button>
               </div>
             ))}
-            {loose.past ? <button type="button" className="task-more" data-action="show-past-agents" onClick={() => actions.show("pastAgents", 1)}>
-              <Chevron open />{COPY.past(loose.past)}</button> : null}
+            {loose.past ? <button type="button" className="task-more" data-action="show-past-agents" aria-expanded={loose.pastShown}
+              onClick={() => actions.show("pastAgents", loose.pastShown ? 0 : 1)}>
+              <Chevron open={!loose.pastShown} />{loose.pastShown ? COPY.fewer : COPY.past(loose.past)}</button> : null}
           </div>
         </section>
       ) : null}

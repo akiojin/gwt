@@ -109,17 +109,17 @@ test("work without an issue stands under the whole list: agents by title and too
   ];
   const at = options => looseWork({ windows, issueOf: data => data.linked_issue_number, toolOf: data => data.preset === "codex" ? "Codex" : "Claude Code", ...options });
   assert.deepEqual(at({}), {
-    past: 0,
+    past: 0, pastShown: false,
     agents: [{ id: "hand", mark: "running", state: "Running", title: "Try the new parser", meta: ["Claude Code", "work/try"] },
       { id: "rest", mark: "idle", state: "Idle", title: "Codex", meta: ["Codex"] }],
     terminals: [{ id: "sh", title: "Shell", meta: "develop" }],
   });
-  assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), past: 0, terminals: [] });
-  for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], past: 0, terminals: [] });
+  assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), past: 0, pastShown: false, terminals: [] });
+  for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], past: 0, pastShown: false, terminals: [] });
   // project-per-browser-tab FR-052: what works is never of the past.
   const old = { isPastAgent: () => true };
   assert.deepEqual([at(old).agents.map(agent => agent.id), at(old).past], [["hand"], 1]);
-  assert.deepEqual([at({ ...old, all: true }).agents.length, at({ ...old, all: true }).past], [2, 0]);
+  assert.deepEqual([at({ ...old, all: true }).agents.length, at({ ...old, all: true }).past], [2, 1]);
 });
 
 test("agents that did not go on are one line for each task, with only the ways on that fit (FR-077)", () => {
@@ -140,16 +140,18 @@ test("agents that did not go on are one line for each task, with only the ways o
 
 // project-per-browser-tab FR-052.
 test("what stopped days ago stands behind what waits, and is not active", () => {
-  const tasks = [task(1, "stopped", { past: true, halted: true }), task(2, "error", { past: true }), task(3, "queued", { position: 1 }), task(4, "error"), task(5, "active")];
+  const tasks = [task(1, "stopped", { past: true, halted: true }), task(2, "error", { past: true }), task(3, "queued", { position: 1 }), task(4, "error"), task(5, "active"), task(6, "active", { idle: true, past: true })];
   const numbers = view => (view.list ? view.list.rows : view.sections.flatMap(section => section.rows)).map(row => row.number);
   const all = tasksView({ tasks });
-  assert.deepEqual(numbers(all), [4, 5, 3, 2, 1]);
-  assert.deepEqual(all.filters.map(({ key, count }) => [key, count]).slice(0, 2), [["open", 5], ["active", 2]]);
+  assert.deepEqual(numbers(all), [4, 5, 3, 6, 2, 1]);
+  assert.deepEqual(all.filters.map(({ key, count }) => [key, count]).slice(0, 2), [["open", 6], ["active", 2]]);
   assert.deepEqual(numbers(tasksView({ tasks, filter: "active" })), [4, 5]);
-  assert.deepEqual(numbers(tasksView({ tasks, query: "task" })), [4, 5, 3, 2, 1], "a search finds them");
-  const windows = [1, 4, 0].map(number => ({ id: `w${number}`, session_id: `s${number}`, linked_issue_number: number, purpose_title: `Agent ${number}`, runtime_started_at_ms: Date.now() - (number ? 0 : 5 * 864e5) }));
-  const left = notResumedView({ windows, tasks, issueOf: data => data.linked_issue_number, left: windows.map(({ session_id }) => ({ session_id, reason: "too_old", message: "why" })) });
-  assert.deepEqual(left.rows.map(row => row.number), [4]);
+  assert.deepEqual(numbers(tasksView({ tasks, query: "task" })), [4, 5, 3, 6, 2, 1], "a search finds them");
+  const windows = [1, 4, 0].map(number => ({ id: `w${number}`, session_id: `s${number}`, linked_issue_number: number, purpose_title: `Agent ${number}` }));
+  const lines = isPastAgent => notResumedView({ windows, tasks, isPastAgent, issueOf: data => data.linked_issue_number, left: windows.map(({ session_id }) => ({ session_id, reason: "too_old", message: "why" })) }).rows.map(row => row.number);
+  assert.deepEqual(lines(id => id === "w0"), [4]);
+  // An agent without a task says so for itself.
+  assert.deepEqual(lines(() => false), [4, null]);
 });
 
 test("before the tasks were read, nothing is counted and nothing is called empty (FR-080)", () => {

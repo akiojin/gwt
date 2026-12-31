@@ -250,6 +250,40 @@ test("the Tasks screen says how many tasks wait for the PM's decision and since 
   show({ count: 2, since: "2026-12-25T14:00:00Z", unread: 1 });
   assert.match(note().textContent, /The Project Manager is not running, so they do not start\.$/);
   assert.equal(note().getAttribute("data-stopped"), "true");
+  // project-per-browser-tab FR-052: with "Run automatically" off, old waits are
+  // no news, and one that is new brings the line back.
+  const off = decision_waits => page.surface.applySchedulerStatus({ enabled: false, state: "disabled", active_count: 0, max_active_agents: 2, decision_waits });
+  const since = new Date(Date.now() - 9 * 864e5).toISOString();
+  off({ count: 2, since, newest: since });
+  assert.equal(note(), null);
+  off({ count: 2, since, newest: new Date(Date.now() - 60_000).toISOString() });
+  assert.match(note().textContent, /^2 tasks wait/);
+});
+
+// project-per-browser-tab FR-052.
+test("agents that ended days ago stand behind one button that opens and folds them", async t => {
+  const page = await mount({ windows: [agent("idle", undefined, { status: "idle", title: "Try a font" })],
+    surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
+  t.after(page.close);
+  page.show([]);
+  const button = () => page.action("show-past-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Show 1 that ended more than 3 days ago", "false"]);
+  assert.doesNotMatch(page.body.textContent, /No tasks yet/, "there is work, only old");
+  const press = async () => { button().click(); await new Promise(setImmediate); };
+  await press();
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font"], "Show fewer", "true"]);
+  await press();
+  assert.deepEqual([names(), button().getAttribute("aria-expanded")], [[], "false"]);
+});
+
+// project-per-browser-tab FR-052.
+test("a task whose agent rests since days ago is not among the active ones", async t => {
+  const page = await mount({ windows: [agent("old", 7, { status: "idle" }), agent("new", 8, { status: "idle" })],
+    surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: () => false } } });
+  t.after(page.close);
+  page.show([issue(7, "launched"), issue(8, "launched"), issue(9)]);
+  assert.deepEqual(page.rows().map(([number]) => number), [8, 9, 7]);
+  assert.match(page.filter("active").textContent, /1/);
 });
 
 // github-identity-separation FR-053, task-conversation-screen FR-073.

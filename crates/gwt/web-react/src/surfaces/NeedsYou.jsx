@@ -211,7 +211,7 @@ function EarlierAnswers({ rows, find, busy, actions }) {
   const [words, setWords] = useState(find.words);
   const [all, setAll] = useState(false);
   const searching = words.trim() !== "";
-  const shown = all || searching ? rows : rows.filter(row => !isPast(row.at));
+  const shown = all || searching ? rows : rows.filter(row => row.record?.waits || !isPast(row.at));
   const more = () => { if (shown.length === rows.length) actions.moreAnswers(); setAll(true); };
   return (
     <Section id="answered" title={COPY.answered} count={find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count}>

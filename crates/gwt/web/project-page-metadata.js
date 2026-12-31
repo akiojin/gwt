@@ -110,7 +110,7 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
 // decides for the PM, so while the PM is not running they stay where they are.
 // While the project starts nothing by itself, days-old ones are not told.
 export function decisionWaitsView(waits, pmKind, options) {
-  if (!waits?.count || (options?.enabled === false && isPast(waits.since))) return null;
+  if (!waits?.count || (options?.enabled === false && isPast(waits.newest || waits.since))) return null;
   const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
   const one = waits.count === 1, at = formatClockTime(waits.since, options);
   const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";

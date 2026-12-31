@@ -1,6 +1,7 @@
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { NOTIFICATION_CATEGORIES, CATEGORY_LABEL, countNotices } from "./notification-center.js";
 import { createNoticeList, shownNotice } from "./notice-list.js";
+import { isPastNotice } from "./recent.js";
 
 // The Notifications screen of Home: the notices of every open project and of
 // this machine (notification-toast-center FR-037).
@@ -22,8 +23,6 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   let filter = "all";
   let shown = false;
   let island = null;
-
-  const ids = () => list.read().rows.map(row => row.id);
 
   function draw() {
     if (!shown) return;
@@ -47,9 +46,11 @@ export function createAllNotices({ document, send, projectName, open, openSettin
       list.markRead([id]);
       if (row) open(row);
     },
-    markAllRead: () => list.markRead(ids()),
+    markAllRead: () => list.markRead(list.read().rows.filter(row => !isPastNotice(row, now())).map(row => row.id)),
     dismiss: id => list.dismiss([id]),
-    clear: () => list.dismiss(list.read().rows.filter(row => filter === "all" || row.category === filter).map(row => row.id)),
+    // Without `earlier`, what is folded stays (FR-048).
+    clear: ({ earlier }) => list.dismiss(list.read().rows
+      .filter(row => (filter === "all" || row.category === filter) && (earlier || !isPastNotice(row, now()))).map(row => row.id)),
     setFilter(next) { filter = next; draw(); },
   };
 

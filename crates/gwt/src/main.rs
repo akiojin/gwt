@@ -3412,6 +3412,8 @@ enum UserEvent {
         waiting: gwt::cli::tray::menu::WaitingDecisions,
         tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
+    /// When agents at rest worked last, by their combined window ids.
+    AgentRestsRead(HashMap<String, u64>),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -13971,6 +13973,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting, tasks }) => {
                 clients.dispatch(app.waiting_decisions_counted(scan, waiting, tasks));
+            }
+            Event::UserEvent(UserEvent::AgentRestsRead(since)) => {
+                clients.dispatch(app.agent_rests_read(since));
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);

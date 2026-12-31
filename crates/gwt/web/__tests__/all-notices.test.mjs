@@ -80,20 +80,46 @@ test("the bell of Home counts every project without opening one, and a second pr
 
 test("what is more than three days old is not counted, and opens on request", async () => {
   const page = home();
-  const old = notice("old", { category: "decision", level: "error", title: "This task is stuck", latest_at: "2026-11-02T03:00:00Z" });
+  const ago = "2026-11-02T03:00:00Z";
+  const old = notice("old", { category: "report", level: "error", title: "This task is stuck", latest_at: ago });
+  const more = notices => page.deliver({ kind: "notice_list", full: false, dropped: 0, removed: [], notices });
+  const button = name => page.document.querySelector(name);
   page.deliver({ ...WHOLE, notices: [old] });
   assert.equal(page.bell.dataset.unread ?? "0", "0", "the bell says nothing of it");
   page.app.showView("notifications");
   assert.equal(page.rows().length, 0);
-  assert.match(page.document.querySelector(".notification-center__empty").textContent, /Nothing new in the last 3 days/);
-  page.deliver({ kind: "notice_list", full: false, dropped: 0, removed: [], notices: [WHOLE.notices[0]] });
+  assert.match(button(".notification-center__empty").textContent, /Nothing new in the last 3 days/);
+  assert.equal(button(".notification-center__clear").disabled, true, "nothing on the screen to clear");
+  more([WHOLE.notices[0]]);
   assert.equal(page.bell.getAttribute("aria-label"), "Notifications (1 unread, 1 decision)");
-  const earlier = page.document.querySelector("[data-notices-earlier]");
+  const earlier = button("[data-notices-earlier]");
   assert.equal(earlier.textContent, "Show 1 from more than 3 days ago");
-  assert.equal(page.document.querySelector('[data-category="all"] span').textContent, "2", "nothing is lost");
+  assert.equal(button('[data-category="all"] span').textContent, "2", "nothing is lost");
+
+  // Neither button touches what a person does not see.
+  button(".notification-center__mark-read").click();
+  button(".notification-center__clear").click();
+  assert.deepEqual(page.marks().map(({ ids, action }) => [ids, action]), [[["wait"], "read"], [["wait"], "dismiss"]]);
   earlier.click();
   await new Promise(setImmediate);
   assert.deepEqual(page.rows().map(row => /stuck/.test(row.textContent)), [false, true]);
+  button(".notification-center__clear").click();
+  assert.deepEqual(page.marks().at(-1).ids, ["wait", "old"]);
+});
+
+test("a question that waits and a problem that lasts stay in sight however long they take", () => {
+  const page = home();
+  const ago = "2026-11-02T03:00:00Z";
+  const lasting = [
+    notice("asks", { category: "decision", level: "warn", title: "Sign in again", latest_at: ago }),
+    notice("limit", { level: "error", title: "No agent can take it", state: "no_agent", latest_at: ago }),
+  ];
+  page.deliver({ ...WHOLE, notices: lasting });
+  page.app.showView("notifications");
+  assert.equal(page.bell.getAttribute("aria-label"), "Notifications (2 unread, 1 decision, includes error notifications)");
+  assert.equal(page.rows().length, 2);
+  page.deliver({ ...WHOLE, notices: lasting.map(row => ({ ...row, resolved: true })) });
+  assert.equal(page.rows().length, 0, "what is over ages like the rest");
 });
 
 test("only the change is applied, and a list that was never whole is not made of changes", () => {

@@ -159,6 +159,20 @@ test("without the overall PM, Home tells what was taken back lately, unless it w
   assert.deepEqual([...home.document.querySelectorAll("[data-home-withdrawn]")].map(node => node.dataset.homeWithdrawn), [`${ALPHA}:new`]);
 });
 
+// pm-conversation-home FR-071.
+test("on Home each project tells its own newest beginning, and none from before the messages read", async () => {
+  const home = fixture();
+  const began = (...minutes) => minutes.map(ago => ({ at: at(ago), reason: `${ago} minutes ago` }));
+  const talk = (key, title, messages, minutes, hasOlder = false) => {
+    const project = projectView(key, title, [], messages);
+    return { ...project, conversation: { ...project.conversation, has_older: hasOlder }, new_conversations: began(...minutes) };
+  };
+  const said = { id: "m-1", role: "assistant", text: "I am here", timestamp: at(100) };
+  await home.load([talk(ALPHA, "Alpha", [said], [200, 40, 20], true), talk(BETA, "Beta", [], [50, 30])], null);
+  const lines = [...home.document.querySelectorAll('[data-chat-notice="new-conversation"]')].map(node => node.textContent.match(/\d+ minutes ago/)[0]);
+  assert.deepEqual(lines, ["30 minutes ago", "20 minutes ago"]);
+});
+
 // project-per-browser-tab FR-052.
 test("the chat of Home does not bring back what was answered days ago", async () => {
   const home = fixture();

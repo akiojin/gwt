@@ -180,13 +180,18 @@ define("../web/recent.js", (module, require) => {
 var recent_exports = {};
 __export(recent_exports, {
   RECENT_MS: () => RECENT_MS,
-  isPast: () => isPast
+  isPast: () => isPast,
+  isPastNotice: () => isPastNotice
 });
 module.exports = __toCommonJS(recent_exports);
 const RECENT_MS = 3 * 24 * 60 * 60 * 1e3;
 function isPast(at, now = Date.now()) {
   const time = typeof at === "number" ? at : Date.parse(at ?? "");
   return Number.isFinite(time) && Number(now) - time > RECENT_MS;
+}
+function isPastNotice(row, now) {
+  const lasts = !row.resolved && (row.state || row.category === "decision");
+  return !lasts && isPast(row.latestAt ?? row.latest_at, now);
 }
 });
 
@@ -11698,7 +11703,7 @@ function EarlierAnswers({ rows, find, busy, actions }) {
   const [words, setWords] = (0, import_react.useState)(find.words);
   const [all, setAll] = (0, import_react.useState)(false);
   const searching = words.trim() !== "";
-  const shown = all || searching ? rows : rows.filter((row) => !(0, import_recent.isPast)(row.at));
+  const shown = all || searching ? rows : rows.filter((row) => row.record?.waits || !(0, import_recent.isPast)(row.at));
   const more = () => {
     if (shown.length === rows.length) actions.moreAnswers();
     setAll(true);
@@ -12131,7 +12136,7 @@ function NotificationCenter({
 }) {
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
   const [open, setOpen] = (0, import_react.useState)(false);
-  const recent = shown.filter((row) => !(0, import_recent.isPast)(row.latestAt, now)), earlier = shown.length - recent.length;
+  const recent = shown.filter((row) => !(0, import_recent.isPastNotice)(row, now)), earlier = shown.length - recent.length;
   const drawn = open ? shown : recent;
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map((category) => [category, categoryLabels[category], categoryCounts[category]])];
@@ -12159,7 +12164,7 @@ function NotificationCenter({
       )) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__mark-read", disabled: !unread, onClick: markAllRead, children: COPY.markRead(unread) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !shown.length, onClick: clear, children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !drawn.length, onClick: () => clear({ earlier: open }), children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
       ] })
     ] }),
     shown.length ? drawn.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__empty", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: COPY.quiet }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__empty", children: [
@@ -20457,10 +20462,20 @@ function LooseWork({ loose, actions }) {
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
         ] }) }, agent.id)),
-        loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-more", "data-action": "show-past-agents", onClick: () => actions.show("pastAgents", 1), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: true }),
-          COPY.past(loose.past)
-        ] }) : null
+        loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+          "button",
+          {
+            type: "button",
+            className: "task-more",
+            "data-action": "show-past-agents",
+            "aria-expanded": loose.pastShown,
+            onClick: () => actions.show("pastAgents", loose.pastShown ? 0 : 1),
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: !loose.pastShown }),
+              loose.pastShown ? COPY.fewer : COPY.past(loose.past)
+            ]
+          }
+        ) : null
       ] })
     ] }) : null,
     loose.terminals.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "terminals", "aria-label": COPY.terminals, children: [

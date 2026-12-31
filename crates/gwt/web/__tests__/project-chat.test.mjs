@@ -281,6 +281,16 @@ test("the PM says what it is on under its name, and how old that is", async () =
   answer(shown, { pm_present: { ...said, stale_minutes: 200 } });
   await settle();
   assert.equal(present().querySelector("[data-pm-present-stale]").textContent, "No update for 3 h");
+  // project-per-browser-tab FR-052: only what it still asks for outlives the days.
+  const old = { ...said, updated_at: new Date(Date.now() - 6 * 864e5).toISOString(), stale_minutes: 6 * 1440 };
+  shown.chat.connected();
+  answer(shown, { pm_present: old });
+  await settle();
+  assert.equal(present(), null);
+  shown.chat.connected();
+  answer(shown, { pm_present: { ...old, user_action: "Look at the two pictures" } });
+  await settle();
+  assert.match(present().querySelector("[data-pm-present-ask]").textContent, /Look at the two pictures/);
   shown.chat.setHost("needs", shown.needsHost);
   await settle();
   assert.equal(shown.needsHost.querySelector("[data-pm-present]"), null, "Needs you holds decisions alone");

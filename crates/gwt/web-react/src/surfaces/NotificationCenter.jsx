@@ -4,7 +4,7 @@ import { RollingNumber } from "../components/RollingNumber.jsx";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { clockOf, dateAndClock } from "../../../web/time-format.js";
-import { isPast } from "../../../web/recent.js";
+import { isPastNotice } from "../../../web/recent.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
 // FR-028, FR-032). The history model owns the rows; this surface groups them
@@ -163,7 +163,7 @@ export function NotificationCenter({
   const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
   // What is more than three days old opens when a person looks for it (FR-048).
   const [open, setOpen] = useState(false);
-  const recent = shown.filter(row => !isPast(row.latestAt, now)), earlier = shown.length - recent.length;
+  const recent = shown.filter(row => !isPastNotice(row, now)), earlier = shown.length - recent.length;
   const drawn = open ? shown : recent;
   const tabs = useSlidingMark('[aria-pressed="true"]', "::after");
   const filters = [["all", COPY.all, rows.length], ...categories.map(category => [category, categoryLabels[category], categoryCounts[category]])];
@@ -182,7 +182,7 @@ export function NotificationCenter({
         </div>
         <div className="notification-center__actions">
           <button type="button" className="notification-center__mark-read" disabled={!unread} onClick={markAllRead}>{COPY.markRead(unread)}</button>
-          <button type="button" className="notification-center__clear" disabled={!shown.length} onClick={clear}>
+          <button type="button" className="notification-center__clear" disabled={!drawn.length} onClick={() => clear({ earlier: open })}>
             {filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter])}
           </button>
         </div>

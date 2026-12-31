@@ -3,7 +3,6 @@
 // themes. Nothing here reads or draws anything.
 
 import { AGENT_STATES } from "./task-sessions.js";
-import { isPast } from "./recent.js";
 
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
@@ -29,7 +28,7 @@ const FILTERS = [
   { key: "finished", label: "Finished", groups: null },
 ];
 
-// `past` says that it stopped days ago (project-per-browser-tab FR-052).
+// `past` says that it stopped, or that its agent rests, since days ago (project-per-browser-tab FR-052).
 const inGroups = (task, key, groups) => groups.includes(task.group) && !(key === "active" && task.past);
 
 const NO_THEME = "none";
@@ -39,7 +38,7 @@ const WAITING_SHOWN = 4;
 const PAGE = 50;
 
 const isWaiting = task => task.group === "queued" || task.group === "backlog";
-// One that stopped days ago comes after what waits.
+// One that ended or rests since days ago comes after what waits.
 const PAST_RANK = 5e5;
 const rankOf = task => task.past ? PAST_RANK : TASK_GROUPS[task.group].rank + (task.group === "queued" ? task.position || 0 : 0);
 const byRank = (a, b) => rankOf(a) - rankOf(b) || b.number - a.number;
@@ -179,7 +178,7 @@ const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiti
 // have no other place, so they stand under the whole list (FR-067).
 export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data);
 export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf, isPastAgent = () => false, all = false }) {
-  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, terminals: [] };
+  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, pastShown: all, terminals: [] };
   const titleOf = data => data.purpose_title || data.title || "";
   const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
     const tool = toolOf(data) || "Agent";
@@ -189,7 +188,7 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
   const past = new Set(agents.filter(({ id, mark }) => ["idle", "stopped", "error"].includes(mark) && isPastAgent(id)));
   return {
     agents: filter === "active" ? agents.filter(agent => !past.has(agent) && !["idle", "stopped"].includes(agent.mark)) : all ? agents : agents.filter(agent => !past.has(agent)),
-    past: filter === "active" || all ? 0 : past.size,
+    past: filter === "active" ? 0 : past.size, pastShown: all,
     terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
       .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
   };
@@ -200,13 +199,13 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
 const GOES_ON = new Set(["active", "queued", "done"]);
 // Its conversation can be opened again, and nothing but a person holds it.
 const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
-export function notResumedView({ left = [], windows, tasks, issueOf, busy = () => false, shown = WAITING_SHOWN }) {
+export function notResumedView({ left = [], windows, tasks, issueOf, isPastAgent = () => false, busy = () => false, shown = WAITING_SHOWN }) {
   const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
   for (const { session_id: session, reason, message } of left) {
     const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
     if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
     // What stopped days ago is no news. The task stays in the list, and says why.
-    if (task?.past || isPast(data.runtime_started_at_ms)) continue;
+    if (task ? task.past : isPastAgent(data.id)) continue;
     rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
       resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
   }
