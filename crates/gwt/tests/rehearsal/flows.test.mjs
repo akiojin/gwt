@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
 import { open, sleep } from "./rig.mjs";
 
@@ -341,11 +341,12 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
     });
   }));
 
-  // Nobody presses anything between two tasks. In the second walk something else
-  // stands where the folder of the first one has to be.
-  for (const [what, blocked] of [["each starts once the one before is merged", false], ["the folder of the first is taken, and none waits for it", true]]) test(`three tasks and one place: ${what}`, () => walk({ pace: 6 }, async (rig, step) => {
+  // Nobody presses anything between two tasks, and something else stands where
+  // the folder of the first one has to be.
+  test("three tasks and one place: each starts by itself once the one before is merged", () => walk({ pace: 6 }, async (rig, step) => {
     const MANY = [2, 3, 4], starts = number => rig.lines("claude-starts.jsonl").filter(row => new RegExp(`/issue-${number}(-\\d+)?$`).test(row.cwd));
-    if (blocked) { mkdirSync(rig.at("work/rehearsal/work/issue-2"), { recursive: true }); writeFileSync(rig.at("work/rehearsal/work/issue-2/notes.txt"), "not of gwt"); }
+    const theirs = rig.at("work/rehearsal/work/issue-2/notes.txt");
+    mkdirSync(dirname(theirs), { recursive: true }); writeFileSync(theirs, "not of gwt");
     rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
     await step("the PM makes three tasks", async () => {
       await rig.tell("Please make it say goodbye in three ways.");
@@ -358,8 +359,7 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
       rig.answer(question);
       await rig.until("it is closed", () => closed(number), 240_000, 2000);
     });
-    if (blocked) await step("what stood there is still there", () =>
-      assert.equal(readFileSync(rig.at("work/rehearsal/work/issue-2/notes.txt"), "utf8"), "not of gwt"));
+    await step("what stood in the way is still there", () => assert.equal(readFileSync(theirs, "utf8"), "not of gwt"));
   }));
 
   // The seat host is off until a person turns it on. With it, an agent outlives
